@@ -61,6 +61,13 @@
 // (interface §11, C1: Sum f.v = w sigma : lbar), and the tangent its consistent
 // linearisation. No corners = the shipped arithmetic, bit for bit.
 //
+// TANGENT (WP-318, Ladruno_implementation/318_mpm_modea_tangent.md): `mpm tangent full`
+// (the default) assembles the derivative of the internal force under `mpm kinematics hypo`,
+// F-bar terms included (tangentExact); `mpm tangent reduced` the matrix of D1.6 / J10, whose
+// code is the one before WP-318, bit for bit. betaK damping always takes the reduced matrix
+// (its force is in the residual), also in what `reactions -rayleigh` and `eleResponse` report, and so
+// do the small kinematics and the initial matrix.
+//
 // The element overrides no threading opt-in: it stays off every WP-107 / WP-192
 // path (its scratch is static, shared by size).
 
@@ -115,6 +122,9 @@ class LadrunoMPMPointHost
   virtual bool   mpmSmallKinematics(void) { return false; }
   virtual double mpmPressureBlend(void) { return 1.0; }
   virtual const double *mpmFluidDrive(int) { return 0; }
+  // WP-232n (tests/mpm_seam_interface.md §2.10): a seam tie element (33029) is being
+  // destroyed; under `wipe` the Domain deletes elements before load patterns
+  virtual void   mpmSeamElementGone(int) {}
 };
 
 namespace ladruno_mpm { struct TwoPhaseProps; }
@@ -162,6 +172,8 @@ class LadrunoMPMPoint : public Element
   int  antiLockingPath(void) const { return alMode == 0 ? 0 : (corner[0] < 0 ? 2 : 1); }
   // `mpm debug tangentCheck -antiLocking off|fbar`: 1 suppresses the F-bar for the check
   void setAntiLockingSuppressed(bool s) { alSuppressed = s; needUpdate = true; trialValid = false; }
+  // WP-318: `mpm tangent full|reduced`, handed by the host at the start of every step
+  void setTangentFull(bool full) { tanFull = full; }
   // `mpm debug affineCheck` (L1): the last trial's dF (actual) and dFbar, and its deps
   void antiLockingTrial(double &rel, double &depsMax) const;
   // max |sigHat_trial - sigHat_n| of the last trial (affineCheck: the spurious stress, L1b)
@@ -180,9 +192,21 @@ class LadrunoMPMPoint : public Element
   // converged trial state; SCALE mutant on the position increment. flip = α_F;
   // quasiStatic leaves v and a alone. The element is COMMITTED afterwards.
   void g2p(ladruno_mpm::Particles &P, double flip, bool quasiStatic);
-  // `mpm debug tangentCheck`: ||K - K_FD||_F / ||K||_F at the trial displacement
-  // scale * sin(1.7 j + 0.3) (central differences of step eps); state restored.
-  int  tangentCheck(double scale, double eps, double &rel, double &normK);
+  // `mpm debug tangentCheck`: K against K_FD at the trial displacement
+  // scale * sin(1.7 j + 0.3) (central differences of step eps); state restored. In a
+  // two-phase epoch (WP-318) the displacement block, the pressures held.
+  // WP-320: rel is divided by the larger of the two norms, so a zero K is seen; open is true
+  // when the trial point enters its opening or is open (`mpm opening closed`).
+  struct TangentCheck {
+    double rel = 0.0;                 // ||K - K_FD|| / max(||K||, ||K_FD||), Frobenius
+    double normK = 0.0, normKFD = 0.0;
+    double normKe = 0.0;              // the initial stiffness at the armed state
+    bool   open = false;
+  };
+  int  tangentCheck(double scale, double eps, TangentCheck &out);
+  // WP-232n (`mpm seam -k auto`, interface §2.9): the initial stiffness of this support
+  // (nen ndm, single phase) WITHOUT caching Ki, so reading the scale changes nothing.
+  void initialStiffNoCache(Matrix &K);
   // Internal force V σ·g_a at node slot k (ndm entries) of the last trial /
   // converged state — the cases' cond_force (interface §5).
   const double *internalForceAt(int k) const { return &fInt[ndm * k]; }
@@ -236,6 +260,9 @@ class LadrunoMPMPoint : public Element
 
   const Vector &getResistingForce(void);
   const Vector &getResistingForceIncInertia(void);
+  // WP-318 (Amendment 3, F1): `reactions -rayleigh` reports the damping force of the residual
+  int addResistingForceToNodalReaction(int flag);
+  bool ladrunoThreadSafeReaction(void) const { return false; }   // Element.h: it has an override
 
   int sendSelf(int commitTag, Channel &theChannel);
   int recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker);
@@ -270,6 +297,7 @@ class LadrunoMPMPoint : public Element
 
   // trial cache (interface D1.5 / D1.6)
   double Frel[9], F1[9], R1[9], J1;
+  double FnT[9];                  // WP-318: the F_n of the trial (G2P overwrites the particle's)
   double epsT[6], sigHatT[6], sigT[6];
   std::vector<double> g;          // spatial gradients g_a, ndm per node
   std::vector<double> fInt;       // V σ g_a
@@ -287,6 +315,8 @@ class LadrunoMPMPoint : public Element
   int    ndfN;                    // DOFs per node: ndm, or ndm + 1 in a two-phase epoch
   bool   tpOn;                    // this particle carries the u-p blocks
   bool   smallK;                  // `mpm kinematics small` (set at repoint)
+  bool   tanFull;                 // WP-318: `mpm tangent full` (the host's setting)
+  bool   dampPass;                // WP-318: a matrix is being asked for damping (always reduced)
   double stabA;                   // alpha_st
   std::vector<double> Sp, dSp, pRef;      // p weights, gradients; p, pd, pdd references
   std::vector<double> Qb, Hb, Sb, Htb, Gs; // Q[(ndm k + i) nen + b], H, S, H~ [b nen + c], G[b ndm + i]
@@ -308,12 +338,14 @@ class LadrunoMPMPoint : public Element
   int  dofP(int k) const { return ndfN * k + ndm; }
   void compactTangent(Matrix &Kc, bool initial);
   void assembleForceUP(void);
+  Vector dampingForceUP(void);     // WP-318: the damping force of the residual, two-phase epoch
 
   LadrunoMPMPointHost *host(void) const { return (link && link->host) ? link->host : 0; }
   void resize(void);
   int  computeTrial(void);
   void assembleForce(void);
   void tangent(Matrix &K, bool initial);
+  bool tangentExact(Matrix &K) const;              // WP-318: false = the modulus cannot be formed
   void tangentPerComponent(Matrix &K, bool initial, const double *Rm, double volm,
                            const double *sg, const double *Dc);
   void refetchNodes(void);

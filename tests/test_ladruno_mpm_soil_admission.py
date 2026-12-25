@@ -236,8 +236,9 @@ def test_d15_hssmall_implex_symmetric_soe_refused():
     """WP-268 (amends D15): HSsmall -implex ships the exact derivative of its extrapolated map,
     C_e(G_sec) + (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps, which is unsymmetric. A
     symmetric-storage system would solve a different matrix, so mode A refuses it. HS -implex
-    (G from the committed stress: symmetric) stays admitted, and so does HSsmall -implex
-    with an unsymmetric system."""
+    (G from the committed stress: symmetric) stays admitted under `mpm tangent reduced` (WP-318:
+    the default `full` is unsymmetric for every material), and so does HSsmall -implex with an
+    unsymmetric system."""
     ops = _ops()
     hss = HS[:7] + [140000.0, 2.0e-4] + HS[7:] + ["-implex"]
     _hs_column_qs(ops, "LadrunoHSSmall", hss, "ProfileSPD")
@@ -246,6 +247,7 @@ def test_d15_hssmall_implex_symmetric_soe_refused():
     _hs_column_qs(ops, "LadrunoHSSmall", hss, "UmfPack")
     assert int(ops.mpm("analyze", 1, 0.1)) == 0
     _hs_column_qs(ops, "LadrunoHS", HS + ["-implex"], "ProfileSPD")
+    ops.mpm("tangent", "reduced")                              # WP-318
     assert int(ops.mpm("analyze", 1, 0.1)) == 0
 
 

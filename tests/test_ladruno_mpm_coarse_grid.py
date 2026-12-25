@@ -288,5 +288,5 @@ def test_two_phase_is_refused(capfd):
         pass
     assert _refused("analyze", 1, 0.01)
     assert int(ops.mpm("info", "acceptedSteps")) == 0
-    assert "single-phase only" in capfd.readouterr().err
+    assert "single-phase" in capfd.readouterr().err      # WP-1435 words the refusal of the table
     ops.wipe()

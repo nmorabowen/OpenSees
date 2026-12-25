@@ -40,6 +40,7 @@
 //    the explicit engine accepted a gridvel and ignored it).
 
 #include "LadrunoMPMPattern.h"
+#include "LadrunoMPMFaceLoad.h"      // WP-1435: gridBoxNodes
 
 #include <Domain.h>
 #include <NDMaterial.h>
@@ -60,6 +61,8 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
+#include <string>
 
 // WP-232k (review item 7): the one definition of the soil class tags
 bool
@@ -144,6 +147,10 @@ LadrunoMPMPattern::mpmStageParameter(const char **argv, int argc, Parameter &par
 int
 LadrunoMPMPattern::stageWalk(int matTag, int stage, std::string &err)
 {
+  {
+    const std::string why = openingStageRefusal(matTag, stage);   // WP-320: before anything changes
+    if (!why.empty()) { err = why; return -1; }
+  }
   pencilDt = -1.0;                 // WP-232l review of record: route S's cached pencil is stale
   // The value goes through unchanged, as update(double(stage)): each material reads its
   // own states (SANISAND 0/1, HS 0/1, UW DruckerPrager 0/1/2 -- its 1 is still elastic,
@@ -334,7 +341,7 @@ LadrunoMPMPattern::particleSigZZ(std::vector<double> &out, std::string &err)
 
 // D16: a material response per particle, flat in storage order (sizeOnly: the length
 // of each particle's response). A particle whose material does not answer gives -1 in
-// sizeOnly and contributes nothing.
+// sizeOnly and contributes nothing. When none answers, the empty list comes with a warning (WP-1435).
 int
 LadrunoMPMPattern::particleResponse(const std::vector<std::string> &args, bool sizeOnly,
                                     std::vector<double> &out, std::string &err)
@@ -344,20 +351,35 @@ LadrunoMPMPattern::particleResponse(const std::vector<std::string> &args, bool s
     err = "particleResponse [-size] <response args..>";
     return -1;
   }
+  // WP-320: after a database restore of assembled mode A the materials are with the elements. Under `mpm opening
+  // closed` a query relinks them, so `opening` answers at once; without the switch nothing changes here.
+  if (eng.par.opening && elementsRestored && relinkElements(err) < 0) return -1;
   std::vector<const char *> argv;
   for (const std::string &a : args) argv.push_back(a.c_str());
   DummyStream ds;
+  bool answered = false;
   for (NDMaterial *m : mats) {
     Response *r = (m != 0) ? m->setResponse(argv.data(), (int)argv.size(), ds) : 0;
     if (r == 0) {
       if (sizeOnly) out.push_back(-1.0);
       continue;
     }
+    answered = true;
     r->getResponse();
     const Vector &d = r->getInformation().getData();
     if (sizeOnly) out.push_back(d.Size());
     else for (int k = 0; k < d.Size(); k++) out.push_back(d(k));
     delete r;
+  }
+  if (!answered && !sizeOnly) {          // WP-1435 (R1): an empty list looked like an answer
+    std::string ask, types;
+    for (const std::string &a : args) ask += (ask.empty() ? "" : " ") + a;
+    std::set<std::string> kinds;
+    for (NDMaterial *m : mats) if (m != 0) kinds.insert(m->getClassType());
+    for (const std::string &k : kinds) types += (types.empty() ? "" : ", ") + k;
+    opserr << "WARNING mpm particleResponse -- no particle answers `" << ask.c_str() << "` ("
+           << (types.empty() ? "there is none yet" : ("their materials: " + types).c_str())
+           << "); the list is empty\n";
   }
   return 0;
 }
@@ -427,22 +449,13 @@ LadrunoMPMPattern::buildPrescribed(double t, double h, std::string &err)
   }
   const ladruno_mpm::Grid &G = eng.grid;
   const int nd = G.ndm;
-  const double eps = 1e-9;
   for (const GridVel &gv : gridVels) {
     if (!gv.presentAt(t)) continue;
     double lo[3], hi[3];
     gv.boxAt(t, lo, hi);
     const double fac = gv.stepFactor(t, h);
-    int i0[3] = {0, 0, 0}, i1[3] = {0, 0, 0};
-    bool empty = false;
-    for (int d = 0; d < nd; d++) {
-      const double a = std::max((double)-G.ghost, std::ceil((lo[d] - G.x0[d]) / G.h - eps));
-      const double b = std::min((double)(G.n[d] + G.ghost), std::floor((hi[d] - G.x0[d]) / G.h + eps));
-      if (a > b) { empty = true; break; }
-      i0[d] = (int)a;
-      i1[d] = (int)b;
-    }
-    if (empty) continue;
+    int i0[3], i1[3];
+    if (!ladruno_mpm::gridBoxNodes(G, lo, hi, i0, i1)) continue;   // WP-1435: the one rule, R4 reads it too
     int ijk[3] = {0, 0, 0};
     for (ijk[2] = i0[2]; ijk[2] <= i1[2]; ijk[2]++)
       for (ijk[1] = i0[1]; ijk[1] <= i1[1]; ijk[1]++)

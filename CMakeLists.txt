@@ -243,9 +243,9 @@ option(LADRUNO_CMS_BUILD_TESTS "Build standalone LadrunoCMS C++ numerical checks
 set(LADRUNO_MUTATE_FAMILY "" CACHE STRING
     "ADR-87 D2 mutation gate: physics family to sabotage (CONTINUUM, UP, CONTACT, EXPLICIT, SANISAND, SHELLMOD, CPML, MPM). Empty = normal build.")
 set(LADRUNO_MUTATE_MODE "ZERO" CACHE STRING
-    "ADR-87 D2 mutation mode: ZERO (force->0), SCALE (force*1.5), IDENT (tangent->I); family MPM also NOAPPROACH, NORMALFLIP, NOFRICTION (WP-232m contact) and RSTFRESH, RSTNOTALLY, RSTNOROWS (WP-301 restart), RSTNOMF (WP-303), GVSTARTLESS, RSTSILENT (WP-306).")  # Ladruno WP-232m / WP-301: MPM-only mutant modes; Ladruno WP-306: + GVSTARTLESS, RSTSILENT
+    "ADR-87 D2 mutation mode: ZERO (force->0), SCALE (force*1.5), IDENT (tangent->I); family MPM also NOAPPROACH, NORMALFLIP, NOFRICTION (WP-232m contact) and RSTFRESH, RSTNOTALLY, RSTNOROWS (WP-301 restart), RSTNOMF (WP-303), GVSTARTLESS, RSTSILENT (WP-306), SEAMNOG0, SEAMONESIDE, SEAMRAWS, SEAMBORNREF (WP-232n), ADMSKIP, ARGDROP (WP-1435), GAPFORGET, OPENDILATE (WP-320), MATGEO, MCUTGLOBAL, MATMID, MATFBAR, MCUTLOCAL (WP-318), OLDNORMAL, NOFALLBACK, HELDNOISE (WP-319).")  # Ladruno WP-232m / WP-301: MPM-only mutant modes; Ladruno WP-306: + GVSTARTLESS, RSTSILENT; Ladruno WP-232n: + SEAM*; Ladruno WP-318: + the mode-A tangent and cut-off; Ladruno WP-319: + the contact normal
 set_property(CACHE LADRUNO_MUTATE_FAMILY PROPERTY STRINGS "" CONTINUUM UP CONTACT EXPLICIT SANISAND SHELLMOD CPML MPM)  # Ladruno: SHELLMOD added by ADR 91, CPML added for C-PML, MPM by WP-232
-set_property(CACHE LADRUNO_MUTATE_MODE PROPERTY STRINGS ZERO SCALE IDENT NOAPPROACH NORMALFLIP NOFRICTION RSTFRESH RSTNOTALLY RSTNOROWS RSTNOMF GVSTARTLESS RSTSILENT)  # Ladruno: NOAPPROACH..NOFRICTION by WP-232m, RST* by WP-301 / WP-303 (MPM only); Ladruno WP-306: GVSTARTLESS, RSTSILENT
+set_property(CACHE LADRUNO_MUTATE_MODE PROPERTY STRINGS ZERO SCALE IDENT NOAPPROACH NORMALFLIP NOFRICTION RSTFRESH RSTNOTALLY RSTNOROWS RSTNOMF GVSTARTLESS RSTSILENT SEAMNOG0 SEAMONESIDE SEAMRAWS SEAMBORNREF ADMSKIP ARGDROP GAPFORGET OPENDILATE MATGEO MCUTGLOBAL MATMID MATFBAR MCUTLOCAL OLDNORMAL NOFALLBACK HELDNOISE)  # Ladruno: NOAPPROACH..NOFRICTION by WP-232m, RST* by WP-301 / WP-303 (MPM only); Ladruno WP-306: GVSTARTLESS, RSTSILENT; Ladruno WP-232n: SEAM*; Ladruno WP-1435: ADMSKIP, ARGDROP; Ladruno WP-320: GAPFORGET, OPENDILATE; Ladruno WP-318: MATGEO..MCUTLOCAL; Ladruno WP-319: OLDNORMAL..HELDNOISE
 
 if(NOT LADRUNO_MUTATE_FAMILY STREQUAL "")
   set(_ladruno_valid_families CONTINUUM UP CONTACT EXPLICIT SANISAND SHELLMOD CPML MPM)  # Ladruno: SHELLMOD added by ADR 91, CPML added for C-PML, MPM by WP-232
@@ -282,11 +282,46 @@ if(NOT LADRUNO_MUTATE_FAMILY STREQUAL "")
     set(_ladruno_mut_code 11)
   elseif(LADRUNO_MUTATE_MODE STREQUAL "RSTSILENT")     # Ladruno WP-306 (H5): Domain::recvSelf rebuild warning skipped (#1301)
     set(_ladruno_mut_code 12)
+  # Ladruno WP-232n (N11): the FE-MPM seam mutants, family MPM only (Ladruno_mutation.h 13-16)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "SEAMNOG0")
+    set(_ladruno_mut_code 13)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "SEAMONESIDE")
+    set(_ladruno_mut_code 14)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "SEAMRAWS")
+    set(_ladruno_mut_code 15)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "SEAMBORNREF")
+    set(_ladruno_mut_code 16)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "ADMSKIP")       # Ladruno WP-1435 (A6): the MPM settings admission answers "ok"
+    set(_ladruno_mut_code 17)                          # Ladruno WP-1435
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "ARGDROP")       # Ladruno WP-1435 (A6): the MPM leftover-argument check answers "none"
+    set(_ladruno_mut_code 18)
+  # Ladruno WP-320: the opening mutants, family MPM only (Ladruno_mutation.h 19 and 20)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "GAPFORGET")     # Ladruno WP-320: the gap becomes plastic strain at each commit (#1339)
+    set(_ladruno_mut_code 19)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "OPENDILATE")    # Ladruno WP-320: the cone dilates while a point is open
+    set(_ladruno_mut_code 20)
+  # Ladruno WP-318 (T9): the mode-A tangent and mass cut-off mutants, family MPM only (Ladruno_mutation.h 21-25)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "MATGEO")
+    set(_ladruno_mut_code 21)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "MCUTGLOBAL")
+    set(_ladruno_mut_code 22)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "MATMID")
+    set(_ladruno_mut_code 23)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "MATFBAR")
+    set(_ladruno_mut_code 24)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "MCUTLOCAL")
+    set(_ladruno_mut_code 25)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "OLDNORMAL")     # Ladruno WP-319: the contact normal before Amendment 3 (#1330)
+    set(_ladruno_mut_code 26)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "NOFALLBACK")    # Ladruno WP-319: no contact normal for overlapping hulls
+    set(_ladruno_mut_code 27)
+  elseif(LADRUNO_MUTATE_MODE STREQUAL "HELDNOISE")     # Ladruno WP-319: no held-flat test at the nodes of a fixed face
+    set(_ladruno_mut_code 28)
   else()
-    message(FATAL_ERROR "LADRUNO_MUTATE_MODE='${LADRUNO_MUTATE_MODE}' unknown; use ZERO, SCALE or IDENT (MPM also NOAPPROACH, NORMALFLIP, NOFRICTION, RSTFRESH, RSTNOTALLY, RSTNOROWS, RSTNOMF, GVSTARTLESS, RSTSILENT).")  # Ladruno WP-301 / WP-303 / WP-306
+    message(FATAL_ERROR "LADRUNO_MUTATE_MODE='${LADRUNO_MUTATE_MODE}' unknown; use ZERO, SCALE or IDENT (MPM also NOAPPROACH, NORMALFLIP, NOFRICTION, RSTFRESH, RSTNOTALLY, RSTNOROWS, RSTNOMF, GVSTARTLESS, RSTSILENT, SEAMNOG0, SEAMONESIDE, SEAMRAWS, SEAMBORNREF, ADMSKIP, ARGDROP, GAPFORGET, OPENDILATE, MATGEO, MCUTGLOBAL, MATMID, MATFBAR, MCUTLOCAL, OLDNORMAL, NOFALLBACK, HELDNOISE).")  # Ladruno WP-301 / WP-303 / WP-306 / WP-232n / WP-1435 / WP-320 / WP-318 / WP-319
   endif()
   if(_ladruno_mut_code GREATER 3 AND NOT LADRUNO_MUTATE_FAMILY STREQUAL "MPM")
-    message(FATAL_ERROR "LADRUNO_MUTATE_MODE='${LADRUNO_MUTATE_MODE}' is a mutant of family MPM only (WP-232m contact, WP-301 restart, WP-306 gridvel / restore warning); family '${LADRUNO_MUTATE_FAMILY}' has no such gate, so the build would be UNMUTATED.")  # Ladruno WP-301: wording covers the restart mutants
+    message(FATAL_ERROR "LADRUNO_MUTATE_MODE='${LADRUNO_MUTATE_MODE}' is a mutant of family MPM only (WP-232m / WP-319 contact, WP-301 restart, WP-306 gridvel / restore warning, WP-232n seam, WP-1435 admission, WP-320 opening, WP-318 tangent / cut-off); family '${LADRUNO_MUTATE_FAMILY}' has no such gate, so the build would be UNMUTATED.")  # Ladruno WP-301: wording covers the restart mutants
   endif()
   add_compile_definitions(LADRUNO_MUTATE_${LADRUNO_MUTATE_FAMILY}=${_ladruno_mut_code})
   message(WARNING

@@ -152,6 +152,43 @@
 // deletes the Domain's Parameters and recorders (#1301, SRC/domain/domain/Domain.cpp).
 #define LADRUNO_MUT_GVSTARTLESS 11
 #define LADRUNO_MUT_RSTSILENT   12
+// WP-232n (N11): family MPM only -- the FE-MPM seam mutants (tests/mpm_seam_interface.md §9).
+// SEAMNOG0 leaves the step-start gap g0 at 0, SEAMONESIDE drops the grid-side rows of the tie
+// force, SEAMRAWS skips the renormalisation of the weights over the kept nodes, SEAMBORNREF
+// births a tie with s = u of its FE node, as if measured from the undeformed position.
+#define LADRUNO_MUT_SEAMNOG0    13
+#define LADRUNO_MUT_SEAMONESIDE 14
+#define LADRUNO_MUT_SEAMRAWS    15
+#define LADRUNO_MUT_SEAMBORNREF 16
+// WP-1435 (A6): family MPM only -- ADMSKIP makes the settings table shared by every `mpm analyze`
+// driver (LadrunoMPMPattern::settingsAdmission) answer "ok", so a setting the driver cannot honour
+// is ignored again; ARGDROP makes the leftover-argument check (OPS_LadrunoMPM.cpp) answer "none".
+#define LADRUNO_MUT_ADMSKIP     17
+#define LADRUNO_MUT_ARGDROP     18
+// WP-320 (section 10): family MPM only, both in DruckerPrager.cpp and active only under `mpm opening closed`.
+// GAPFORGET turns the gap into plastic strain at every commit (the defect of #1339); OPENDILATE lets the cone dilate
+// while a point is open.
+#define LADRUNO_MUT_GAPFORGET   19
+#define LADRUNO_MUT_OPENDILATE  20
+// WP-318 (T9): family MPM only -- the mode-A tangent and the mass cut-off
+// (Ladruno_implementation/318_mpm_modea_tangent.md, section 4). MATGEO: `mpm tangent full` returns
+// the `reduced` matrix. MCUTGLOBAL: the cut-off compares nodal masses with the heaviest particle of
+// the model, the rule before WP-318. MATMID: the exact modulus without its midpoint terms (F_n = F_1).
+// MATFBAR: WP-232j's F-bar terms on the exact modulus. MCUTLOCAL: the cut-off compares nodal masses
+// with the heaviest particle in reach of the node.
+#define LADRUNO_MUT_MATGEO      21
+#define LADRUNO_MUT_MCUTGLOBAL  22
+#define LADRUNO_MUT_MATMID      23
+#define LADRUNO_MUT_MATFBAR     24
+#define LADRUNO_MUT_MCUTLOCAL   25
+// WP-319: family MPM only -- OLDNORMAL restores the contact normal and gap before Amendment 3 of
+// tests/mpm_contact_interface.md (the larger mass gradient with box extents, #1330), NOFALLBACK
+// gives no normal to a pair node whose bodies' hulls touch or overlap, HELDNOISE restores Amendment
+// 3's rule at the nodes of a `fix` face: no held-flat test (A5.2), so what is left of the normal
+// after the held components are dropped is used however small it is (LadrunoMPMContact.h).
+#define LADRUNO_MUT_OLDNORMAL   26
+#define LADRUNO_MUT_NOFALLBACK  27
+#define LADRUNO_MUT_HELDNOISE   28
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -186,13 +223,18 @@
 // drops the P2G internal force, SCALE multiplies the G2P position increment by
 // SCALE_FACTOR (ADR 232 §8). WP-232l (T11): IDENT cuts the two-phase u-p coupling (Q
 // never assembled, the P5a pressure projection skipped), so the two-phase oracles go red.
-// WP-232m (C10): NOAPPROACH / NORMALFLIP / NOFRICTION (4-6) sabotage the contact step.
+// WP-232m (C10): NOAPPROACH / NORMALFLIP / NOFRICTION (4-6) sabotage the contact step; WP-319:
+// OLDNORMAL (26), NOFALLBACK (27) and HELDNOISE (28) its normal.
 // WP-301 (G1m): RSTFRESH / RSTNOTALLY / RSTNOROWS (7-9) sabotage the mode-F database restore.
 // WP-303 (G-MUT): RSTNOMF (10) drops the restored matrix-free solver record.
 // WP-306 (H5): GVSTARTLESS (11) lets a startless `track` / `translate` gridvel and a sentinel
 // explicit `start` through (#1128);
 // RSTSILENT (12) silences Domain::recvSelf's rebuild warning (#1301) -- the one MPM-family gate
 // outside the MPM sources (Domain.cpp includes this header for it).
+// WP-232n (N11): SEAMNOG0 / SEAMONESIDE / SEAMRAWS / SEAMBORNREF (13-16) sabotage the seam tie
+// (LadrunoMPMSeam.cpp, LadrunoMPMSeamTie.cpp).
+// WP-1435 (A6): ADMSKIP (17) skips the settings admission, ARGDROP (18) the leftover-argument check.
+// WP-320: GAPFORGET (19) and OPENDILATE (20) sabotage the opening law of DruckerPrager (UWmaterials/DruckerPrager.cpp).
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif

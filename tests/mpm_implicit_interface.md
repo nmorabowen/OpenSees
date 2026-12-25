@@ -46,12 +46,31 @@ reference scripts were not read. Decisions are numbered (D*n.m*) so a review can
   point (`LadrunoBrick.cpp:2062`, `resid(3*a + i) += fi * dv;`; `:2078`,
   `pushTangent6(R1, Dmat, Dcur)`; `:2116`, the geometric term). g_a = ∇S_a·F_rel⁻¹,
   V = J₁V₀ (as mode F, `LadrunoMPMCore.h:672`); f_a = V σ g_a − S_a λ (m_p b + f_p) (gravity and
-  `pforce` as particle forces, W5; the internal part is cached for `mpm condForce`); K_ab = V B_aᵀ c B_b + V (g_a·σ·g_b) I, c the pushed tangent. Plane strain needs a
-  new `pushTangentPlaneStrain` in `LadrunoHypoKernel.h` (the {xx, yy, xy} block of `bond6` for an
-  in-plane R), g++-checked against the 6×6 embedding. As in the shipped `-geom hypo` lane, K is
-  not the exact linearisation of the Hughes–Winget increment. `getInitialStiff` is the same
-  assembly at u = 0 with the material's initial tangent, rebuilt at every re-point. A
-  non-associated material gives an unsymmetric K: the user picks a general solver.
+  `pforce` as particle forces, W5; the internal part is cached for `mpm condForce`).
+  **Two matrices (WP-318, `Ladruno_implementation/318_mpm_modea_tangent.md`):**
+  `mpm tangent full|reduced`, default `full`, allowed at any time after `mpm grid`, taken at the
+  next step, kept by `mpm reset`; `mpm info tangent` → 1 / 0; a bad argument stops with
+  `tangent full|reduced`. For the same accepted steps the converged answer does not depend on it; if
+  one setting cuts a step, the two runs take different steps and their answers differ (compare
+  `mpm info dtHistory`). Mode F and route S store it and do not use it; `mpm kinematics small` takes
+  `reduced` under both settings, with no message.
+  - `full`: K_{ai,bk} = V g_{a,i,j} (𝒮_ijkl + σ_ij δ_kl − σ_il δ_jk) g_{b,k,l}, the derivative of f_a
+    under the hypo kinematics. 𝒮 (`hypoSpatialModulus`, `LadrunoHypoKernel.h`) is dσ for
+    dF₁ = L F₁ at a fixed F_n: the material tangent, the derivative of the midpoint increment and
+    the spins of the two polar rotations. The F-bar terms are J10's.
+  - `reduced`: K_ab = V B_aᵀ c B_b + V (g_a·σ·g_b) I, c the pushed tangent: the matrix before
+    WP-318, bit for bit. It is not the linearisation of the Hughes–Winget increment.
+  - **`betaK` damping always takes `reduced`** (`getDamp`, `getResistingForceIncInertia`, the
+    `dampingForces` and inertia responses, `reactions -rayleigh`): its force is in the residual, so
+    another K there would change the answer. A two-phase point reports the force of the residual,
+    C_Ray v, and nothing at a pressure unknown (Amendment 4). `getInitialStiff` is unchanged: `reduced`'s assembly at
+    u = 0 with the material's initial tangent, rebuilt at every re-point.
+  - **`full` is unsymmetric for every material**, so `mpm analyze` refuses a symmetric-storage system
+    (BandSPD, ProfileSPD, SProfileSPD, SparseSPD, the distributed SPD systems, Pardiso and Mumps
+    with a symmetric matrix type) under `full` with the hypo kinematics; the message names the
+    unsymmetric systems and `mpm tangent reduced`. The two-phase, F-bar and soil reasons are tested
+    first and keep their text. The check reads the storage only, so it also refuses
+    `algorithm Newton -initial`. Under `reduced` a non-associated material still needs a general solver.
 - **D1.7 Mass, one model:** lumped, M_aa = S_a m_p I, the row sum of the consistent N m_p Nᵀ
   (Σ S_a = 1). `getMass` returns it; `getResistingForceIncInertia` adds it with
   `LadrunoShell::addNodalInertia(…, diagOnly = true, …)`, snapshotting the static residual before
@@ -83,8 +102,14 @@ reference scripts were not read. Decisions are numbered (D*n.m*) so a review can
   reused in the Domain's life (W5); int overflow is a loud refusal. Elements: `eleBase` + p
   (phase 1 never removes a particle). Both bases default to 1 + the largest tag in use at the
   first mode-A step; `mpm tagBase <node> <ele>` overrides. A later collision fails loudly at add.
-- **D2.3 Empty support — phase-1 pick: exclude.** Active iff m_a > c_m·max m_p (mode F's rule,
-  `LadrunoMPMCore.h:544`; `mpm massCutoff`; mode-A default 1e-6, mode F stays 1e-10 — freeze decision 2). An inactive support node is neither
+- **D2.3 Empty support — phase-1 pick: exclude.** Active iff **2^k Σ_p S_ap > c_m** (WP-318,
+  section 3), S the unsigned weight before the renormalisation, 2^k the B-spline face-layer factor
+  (`imageCutoffMass`), c_m = `mpm massCutoff`: weights, not masses, so neither the density nor the
+  particle size enters and a body never changes the active nodes of one it does not touch. It is
+  coded as Σ S_ap m_max against c_m·m_max, m_max the heaviest particle, found before the loop: with
+  equal particle masses these are the numbers of the older rule, m_a > c_m·max m_p, which mode F
+  and route S keep. Mode-A default 5e-2 (§12 item 6; mode F stays 1e-10). `prepareStep`, `buildPSup` and
+  the matrix-free step share it; ghost springs use the same set. An inactive support node is neither
   a Domain node nor in the particle's connectivity: it is held at zero increment, which is mode
   F's inactive-node semantics, with no renormalisation of S. A particle left with no active node
   is refused (W15: a zero-DOF element exits the process, `FE_Element.cpp:126-129`).
@@ -277,4 +302,6 @@ The harness drives every case with `mpm analyze 1 <dt>` per step and reads after
    `renormalize` with cutoff 5e-2 (mode F keeps 1e-10); `exclude` and `ghost <gamma>` stay
    switchable for M0b. Item 4 above was the proposal; the ADR carries the note at §5.3.
 7. `mpm debug tangentCheck <scale> <eps>`: a diagnosis hook (the footing round) -- every particle
-   element armed at the committed state, its tangent against central differences of its force.
+   element armed at the committed state, its tangent against central differences of its force. It
+   follows `mpm tangent` (as `mpm debug particleBlocks` does), and since WP-318 a two-phase particle
+   is checked too, on its displacement block with the pressures held; the returned count includes it.

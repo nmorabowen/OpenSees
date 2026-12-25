@@ -81,6 +81,27 @@ static_assert(ladruno_mpm::MUT_R_NOMF == LADRUNO_MUT_RSTNOMF, "MPM mutation code
 // WP-306 (H5): the gridvel and restore-warning mutants
 static_assert(ladruno_mpm::MUT_GV_STARTLESS == LADRUNO_MUT_GVSTARTLESS, "MPM mutation code GVSTARTLESS drifted");
 static_assert(ladruno_mpm::MUT_R_SILENT == LADRUNO_MUT_RSTSILENT, "MPM mutation code RSTSILENT drifted");
+// WP-232n (N11): the seam mutants
+static_assert(ladruno_mpm::MUT_S_NOG0 == LADRUNO_MUT_SEAMNOG0, "MPM mutation code SEAMNOG0 drifted");
+static_assert(ladruno_mpm::MUT_S_ONESIDE == LADRUNO_MUT_SEAMONESIDE, "MPM mutation code SEAMONESIDE drifted");
+static_assert(ladruno_mpm::MUT_S_RAWS == LADRUNO_MUT_SEAMRAWS, "MPM mutation code SEAMRAWS drifted");
+static_assert(ladruno_mpm::MUT_S_BORNREF == LADRUNO_MUT_SEAMBORNREF, "MPM mutation code SEAMBORNREF drifted");
+// WP-1435 (A6): the admission mutants
+static_assert(ladruno_mpm::MUT_A_SKIP == LADRUNO_MUT_ADMSKIP, "MPM mutation code ADMSKIP drifted");
+static_assert(ladruno_mpm::MUT_A_ARGDROP == LADRUNO_MUT_ARGDROP, "MPM mutation code ARGDROP drifted");
+// WP-320: the opening mutants (DruckerPrager.cpp)
+static_assert(ladruno_mpm::MUT_M_GAPFORGET == LADRUNO_MUT_GAPFORGET, "MPM mutation code GAPFORGET drifted");
+static_assert(ladruno_mpm::MUT_M_OPENDILATE == LADRUNO_MUT_OPENDILATE, "MPM mutation code OPENDILATE drifted");
+// WP-318 (T9): the mode-A tangent and cut-off mutants
+static_assert(ladruno_mpm::MUT_MATGEO == LADRUNO_MUT_MATGEO, "MPM mutation code MATGEO drifted");
+static_assert(ladruno_mpm::MUT_MCUTGLOBAL == LADRUNO_MUT_MCUTGLOBAL, "MPM mutation code MCUTGLOBAL drifted");
+static_assert(ladruno_mpm::MUT_MATMID == LADRUNO_MUT_MATMID, "MPM mutation code MATMID drifted");
+static_assert(ladruno_mpm::MUT_MATFBAR == LADRUNO_MUT_MATFBAR, "MPM mutation code MATFBAR drifted");
+static_assert(ladruno_mpm::MUT_MCUTLOCAL == LADRUNO_MUT_MCUTLOCAL, "MPM mutation code MCUTLOCAL drifted");
+// WP-319: the contact normal's mutants
+static_assert(ladruno_mpm::MUT_C_OLDNORMAL == LADRUNO_MUT_OLDNORMAL, "MPM mutation code OLDNORMAL drifted");
+static_assert(ladruno_mpm::MUT_C_NOFALLBACK == LADRUNO_MUT_NOFALLBACK, "MPM mutation code NOFALLBACK drifted");
+static_assert(ladruno_mpm::MUT_C_HELDNOISE == LADRUNO_MUT_HELDNOISE, "MPM mutation code HELDNOISE drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -88,7 +109,8 @@ static_assert(ladruno_mpm::MUT_R_SILENT == LADRUNO_MUT_RSTSILENT, "MPM mutation 
 class LadrunoMPMPattern::Mats : public ladruno_mpm::MaterialPoints
 {
  public:
-  Mats(std::vector<NDMaterial *> &m) : mats(m), eps3(3), eps6(6), idleTmr(nullptr), matTmr(&idleTmr) {}
+  Mats(std::vector<NDMaterial *> &m, const LadrunoMPMPattern &h)
+    : mats(m), host(h), eps3(3), eps6(6), idleTmr(nullptr), matTmr(&idleTmr) {}
 
   // WP-232g (M0b): the material update's share of a mode-F step. The core
   // (LadrunoMPMCore.h) stays OpenSees-free and interleaves the material call with
@@ -192,6 +214,9 @@ class LadrunoMPMPattern::Mats : public ladruno_mpm::MaterialPoints
     return true;
   }
 
+  // WP-320: read only, also on worker threads; the engine asks only under `mpm opening closed`
+  double opening(int p) const override { return host.particleOpening(p); }
+
   // ---- WP-253: the calls the threaded mode-F step makes on worker threads -----------------
   // Reached only when every particle material answers ladrunoThreadSafeUpdate() AND
   // ladrunoThreadSafeForm() (the host's matThreaded check): setTrialStrain is the Update
@@ -268,6 +293,7 @@ class LadrunoMPMPattern::Mats : public ladruno_mpm::MaterialPoints
   }
 
   std::vector<NDMaterial *> &mats;
+  const LadrunoMPMPattern &host;             // WP-320: the gaps
   Vector eps3, eps6;
   ops_profiler::ScopedTimerOpt idleTmr;      // WP-232g: never engaged (a null name)
   ops_profiler::ScopedTimerOpt *matTmr;      // WP-232g: idleTmr, or the host's deep scope
@@ -318,7 +344,7 @@ LadrunoMPMPattern::LadrunoMPMPattern(int tag)
     committedCount(0), g2pRan(false), g2pSkipped(false), nG2P(0), nAccepted(0), nRetries(0),
     nDomainChanges(0), nConnChanges(0), epochSteps(0)
 {
-  adapter = new Mats(mats);
+  adapter = new Mats(mats, *this);
   link->host = this;
 }
 
@@ -335,7 +361,7 @@ LadrunoMPMPattern::LadrunoMPMPattern()
     committedCount(0), g2pRan(false), g2pSkipped(false), nG2P(0), nAccepted(0), nRetries(0),
     nDomainChanges(0), nConnChanges(0), epochSteps(0)
 {
-  adapter = new Mats(mats);
+  adapter = new Mats(mats, *this);
   link->host = this;
 }
 
@@ -349,7 +375,7 @@ LadrunoMPMPattern::~LadrunoMPMPattern()
   // host relinks first, so its elements leave the Domain before their nodes do.
   if (elementsRestored) {
     std::string err;
-    relinkElements(err);
+    relinkElements(err, false);
   }
   teardownModeA();
   link->host = 0;        // an element that outlives us is an orphan, never a dangling caller
@@ -717,6 +743,14 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
     // record (ManzariDafalias.cpp:884), after unpackState re-asserted it: assert it again, last,
     // as mode A's order does (its elements are received before the load patterns).
     if (sanisandStage != 0) LadrunoSANISAND::ladrunoRestoreStageFlag(sanisandStage);
+    // WP-320 (section 7): a received material has its switch off. Assembled mode A does this in relinkElements.
+    std::string err;
+    if (restoreOpenings(err) < 0) {
+      opserr << "ERROR LadrunoMPMPattern::recvSelf -- " << err.c_str() << "\n";
+      releaseOwnMaterials();
+      return -1;
+    }
+    warnOldBackStress();                                              // #1457
   }
   // WP-303 (G-MUT): RSTNOMF drops the restored solver record after a clean restore -- the
   // #1299 bug: the run resumes on the assembled solver with the default configuration
@@ -758,7 +792,9 @@ LadrunoMPMPattern::Print(OPS_Stream &s, int)
   s << ", " << eng.P.size() << " particles, basis "
     << ladruno_mpm::basisName(eng.par.basis) << ", flip " << eng.par.flip
     << ", damping " << eng.par.damping << ", antiLocking "
-    << (eng.par.antiLocking ? "fbar" : "off") << endln;
+    << (eng.par.antiLocking ? "fbar" : "off");
+  if (eng.par.opening) s << ", opening closed";      // WP-320
+  s << endln;
 }
 
 LoadPattern *
@@ -937,6 +973,15 @@ LadrunoMPMPattern::admitMaterial(int matTag, NDMaterial *&copy, bool &isElastic,
     copy = 0;
     return -1;
   }
+  if (eng.par.opening) {               // WP-320 (section 2): the switch is on before this particle
+    err = openingRefusal(copy);
+    if (!err.empty()) {
+      delete copy;
+      copy = 0;
+      return -1;
+    }
+    if (isDruckerPragerTag(ct)) copy->setLadrunoOpening(1);
+  }
   isElastic = (ct == ND_TAG_ElasticIsotropicPlaneStrain2d ||
                ct == ND_TAG_ElasticIsotropicThreeDimensional);
   return 0;
@@ -1003,6 +1048,7 @@ LadrunoMPMPattern::seedBody(int shape, const double *geom, int ppc, int body, in
     mats.push_back(copy);
     elastic.push_back(isEl ? 1 : 0);
   }
+  reportSeeding(before, shape, geom, ppc, body);       // WP-1435 (R6)
   return n;
 }
 
@@ -1018,6 +1064,8 @@ LadrunoMPMPattern::setBodyStress(int body, const std::vector<double> &sig, std::
     err = "the stress needs " + std::to_string(nv) + " Voigt components";
     return -1;
   }
+  err = noSuchBody(body);                              // WP-1435 (R5)
+  if (!err.empty()) return -1;
   int count = 0;
   for (int p = 0; p < eng.P.size(); p++) {
     if (eng.P.body[p] != body) continue;
@@ -1047,6 +1095,8 @@ LadrunoMPMPattern::setBodyStressGeostatic(int body, double yTop, double rho, dou
     err = "geostatic initial stress is 2D (plane strain) in v1";
     return -1;
   }
+  err = noSuchBody(body);                              // WP-1435 (R5)
+  if (!err.empty()) return -1;
   for (int p = 0; p < eng.P.size(); p++)
     if (eng.P.body[p] == body && !elastic[p]) {
       err = "an initial stress on a non-elastic particle material is refused in v1 (interface Q2)";
@@ -1071,6 +1121,8 @@ LadrunoMPMPattern::setBodyVelocity(int body, const double *v, std::string &err)
     err = "initial conditions cannot change after the first step (`mpm reset` first)";
     return -1;
   }
+  err = noSuchBody(body);                              // WP-1435 (R5)
+  if (!err.empty()) return -1;
   const int nd = eng.ndm();
   int count = 0;
   for (int p = 0; p < eng.P.size(); p++) {
@@ -1094,6 +1146,8 @@ LadrunoMPMPattern::setBodyVelocitySine(int body, int comp, int axis, double v0, 
     err = "component and axis must be among the model's axes";
     return -1;
   }
+  err = noSuchBody(body);                              // WP-1435 (R5)
+  if (!err.empty()) return -1;
   int count = 0;
   for (int p = 0; p < eng.P.size(); p++) {
     if (eng.P.body[p] != body) continue;
@@ -1225,6 +1279,14 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
            << eng.P.size() << " particles; refused\n";
     return -1;
   }
+  const unsigned drv = driverNow();
+  {
+    const std::string why = settingsAdmission(drv);  // WP-1435 (R3)
+    if (!why.empty()) {
+      opserr << "ERROR mpm analyze -- " << why.c_str() << "\n";
+      return -1;
+    }
+  }
   {
     const std::string why = bsplineFaceConflict();   // WP-232i B5, B10
     if (!why.empty()) {
@@ -1234,6 +1296,13 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
   }
   {
     const std::string why = stageGuard();            // WP-232k (D10)
+    if (!why.empty()) {
+      opserr << "ERROR mpm analyze -- " << why.c_str() << "\n";
+      return -1;
+    }
+  }
+  {
+    const std::string why = openingGuard();          // WP-320 (section 2)
     if (!why.empty()) {
       opserr << "ERROR mpm analyze -- " << why.c_str() << "\n";
       return -1;
@@ -1279,14 +1348,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         return -1;
       }
     }
-  // WP-232k (D18, #1109): mode F used to accept `mpm pforce` and ignore it, a silent wrong
-  // answer. Particle point forces are mode A's (interface §5); refused here.
-  for (double f : pforce)
-    if (f != 0.0) {
-      opserr << "ERROR mpm analyze -- `mpm pforce` is mode A only: the explicit engine has no"
-                " particle point force (it was accepted and ignored before #1109); refused\n";
-      return -1;
-    }
+  warnSettings(drv);                                 // WP-1435: every refusal above has passed
   // The `mpm reset` snapshot is the state before the first ACCEPTED step: it is
   // retaken by every analyze until a step is accepted, so a refused or
   // zero-step analyze followed by more bodies is covered (review F1).
@@ -1373,6 +1435,14 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
                 " step refused, nothing changed\n";
       rc = -1;
       break;
+    }
+    {                                                // WP-1435 (R4, R7, R8)
+      std::string why;
+      if (stepAdmission(dom->getCurrentTime(), dt, drv, why) < 0) {
+        opserr << "ERROR mpm analyze -- " << why.c_str() << "; step refused, nothing changed\n";
+        rc = -1;
+        break;
+      }
     }
     if (routeS) {                // WP-232l interface 7c (3): s x the drained pencil
       // 7c amendment (owner, wp-briefs "Route S after the consistency fix"): s <= 0.5 by default,
@@ -1554,6 +1624,19 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         rc = -1;
         break;
       } }
+    // WP-319 (A4.5, A5.4): the friction the `fix` takes away, said once per epoch, at the first
+    // step that has a node where friction is lost. Here on the calling thread after an accepted
+    // step; accepted == 1: ctLast can also hold an older, refused attempt.
+    if (!heldFrictionSaid && !eng.contact.empty() && eng.ctLast.accepted == 1 &&
+        eng.ctLast.nHeldFriction > 0) {
+      heldFrictionSaid = true;
+      opserr << "WARNING mpm contact -- friction is not carried at " << (int)eng.ctLast.nHeldFriction
+             << " pair node(s) on a face held by `fix` (step to t = " << t0 + dt << "): the `fix` takes"
+                " the normal force there, and bodies slide too far along a roller face. It helps to"
+                " have a body of at least 1 cell (gimp, linear), 1.5 cells (bspline2) or 2 cells"
+                " (bspline3) between the contact surface and the fixed face. Said once until `mpm"
+                " reset`; `mpm debug contact` counts these nodes (value 21)\n";
+    }
     // ---- 9. the profiler's per-step row --------------------------------------
     OPS_PROFILE_STEP(dom->getCommitTag(), dom->getCurrentTime(), dt, 1);
     // ---- particle output, after Domain::commit: positions and stresses from
@@ -1595,7 +1678,8 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
 int
 LadrunoMPMPattern::setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err)
 {
-  if (stepped && on != useMatrixFree) {
+  // WP-1435: the explicit drivers do not read it; `mpm analyze` names it there and goes on
+  if (stepped && theMode != MODE_EXPLICIT && on != useMatrixFree) {
     err = "the solver (direct vs matrixFree) is fixed at the first step of an epoch; `mpm reset` first";
     return -1;
   }
@@ -1659,47 +1743,21 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
     opserr << "ERROR mpm analyze -- an earlier run was aborted by a material refusal at commit (W17); `mpm reset` first.\n";
     return -1;
   }
-  std::string which;
-  if (this->domainHasFreeDOF(which)) {
-    opserr << "ERROR mpm analyze -- matrixFree implicit mode has no FE-MPM seam (free FE DOF: "
-           << which.c_str() << "); use default direct mode A for coupled FE-MPM.\n";
-    return -1;
+  const unsigned drv = driverNow();
+  {
+    std::string err;                     // WP-1435 (R2): the assembled driver's admission, one list
+    if (admitAnalysis(drv, A, err) < 0) {
+      opserr << "ERROR mpm analyze (matrixFree) -- " << err.c_str() << "\n";
+      return -1;
+    }
   }
-  if (anyTwoPhase() || anyPlate() || !tractions.empty()) {
-    opserr << "ERROR mpm analyze -- matrixFree implicit mode Phase 1 is single-phase only "
-              "(two-phase u-p, plates, and tractions use mode A or route S).\n";
-    return -1;
-  }
-  if (rayBetaK != 0.0) {
-    opserr << "ERROR mpm analyze (matrixFree) -- Rayleigh betaK != 0 is not supported in matrix-free mode; "
-              "use default direct mode A.\n";
-    return -1;
-  }
-  // WP-232m x WP-298: this driver skips admitAnalysis, so it repeats its mode-F-only contact
-  // refusal (tests/mpm_contact_interface.md §2.3, C9'); advanceMatrixFree never reads the rows.
-  if (!eng.contact.empty()) {
-    opserr << "ERROR mpm analyze (matrixFree) -- `mpm contact` is mode F only: implicit contact is "
-              "decided with phase 8's seam (ADR 232 §9; 232m K1).\n";
-    return -1;
-  }
-  // Integrator parity: if the user built a Transient analysis, verify it is Newmark
-  // (refuse HHT / GeneralizedAlpha instead of silently falling back to Newmark) and
-  // adopt its (gamma, beta) unless overridden explicitly via `mpm solver matrixFree -newmark`.
+  // Integrator parity: adopt the user's Newmark (gamma, beta), the only integrator admitAnalysis
+  // lets through, unless `mpm solver matrixFree -newmark` overrides them.
   double effGamma = mfCfg.newmarkGamma;
   double effBeta  = mfCfg.newmarkBeta;
-  if (theMode == MODE_IMPLICIT) {
+  if (theMode == MODE_IMPLICIT && !mfCfg.newmarkExplicit) {
     TransientIntegrator *ti = (A.ta != 0 && A.ta->getIntegrator() != 0) ? A.ta->getIntegrator() : A.ti;
-    if (ti != 0) {
-      if (ti->getClassTag() != INTEGRATOR_TAGS_Newmark) {
-        opserr << "ERROR mpm analyze (matrixFree) -- transient integrator class tag "
-               << ti->getClassTag()
-               << " is not supported in matrix-free mode (only Newmark is supported; use mode A for HHT/GeneralizedAlpha).\n";
-        return -1;
-      }
-      if (!mfCfg.newmarkExplicit) {
-        static_cast<const Newmark *>(ti)->ladrunoGetParams(effGamma, effBeta);
-      }
-    }
+    if (ti != 0) static_cast<const Newmark *>(ti)->ladrunoGetParams(effGamma, effBeta);
   }
   // Ladruno R2-8: reuse the WP-253 threading contract (one knob: `ladrunoThreads` /
   // ladruno_loopThreads, ladruno_parallelFor, Engine::matThreaded = adapter->threadSafe()).
@@ -1731,10 +1789,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
     const std::string why = bsplineFaceConflict();
     if (!why.empty()) { opserr << "ERROR mpm analyze -- " << why.c_str() << "\n"; return -1; }
   }
-  {
-    const std::string why = stageGuard();
-    if (!why.empty()) { opserr << "ERROR mpm analyze -- " << why.c_str() << "\n"; return -1; }
-  }
+  warnSettings(drv);                     // WP-1435: every refusal above has passed
   if (!stepped) {
     snapshot = eng.P;
     haveSnapshot = true;
@@ -1784,6 +1839,15 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
         const std::string why = gridvelGhostConflict(t0);
         if (!why.empty()) {
           opserr << "ERROR mpm analyze -- " << why.c_str() << "\n";
+          rc = -1;
+          break;
+        }
+      }
+
+      {
+        std::string why;                                       // WP-1435 (R4)
+        if (stepAdmission(t0, hActual, drv, why) < 0) {
+          opserr << "ERROR mpm analyze (matrixFree) -- " << why.c_str() << "; step refused, nothing changed\n";
           rc = -1;
           break;
         }
@@ -1848,6 +1912,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       cfgRun.rayAlphaM = rayAlphaM;
       cfgRun.ghostGamma = ghostGamma;
       cfgRun.massCutoff = modeAMassCutoff();
+      cfgRun.tangentFull = tangentFull;         // WP-318
 
       if (cfgRun.twoLevel) {                              // WP-1483
         if (!mfCoarseSolver) mfCoarseSolver = ladruno_newMPMCoarseSolver();
@@ -1965,6 +2030,13 @@ LadrunoMPMPattern::engineAffineCheck(const double *A, const double *b, std::vect
   ops_TheActiveElement = saved;
 }
 
+// WP-320: `mpm info volume`; here because the adapter's class is complete only in this file
+void
+LadrunoMPMPattern::volumeInfo(double out[4]) const
+{
+  eng.solidVolume(*adapter, out);
+}
+
 int
 LadrunoMPMPattern::reset(void)
 {
@@ -1980,6 +2052,25 @@ LadrunoMPMPattern::reset(void)
     if (relinkElements(err) < 0) opserr << "WARNING mpm reset -- " << err.c_str() << "\n";
   }
   teardownModeA();
+  restoredGap.clear();              // WP-320: every gap goes back to 0 (revertToStart below); the switch stays
+  // WP-232n Round 3: the grid is gone, so any node left with a committed displacement is the FE
+  // side, which this command does not reach (silent before; the next tie is born there force-free)
+  if (!seamRows.empty() && this->getDomain() != 0) {
+    NodeIter &ni = this->getDomain()->getNodes();
+    Node *n;
+    int moved = 0, first = 0;
+    while ((n = ni()) != 0) {
+      const Vector &u = n->getDisp();
+      bool nz = false;
+      for (int i = 0; i < u.Size(); i++) nz = nz || u(i) != 0.0;
+      if (nz && moved++ == 0) first = n->getTag();
+    }
+    if (moved > 0)
+      opserr << "WARNING mpm reset -- the particles and the seam ties are reset, the finite element"
+                " side is NOT: " << moved << " FE node(s) keep their displacement (first: node " << first
+             << ") and the FE elements their history. Run `reset` after `mpm reset` for a clean"
+                " restart (tests/mpm_seam_interface.md, Round 3)\n";
+  }
   epochSteps = 0;
   nG2P = nAccepted = nRetries = nDomainChanges = nConnChanges = 0;
   mfNewtonTotal = mfKrylovTotal = mfResEvalsTotal = 0;
@@ -1989,9 +2080,11 @@ LadrunoMPMPattern::reset(void)
   clearCoarseRecord();              // WP-1483: the increments belong to the run that is undone
   eng.alFlag.clear();               // WP-232j (F1): the counts are per epoch
   eng.alAveraged = eng.alFallback = 0;
-  for (GridVel &g : gridVels) { g.nodes.clear(); g.force.assign(eng.ndm(), 0.0); }
+  for (GridVel &g : gridVels) { g.nodes.clear(); g.force.assign(eng.ndm(), 0.0); g.boxChecked = false; }
+  warnedOnce.clear();               // WP-1435: its warnings are per epoch
   eng.presc.clear();                // WP-232k (D18)
   eng.contactResetTallies();        // WP-232m (§7): the rows stay, the tallies are per epoch
+  heldFrictionSaid = false;         // WP-319 (A4.5): once per epoch
   sanisandStage = 0;                // WP-232k (D10): the particles go back to stage 0
   hsWalked.clear();                 // AMEND A1
   piInitApplied = false;            // WP-232l A': the particles go back to their initial p
@@ -2152,6 +2245,12 @@ LadrunoMPMPattern::setUnits(const std::string &L, const std::string &F, const st
     err = "a loaded particle set declared " + unitL + ", " + unitF + ", " + unitT;
     return -1;
   }
+  // WP-1435 (R1): the open stage of the file carries its units already (openOutputStage)
+  if (writer != 0 && writer->stageOpen() && writer->stageEpoch() == epoch &&
+      (L != unitL || F != unitF || T != unitT || (!system.empty() && system != unitSystem)))
+    opserr << "WARNING mpm units -- the output stage that is open keeps the units it was written with ("
+           << unitL.c_str() << ", " << unitF.c_str() << ", " << unitT.c_str()
+           << "); the new ones go to the next stage (`mpm reset` or a new `mpm output`)\n";
   unitL = L; unitF = F; unitT = T;
   if (!system.empty()) unitSystem = system;
   return 0;
@@ -2245,6 +2344,15 @@ LadrunoMPMPattern::openOutputStage(std::string &err)
                            "mpm debug contact [7, 8, 11, 12]", 0});
       m.globals.push_back({"contactWork", "Contact work", "W,WCum", "F*L",
                            "mpm debug contact [9, 13]: kinetic energy the contact correction removes", 0});
+      // WP-319 (Amendment 3, A3.9)
+      m.globals.push_back({"contactDissipation", "Contact dissipation", "Ed,EdCum", "F*L",
+                           "mpm debug contact [16, 17]: net work the contact takes out of the two bodies by "
+                           "friction and impact, of the step and cumulative", 0});
+      m.globals.push_back({"contactFallback", "Contact normal fallbacks",
+                           "nFbGradient,nFbCentroid,nFallbackCum", "",
+                           "mpm debug contact [18, 19, 20]: pair nodes whose normal came from the gradients, "
+                           "from the centroids; cumulative node-steps without a hull normal (not a count of "
+                           "overlaps)", 0});
     }
   }
   outLateWarned = false;
@@ -2328,10 +2436,12 @@ LadrunoMPMPattern::writeOutputNow(std::string &err)
     }
     if (outContact) {
       std::vector<double> t;
-      eng.contactQuery(t);                         // the 16 values of `mpm debug contact`
+      eng.contactQuery(t);                         // the 22 values of `mpm debug contact`
       grows.push_back({t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[10], t[14], t[15]});
       grows.push_back({t[7], t[8], t[11], t[12]});
       grows.push_back({t[9], t[13]});
+      grows.push_back({t[16], t[17]});             // WP-319: contactDissipation, contactFallback
+      grows.push_back({t[18], t[19], t[20]});
     }
   }
   if (writer->writeOutput(dom->getCommitTag(), dom->getCurrentTime(), ids, rows, grows, err) < 0) return -1;

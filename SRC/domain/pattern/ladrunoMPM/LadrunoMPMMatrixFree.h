@@ -83,7 +83,8 @@ struct MFConfig {
   int    gmresRestart = 40;       // Krylov subspace dimension m per restart
   int    maxRestarts  = 4;        // max GMRES restarts per Newton step
   double linTol       = 1.0e-2;   // Eisenstat-Walker forcing ceiling
-  bool   useExactTangent = true;  // Phase 1.5: O(P*n_s) consistent-to-first-order tangent J*v (exact for smallKin; false = FD-JVP)
+  bool   useExactTangent = true;  // Phase 1.5: O(P*n_s) analytic tangent J*v (false = FD-JVP); which one: tangentFull
+  bool   tangentFull  = true;     // WP-318 `mpm tangent`: the derivative of the residual under hypo kinematics; false = consistent to first order (reduced)
   bool   useBlockJacobi  = true;  // Phase 1.5: d x d nodal block-Jacobi (false = scalar diag)
   bool   useOpenMP    = false;    // parallel particle loop (always safe in tangentMatVec; residual only when mats.threadSafe())
   bool   runTaylorTest = false;   // R2-5 diagnostic: run log-log Taylor test at converged u
@@ -489,14 +490,15 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     }
   }
 
-  // O(1) flat-grid nodal mass & active-node filter (matches Mode A prepareStep bit for bit)
+  // O(1) flat-grid nodal weight & active-node filter (matches Mode A prepareStep bit for bit).
+  // WP-318 (section 3): the weights are compared, summed as S_Ip m_max (cutoffParticleMass)
   const long nGrid = grid.numNodes();
   std::vector<double> gridMass((size_t)nGrid, 0.0);
   std::vector<char>   gridTouched((size_t)nGrid, 0);
   double mmax = 0.0;
+  for (int p = 0; p < N; p++) if (P.m[p] > mmax) mmax = P.m[p];
   for (int p = 0; p < N; p++) {
-    if (P.m[p] > mmax) mmax = P.m[p];
-    const double mp = P.m[p];
+    const double mp = cutoffParticleMass(P.m[p], mmax);
     for (long k = supStart[p]; k < supStart[p + 1]; k++) {
       const long ext = rawNode[k];
       gridMass[(size_t)ext] += rawW[k] * mp;
@@ -504,6 +506,15 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     }
   }
   const double mcut = cfg.massCutoff * mmax;
+  std::vector<double> gridHeavy;      // mutant MCUTLOCAL only: the heaviest particle in reach
+  if (LADRUNO_MUTATE_MPM == MUT_MCUTLOCAL) {
+    gridHeavy.assign((size_t)nGrid, 0.0);
+    for (int p = 0; p < N; p++)
+      for (long k = supStart[p]; k < supStart[p + 1]; k++) {
+        double &hv = gridHeavy[(size_t)rawNode[k]];
+        if (P.m[p] > hv) hv = P.m[p];
+      }
+  }
 
   // Compact active-node indexing 0..nAct-1 in strictly ascending extId order (read-only below)
   std::vector<char> gridIsAct((size_t)nGrid, 0);
@@ -512,7 +523,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   actExt.reserve((size_t)std::min<long>(nGrid, std::max<long>(64, (long)N * 2)));
   for (long ext = 0; ext < nGrid; ext++) {
     if (!gridTouched[(size_t)ext]) continue;
-    const bool act = imageCutoffMass(grid, par.basis, fc, ext, gridMass[(size_t)ext]) > mcut;
+    const double mc = (LADRUNO_MUTATE_MPM == MUT_MCUTLOCAL) ? cfg.massCutoff * gridHeavy[(size_t)ext] : mcut;
+    const bool act = imageCutoffMass(grid, par.basis, fc, ext, gridMass[(size_t)ext]) > mc;
     gridIsAct[(size_t)ext] = act ? 1 : 0;
     if (act || ghostOn) {
       gridToLoc[(size_t)ext] = (int)actExt.size();
@@ -580,7 +592,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     for (int b = 0; b < nbF; b++) {
       if (blkBad[b] >= 0) {
         err = "particle " + std::to_string((long long)P.id[blkBad[b]]) +
-              " has no active support node (mass below cutoff everywhere)";
+              " has no active support node (the summed weights are below the cutoff everywhere)";
         return -1;
       }
     }
@@ -588,7 +600,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     for (int p = 0; p < N; p++) {
       if (!filterParticle(p)) {
         err = "particle " + std::to_string((long long)P.id[p]) +
-              " has no active support node (mass below cutoff everywhere)";
+              " has no active support node (the summed weights are below the cutoff everywhere)";
         return -1;
       }
     }
@@ -968,6 +980,10 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   // Committed-trial, Phase 1.5 linearization, and deterministic gather scratch
   std::vector<double> trF, trR, trV, trEps, trSigHat, trSig;
   std::vector<double> linFi, linSg, linDc, linCornerGHat;
+  // WP-318: `mpm tangent full` under hypo kinematics carries the exact modulus S (nd^4 per particle,
+  // hypoSpatialModulus) in place of the rotated Dc. MPM mutation family, MATGEO: reduced as well.
+  const bool tanExact = cfg.tangentFull && !par.smallKin && LADRUNO_MUTATE_MPM != MUT_MATGEO;
+  std::vector<double> linS;
   std::vector<double> fStaticLast(nDof, 0.0);
   std::vector<double> resPflux((size_t)9 * N, 0.0), tanPflux((size_t)9 * N, 0.0);
   std::vector<double> resCornerF(pCorners.size() * nd, 0.0), tanCornerF(pCorners.size() * nd, 0.0);
@@ -1294,10 +1310,20 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   // setTrialStrain calls!) and pushes forward to spatial Dc.
   auto buildLinearization = [&]() -> bool {
     if (!hasExactTan) return false;
-    linDc.resize((size_t)N * nvv2);
+    if (tanExact) linS.resize((size_t)N * nn * nn);
+    else linDc.resize((size_t)N * nvv2);
     auto oneTan = [&](int p) -> bool {
       double Dmat[36] = {0};
       if (!mats.getTangent(p, Dmat)) return false;
+      if (tanExact) {                    // WP-318: P.F is the committed F_n until the G2P
+        const double *sg = &linSg[(size_t)9 * p], *F1 = &trF[(size_t)nn * p];
+        double sig[9];
+        for (int i = 0; i < nd; i++)
+          for (int j = 0; j < nd; j++) sig[nd * i + j] = sg[3 * i + j];
+        // MPM mutation family, MATMID: no midpoint terms (F_n = F_1)
+        const double *Fn = (LADRUNO_MUTATE_MPM == MUT_MATMID) ? F1 : &P.F[(size_t)nn * p];
+        return ladruno_hypo::hypoSpatialModulus(nd, Fn, F1, Dmat, sig, &linS[(size_t)nn * nn * p]) == 0;
+      }
       double *Dc = &linDc[(size_t)nvv2 * p];
       if (par.smallKin) {
         for (int q = 0; q < nvv2; q++) Dc[q] = Dmat[q];
@@ -1328,10 +1354,64 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   // The linearized stress update of one particle, shared by the matvec below and the coarse matrix (WP-1483).
   // In: L = grad v and, averaged (F-bar), Lhat at the cell centre, row-major 3x3. Out (zeroed by the caller):
   // node force = vol Stilde g_a, corner force = vol (betaOverV ghat_q - pbar Lhat^T ghat_q).
+  // Under hypo kinematics (WP-318, 318_mpm_modea_tangent.md):
+  //   `mpm tangent full`    the derivative of evalResidual, F-bar terms included (2.2, "as a product");
+  //   `mpm tangent reduced` consistent to first order, O(||F_rel - I||) (steps 2 to 4 below, as before):
+  //     material B^T D_c B + spatial hypo geometric stress + WP-232j's F-bar tangent.
+  // smallKin takes steps 2 to 4 under both settings (exact without F-bar).
   auto tangentStress = [&](int p, bool avg, const double *L, const double *Lhat,
                            double *Stilde, double &betaOverV, double &pbar) {
-    const double *Dc = &linDc[(size_t)nvv2 * p];
     const double *sg = &linSg[(size_t)9 * p];
+
+    // WP-318, `mpm tangent full` (2.2): with L^ = Sum_corners v_c (x) ghat_c and t^ = tr L^ (L^ = L
+    // without F-bar), Lb = L + ((t^ - tr L)/d) I, ds = S : Lb, dp = tr ds / d,
+    //   Stilde = ds + t^ sigma - sigma L^T     (F-bar: + p L^T - (dp + p t^) I)
+    //   betaOverV = dp + p t^, pbar = p        (F-bar, for the corners)
+    // linS is filled in place of linDc, which stays empty here.
+    if (tanExact) {
+      const double *S4 = &linS[(size_t)nn * nn * p];
+      double trL = 0.0;
+      for (int i = 0; i < nd; i++) trL += L[3 * i + i];
+      double tHat = trL;
+      if (avg) {
+        tHat = 0.0;
+        for (int i = 0; i < nd; i++) { tHat += Lhat[3 * i + i]; pbar += sg[3 * i + i]; }
+        pbar /= nd;
+      }
+      double Lb[9], dp = 0.0;
+      for (int k = 0; k < nd; k++)
+        for (int l = 0; l < nd; l++)
+          Lb[nd * k + l] = L[3 * k + l] + ((avg && k == l) ? (tHat - trL) / nd : 0.0);
+      for (int i = 0; i < nd; i++)
+        for (int j = 0; j < nd; j++) {
+          const double *Sij = &S4[(size_t)(i * nd + j) * nn];
+          double ds = 0.0;
+          for (int m = 0; m < nn; m++) ds += Sij[m] * Lb[m];
+          if (i == j) dp += ds;
+          double t = ds + tHat * sg[3 * i + j];
+          for (int l = 0; l < nd; l++) t -= sg[3 * i + l] * L[3 * j + l];
+          Stilde[3 * i + j] = t;
+        }
+      if (avg) {
+        betaOverV = dp / nd + pbar * tHat;
+        if (LADRUNO_MUTATE_MPM == MUT_MATFBAR) {         // WP-232j's F-bar terms on S
+          const double al = tHat - trL;
+          double Lsig = 0.0;
+          for (int k = 0; k < nd; k++)
+            for (int m = 0; m < nd; m++) {
+              Lsig += L[3 * k + m] * sg[3 * m + k];
+              Stilde[3 * k + m] += al * (2.0 / nd - 1.0) * sg[3 * k + m];
+            }
+          betaOverV = dp / nd + (2.0 / nd) * (Lsig + pbar * al);
+        }
+        for (int i = 0; i < nd; i++) {
+          for (int j = 0; j < nd; j++) Stilde[3 * i + j] += pbar * L[3 * j + i];
+          Stilde[3 * i + i] -= betaOverV;
+        }
+      }
+      return;
+    }
+    const double *Dc = &linDc[(size_t)nvv2 * p];
 
     // 2. Symmetric Voigt strain rate e_v = B * v and constitutive response s_v = D_c * e_v
     double ev[6] = {0, 0, 0, 0, 0, 0};
@@ -1413,9 +1493,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     }
   };
 
-  // Consistent-to-first-order O(P * n_s) matrix-free tangent matvec (exact for smallKin,
-  // O(||F_rel - I||)-consistent for finite-step hypo per R2-5 Taylor test):
-  // material B^T D_c B + spatial hypo geometric stress + F-bar tangent + ghost + inertia.
+  // O(P * n_s) matrix-free tangent matvec: gather L, tangentStress above (`mpm tangent` decides which), scatter,
+  // then ghost + inertia.
   // Reads ONLY flat arrays (zero NDMaterial calls!), so threading is always safe and bit-identical.
   auto tangentMatVec = [&](const std::vector<double> &vIn, std::vector<double> &Jv) -> bool {
     const auto tM0 = Clock::now();
@@ -1511,6 +1590,12 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         for (int q = 0; q < nc; q++) {
           const double *gh = &linCornerGHat[(size_t)(c0 + q) * nd];
           for (int i = 0; i < nd; i++) {
+            if (tanExact) {                              // the same terms in WP-318's order: its runs keep their bits
+              double t = betaOverV * gh[i];
+              for (int k = 0; k < nd; k++) t -= pbar * Lhat[3 * k + i] * gh[k];
+              tanCornerF[(size_t)(c0 + q) * nd + i] = vol * t;
+              continue;
+            }
             double fc = betaRow * gh[i];
             if (pbar != 0.0) {
               double t = 0.0;

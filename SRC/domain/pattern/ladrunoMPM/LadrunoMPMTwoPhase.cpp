@@ -35,6 +35,7 @@
 // B-spline ghosts per component. Route S (mode F) is not built here.
 
 #include "LadrunoMPMPattern.h"
+#include "LadrunoMPMFaceLoad.h"      // WP-1435: hatIntegral
 
 #include <Domain.h>
 #include <Node.h>
@@ -75,19 +76,8 @@ const char *faceName(int f)
   static const char *names[6] = {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"};
   return (f >= 0 && f < 6) ? names[f] : "?";
 }
-
-// int over [lo, hi] of the hat of half-width h centred at xa (P10b)
-double hatIntegral(double xa, double h, double lo, double hi)
-{
-  auto g = [h](double u) { return u - u * u / (2.0 * h); };   // int_0^u (1 - s/h) ds
-  double s = 0.0;
-  const double a = std::max(lo, xa), b = std::min(hi, xa + h);           // right half
-  if (b > a) s += g(b - xa) - g(a - xa);
-  const double c = std::max(lo, xa - h), d = std::min(hi, xa);           // left half
-  if (d > c) s += g(xa - c) - g(xa - d);
-  return s;
-}
 }  // namespace
+using ladruno_mpm::hatIntegral;          // the traction's nodal weight, shared with the load check (WP-1435)
 
 // ---------------------------------------------------------------------------
 //  Settings (P1, P5, P6, P8, P10, P10b)
@@ -234,6 +224,8 @@ LadrunoMPMPattern::setBodyPorePressure(int body, double pv, std::string &err)
 {
   if (stepped) { err = "initial conditions cannot change after the first step (`mpm reset` first)"; return -1; }
   if (!std::isfinite(pv)) { err = "p must be finite"; return -1; }
+  err = noSuchBody(body);            // WP-1435 (R5)
+  if (!err.empty()) return -1;
   int n = 0;
   for (int p = 0; p < eng.P.size(); p++)
     if (eng.P.body[p] == body) { eng.P.pw[p] = pv; n++; }
@@ -362,17 +354,7 @@ LadrunoMPMPattern::twoPhaseAdmission(const LadrunoMPMAnalysisRefs &A) const
   for (int f = 0; f < 6; f++)
     if (eng.fc.plateOn[f] && (eng.fc.fixMask[f] & (1u << (f / 2))))
       return std::string("face ") + faceName(f) + " has a plate and fixes its normal component: refused";
-  if (anyPlate() || tp) {
-    if (eng.par.antiLocking)
-      return std::string("`mpm antiLocking fbar` is refused with ") +
-             (tp ? "a two-phase body (no tested composition with the u-p coupling; LadrunoUP's answer is"
-                   " -formulation bbar; interface P7 (5))"
-                 : "a plate (phase 6)");
-  }
-  if (!tp) return "";
-  if (theMode == MODE_QUASISTATIC)
-    return "mode quasiStatic is refused with a two-phase body: a static step has no S or Q^T rate terms,"
-           " so it cannot consolidate (interface P7 (2)); use mode implicit with Newmark";
+  if (!tp) return "";                // fbar, quasiStatic: settingsAdmission's rows (WP-1435)
   // Fable audit finding 4 (wp-briefs "232l"): mode A's p-active set is a subset of the u-kept set;
   // with massCutoff <= pressureCutoff that is automatic (two-phase mass <= total mass)
   if (theMode != MODE_EXPLICIT && modeAMassCutoff() > eng.par.pCut)
@@ -440,16 +422,23 @@ LadrunoMPMPattern::buildPSup(PSup &s, std::string &err)
                            bspl ? &aff[(size_t)NA * p] : 0);
     supStart.push_back((long)node.size());
   }
-  std::map<long, double> mass, tpMass;       // fix 3: the two-phase nodal mass, raw W
+  // WP-318 (section 3): both cut-offs compare weights -- the displacement one over all particles
+  // (2^k Sum S_Ip > c_m), the pressure one over the two-phase particles alone (> c_p) -- coded as the
+  // sums of S_Ip m_max against c m_max (cutoffParticleMass)
+  std::map<long, double> mass, tpMass;       // fix 3: the two-phase sum, raw W
   double &mmax = s.mmax;
   mmax = 0.0;
+  for (int p = 0; p < N; p++) mmax = std::max(mmax, P.m[p]);
+  std::map<long, double> heavy;              // mutant MCUTLOCAL only (the displacement cut-off)
   for (int p = 0; p < N; p++) {
-    mmax = std::max(mmax, P.m[p]);
     const bool tpp = up && isTwoPhaseParticle(p);
+    const double mc = ladruno_mpm::cutoffParticleMass(P.m[p], mmax);
     for (long k = supStart[p]; k < supStart[p + 1]; k++)
       if (node[k] >= 0) {
-        mass[node[k]] += Sv[k] * P.m[p];
-        if (tpp) tpMass[node[k]] += Sv[k] * P.m[p];
+        mass[node[k]] += Sv[k] * mc;
+        if (tpp) tpMass[node[k]] += Sv[k] * mc;
+        if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_MCUTLOCAL)
+          heavy[node[k]] = std::max(heavy[node[k]], P.m[p]);
       }
   }
   // fix 2's coefficients follow every rescaling of the weights (B9's rule on a value + gradient)
@@ -476,7 +465,9 @@ LadrunoMPMPattern::buildPSup(PSup &s, std::string &err)
     int nk = 0;
     for (long k = supStart[p]; k < supStart[p + 1]; k++) {
       if (node[k] < 0) { keep[k] = 1; continue; }               // a plate unknown (P10)
-      const bool act = ladruno_mpm::imageCutoffMass(G, eng.par.basis, eng.fc, node[k], mass[node[k]]) > mcut;
+      const double mc = (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_MCUTLOCAL)
+                            ? modeAMassCutoff() * heavy[node[k]] : mcut;
+      const bool act = ladruno_mpm::imageCutoffMass(G, eng.par.basis, eng.fc, node[k], mass[node[k]]) > mc;
       if (act || ghost) {
         keep[k] = 1;
         inact[k] = act ? 0 : 1;
@@ -485,8 +476,8 @@ LadrunoMPMPattern::buildPSup(PSup &s, std::string &err)
       }
     }
     if (nk == 0) {
-      err = "particle " + std::to_string((long long)P.id[p]) + " has no active support node (its"
-            " mass is below the cutoff everywhere); refused (W15: a zero-DOF element)";
+      err = "particle " + std::to_string((long long)P.id[p]) + " has no active support node (the"
+            " summed weights are below the cutoff everywhere); refused (W15: a zero-DOF element)";
       return -1;
     }
     // renormalize (§7a Q3): sums over the kept lattice nodes' W; every u weight of every kept
@@ -554,9 +545,9 @@ LadrunoMPMPattern::buildPSup(PSup &s, std::string &err)
         }
       }
       if (!anyAct || !(sum > 0.0)) {
-        err = "two-phase particle " + std::to_string((long long)P.id[p]) + " has no p-active node (its"
-              " two-phase nodal mass is below `mpm pressureCutoff` everywhere); refused (interface 7b,"
-              " P4 amended)";
+        err = "two-phase particle " + std::to_string((long long)P.id[p]) + " has no p-active node (the"
+              " summed two-phase weights are below `mpm pressureCutoff` everywhere); refused (interface"
+              " 7b, P4 amended)";
         return -1;
       }
       for (long k = supStart[p]; k < supStart[p + 1]; k++) {
@@ -1031,6 +1022,7 @@ LadrunoMPMPattern::prepareStepUP(double hStep, std::string &err)
     }
   }
   for (int p = 0; p < N; p++) {
+    eles[p]->setTangentFull(tangentFull);      // WP-318: every step, also after a restore
     if (eles[p]->getDomain() != 0) continue;
     eles[p]->setRayleigh(rayAlphaM, rayBetaK);
     if (!dom->addElement(eles[p])) {
@@ -1143,16 +1135,7 @@ LadrunoMPMPattern::routeSAdmission(void) const
   for (int f = 0; f < 2 * nd; f++) {
     if (eng.fc.plateOn[f] && (eng.fc.fixMask[f] & (1u << (f / 2))))
       return std::string("face ") + faceName(f) + " has a plate and fixes its normal component: refused";
-    if (eng.fc.wallMu[f] >= 0.0)
-      return "`mpm wall` is refused with a two-phase body, a plate or a traction in route S (interface"
-             " §7a Q4: a conditional wall has no fixed M^-1)";
-  }
-  if (!eng.contact.empty())             // WP-232m (tests/mpm_contact_interface.md §2.3)
-    return "`mpm contact` is refused with a two-phase body, a plate, pfix or a traction in route S"
-           " (the u-p step carries one velocity field)";
-  if (eng.par.antiLocking)
-    return "`mpm antiLocking fbar` is refused with a two-phase body, a plate or a traction (no tested"
-           " composition with the u-p coupling; interface P7 (5))";
+  }                                     // wall, contact, fbar: settingsAdmission's rows (WP-1435)
   const bool bspl = ladruno_mpm::isBSpline(eng.par.basis);
   if (bspl && !tractions.empty())
     return "`mpm traction` on a B-spline basis is refused in phase 6 (interface P10b)";
@@ -1252,6 +1235,11 @@ LadrunoMPMPattern::routeSLoads(ladruno_mpm::UPStep &u)
 // pencil M_L^-1 K at the committed state (lumped W grid mass; K = sum_p V B^T D B from the particles'
 // tangents on the per-component folded supports; fixed, stray and inactive components removed),
 // by 200 power iterations. undrained: D + alpha^2 Qbar m m^T at every two-phase particle.
+// WP-320: under `mpm opening closed` the soil part of a particle with a gap, or whose last update was an entry, open or
+// a closing step (kinds 2 to 5), is its INITIAL tangent on the volume without the gap (V without one). The current
+// tangent is no stiffness there: the floor of an open point gives too long a step, and the closing tangent grows as
+// g_n / v^2 and gives too short a one. The water part keeps V. After a restore the kind follows from the gap alone, and
+// a received DruckerPrager has its elastic tangent, which is the initial one: the same matrix.
 double
 LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err)
 {
@@ -1336,10 +1324,22 @@ LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err)
   for (int p = 0; p < N; p++) {
     NDMaterial *m = (p < (int)mats.size()) ? mats[p] : 0;
     if (m == 0) { err = "particle " + std::to_string(p) + " has no material"; return -1.0; }
-    const Matrix &T = m->getTangent();
+    double gap = 0.0;
+    bool opened = false;
+    if (eng.par.opening) {
+      double o[3];                     // [gap, kind, fraction]; the kind and the tangent are of the same update
+      m->getLadrunoOpening(o);
+      gap = this->particleOpening(p);
+      opened = gap > 0.0 || o[1] >= 2.0;
+    }
+    const Matrix &T = opened ? m->getInitialTangent() : m->getTangent();
     if (T.noRows() != nvv || T.noCols() != nvv) { err = "a particle tangent is not " + std::to_string(nvv) + " x " +
                                                        std::to_string(nvv); return -1.0; }
     for (int a = 0; a < nvv; a++) for (int b = 0; b < nvv; b++) D[((size_t)p * nvv + a) * nvv + b] = T(a, b);
+    if (gap > 0.0) {
+      const double s = ladruno_mpm::closedVolume(P.V[p], P.V0[p], gap, eng.par.smallKin) / P.V[p];
+      for (int k = 0; k < nvv * nvv; k++) D[(size_t)p * nvv * nvv + k] *= s;
+    }
     const auto it = twoPhase.find(P.body[p]);
     if (undrained && it != twoPhase.end()) {
       const double q = it->second.alpha * it->second.alpha / it->second.oneOverQbar();
@@ -1439,7 +1439,7 @@ LadrunoMPMPattern::debugAssemble(const std::string &path, double dt, const Ladru
     return -1;
   }
   if (!(dt > 0.0)) { err = "dt must be > 0"; return -1; }
-  if (admitAnalysis(A, err) < 0) return -1;
+  if (admitAnalysis(driverNow(), A, err) < 0) return -1;
   if (elementsRestored && relinkElements(err) < 0) return -1;
   Domain *dom = this->getDomain();
   armedWindow = true;

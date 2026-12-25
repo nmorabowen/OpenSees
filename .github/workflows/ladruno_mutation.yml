@@ -32,7 +32,7 @@ jobs:
     name: Mutation gate (${{ github.event.inputs.family || 'CONTINUUM' }})
     if: github.repository == 'nmorabowen/OpenSees'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: ${{ github.event.inputs.family == 'MPM' && 150 || 90 }}   # MPM builds two mutants more (WP-320)
     env:
       FAMILY: ${{ github.event.inputs.family || 'CONTINUUM' }}
     steps:
@@ -150,6 +150,39 @@ jobs:
             cat scale.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      # WP-320: the two mutants of the MPM opening law, GAPFORGET and OPENDILATE. They run one
+      # test file (paths_by_mode), so each needs a baseline run of its own suite, and the gate is
+      # their must_kill list. Only for family MPM; it runs also when a score above failed.
+      - name: Build, run and score the MPM opening mutants (gating)
+        if: ${{ !cancelled() && env.FAMILY == 'MPM' }}
+        run: |
+          set -o pipefail
+          rc=0
+          for MODE in GAPFORGET OPENDILATE; do
+            cp build/base/opensees.so tests/opensees.so
+            python Ladruno_scripts/mutation_gate.py run --family MPM --mode "$MODE" \
+              --out "artifacts/baseline_$MODE.json"
+            cmake -S . -B "build/$MODE" \
+              -DCMAKE_TOOLCHAIN_FILE=$PWD/build/Release/generators/conan_toolchain.cmake \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -DLADRUNO_MUTATE_FAMILY=MPM -DLADRUNO_MUTATE_MODE="$MODE"
+            cmake --build "build/$MODE" --target OpenSeesPy -j8
+            cp "build/$MODE/OpenSeesPy.so" tests/opensees.so
+            python Ladruno_scripts/mutation_gate.py run --family MPM \
+              --expect "MPM=$MODE" --out "artifacts/$MODE.json"
+            python Ladruno_scripts/mutation_gate.py score \
+              --baseline "artifacts/baseline_$MODE.json" --mutant "artifacts/$MODE.json" \
+              --out "artifacts/score_$MODE.json" 2>&1 | tee "$MODE.log" || rc=1
+            {
+              echo "## Mutation gate - MPM / $MODE"
+              echo '```'
+              cat "$MODE.log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
           exit "$rc"
 
       - name: Upload scores

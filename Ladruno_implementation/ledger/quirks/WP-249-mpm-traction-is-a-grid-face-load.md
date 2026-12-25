@@ -25,3 +25,10 @@ load is scaled by the host's λ; to ramp it apart from gravity, apply gravity as
 and 0.033 (SANISAND) against S2's 0.03, from 0.27 with the top-row body force. The remaining
 error sits in the top cell. WP-249 record: `Ladruno_scripts/mpm_249/s2_traction_probe_results.json`;
 the open part (B-spline, a non-grid surface, the top-cell residual) stays on #1110.
+
+#### Follow-up (WP-1435)
+
+Still a grid-face load, but no longer silent. `mpm analyze` warns once per epoch when the material
+surface is more than 0.25 h from the face, or when part of the box has no particle next to it, with
+the share. It refuses the step when less than 99 % of the load reaches nodes with mass. A box wider
+than the material puts part of the load beyond it on the edge nodes, so it overloads the edge.

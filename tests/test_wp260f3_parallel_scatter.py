@@ -222,6 +222,7 @@ ops.numberer("RCM")
 args = ["Pardiso", "-deterministic"]
 if mat_type != 0:
     args += ["-matrixType", mat_type]
+    ops.mpm("tangent", "reduced")              # WP-318: `full` is refused on symmetric storage
 if strict:
     args += ["-strictSymmetry"]
 ops.system(*args)

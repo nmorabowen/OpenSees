@@ -569,7 +569,7 @@ class DenseCoarseSolver : public MFCoarseSolver {
 // The push stays at 1.5 mm a step: from 2 mm on, Newton itself can stall at the cone's apex in this deck,
 // with node blocks alone as with the coarse grid, and which run stalls is chance.
 struct CoarseCase { int nd; Basis basis; int fbar; int smallKin; double ghost; bool odd; bool quasiStatic; };
-int runCoarse(const CoarseCase &c, int precond, std::vector<double> &x, MFStats &sum, std::string &err)
+int runCoarse(const CoarseCase &c, bool full, int precond, std::vector<double> &x, MFStats &sum, std::string &err)
 {
   Engine eng;
   const double x0[3] = {0.0, 0.0, 0.0}, h = 0.25;
@@ -596,7 +596,7 @@ int runCoarse(const CoarseCase &c, int precond, std::vector<double> &x, MFStats 
   NonAssocDPMats mats(c.nd, eng.P.size(), 1.0e7, 0.3, 4.0e3, 30.0, 0.0);
   MFConfig cfg;
   cfg.quasiStatic = c.quasiStatic; cfg.massCutoff = 1e-6; cfg.ghostGamma = c.ghost;
-  cfg.tol = 1e-9; cfg.gmresRestart = 200;
+  cfg.tol = 1e-9; cfg.gmresRestart = 200; cfg.tangentFull = full;
   cfg.twoLevel = precond > 0; cfg.coarseAfter = 0; cfg.coarseIncrements = precond != 2; cfg.checkCoarse = precond > 0;
   if (precond == 4) cfg.coarseDamping = 3.0;
   DenseCoarseSolver lu;
@@ -626,20 +626,22 @@ int runCoarse(const CoarseCase &c, int precond, std::vector<double> &x, MFStats 
 
 int runCoarseSuite()
 {
-  int rc = 0;
+  int rc = 0, exact = 0, reduced = 0;
   const CoarseCase cases[] = {
       {2, BASIS_GIMP, 1, 0, -2.0, false, true},     {2, BASIS_GIMP, 1, 0, -2.0, true, true},
       {2, BASIS_LINEAR, 0, 0, -2.0, true, true},    {2, BASIS_BSPLINE2, 1, 0, -2.0, true, false},
       {2, BASIS_BSPLINE3, 1, 0, -2.0, false, true}, {2, BASIS_GIMP, 1, 1, 0.01, true, false},
       {3, BASIS_GIMP, 1, 0, -2.0, true, true},      {3, BASIS_GIMP, 0, 0, -1.0, false, true},
       {3, BASIS_BSPLINE2, 1, 0, -2.0, false, true}};
+  for (int full = 1; full >= 0; full--)          // `mpm tangent` (WP-318); small kinematics has one tangent only
   for (const CoarseCase &c : cases) {
+    if (!full && c.smallKin) continue;
     std::vector<double> x[5];
     MFStats m[5];
     std::string err;
     bool ok = true;
     for (int k = 0; k < 5; k++)        // node blocks; two-level; without increments; a singular matrix; sweeps that amplify
-      if (runCoarse(c, k, x[k], m[k], err) != 0) { std::printf("[FAIL] run %d: %s\n", k, err.c_str()); ok = false; }
+      if (runCoarse(c, full != 0, k, x[k], m[k], err) != 0) { std::printf("[FAIL] run %d: %s\n", k, err.c_str()); ok = false; }
     double d[5] = {0, 0, 0, 0, 0};
     for (int k = 1; ok && k < 5; k++)
       for (size_t i = 0; i < x[0].size(); i++) d[k] = std::max(d[k], std::fabs(x[k][i] - x[0][i]));
@@ -647,14 +649,16 @@ int runCoarseSuite()
          std::max(std::max(d[1], d[2]), std::max(d[3], d[4])) < 1e-8 && m[1].finalRes > 1e-5 && m[1].krylovIters < m[0].krylovIters &&
          m[1].coarseFallbacks == 0 && m[3].coarseBuilds == 0 && m[3].coarseFallbacks == m[3].newtonIters &&
          m[4].coarseFallbacks > 0 && m[4].krylovIters < m[0].krylovIters + 40 * m[4].newtonIters;
-    std::printf("[%s] coarse %dD %-8s fbar=%d smallKin=%d ghost=%g odd=%d qs=%d: nodes %d, coarse %d, plastic %.1e | check %.1e %.1e"
+    if (!c.smallKin) (full ? exact : reduced) += m[0].krylovIters + m[1].krylovIters + m[2].krylovIters;
+    std::printf("[%s] coarse %dD %-8s tangent=%s fbar=%d smallKin=%d ghost=%g odd=%d qs=%d: nodes %d, coarse %d, plastic %.1e | check %.1e %.1e"
                 " | Krylov %d -> %d, %d, %d | Newton %d, %d, %d, %d, %d | amplifying: %d solves dropped | dx %.1e %.1e %.1e %.1e\n",
-                ok ? "PASS" : "FAIL", c.nd, basisName(c.basis), c.fbar, c.smallKin, c.ghost, c.odd, c.quasiStatic,
-                m[1].nActiveNodes, m[1].coarseDofs, m[1].finalRes, m[1].coarseCheck, m[2].coarseCheck, m[0].krylovIters,
+                ok ? "PASS" : "FAIL", c.nd, basisName(c.basis), full ? "full" : "reduced", c.fbar, c.smallKin, c.ghost, c.odd,
+                c.quasiStatic, m[1].nActiveNodes, m[1].coarseDofs, m[1].finalRes, m[1].coarseCheck, m[2].coarseCheck, m[0].krylovIters,
                 m[1].krylovIters, m[2].krylovIters, m[4].krylovIters, m[0].newtonIters, m[1].newtonIters,
                 m[2].newtonIters, m[3].newtonIters, m[4].newtonIters, m[4].coarseFallbacks, d[1], d[2], d[3], d[4]);
     if (!ok) rc = 1;
   }
+  if (exact == reduced) { std::printf("[FAIL] the two tangents solve the same systems\n"); rc = 1; }
   return rc;
 }
 
