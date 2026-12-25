@@ -1323,7 +1323,7 @@ features:
     pr: 554
     feature_class: element
     required_tiers: [T0, T1]
-    pytest: tests/test_ladrunolst_element.py   # reduce-to tri6n (SixNodeTri), rank/3-rbm, bbar-refusal refutation pin, linear-strain-field patch, HRZ mass, pressure closure; finite lane in tests/test_ladrunolst_finite.py
+    pytest: tests/test_ladrunolst_element.py   # reduce-to tri6n (SixNodeTri), rank/3-rbm, bbar-refusal refutation pin, linear-strain-field patch, HRZ mass, pressure closure; finite lane in tests/test_ladrunolst_finite.py; -type AxiSymmetric in tests/test_wp1398_axisym_lst.py
     tcl: WAIVED(element LadrunoLST ...; shared OpenSeesElementCommands functionMap serves Tcl + Python; verified via the Zone-A pytest battery)
     core_files:
       - SRC/classTags.h

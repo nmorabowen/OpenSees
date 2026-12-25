@@ -77,6 +77,21 @@ static void lst_init_rule(double pts[3][2], double wts[3])
   wts[2] = 0.166666666666666667;
 }
 
+// Ladruno (#1398): 6-point rule, degree 4, positive weights, all points inside (Strang & Fix
+// 1973; Dunavant 1985, IJNME 21:1129-1148). Same (s, t) and weight convention (sum w = 1/2) as
+// the 3-point rule. Used under AxiSymmetric for the body force (N r, cubic) and the mass.
+static const int axiNumBodyPts = 6;
+static const double axiBodyPts[axiNumBodyPts][2] = {
+  {0.108103018168070227, 0.445948490915964886},
+  {0.445948490915964886, 0.108103018168070227},
+  {0.445948490915964886, 0.445948490915964886},
+  {0.816847572980458514, 0.091576213509770743},
+  {0.091576213509770743, 0.816847572980458514},
+  {0.091576213509770743, 0.091576213509770743}};
+static const double axiBodyWts[axiNumBodyPts] = {
+  0.111690794839005732, 0.111690794839005732, 0.111690794839005732,
+  0.054975871827660933, 0.054975871827660933, 0.054975871827660933};
+
 LadrunoLST::LadrunoLST(int tag, int nd1, int nd2, int nd3,
                        int nd4, int nd5, int nd6,
                        NDMaterial &m, const char *type, double t,
@@ -87,7 +102,10 @@ LadrunoLST::LadrunoLST(int tag, int nd1, int nd2, int nd3,
   theMaterial(0), connectedExternalNodes(6),
   Q(12), pressureLoad(12), thickness(t), pressure(p), rho(r),
   formulation(form), geom(g), bulkVisc_b1(b1bv), bulkVisc_b2(b2bv),
-  planeType(1), Ki(0)
+  planeType(1),
+  constructOK_(true), axiBadGeom_(false), axiRadialAccel_(false), axiRadialWarned_(false),   // Ladruno (#1398)
+  axisMoveWarned_(false), axisNode_{},
+  Ki(0)
 {
   lst_init_rule(pts, wts);
 
@@ -95,24 +113,19 @@ LadrunoLST::LadrunoLST(int tag, int nd1, int nd2, int nd3,
     planeType = 1;
   else if (strcmp(type, "PlaneStress") == 0 || strcmp(type, "PlaneStress2D") == 0)
     planeType = 2;
+  else if (strcmp(type, "AxiSymmetric") == 0 || strcmp(type, "AxiSymmetric2D") == 0)
+    planeType = 3;                       // Ladruno (#1398)
   else {
+    // Ladruno (#1398): a refusal, not exit(-1). The parser checks the type first, so this is
+    // reached only by a direct C++ caller.
     opserr << "LadrunoLST::LadrunoLST -- improper material type: " << type << "\n";
-    exit(-1);
+    constructOK_ = false;
   }
 
   applyLoad = 0;
   appliedB[0] = appliedB[1] = 0.0;
   b[0] = b1;
   b[1] = b2;
-
-  theMaterial = new NDMaterial *[numgp];
-  for (int i = 0; i < numgp; i++) {
-    theMaterial[i] = m.getCopy(type);
-    if (theMaterial[i] == 0) {
-      opserr << "LadrunoLST::LadrunoLST -- failed to get a copy of material model\n";
-      exit(-1);
-    }
-  }
 
   connectedExternalNodes(0) = nd1;
   connectedExternalNodes(1) = nd2;
@@ -123,6 +136,24 @@ LadrunoLST::LadrunoLST(int tag, int nd1, int nd2, int nd3,
 
   for (int i = 0; i < numnodes; i++)
     theNodes[i] = 0;
+
+  // Ladruno (#1398): zero-initialised, and a null copy refuses the element (OPS_LadrunoLST
+  // deletes it) instead of exit(-1), which killed the interpreter. Same as LadrunoQuad.
+  theMaterial = new NDMaterial *[numgp]{};
+  for (int i = 0; i < numgp && constructOK_; i++) {
+    theMaterial[i] = m.getCopy(type);
+    if (theMaterial[i] == 0) {
+      opserr << "LadrunoLST::LadrunoLST -- failed to get a copy of material model\n";
+      constructOK_ = false;
+    } else if (planeType == 3 && theMaterial[i]->getOrder() != 4) {
+      // a copy of any other order would be fed a strain of the wrong size
+      opserr << "LadrunoLST::LadrunoLST -- element " << tag << ": material " << m.getTag()
+             << " (" << m.getClassType() << ") has no 4-component AxiSymmetric view (its "
+                "AxiSymmetric copy reports " << theMaterial[i]->getOrder()
+             << " components); -type AxiSymmetric refused\n";
+      constructOK_ = false;
+    }
+  }
 }
 
 LadrunoLST::LadrunoLST()
@@ -130,7 +161,10 @@ LadrunoLST::LadrunoLST()
   theMaterial(0), connectedExternalNodes(6),
   Q(12), pressureLoad(12), thickness(0.0), pressure(0.0), rho(0.0),
   formulation(Formulation::STD), geom(Geom::LINEAR),
-  bulkVisc_b1(0.0), bulkVisc_b2(0.0), planeType(1), Ki(0)
+  bulkVisc_b1(0.0), bulkVisc_b2(0.0), planeType(1),
+  constructOK_(true), axiBadGeom_(false), axiRadialAccel_(false), axiRadialWarned_(false),   // Ladruno (#1398)
+  axisMoveWarned_(false), axisNode_{},
+  Ki(0)
 {
   lst_init_rule(pts, wts);
   applyLoad = 0;
@@ -152,6 +186,7 @@ LadrunoLST::~LadrunoLST()
 
 const char *LadrunoLST::typeString(void) const
 {
+  if (planeType == 3) return "AxiSymmetric";   // Ladruno (#1398)
   return (planeType == 2) ? "PlaneStress" : "PlaneStrain";
 }
 
@@ -177,6 +212,9 @@ void LadrunoLST::setDomain(Domain *theDomain)
       return;
     }
   this->DomainComponent::setDomain(theDomain);
+
+  if (planeType == 3)
+    this->axiSetGeometry();        // Ladruno (#1398)
 
   // Ladruno (ADR 70): the factory already refuses -geom finite with a
   // non-FiniteStrainND2DMaterial; this re-check covers broker-built (recvSelf)
@@ -254,6 +292,8 @@ int LadrunoLST::update(void)
 {
   if (this->isFinite())            // -geom finite (ADR 70): F-driven updated-Lagrangian
     return this->updateFinite();
+  if (planeType == 3)              // Ladruno (#1398)
+    return this->updateAxi();
 
   static Vector u(12);
   for (int a = 0; a < numnodes; a++) {
@@ -280,6 +320,10 @@ const Matrix &LadrunoLST::getTangentStiff(void)
     this->formFinite(1);
     return K;
   }
+  if (planeType == 3) {            // Ladruno (#1398): sum B^T D B theta r detJ w
+    this->formAxiK(false);
+    return K;
+  }
 
   K.Zero();
 
@@ -297,6 +341,11 @@ const Matrix &LadrunoLST::getInitialStiff(void)
 {
   if (Ki != 0)
     return *Ki;
+  if (planeType == 3) {            // Ladruno (#1398): never cache the zeros of a refused geometry
+    if (this->formAxiK(true) != 0)
+      return K;
+    return LadrunoShell::cacheKi(Ki, K);
+  }
 
   // Ladruno (ADR 70): under -geom finite this deliberately stays the SYMMETRIC
   // small-strain reference tangent Bᵀ D₀ B dV — at F = I it equals the finite
@@ -318,15 +367,23 @@ const Matrix &LadrunoLST::getInitialStiff(void)
 const Matrix &LadrunoLST::getMass(void)
 {
   // Ladruno (ADR-77 G2 ext): per-instance mass cache -- LadrunoMassCache.h.
-  // Signature = rho override + numgp material rhos + thickness; coords
-  // guarded inside.
-  double mcSig[2 + numgp];
+  // Signature = rho override + numgp material rhos + thickness + plane type (#1398);
+  // coords guarded inside.
+  const int mcN = 3 + numgp;
+  double mcSig[mcN];
   mcSig[0] = rho;
   mcSig[1] = thickness;
   for (int i = 0; i < numgp; i++)
     mcSig[2 + i] = theMaterial[i]->getRho();
-  if (const Matrix *Mc = massCache.lookup(mcSig, 2 + numgp, theNodes, numnodes, 2))
+  mcSig[2 + numgp] = planeType;
+  if (const Matrix *Mc = massCache.lookup(mcSig, mcN, theNodes, numnodes, 2))
     return *Mc;
+
+  if (planeType == 3) {            // Ladruno (#1398): HRZ with the r weight, 6 points
+    this->formAxiMass();
+    massCache.fill(K, mcSig, mcN, theNodes, numnodes, 2);
+    return K;
+  }
 
   K.Zero();
 
@@ -337,7 +394,7 @@ const Matrix &LadrunoLST::getMass(void)
     sum += rhoi[i];
   }
   if (sum == 0.0) {
-    massCache.fill(K, mcSig, 2 + numgp, theNodes, numnodes, 2);   // Ladruno (ADR-77 G2 ext)
+    massCache.fill(K, mcSig, mcN, theNodes, numnodes, 2);   // Ladruno (ADR-77 G2 ext)
     return K;
   }
 
@@ -361,7 +418,7 @@ const Matrix &LadrunoLST::getMass(void)
   double dsum = 0.0;
   for (int a = 0; a < numnodes; a++) dsum += d[a];
   if (dsum <= 0.0) {
-    massCache.fill(K, mcSig, 2 + numgp, theNodes, numnodes, 2);   // Ladruno (ADR-77 G2 ext)
+    massCache.fill(K, mcSig, mcN, theNodes, numnodes, 2);   // Ladruno (ADR-77 G2 ext)
     return K;
   }
   double scale = total / dsum;
@@ -370,7 +427,7 @@ const Matrix &LadrunoLST::getMass(void)
     K(ia, ia)         = Nrho;
     K(ia + 1, ia + 1) = Nrho;
   }
-  massCache.fill(K, mcSig, 2 + numgp, theNodes, numnodes, 2);   // Ladruno (ADR-77 G2 ext)
+  massCache.fill(K, mcSig, mcN, theNodes, numnodes, 2);   // Ladruno (ADR-77 G2 ext)
   return K;
 }
 
@@ -380,6 +437,7 @@ void LadrunoLST::zeroLoad(void)
   applyLoad = 0;
   appliedB[0] = 0.0;
   appliedB[1] = 0.0;
+  axiRadialAccel_ = false;         // Ladruno (#1398): judged again at every applyLoad
 }
 
 int LadrunoLST::addLoad(ElementalLoad *theLoad, double loadFactor)
@@ -398,6 +456,26 @@ int LadrunoLST::addLoad(ElementalLoad *theLoad, double loadFactor)
 
 int LadrunoLST::addInertiaLoadToUnbalance(const Vector &accel)
 {
+  // Ladruno (#1398): a uniform ground acceleration with a radial component is not axisymmetric.
+  // The pattern ignores this return code (EarthquakePattern::applyLoad), so the refusal is
+  // carried by axiRadialAccel_: update() returns -1 and the step fails. Same as LadrunoQuad.
+  if (planeType == 3) {
+    for (int a = 0; a < numnodes; a++) {
+      const Vector &Raccel = theNodes[a]->getRV(accel);
+      if (Raccel.Size() >= 1 && Raccel(0) != 0.0) {
+        axiRadialAccel_ = true;
+        if (!axiRadialWarned_) {
+          axiRadialWarned_ = true;
+          opserr << "WARNING LadrunoLST::addInertiaLoadToUnbalance -- element " << this->getTag()
+                 << ": a uniform excitation along x = r (dof 1) is not axisymmetric under "
+                    "-type AxiSymmetric; refused (only dof 2, the axis direction, is allowed). "
+                    "The element refuses its update while this load is applied\n";
+        }
+        return -1;
+      }
+    }
+  }
+
   static double rhoi[numgp];
   double sum = 0.0;
   for (int i = 0; i < numgp; i++) {
@@ -418,6 +496,15 @@ const Vector &LadrunoLST::getResistingForce(void)
 {
   if (this->isFinite()) {          // -geom finite (ADR 70): spatial internal force
     this->formFinite(0);           // fills P with ∫ σ g dv − body force
+    if (pressure != 0.0)
+      P.addVector(1.0, pressureLoad, -1.0);
+    P.addVector(1.0, Q, -1.0);
+    return P;
+  }
+  if (planeType == 3) {            // Ladruno (#1398): int B^T sigma dV - body - p - Q
+    this->formAxiP();
+    if (axiBadGeom_)               // refused geometry: zeros (update() fails the step)
+      return P;
     if (pressure != 0.0)
       P.addVector(1.0, pressureLoad, -1.0);
     P.addVector(1.0, Q, -1.0);
@@ -736,6 +823,11 @@ int LadrunoLST::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &t
   rho         = data(5);
   formulation = static_cast<Formulation>((int)data(6));
   planeType   = (int)data(7);
+  if (planeType != 1 && planeType != 2 && planeType != 3) {   // Ladruno (#1398): fail closed
+    opserr << "WARNING LadrunoLST::recvSelf - element " << (int)data(0) << ": unknown plane type "
+           << data(7) << " (want 1 PlaneStrain, 2 PlaneStress, 3 AxiSymmetric); refused\n";
+    return -1;
+  }
   alphaM      = data(8);
   betaK       = data(9);
   betaK0      = data(10);
@@ -776,6 +868,16 @@ int LadrunoLST::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &t
       if (res < 0) return res;
     }
   }
+  // Ladruno (#1398): an AxiSymmetric element must get back 4-component materials, or update()
+  // would feed them a strain of the wrong size. Fail closed.
+  if (planeType == 3)
+    for (int i = 0; i < numgp; i++)
+      if (theMaterial[i]->getOrder() != 4) {
+        opserr << "WARNING LadrunoLST::recvSelf - element " << this->getTag()
+               << ": AxiSymmetric, but material point " << i + 1 << " came back with "
+               << theMaterial[i]->getOrder() << " components (want 4); refused\n";
+        return -1;
+      }
   // Ladruno (ADR-77 review wave): defensive, keeps the cache lifecycle uniform
   // across the G2 family -- nothing sig-exempt that recvSelf rewrites may
   // survive a re-receive into a live element.
@@ -794,6 +896,9 @@ void LadrunoLST::Print(OPS_Stream &s, int flag)
     s << "\tformulation:  " << static_cast<int>(formulation) << "  type: " << typeString()
       << "  geom: " << (this->isFinite() ? "finite" : "linear") << "\n";
     s << "\tthickness:  " << thickness << "  rho: " << rho << "\n";
+    if (planeType == 3)                    // Ladruno (#1398)
+      s << "\tAxiSymmetric: x = r, y = z, axis x = 0; -thick is the subtended angle theta = "
+        << thickness << " rad (forces and masses per theta)\n";
     if (bulkVisc_b1 > 0.0 || bulkVisc_b2 > 0.0)   // Ladruno (W2-E1)
       s << "\tbulk viscosity: b1=" << bulkVisc_b1 << " b2=" << bulkVisc_b2 << "\n";
     theMaterial[0]->Print(s, flag);
@@ -856,6 +961,8 @@ Response *LadrunoLST::setResponse(const char **argv, int argc, OPS_Stream &outpu
     // recorders bucket the 3*numgp vector per GP (GAUSS_ID 0..2, paired with
     // the recorder's Triangle_GaussLegendre_2 GP_PARAM = pts[] order) instead
     // of one flat C1..C9 row. Values and order unchanged.
+    // Ladruno (#1398): under AxiSymmetric the material's 4 components [rr, zz, tt, rz] per point,
+    // with the material-level labels (11 = r, 22 = z, 33 = theta, 12 = rz), as LadrunoQuad.
     const bool isStress = LadrunoResp::is(argv[0], "stress");
     for (int i = 0; i < numgp; i++) {
       output.tag("GaussPoint");
@@ -867,11 +974,17 @@ Response *LadrunoLST::setResponse(const char **argv, int argc, OPS_Stream &outpu
       output.attr("tag", theMaterial[i]->getTag());
       output.tag("ResponseType", isStress ? "sigma11" : "eps11");
       output.tag("ResponseType", isStress ? "sigma22" : "eps22");
+      if (planeType == 3)
+        output.tag("ResponseType", isStress ? "sigma33" : "eps33");
       output.tag("ResponseType", isStress ? "sigma12" : "eps12");
       output.endTag(); // NdMaterialOutput
       output.endTag(); // GaussPoint
     }
-    theResponse = new ElementResponse(this, isStress ? 3 : 4, Vector(3 * numgp));
+    theResponse = new ElementResponse(this, isStress ? 3 : 4, Vector((planeType == 3 ? 4 : 3) * numgp));
+  } else if (planeType == 3 && LadrunoResp::is(argv[0], "stressPlaneStrain")) {
+    // Ladruno (#1398): there is no out-of-plane stress here; the hoop stress is in 'stress'
+    opserr << "WARNING LadrunoLST " << this->getTag() << " -- 'stressPlaneStrain' is not "
+              "defined under -type AxiSymmetric (the hoop stress is component 3 of 'stress'); refused\n";
   } else if (LadrunoResp::is(argv[0], "stressPlaneStrain")) {
     // plane-strain stress incl. out-of-plane sigma_zz (NaN when the material
     // doesn't expose it); full GaussPoint/NdMaterialOutput tags so XML-driven
@@ -912,6 +1025,16 @@ int LadrunoLST::getResponse(int responseID, Information &eleInfo)
 {
   if (responseID == 1)
     return eleInfo.setVector(this->getResistingForce());
+
+  if ((responseID == 3 || responseID == 4) && planeType == 3) {   // Ladruno (#1398)
+    static Vector va(4 * numgp);
+    for (int i = 0; i < numgp; i++) {
+      const Vector &s = (responseID == 3) ? theMaterial[i]->getStress() : theMaterial[i]->getStrain();
+      for (int k = 0; k < 4; k++)
+        va(4 * i + k) = s(k);
+    }
+    return eleInfo.setVector(va);
+  }
 
   if (responseID == 3 || responseID == 4) {
     static Vector v(3 * numgp);
@@ -1056,6 +1179,10 @@ void LadrunoLST::setPressureLoadAtNodes(void)
   pressureLoad.Zero();
   if (pressure == 0.0)
     return;
+  if (planeType == 3) {            // Ladruno (#1398): r-weighted
+    this->setPressureLoadAtNodesAxi();
+    return;
+  }
 
   const Vector &node1 = theNodes[0]->getCrds();
   const Vector &node2 = theNodes[1]->getCrds();
@@ -1111,4 +1238,255 @@ void LadrunoLST::setPressureLoadAtNodes(void)
   pressureLoad(0)  += pressure * fac1 *  dy61;
   pressureLoad(11) += pressure * fac2 * -dx61;
   pressureLoad(1)  += pressure * fac1 * -dx61;
+}
+
+// ======================================================================= //
+//  -type AxiSymmetric (Ladruno, #1398)                                     //
+//                                                                          //
+//  x = r >= 0, y = z, axis at r = 0; r and z are interpolated with the     //
+//  element's own N, dV = theta r detJ w (theta = -thick, radians). The     //
+//  4x12 B, node a, columns (u_r, u_z), in the materials' AxiSymmetric      //
+//  order [11, 22, 33, 12]:                                                 //
+//      e_rr : [ dN_a/dr ,    0    ]      e_tt : [ N_a / r ,    0    ]      //
+//      e_zz : [    0    , dN_a/dz ]      g_rz : [ dN_a/dz , dN_a/dr ]      //
+//  (Zienkiewicz, Taylor & Zhu, axisymmetric stress analysis.)              //
+//                                                                          //
+//  THREE points for K and the stresses. They are interior, so N_a / r is   //
+//  finite in elements on the axis. At failure each point adds a condition  //
+//  on the volume strain and a mesh has about 4 unknowns per triangle; the  //
+//  hoop term is not a polynomial, so 6 points would give 6 independent     //
+//  conditions (3 in plane strain): 10 to 26 % more collapse load in a clay //
+//  on the same mesh (#1398). SIX points for the body force and the mass: N_a r is      //
+//  cubic, and nothing there depends on the stress. The two rules leave a   //
+//  small nodal residual in a stress field in equilibrium with gravity:     //
+//  0.4 % of gamma H in the elements on the axis with 16 cells over H,      //
+//  halving with the mesh (0.5 % when both use 3 points).                   //
+// ======================================================================= //
+
+double LadrunoLST::gaussRadius(void) const
+{
+  double r = 0.0;
+  for (int a = 0; a < numnodes; a++)
+    r += shp[2][a] * theNodes[a]->getCrds()(0);
+  return r;
+}
+
+// Refuses a node at r < 0 and, at the points of both rules, r <= 0 or detJ <= 0 (clockwise
+// corners, or a midside far off its edge). setDomain is void, so the flag is the only channel:
+// update() returns -1 and K / P / M are zero while it is set.
+void LadrunoLST::axiSetGeometry(void)
+{
+  axiBadGeom_ = false;
+  double rMax = 0.0, zMin = 0.0, zMax = 0.0;
+  for (int a = 0; a < numnodes; a++) {
+    const Vector &X = theNodes[a]->getCrds();
+    if (a == 0 || fabs(X(0)) > rMax) rMax = fabs(X(0));
+    if (a == 0 || X(1) < zMin) zMin = X(1);
+    if (a == 0 || X(1) > zMax) zMax = X(1);
+  }
+  const double tol = 1.0e-9 * ((zMax - zMin > rMax) ? zMax - zMin : rMax);   // mesher round-off
+  const char *why = 0;
+  int node = -1;
+  for (int a = 0; a < numnodes; a++) {
+    const double r = theNodes[a]->getCrds()(0);
+    axisNode_[a] = (fabs(r) <= tol);
+    if (!(r >= -tol) && node < 0)
+      node = a;
+  }
+  if (node < 0) {
+    for (int i = 0; i < numgp + axiNumBodyPts && why == 0; i++) {
+      const double *x = (i < numgp) ? pts[i] : axiBodyPts[i - numgp];
+      const double detJ = this->shapeFunction(x[0], x[1]);
+      if (!(detJ > 0.0))
+        why = "a non-positive Jacobian (clockwise nodes, or a midside node far off its edge)";
+      else if (!(this->gaussRadius() > 0.0))
+        why = "an integration point at r <= 0";
+    }
+  }
+  if (node < 0 && why == 0)
+    return;
+  axiBadGeom_ = true;
+  opserr << "WARNING LadrunoLST::setDomain -- element " << this->getTag()
+         << " under -type AxiSymmetric (x is the radius, the axis is x = 0): ";
+  if (node >= 0)
+    opserr << "node " << connectedExternalNodes(node) << " has x = r = "
+           << theNodes[node]->getCrds()(0) << " < 0";
+  else
+    opserr << why;
+  opserr << "; the element will refuse every update and the analysis will fail\n";
+}
+
+// u_r = 0 on the axis is the user's boundary condition, and a forgotten midside node is silent:
+// no integration point lies on the axis, so the element answers with a finite, wrong stiffness.
+// Compared with the element's largest displacement, so that a penalty constraint passes.
+int LadrunoLST::axisNodeThatMoved(void)
+{
+  double big = 0.0;
+  for (int a = 0; a < numnodes; a++) {
+    const Vector &d = theNodes[a]->getTrialDisp();
+    for (int k = 0; k < 2; k++)
+      if (fabs(d(k)) > big) big = fabs(d(k));
+  }
+  for (int a = 0; a < numnodes; a++)
+    if (axisNode_[a] && fabs(theNodes[a]->getTrialDisp()(0)) > 1.0e-6 * big)
+      return a;
+  return -1;
+}
+
+void LadrunoLST::formBaxi(Matrix &B, double r)
+{
+  B.Zero();
+  for (int a = 0; a < numnodes; a++) {
+    B(0, 2 * a)     = shp[0][a];
+    B(1, 2 * a + 1) = shp[1][a];
+    B(2, 2 * a)     = shp[2][a] / r;
+    B(3, 2 * a)     = shp[1][a];
+    B(3, 2 * a + 1) = shp[0][a];
+  }
+}
+
+int LadrunoLST::updateAxi(void)
+{
+  if (axiBadGeom_ || axiRadialAccel_)
+    return -1;
+
+  const int moved = this->axisNodeThatMoved();
+  if (moved >= 0) {
+    if (!axisMoveWarned_) {
+      axisMoveWarned_ = true;
+      opserr << "WARNING LadrunoLST::update -- element " << this->getTag() << " under -type AxiSymmetric: "
+             << (moved < 3 ? "corner" : "midside") << " node " << connectedExternalNodes(moved)
+             << " lies on the axis (x = 0) and moves by " << theNodes[moved]->getTrialDisp()(0)
+             << " in x; fix dof 1 of every node on the axis, midside nodes included. The step is refused\n";
+    }
+    return -1;
+  }
+
+  static Vector u(12);
+  for (int a = 0; a < numnodes; a++) {
+    const Vector &d = theNodes[a]->getTrialDisp();
+    u(2 * a)     = d(0);
+    u(2 * a + 1) = d(1);
+  }
+
+  static Vector eps(4);
+  static Matrix B(4, 12);
+  int ret = 0;
+  for (int i = 0; i < numgp; i++) {
+    this->shapeFunction(pts[i][0], pts[i][1]);
+    this->formBaxi(B, this->gaussRadius());
+    eps.addMatrixVector(0.0, B, u, 1.0);
+    // keep the MOST NEGATIVE code, never a sum: a material's refusal must reach analyze()
+    const int rc = theMaterial[i]->setTrialStrain(eps);
+    if (rc != 0 && (ret == 0 || rc < ret))
+      ret = rc;
+  }
+  return ret;
+}
+
+int LadrunoLST::formAxiK(bool initial)
+{
+  K.Zero();
+  if (axiBadGeom_)
+    return -1;
+  static Matrix B(4, 12);
+  for (int i = 0; i < numgp; i++) {
+    const Matrix &D = initial ? theMaterial[i]->getInitialTangent()
+                              : theMaterial[i]->getTangent();
+    const double detJ = this->shapeFunction(pts[i][0], pts[i][1]);
+    const double r = this->gaussRadius();
+    this->formBaxi(B, r);
+    K.addMatrixTripleProduct(1.0, B, D, r * detJ * thickness * wts[i]);
+  }
+  return 0;
+}
+
+void LadrunoLST::formAxiP(void)
+{
+  P.Zero();
+  if (axiBadGeom_)
+    return;
+  static Matrix B(4, 12);
+  for (int i = 0; i < numgp; i++) {
+    const double detJ = this->shapeFunction(pts[i][0], pts[i][1]);
+    const double r = this->gaussRadius();
+    this->formBaxi(B, r);
+    P.addMatrixTransposeVector(1.0, B, theMaterial[i]->getStress(), r * detJ * thickness * wts[i]);
+  }
+
+  const double br = (applyLoad == 0) ? b[0] : appliedB[0];
+  const double bz = (applyLoad == 0) ? b[1] : appliedB[1];
+  if (br == 0.0 && bz == 0.0)
+    return;
+  for (int i = 0; i < axiNumBodyPts; i++) {
+    const double detJ = this->shapeFunction(axiBodyPts[i][0], axiBodyPts[i][1]);
+    const double dvol = this->gaussRadius() * detJ * thickness * axiBodyWts[i];
+    for (int a = 0; a < numnodes; a++) {
+      P(2 * a)     -= dvol * shp[2][a] * br;
+      P(2 * a + 1) -= dvol * shp[2][a] * bz;
+    }
+  }
+}
+
+// HRZ, as the planar lane: int rho N_a^2 dV scaled to the total mass. Positive at every node
+// (on the axis too: N_a^2 r integrates to a positive number), exact in the total. The density
+// is the element's, or the mean of the three materials' (the same number unless a parameter
+// changed one of them).
+void LadrunoLST::formAxiMass(void)
+{
+  K.Zero();
+  if (axiBadGeom_)
+    return;
+  double rhoEl = rho;
+  if (rhoEl == 0.0) {
+    for (int i = 0; i < numgp; i++)
+      rhoEl += theMaterial[i]->getRho();
+    rhoEl /= numgp;
+  }
+  if (rhoEl == 0.0)
+    return;
+  double d[numnodes] = {0.0};
+  double total = 0.0, dsum = 0.0;
+  for (int i = 0; i < axiNumBodyPts; i++) {
+    const double detJ = this->shapeFunction(axiBodyPts[i][0], axiBodyPts[i][1]);
+    const double dm = rhoEl * this->gaussRadius() * detJ * thickness * axiBodyWts[i];
+    total += dm;
+    for (int a = 0; a < numnodes; a++)
+      d[a] += shp[2][a] * shp[2][a] * dm;
+  }
+  for (int a = 0; a < numnodes; a++)
+    dsum += d[a];
+  for (int a = 0; a < numnodes; a++) {
+    K(2 * a, 2 * a)         = d[a] * total / dsum;
+    K(2 * a + 1, 2 * a + 1) = d[a] * total / dsum;
+  }
+}
+
+// -pressure: the edges and the sign of the planar lane, p theta int N (dz, -dr) r over each CCW
+// edge corner - midside - corner. N (2) x tangent (1) x r (2) is of degree 5 on a curved edge:
+// 3 Gauss points are exact. It scales with theta, like every other AxiSymmetric force.
+void LadrunoLST::setPressureLoadAtNodesAxi(void)
+{
+  static const int edge[3][3] = {{0, 3, 1}, {1, 4, 2}, {2, 5, 0}};
+  static const double x3 = 0.774596669241483377;   // sqrt(3/5)
+  static const double gx[3] = {-x3, 0.0, x3};
+  static const double gw[3] = {5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0};
+  for (int e = 0; e < 3; e++)
+    for (int g = 0; g < 3; g++) {
+      const double x = gx[g];
+      const double N[3]  = {0.5 * x * (x - 1.0), 1.0 - x * x, 0.5 * x * (x + 1.0)};
+      const double dN[3] = {x - 0.5, -2.0 * x, x + 0.5};
+      double r = 0.0, dr = 0.0, dz = 0.0;
+      for (int k = 0; k < 3; k++) {
+        const Vector &X = theNodes[edge[e][k]]->getCrds();
+        r  += N[k] * X(0);
+        dr += dN[k] * X(0);
+        dz += dN[k] * X(1);
+      }
+      const double w = pressure * thickness * r * gw[g];
+      for (int k = 0; k < 3; k++) {
+        pressureLoad(2 * edge[e][k])     += w * N[k] * dz;
+        pressureLoad(2 * edge[e][k] + 1) -= w * N[k] * dr;
+      }
+    }
 }
