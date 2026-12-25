@@ -42,6 +42,7 @@
 class SolutionAlgorithm;
 class IncrementalIntegrator;
 class LinearSOE;
+class Vector;
 //class OPS_Stream; //Jeremic@ucdavis.edu taken out since there is an include<iOPS_Stream.h> in LineSearch.h 
 
 class LineSearch: public MovableObject
@@ -52,8 +53,14 @@ class LineSearch: public MovableObject
 
     // virtual functions
     virtual int newStep(LinearSOE &theSOE) =0;
+    // Ladruno (WP-325): dU is the Newton step as the solver returned it, a copy the caller
+    // owns. A search must not read it back from theSOE: many integrators write the increment
+    // of every update() into X. s0 and s1 are dU^R at eta = 0 and at eta = 1, with the sign
+    // of dU^R as the search computes it. On return X is the X found on entry,
+    // times eta if eta > 1: the convergence test never reads less than the full step.
     virtual int search(double s0, 
 		       double s1, 
+		       const Vector &dU,
 		       LinearSOE &theSOE, 
 		       IncrementalIntegrator &theIntegrator) =0;
     virtual void Print(OPS_Stream &s, int flag =0) =0;

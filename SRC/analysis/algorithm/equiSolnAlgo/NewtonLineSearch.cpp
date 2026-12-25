@@ -148,10 +148,14 @@ NewtonLineSearch::solveCurrentStep(void)
 
 
 	//line search direction 
-	const Vector &dx0 = theSOE->getX() ;
+	// Ladruno (WP-325): a copy, not a reference. update() below writes the increment it
+	// applied into X, and so does every update() inside the search.
+	const Vector dx0(theSOE->getX()) ;
 
 	//initial value of s
-	double s0 = - (dx0 ^ Resid0) ; 
+	// Ladruno (WP-325): +dx0^R here and below, as the searches compute it. Upstream passed
+	// -dx0^R at eta = 0 and 1, so inside the search an equal sign read as a bracket.
+	double s0 = dx0 ^ Resid0 ; 
 
 	{ OPS_PROFILE_SCOPE("update");
 	if (theIntegrator->update(theSOE->getX()) < 0) {
@@ -178,12 +182,12 @@ NewtonLineSearch::solveCurrentStep(void)
 	  const Vector &Resid = theSOE->getB() ;
 	  
 	  //new value of s 
-	  double s = - ( dx0 ^ Resid ) ;
+	  double s = dx0 ^ Resid ;  // Ladruno (WP-325)
 	  
 	  // Ladruno (WP-261): a failed Integrator update / formUnbalance inside the
 	  // line search (e.g. an element whose local solve did not converge) fails the
 	  // step; upstream ignored the return and tested the failed trial state.
-	  if (theLineSearch != 0 && theLineSearch->search(s0, s, *theSOE, *theIntegrator) < 0) {
+	  if (theLineSearch != 0 && theLineSearch->search(s0, s, dx0, *theSOE, *theIntegrator) < 0) {
 	    opserr << "WARNING NewtonLineSearch::solveCurrentStep() - the LineSearch failed\n";
 	    return -4;
 	  }

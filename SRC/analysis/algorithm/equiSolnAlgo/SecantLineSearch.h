@@ -60,6 +60,7 @@ class SecantLineSearch: public LineSearch
     int newStep(LinearSOE &theSOE);
     int search(double s0, 
 	       double s1, 
+	       const Vector &dU,  // Ladruno (WP-325)
 	       LinearSOE &theSOE, 
 	       IncrementalIntegrator &theIntegrator);
 
