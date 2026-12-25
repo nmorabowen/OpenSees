@@ -56,6 +56,11 @@
 
 // WP-222: memo of the pure kernel stages of resolveAndBuildTransfer (see
 // LadrunoMembraneMemo.h). Emptied when the last membrane is destroyed.
+//
+// Each store is allocated once and never destroyed. At exit() a function-local
+// static dies BEFORE the global `theDomain`, whose destructor still deletes
+// membranes: ~LadrunoMembrane then cleared a dead store and wrote into freed
+// memory (#1549; OpenSeesMP decks that end without `wipe` or `exit`).
 namespace {
 
 struct TestMeshValue {
@@ -72,20 +77,20 @@ struct DiaphragmValue {
 
 LadrunoMembraneMemo::Store<TestMeshValue> &testMeshMemo()
 {
-  static LadrunoMembraneMemo::Store<TestMeshValue> s;
-  return s;
+  static auto *s = new LadrunoMembraneMemo::Store<TestMeshValue>;
+  return *s;
 }
 
 LadrunoMembraneMemo::Store<LadrunoMembraneKernel::DistributionResult> &distributionMemo()
 {
-  static LadrunoMembraneMemo::Store<LadrunoMembraneKernel::DistributionResult> s;
-  return s;
+  static auto *s = new LadrunoMembraneMemo::Store<LadrunoMembraneKernel::DistributionResult>;
+  return *s;
 }
 
 LadrunoMembraneMemo::Store<DiaphragmValue> &diaphragmMemo()
 {
-  static LadrunoMembraneMemo::Store<DiaphragmValue> s;
-  return s;
+  static auto *s = new LadrunoMembraneMemo::Store<DiaphragmValue>;
+  return *s;
 }
 
 std::atomic<long> liveMembranes{0};
