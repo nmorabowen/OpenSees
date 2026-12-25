@@ -313,34 +313,13 @@ def after_a_failed_step(ops, mat, clock, nsteps=15):
 
 
 # ASDShellQ4 evaluates its materials in update(). The other three have no update(): they evaluate them whenever a
-# force or a tangent is asked for, also when no step is open.
+# force or a tangent is asked for, also between two steps.
 SHELLS = ("ASDShellQ4", "ShellMITC4", "ShellDKGQ", "ShellNLDKGQ")
 
 
-def shell_forces(ops, element, clock, folder, nsteps=15, concrete=None):
-    """One layered shell (ASDConcrete3D and ASDSteel1D bars) stretched past cracking in equal LoadControl steps.
-    Returns the axial force of the last converged step read in every way there is: right after the step, then after a
-    refused step, then restored from a database into an empty model. `concrete`: the arguments of another nDMaterial to
-    use in place of ASDConcrete3D (tag 1)."""
-    import os
-
-    def analysis():
-        ops.constraints("Transformation")
-        ops.numberer("Plain")
-        ops.system("FullGeneral")
-        ops.test("NormDispIncr", 1.0e-10, 30, 0)
-        ops.algorithm("Newton")
-        ops.integrator("LoadControl", 1.0)
-        ops.analysis("Static")
-
-    def force():
-        f = ops.eleForce(1)
-        return f[6] + f[12]
-
-    def reaction():
-        ops.reactions()
-        return -ops.nodeReaction(1, 1) - ops.nodeReaction(4, 1)
-
+def shell(ops, element, clock, concrete=None):
+    """One layered unit shell (concrete, and ASDSteel1D bars that stay elastic) free to stretch in its plane.
+    `concrete`: the arguments of another nDMaterial to use in place of ASDConcrete3D (tag 1)."""
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
     ops.nDMaterial(*(concrete or ("ASDConcrete3D", 1, E_C, 0.2, *LAWS)), "-implex", *clock_args(clock))
@@ -350,31 +329,153 @@ def shell_forces(ops, element, clock, folder, nsteps=15, concrete=None):
     for i, (x, y, _) in enumerate(CUBE[:4], 1):
         ops.node(i, float(x), float(y), 0.0)
         ops.fix(i, 0 if x else 1, 0 if y else 1, 1, 1, 1, 1)
+        ops.mass(i, 1.0e-3, 1.0e-3, 0.0, 0.0, 0.0, 0.0)
     ops.element(element, 1, 1, 2, 3, 4, 1)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
+
+
+def _shell_analysis(ops, integrator, tol=1.0e-10):
+    ops.constraints("Transformation")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.test("NormDispIncr", tol, 30, 0)
+    ops.algorithm("Newton")
+    ops.integrator(*integrator)
+    ops.analysis("Static")
+
+
+def _axial(ops):
+    f = ops.eleForce(1)
+    return f[6] + f[12]
+
+
+def _reaction(ops):
+    ops.reactions()
+    return -ops.nodeReaction(1, 1) - ops.nodeReaction(4, 1)
+
+
+def shell_forces(ops, element, clock, folder, nsteps=15, concrete=None):
+    """`shell` stretched past cracking in equal LoadControl steps. Returns the axial force of the last converged step
+    read in every way there is: right after the step, after a load applied at another time and taken back, after a
+    refused step, and restored from a database, into an empty model and once more over the live one."""
+    import os
+
+    shell(ops, element, clock, concrete)
     for d in (2, 3):
         ops.sp(d, 1, UNIT["concrete3d"])
     files = [os.path.join(folder, f"{element}_{clock}_{k}.out") for k in ("ele", "node")]
     ops.recorder("Element", "-file", files[0], "-ele", 1, "force")
     ops.recorder("Node", "-file", files[1], "-node", 1, 4, "-dof", 1, "reaction")
-    analysis()
+    _shell_analysis(ops, ("LoadControl", 1.0))
     assert ops.analyze(nsteps) == 0
-    out = {"eleForce": force(), "reactions": reaction()}
+    out = {"eleForce": _axial(ops), "reactions": _reaction(ops)}
     ops.remove("recorders")
     rows = [[float(v) for v in open(f).read().split("\n")[nsteps - 1].split()] for f in files]
     out["element recorder"], out["reaction recorder"] = rows[0][6] + rows[0][12], -sum(rows[1])
+    if element != "ASDShellQ4":                           # that one keeps the forces of the probe in update()
+        ops.ladrunoTrialResidualNorm(nsteps - 0.5)
+        out["eleForce after a load probe"], out["reactions after a load probe"] = _axial(ops), _reaction(ops)
     ops.test("NormDispIncr", 1.0e-30, 1, 0)
     assert ops.analyze(1) != 0
-    out["eleForce after a refused step"], out["reactions after a refused step"] = force(), reaction()
+    out["eleForce after a refused step"], out["reactions after a refused step"] = _axial(ops), _reaction(ops)
     db = os.path.join(folder, f"{element}_{clock}_db")
     ops.database("File", db)
     ops.save(1)
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
     ops.database("File", db)
-    ops.restore(1)
-    out["eleForce after a restore"], out["reactions after a restore"] = force(), reaction()
+    for k in ("a restore", "a second restore"):
+        ops.restore(1)
+        out[f"eleForce after {k}"], out[f"reactions after {k}"] = _axial(ops), _reaction(ops)
+    ops.wipe()
+    return out
+
+
+def shell_dc(ops, element, clock, eigen_at=None, nsteps=18, concrete=None):
+    """`shell` pushed by DisplacementControl. `eigen_at`: ask for one eigenvalue after that step; the first call makes
+    the integrator rebuild its reference load at the committed state. Rows: iterations, eleForce, reaction. Last,
+    after a loadConst, the force in a response-spectrum mode of zero amplitude imposed about the committed state."""
+    shell(ops, element, clock, concrete)
+    ops.equalDOF(2, 3, 1)
+    ops.load(2, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    _shell_analysis(ops, ("DisplacementControl", 2, 1, UNIT["concrete3d"]))
+    rows = []
+    for i in range(1, nsteps + 1):
+        assert ops.analyze(1) == 0, (element, clock, i)
+        its = ops.testIter()
+        if i == eigen_at:
+            ops.eigen("-fullGenLapack", 1)
+        rows.append([its, _axial(ops), _reaction(ops)])
+    ops.loadConst("-time", 0.0)
+    ops.eigen("-fullGenLapack", 1)
+    ops.modalProperties("-unorm")
+    ops.responseSpectrumAnalysis(1, "-Tn", 0.0, 100.0, "-Sa", 1.0e-14, 1.0e-14, "-mode", 1, "-increment")
+    mode = _axial(ops)
+    ops.wipe()
+    return rows, mode
+
+
+# Integrators whose no-flag ratio is 1 inside every step of a constant size, and the time at which they evaluate the
+# materials, in steps. KRAlphaExplicit_TP and the starter of CentralDifferenceLadruno also form the unbalance at the
+# old time, where that ratio is 0.
+TRANSIENT = {
+    "Newmark": (1.0, "Newmark", 0.5, 0.25),
+    "HHT": (0.9, "HHT", 0.9),
+    "HHT_TP": (1.0, "HHT_TP", 0.9),
+    "KRAlphaExplicit": (2.0 / 3.0, "KRAlphaExplicit", 0.5),
+    "KRAlphaExplicit_TP": (1.0, "KRAlphaExplicit_TP", 0.5),
+    "CentralDifferenceLadruno": (1.0, "CentralDifferenceLadruno"),
+}
+
+
+def transient(ops, clock, integrator, dt=0.01, nsteps=60):
+    """An ASDConcrete1D bar beside an elastic one, with a mass and a rising force: 30 static steps into the softening
+    branch, then `nsteps` of a transient analysis with the step `dt`. The static steps have the size that makes the
+    no-flag ratio 1 in the first transient step too. Rows: displacement, stress, damage."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    ops.uniaxialMaterial("ASDConcrete1D", 1, E_C, *LAWS, "-implex", *clock_args(clock))
+    ops.uniaxialMaterial("Elastic", 2, 0.5 * E_C)
+    ops.node(1, 0.0)
+    ops.node(2, 1.0)
+    ops.fix(1, 1)
+    ops.mass(2, 40.0)
+    ops.element("Truss", 1, 1, 2, 1.0, 1)
+    ops.element("Truss", 2, 1, 2, 1.0, 2)
+    ops.timeSeries("Linear", 1, "-factor", 18.0)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 1.0)
+    at, *args = TRANSIENT[integrator]
+    _shell_analysis(ops, ("LoadControl", at * dt), 1.0e-13)
+    assert ops.analyze(round(30 / at)) == 0
+    ops.wipeAnalysis()
+    ops.constraints("Plain")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.test("NormDispIncr", 1.0e-13, 60, 0)
+    explicit = "Explicit" in integrator or "CentralDifference" in integrator
+    ops.algorithm("Linear" if explicit else "Newton")
+    ops.integrator(*args)
+    ops.analysis("Transient")
+    rows = []
+    for _ in range(nsteps):
+        assert ops.analyze(1, dt) == 0, (integrator, clock)
+        rows.append([ops.nodeDisp(2, 1)] + resp(ops, "concrete1d", "stress") + resp(ops, "concrete1d", "damage"))
+    ops.wipe()
+    return rows
+
+
+def tester_curve(ops, clock):
+    """An ASDSteel1D bar yields in a model; then, without a wipe, the material tester runs the same law."""
+    _sp_series(ops, "steel1d", clock)
+    assert ops.analyze(8) == 0
+    ops.uniaxialMaterial("ASDSteel1D", 7, *STEEL, "-implex", *clock_args(clock))
+    ops.testUniaxialMaterial(7)
+    out = []
+    for k in range(1, 16):
+        ops.setStrain(k * UNIT["steel1d"])
+        out.append(ops.getStress())
     ops.wipe()
     return out
 

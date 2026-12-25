@@ -37,6 +37,7 @@
 //
 // Nothing commits unless `ndTest commit` is called, so trials are free.
 
+#include <LadrunoMaterialStatus.h>   // Ladruno WP-260r: LadrunoStepScope
 #include <TclNDMaterialTester.h>
 
 #include <cmath>
@@ -85,6 +86,7 @@ static int ndTestVector(Tcl_Interp *interp, const Vector &v)
 
 static int ndTestSetStrain(Tcl_Interp *interp, const Vector &e)
 {
+  LadrunoStepScope ladrunoStep(LADRUNO_STEP_OPEN);   // WP-260r: a strain step, although no Domain time passes
   if (theMaterial->setTrialStrain(e) < 0)
     return ndTestError(interp, "the material refused the trial strain");
   return TCL_OK;

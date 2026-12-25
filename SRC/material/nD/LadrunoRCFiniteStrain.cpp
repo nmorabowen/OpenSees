@@ -321,7 +321,7 @@ LadrunoRCFiniteStrain::~LadrunoRCFiniteStrain() {}
 double LadrunoRCFiniteStrain::implexTimeFactor(void) const
 {
   // Ladruno WP-260r2: as LadrunoRCConcrete::implexTimeFactor
-  if (P.implex && P.implexClockStep) return ladrunoBetweenSteps() ? 0.0 : P.implexAlpha;
+  if (P.implex && P.implexClockStep) return ladrunoAtCommittedState() ? 0.0 : P.implexAlpha;
   if (!P.implex || !commitDone) return P.implexAlpha;
   if (dtime_n_commit <= 0.0 || dtime_n <= 0.0) return P.implexAlpha;
   double tf = dtime_n / dtime_n_commit * P.implexAlpha;
