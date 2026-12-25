@@ -32,8 +32,9 @@
 // Coarse space: the multilinear functions of the nodes with even indices (cell size 2h), one per free
 // component, plus the displacement increments of the last accepted steps. A parent node that is not in
 // the step's node set (air) is left out and the other weights rescaled; a fixed parent counts as zero.
-// Any set of columns gives a valid preconditioner, so odd cell counts, B-spline folds and the ghost
-// layer need no special case.
+// Any set of columns gives a valid projection P^T K P, so odd cell counts, B-spline folds and the ghost
+// layer need no special case. The folded matrix is not one, and can be singular where P^T K P is not:
+// factor() then refuses it and the caller sets up without folding.
 //
 // Coarse matrix: P^T K P is summed particle by particle with the same linearized stress update the
 // matrix-free product uses (the caller's kernel), F-bar's corner coupling included, so it may be
@@ -87,7 +88,7 @@ class MFCoarse {
   template <class Loop>
   void setup(const Grid &g, const std::vector<long> &ext, const MFElementView &v, int N, bool fold, const Loop &loop)
   {
-    nd = v.nd; nAct = v.nAct; kX = 0; X.clear(); patternNew = true;
+    nd = v.nd; nAct = v.nAct; kX = 0; X.clear(); patternNew = true; folded = fold;
     cn[0] = cn[1] = cn[2] = 1;
     const int c0 = half(-g.ghost);
     for (int d = 0; d < nd; d++) cn[d] = half(g.n[d] + g.ghost + 1) - c0 + 1;
@@ -132,7 +133,7 @@ class MFCoarse {
       pPtr[i + 1] = (int)pIdx.size();
     }
     // every particle's box of coarse nodes. One that reaches over three planes in a direction is folded: the
-    // outer plane it leans on least is left out (addParticle)
+    // outer plane it leans on least is left out (addParticle), and one without a node before any other
     std::vector<int> pLo((size_t)N * 3, 0), pExt((size_t)N * 3, 1);
     pBox.assign((size_t)N * 3, 0); pDrop.assign((size_t)N * 3, 0);
     std::vector<int> pNear((size_t)N, 0), pFar((size_t)N, 0);   // its fine nodes, counted from the box's first plane
@@ -155,13 +156,22 @@ class MFCoarse {
           pBox[3 * (size_t)p + d] = pLo[3 * (size_t)p + d] = a[d];
           pExt[3 * (size_t)p + d] = b[d] - a[d] + 1;
           if (!fold || b[d] - a[d] != 2) continue;
-          double low = 0.0, high = 0.0;                    // how much of the gradients each outer plane takes
+          // how much of the gradients each outer plane takes; a held component of a fine node takes nothing
+          double low = 0.0, high = 0.0;
           for (int k = v.pOff[p]; k < v.pOff[p + 1]; k++) {
-            const int l = lo[3 * (size_t)v.pLoc[k] + d], h = hi[3 * (size_t)v.pLoc[k] + d];
+            const int i = v.pLoc[k];
             double w = 0.0;
-            for (int c = 0; c < nd; c++) w += std::fabs(v.pdW[(size_t)k * nd + c]);
-            if (l == a[d]) low += (h == l) ? 2.0 * w : w;
-            if (h == b[d]) high += (h == l) ? 2.0 * w : w;
+            int nf = 0;
+            for (int c = 0; c < nd; c++) {
+              w += std::fabs(v.pdW[(size_t)k * nd + c]);
+              if (!v.isFixed[nd * i + c]) nf++;
+            }
+            w *= nf;
+            for (int q = pPtr[i]; q < pPtr[i + 1]; q++) {
+              const int at = cIjk[(size_t)nd * pIdx[q] + d];
+              if (at == a[d]) low += pWgt[q] * w;
+              if (at == b[d]) high += pWgt[q] * w;
+            }
           }
           pDrop[3 * (size_t)p + d] = (low < high) ? -1 : 1;
           pExt[3 * (size_t)p + d] = 2;
@@ -375,8 +385,18 @@ class MFCoarse {
 
   // Factor the grid part and eliminate it from the increments' few equations, where a pivot that is
   // round-off (an increment the grid functions already contain) is dropped. False = do not use it.
+  // Folding can cancel all gradients of a loose piece next to a gap. Its row is then round-off, which the known
+  // solution below cannot show, as its right side comes from the same row. Unfolded, a small row is a node with
+  // little material, and sound.
   bool factor(MFCoarseSolver &s)
   {
+    double least = 1e300, most = 0.0;
+    for (int j = 0; folded && j < nC; j++) {
+      const double a = std::fabs(entry(j, j));
+      least = std::min(least, a);
+      most = std::max(most, a);
+    }
+    if (folded && !(least > 1.0e-14 * most)) return false;
     if (nC == 0 || !s.factor(nC, ptr, row, val, patternNew)) return false;
     patternNew = false;
     std::vector<double> w((size_t)nC), b((size_t)nC, 0.0);   // a known solution shows a singular matrix
@@ -459,7 +479,7 @@ class MFCoarse {
 
  private:
   int nd = 0, nAct = 0, nC = 0, kX = 0, span = 1, box = 1, mLoc = 1, wAdj = 1, cn[3] = {1, 1, 1};
-  bool patternNew = true;
+  bool patternNew = true, folded = false;
   const char *fixedMask = nullptr;
   std::vector<int> latNode, cIjk, cDof, cFree;             // coarse nodes by lattice position; theirs, their unknowns
   std::vector<int> pBox;                                   // a particle's first coarse node before folding,

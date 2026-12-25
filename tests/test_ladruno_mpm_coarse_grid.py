@@ -293,3 +293,27 @@ def test_two_phase_is_refused(capfd):
     assert int(ops.mpm("info", "acceptedSteps")) == 0
     assert "single-phase only" in capfd.readouterr().err
     ops.wipe()
+
+
+def test_a_loose_piece_over_a_gap_keeps_the_coarse_grid():
+    """WP-1500: four particles above a gap hang on one row of nodes. Folding cancelled their gradients, and the sparse
+    solver returned corrections 1e30 too large without calling the matrix singular."""
+    x, it = {}, {}
+    for name, opts in (("blocks", ()), ("two", FROM_START)):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.nDMaterial("LadrunoJ2", 1, 1.0e7 / 1.2, 1.0e7 / 2.6, "-iso", "voce", 1.0e9, 0.0, 0.0, 0.0)
+        ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 1.0, "-cells", 12, 9, "-basis", "gimp")
+        ops.mpm("mode", "quasiStatic", "-matrixFree")
+        ops.mpm("solver", "matrixFree", "-tol", 1e-6, *opts)
+        at = [(0.5 * (i + 0.5), 3.97 - 0.5 * k) for i in range(24) for k in range(8)]
+        at += [(6.05 + 0.45 * i, 6.03 + 0.45 * k) for i in range(2) for k in range(2)]
+        for n, (a, b) in enumerate(at):
+            ops.mpm("particle", n + 1, 1, 1, 1900.0, 0.25, "-x", a, b, "-lp", 0.25, 0.25)
+        ops.mpm("fix", "xmin", "x"); ops.mpm("fix", "xmax", "x"); ops.mpm("fix", "ymin", "xy")
+        ops.mpm("gravity", 0.0, -9.81); ops.mpm("massCutoff", 0.05)
+        assert ops.mpm("analyze", 1, 0.02) == 0, name
+        x[name], it[name] = np.array(ops.mpm("particleData", "x")), _info()
+    assert it["two"]["mfCoarseBuilds"] > 0 and it["two"]["mfCoarseFallbacks"] == 0, it
+    assert it["two"]["mfKrylovIters"] < it["blocks"]["mfKrylovIters"], it
+    assert np.abs(x["two"] - x["blocks"]).max() < 1e-5
