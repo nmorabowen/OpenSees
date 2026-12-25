@@ -45,7 +45,7 @@ class LysmerVelocityLoader : public ElementalLoad
 
 	private:
 		int dir;
-		static Vector data;
+		static thread_local Vector data;  // Ladruno WP-283: getData() runs on threaded element loops
 };
 
 #endif

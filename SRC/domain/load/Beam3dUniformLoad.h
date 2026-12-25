@@ -51,7 +51,7 @@ class Beam3dUniformLoad : public ElementalLoad
     double wy;  // Transverse
     double wz;  // Transverse
     double wx;  // Axial
-    static Vector data;
+    static thread_local Vector data;  // Ladruno WP-283: getData() runs on threaded element loops
 };
 
 #endif

@@ -30,7 +30,7 @@
 #include <ShellThermalAction.h>
 #include <Vector.h>
 
-Vector ShellThermalAction::data(18);
+thread_local Vector ShellThermalAction::data(18);  // Ladruno WP-283
 
 ShellThermalAction::ShellThermalAction(int tag, 
                          double t1, double locY1, double t2, double locY2,
