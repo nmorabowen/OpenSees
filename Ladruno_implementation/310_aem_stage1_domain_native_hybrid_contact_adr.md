@@ -280,6 +280,14 @@ Both Domain-native Mode A (`LadrunoAEMInterface{2D,3D}`) and frozen Mode F (`Lad
 
 ---
 
+### D9 — Mode-A Rayleigh Damping Across Restore and Reset (`#1469`)
+
+1. **Element serialization (format version 5):** `LadrunoAEMInterface2D::sendSelf/recvSelf` and `LadrunoAEMInterface3D::sendSelf/recvSelf` bump `kFormatVersion` from `4` to `5` (keeping `ID(14)`), serialize `(alphaM, betaK, betaK0, betaKc)`, and append the committed tangent matrix `*Kc` (`36` doubles in 2D, `144` in 3D, gated by bit 2 of `stateFlag`) **only when `betaKc != 0`**. `recvSelf` assigns the factors and `*Kc` directly without calling `setRayleighDampingFactors` (safe when `getDomain() == nullptr`), and `Element::setRayleighDampingFactors` preserves an existing `*Kc` on subsequent damping evaluation or an explicit `rayleigh` call. Databases saved by earlier builds (version $\le 4$) are refused with an explicit error.
+2. **Nodal mass-proportional damping (`alphaM`) on restore:** `LadrunoAEMInterface{2D,3D}` carry zero element mass; `alphaM` acts exclusively through the rigid-block `Node`s (`Node::sendSelf`/`recvSelf` is upstream vanilla and does not serialize `Node::alphaM`). After `restore`, a model using `alphaM != 0` must re-issue `rayleigh(alphaM, betaK, betaK0, betaKc)` to restore nodal mass-proportional damping; re-issuing `rayleigh` does **not** overwrite the restored `*Kc` on the interface elements.
+3. **Reset (`revertToStart`):** `Element::revertToStart()` does not refresh `*Kc`. Both `LadrunoAEMInterface2D::revertToStart()` and `LadrunoAEMInterface3D::revertToStart()` now set `*Kc = K_` after `update()` whenever `Kc != nullptr`, so `reset` clears any cracked/separated committed tangent left over from a prior run.
+
+---
+
 ## 3. Phased Implementation Plan (One PR per Slice)
 
 | Slice / Repo | Scope | Acceptance Gate (Zone-A Ubuntu + Windows) |

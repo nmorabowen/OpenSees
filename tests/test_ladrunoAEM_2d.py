@@ -5697,3 +5697,260 @@ def test_p4b_2d_mode_f_cancelling_contact_excluded():
         )
     finally:
         ops.wipe()
+
+
+def test_mode_a_2d_rayleigh_restore_elastic_and_sliding(tmp_path):
+    """Issue #1469 (2D): save/restore preserves Rayleigh factors and the
+    committed tangent Kc (saved iff betaKc != 0) across a new process for
+    betaK, betaK0, betaKc and all3 without re-issuing rayleigh; re-issuing
+    rayleigh after restore restores nodal alphaM without overwriting the
+    restored sliding Kc; revertToStart (reset) after separation refreshes Kc
+    to the intact tangent; live restore clears betaKc/Kc; and v4 databases are
+    refused."""
+    ops_dir = os.path.dirname(ops.__file__)
+    dt = 0.005
+    n_before = 4
+    n_after = 6
+
+    def _model_setup_src(sliding: bool) -> str:
+        if not sliding:
+            return (
+                "ops.model('basic', '-ndm', 2, '-ndf', 3)\n"
+                "ops.node(1, 0.0, 0.0); ops.node(2, 0.0, 1.0)\n"
+                "ops.fix(1, 1, 1, 1)\n"
+                "ops.mass(2, 5000.0, 5000.0, 800.0)\n"
+                "ops.element('LadrunoAEMInterface2D', 1, 1, 2, -0.5, 0.5, 0.5, 0.5, 1.0, 4,\n"
+                "            '-E', 3.0e9, '-G', 1.2e9)\n"
+                "ops.timeSeries('Linear', 1)\n"
+                "ops.pattern('Plain', 1, 1)\n"
+                "ops.load(2, 4.0e7, -1.0e7, 2.0e6)\n"
+            )
+        # Cracked concrete face under constant vertical compression and ramping shear
+        # so the face cracks in shear and is actively sliding at step n_before.
+        return (
+            "ops.model('basic', '-ndm', 2, '-ndf', 3)\n"
+            "ops.node(1, 0.0, 0.0); ops.node(2, 0.0, 1.0)\n"
+            "ops.fix(1, 1, 1, 1)\n"
+            "ops.fix(2, 0, 0, 1)\n"
+            "ops.mass(2, 5000.0, 5000.0, 800.0)\n"
+            "ops.element('LadrunoAEMInterface2D', 1, 1, 2, -0.5, 0.5, 0.5, 0.5, 1.0, 4,\n"
+            "            '-E', 25.0e9, '-G', 10.0e9,\n"
+            "            '-concrete', 1.5e6, 30.0e6, 0.002, 0.006, 1.2e6, 0.5, 0.0, 0.05, 0.0,\n"
+            "            '-gf', 5000.0, '-gfII', 5000.0)\n"
+            "ops.timeSeries('Constant', 1)\n"
+            "ops.pattern('Plain', 1, 1)\n"
+            "ops.load(2, 0.0, -2.0e6, 0.0)\n"
+            "ops.timeSeries('Linear', 2)\n"
+            "ops.pattern('Plain', 2, 2)\n"
+            "ops.load(2, 2.5e8, 0.0, 0.0)\n"
+        )
+
+    def _analysis_setup_src() -> str:
+        return (
+            "ops.constraints('Plain'); ops.numberer('Plain'); ops.system('FullGeneral')\n"
+            "ops.test('NormDispIncr', 1.0e-12, 50); ops.algorithm('Newton')\n"
+            "ops.integrator('Newmark', 0.5, 0.25); ops.analysis('Transient')\n"
+        )
+
+    def _run_sub(code: str) -> str:
+        script = (
+            f"import json, os, sys; os.environ['LADRUNO_OPENSEES_QUIET']='1'\n"
+            f"sys.path.insert(0, r'{ops_dir}')\n"
+            f"if hasattr(os, 'add_dll_directory'): os.add_dll_directory(r'{ops_dir}')\n"
+            f"import opensees as ops\n" + code
+        )
+        res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+        assert res.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+        return res.stdout
+
+    # (label, (alphaM, betaK, betaK0, betaKc), reissue_rayleigh_for_alphaM)
+    cases = [
+        ("betaK", (0.0, 1.5e-3, 0.0, 0.0), False),
+        ("betaK0", (0.0, 0.0, 1.5e-3, 0.0), False),
+        ("betaKc", (0.0, 0.0, 0.0, 1.5e-3), False),
+        ("all3", (0.0, 5.0e-4, 5.0e-4, 5.0e-4), False),
+        ("alphaM_reissue", (4.0, 0.0, 0.0, 0.0), True),
+        ("all4_reissue", (4.0, 5.0e-4, 5.0e-4, 5.0e-4), True),
+    ]
+
+    vec_sizes_by_case: dict[tuple[bool, str], set[int]] = {}
+    first_step_disp: dict[tuple[bool, str], np.ndarray] = {}
+    for sliding in (False, True):
+        for label, (am, bk, bk0, bkc), reissue in cases:
+            db_dir = tmp_path / f"db2d_{'slide' if sliding else 'el'}_{label}"
+            db_dir.mkdir(parents=True, exist_ok=True)
+            db_base = str(db_dir / "chk")
+
+            out_cont = _run_sub(
+                _model_setup_src(sliding)
+                + f"ops.rayleigh({am!r}, {bk!r}, {bk0!r}, {bkc!r})\n"
+                + _analysis_setup_src()
+                + f"ops.database('File', r'{db_base}')\n"
+                + f"assert ops.analyze({n_before}, {dt!r}) == 0\n"
+                + "dmg = float(ops.eleResponse(1, 'damage')[0])\n"
+                + "sep = float(ops.eleResponse(1, 'separated')[0])\n"
+                + "f_save = [float(x) for x in ops.eleResponse(1, 'force')]\n"
+                + "ops.save(1)\n"
+                + "hist = []\n"
+                + f"for _ in range({n_after}):\n"
+                + f"    assert ops.analyze(1, {dt!r}) == 0\n"
+                + "    hist.append([\n"
+                + "        [float(x) for x in ops.nodeDisp(2)],\n"
+                + "        [float(x) for x in ops.nodeVel(2)],\n"
+                + "        [float(x) for x in ops.eleResponse(1, 'force')],\n"
+                + "    ])\n"
+                + "print('CONT_JSON', json.dumps({'dmg': dmg, 'sep': sep, 'f_save': f_save, 'hist': hist}))\n"
+            )
+            cont = json.loads(out_cont.split("CONT_JSON ", 1)[1])
+            if sliding:
+                assert cont["dmg"] > 0.0, f"2D sliding case {label} did not crack before save"
+                assert cont["sep"] == 0.0, f"2D sliding case {label} separated unexpectedly"
+                assert abs(cont["f_save"][3]) > 0.95e6, f"2D sliding case {label} not sliding at save: {cont['f_save']}"
+
+            vec_sizes = {int(p.name.split(".VECs.")[1].split(".")[0]) for p in db_dir.glob("*.VECs.*")}
+            vec_sizes_by_case[(sliding, label)] = vec_sizes
+            first_step_disp[(sliding, label)] = np.asarray(cont["hist"][0][0], dtype=float)
+
+            reissue_line = f"ops.rayleigh({am!r}, {bk!r}, {bk0!r}, {bkc!r})\n" if reissue else ""
+            out_rest = _run_sub(
+                f"ops.database('File', r'{db_base}')\n"
+                + "ops.restore(1)\n"
+                + reissue_line
+                + _analysis_setup_src()
+                + "hist = []\n"
+                + f"for _ in range({n_after}):\n"
+                + f"    assert ops.analyze(1, {dt!r}) == 0\n"
+                + "    hist.append([\n"
+                + "        [float(x) for x in ops.nodeDisp(2)],\n"
+                + "        [float(x) for x in ops.nodeVel(2)],\n"
+                + "        [float(x) for x in ops.eleResponse(1, 'force')],\n"
+                + "    ])\n"
+                + "print('REST_JSON', json.dumps({'hist': hist}))\n"
+            )
+            rest = json.loads(out_rest.split("REST_JSON ", 1)[1])
+
+            for step_i, (c_step, r_step) in enumerate(zip(cont["hist"], rest["hist"]), start=1):
+                for field_name, c_vec, r_vec in zip(("disp", "vel", "force"), c_step, r_step):
+                    c_arr = np.asarray(c_vec, dtype=float)
+                    r_arr = np.asarray(r_vec, dtype=float)
+                    scale = max(float(np.max(np.abs(c_arr))), 1.0e-12)
+                    rel_err = float(np.max(np.abs(r_arr - c_arr))) / scale
+                    assert rel_err < 1.0e-12, (
+                        f"2D {'sliding' if sliding else 'elastic'} {label} step {step_i} {field_name}: "
+                        f"rel_err={rel_err:.3e} >= 1e-12 (cont={c_vec}, rest={r_vec})"
+                    )
+
+        # Verify Kc (36 doubles) is saved ONLY when betaKc != 0
+        no_kc = max(vec_sizes_by_case[(sliding, "betaK0")])
+        with_kc = max(vec_sizes_by_case[(sliding, "betaKc")])
+        assert with_kc - no_kc == 36, (
+            f"2D {'sliding' if sliding else 'elastic'}: expected +36 doubles for Kc, got {no_kc} -> {with_kc}"
+        )
+        if sliding:
+            # Confirm Kc (committed sliding tangent) genuinely differs from K0 (stick tangent)
+            u_k0 = first_step_disp[(True, "betaK0")]
+            u_kc = first_step_disp[(True, "betaKc")]
+            sep_diff = float(np.max(np.abs(u_kc - u_k0))) / max(float(np.max(np.abs(u_kc))), 1e-12)
+            assert sep_diff > 0.1, f"2D sliding betaKc did not diverge from betaK0 ({sep_diff:.3e})"
+
+    # revertToStart (reset): separate a betaKc-damped face, reset, and confirm damping matches a fresh model
+    reset_src = (
+        "def build_model():\n"
+        "    ops.wipe()\n"
+        "    ops.model('basic', '-ndm', 2, '-ndf', 3)\n"
+        "    ops.node(1, 0.0, 0.0); ops.node(2, 0.0, 1.0)\n"
+        "    ops.fix(1, 1, 1, 1); ops.fix(2, 0, 0, 1)\n"
+        "    ops.mass(2, 5000.0, 5000.0, 800.0)\n"
+        "    ops.element('LadrunoAEMInterface2D', 1, 1, 2, -0.5, 0.5, 0.5, 0.5, 1.0, 4,\n"
+        "                '-E', 25.0e9, '-G', 10.0e9,\n"
+        "                '-concrete', 1.5e6, 30.0e6, 0.002, 0.006, 1.2e6, 0.5, 0.0, 0.001, 0.0)\n"
+        "    ops.rayleigh(0.0, 0.0, 0.0, 1.5e-3)\n"
+        "build_model()\n"
+        "ops.timeSeries('Constant', 1); ops.pattern('Plain', 1, 1); ops.load(2, 0.0, 5.0e6, 0.0)\n"
+        + _analysis_setup_src()
+        + "assert ops.analyze(4, 0.005) == 0\n"
+        "assert float(ops.eleResponse(1, 'separated')[0]) == 1.0\n"
+        "ops.remove('loadPattern', 1); ops.remove('timeSeries', 1)\n"
+        "ops.reset()\n"
+        "ops.wipeAnalysis()\n"
+        "ops.timeSeries('Linear', 2); ops.pattern('Plain', 2, 2); ops.load(2, 5.0e6, -1.0e6, 0.0)\n"
+        + _analysis_setup_src()
+        + "assert ops.analyze(1, 0.005) == 0\n"
+        "rf_reset = [float(x) for x in ops.eleResponse(1, 'dampingForces')]\n"
+        "u_reset = [float(x) for x in ops.nodeDisp(2)]\n"
+        "build_model()\n"
+        "ops.timeSeries('Linear', 2); ops.pattern('Plain', 2, 2); ops.load(2, 5.0e6, -1.0e6, 0.0)\n"
+        + _analysis_setup_src()
+        + "assert ops.analyze(1, 0.005) == 0\n"
+        "rf_fresh = [float(x) for x in ops.eleResponse(1, 'dampingForces')]\n"
+        "u_fresh = [float(x) for x in ops.nodeDisp(2)]\n"
+        "print('RESET_JSON', json.dumps({'rf_reset': rf_reset, 'rf_fresh': rf_fresh, 'u_reset': u_reset, 'u_fresh': u_fresh}))\n"
+    )
+    out_reset = _run_sub(reset_src)
+    rj = json.loads(out_reset.split("RESET_JSON ", 1)[1])
+    rf_r = np.asarray(rj["rf_reset"], dtype=float)
+    rf_f = np.asarray(rj["rf_fresh"], dtype=float)
+    u_r = np.asarray(rj["u_reset"], dtype=float)
+    u_f = np.asarray(rj["u_fresh"], dtype=float)
+    assert float(np.max(np.abs(rf_f))) > 1.0e3, f"Expected nonzero 2D betaKc damping force: {rf_f}"
+    assert float(np.max(np.abs(rf_r - rf_f))) / float(np.max(np.abs(rf_f))) < 1.0e-12, (
+        f"2D betaKc damping force after separate+reset diverged: reset={rf_r}, fresh={rf_f}"
+    )
+    assert float(np.max(np.abs(u_r - u_f))) / max(float(np.max(np.abs(u_f))), 1e-12) < 1.0e-12
+
+    # Live restore: save undamped checkpoint, turn on betaKc, live-restore undamped -> Kc freed
+    db_live = tmp_path / "db2d_live"
+    db_live.mkdir(parents=True, exist_ok=True)
+    out_live = _run_sub(
+        _model_setup_src(False)
+        + _analysis_setup_src()
+        + f"ops.database('File', r'{db_live / 'chk'}')\n"
+        + f"assert ops.analyze({n_before}, {dt!r}) == 0\n"
+        + "ops.save(1)\n"
+        + f"assert ops.analyze({n_after}, {dt!r}) == 0\n"
+        + "u_ref = [float(x) for x in ops.nodeDisp(2)]\n"
+        + "ops.rayleigh(0.0, 0.0, 0.0, 1.5e-3)\n"
+        + "ops.restore(1)\n"
+        + "ops.wipeAnalysis()\n"
+        + _analysis_setup_src()
+        + f"assert ops.analyze({n_after}, {dt!r}) == 0\n"
+        + "u_live = [float(x) for x in ops.nodeDisp(2)]\n"
+        + "print('LIVE_JSON', json.dumps({'ref': u_ref, 'live': u_live}))\n"
+    )
+    live = json.loads(out_live.split("LIVE_JSON ", 1)[1])
+    ref_arr = np.asarray(live["ref"], dtype=float)
+    live_arr = np.asarray(live["live"], dtype=float)
+    assert float(np.max(np.abs(live_arr - ref_arr))) / max(float(np.max(np.abs(ref_arr))), 1e-12) < 1.0e-12
+
+    # Tampered v4 database must be refused cleanly with explicit version message
+    v4_dir = tmp_path / "db2d_v4"
+    v4_dir.mkdir(parents=True, exist_ok=True)
+    for p in (tmp_path / "db2d_el_betaK").iterdir():
+        (v4_dir / p.name).write_bytes(p.read_bytes())
+    id14 = v4_dir / "chk.IDs.14.1"
+    raw = bytearray(id14.read_bytes())
+    import struct
+    # Last 4-byte int in the 15-int (dbTag + ID(14)) record is kFormatVersion (5 -> 4)
+    vals = list(struct.unpack("<" + "i" * (len(raw) // 4), raw))
+    idx_ver = len(vals) - 1
+    assert vals[idx_ver] == 5, f"Unexpected format version in chk.IDs.14.1: {vals}"
+    vals[idx_ver] = 4
+    id14.write_bytes(struct.pack("<" + "i" * len(vals), *vals))
+
+    script_v4 = (
+        f"import os, sys; os.environ['LADRUNO_OPENSEES_QUIET']='1'\n"
+        f"sys.path.insert(0, r'{ops_dir}')\n"
+        f"if hasattr(os, 'add_dll_directory'): os.add_dll_directory(r'{ops_dir}')\n"
+        f"import opensees as ops\n"
+        f"ops.database('File', r'{v4_dir / 'chk'}')\n"
+        f"try:\n"
+        f"    rc = ops.restore(1)\n"
+        f"    print('RC', rc)\n"
+        f"except Exception as exc:\n"
+        f"    print('EXC', exc)\n"
+    )
+    r_v4 = subprocess.run([sys.executable, "-c", script_v4], capture_output=True, text=True)
+    comb_v4 = r_v4.stdout + r_v4.stderr
+    assert "unsupported serialization version 4 (expected 5)" in comb_v4, comb_v4
+    assert "EXC" in comb_v4 or "RC -" in comb_v4 or r_v4.returncode != 0, comb_v4
+

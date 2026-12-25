@@ -379,7 +379,11 @@ LadrunoAEMInterface2D::revertToStart(void)
     return retVal;
   }
   LadrunoAEMKernel2D::revertInterfaceToStart(iface_);
-  return this->update();
+  const int retUpdate = this->update();
+  if (retUpdate == 0 && Kc != nullptr) {
+    *Kc = K_;
+  }
+  return retUpdate;
 }
 
 int
@@ -681,14 +685,17 @@ LadrunoAEMInterface2D::faceVolumeGeometry(
 int
 LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
 {
-  constexpr int kFormatVersion = 4;  // P4b: principal, volumes, sigma2, k per spring
+  constexpr int kFormatVersion = 5;  // #1469: Rayleigh factors + committed Kc when betaKc != 0
   const int dbTag = this->getDbTag();
   const int nRebars = static_cast<int>(rebars_.size());
-  const int stateFlag =
+  const int baseStateFlag =
       (valid_ && static_cast<int>(iface_.springs.size()) == nSprings_ &&
        static_cast<int>(iface_.rebars.size()) == nRebars)
           ? (iface_.separated ? 2 : 1)
           : 0;
+  const bool hasKc = (betaKc != 0.0 && Kc != nullptr &&
+                      Kc->noRows() == 6 && Kc->noCols() == 6);
+  const int stateFlag = baseStateFlag | (hasKc ? 4 : 0);
 
   ID idata(14);
   idata(0) = this->getTag();
@@ -715,7 +722,9 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., nSprings=8, nRebars=7 -> both size 56).
   const int payloadSize =
-      22 + nRebars * 13 + ((stateFlag > 0) ? (1 + nSprings_ * 12 + nRebars * 8) : 0);
+      26 + nRebars * 13 +
+      ((baseStateFlag > 0) ? (1 + nSprings_ * 12 + nRebars * 8) : 0) +
+      (hasKc ? 36 : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -741,6 +750,10 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   payload(idx++) = mat_.w_sep;
   payload(idx++) = volI_;
   payload(idx++) = volJ_;
+  payload(idx++) = alphaM;
+  payload(idx++) = betaK;
+  payload(idx++) = betaK0;
+  payload(idx++) = betaKc;
 
   for (int r = 0; r < nRebars; ++r) {
     const RebarInput& rb = rebars_[static_cast<size_t>(r)];
@@ -759,7 +772,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
     payload(idx++) = rb.mat.softening_factor;
   }
 
-  if (stateFlag > 0) {
+  if (baseStateFlag > 0) {
     payload(idx++) = iface_.sigma2;
     for (int s = 0; s < nSprings_; ++s) {
       const LadrunoAEMKernel2D::MatrixSpringState& st =
@@ -794,6 +807,14 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
     }
   }
 
+  if (hasKc) {
+    for (int r = 0; r < 6; ++r) {
+      for (int c = 0; c < 6; ++c) {
+        payload(idx++) = (*Kc)(r, c);
+      }
+    }
+  }
+
   if (theChannel.sendVector(dbTag, commitTag, payload) < 0) {
     opserr << "LadrunoAEMInterface2D::sendSelf - failed to send payload\n";
     return -1;
@@ -806,7 +827,7 @@ int
 LadrunoAEMInterface2D::recvSelf(
     int commitTag, Channel& theChannel, FEM_ObjectBroker& /*theBroker*/)
 {
-  constexpr int kFormatVersion = 4;
+  constexpr int kFormatVersion = 5;
   const int dbTag = this->getDbTag();
 
   ID idata(14);
@@ -833,7 +854,7 @@ LadrunoAEMInterface2D::recvSelf(
   includeKg_ = (idata(7) != 0);
   cutRebarOnMatrixSep_ = (idata(8) != 0);
   const int nRebars = idata(9);
-  const int stateFlag = idata(10);
+  const int rawStateFlag = idata(10);
   gridShear_ = (idata(11) != 0);
   mat_.principal = (idata(12) != 0);
 
@@ -853,9 +874,17 @@ LadrunoAEMInterface2D::recvSelf(
     return -1;
   }
 
-  const bool hasState = (stateFlag > 0 && nSprings_ > 0);
+  if ((rawStateFlag & ~7) != 0 || (rawStateFlag & 3) > 2) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - invalid stateFlag (" << rawStateFlag << ")\n";
+    return -1;
+  }
+  const int baseStateFlag = rawStateFlag & 3;
+  const bool hasKc = ((rawStateFlag & 4) != 0);
+
+  const bool hasState = (baseStateFlag > 0 && nSprings_ > 0);
   const int payloadSize =
-      22 + nRebars * 13 + (hasState ? (1 + nSprings_ * 12 + nRebars * 8) : 0);
+      26 + nRebars * 13 + (hasState ? (1 + nSprings_ * 12 + nRebars * 8) : 0) +
+      (hasKc ? 36 : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
     opserr << "ERROR LadrunoAEMInterface2D::recvSelf - failed to receive payload (size "
@@ -886,6 +915,10 @@ LadrunoAEMInterface2D::recvSelf(
   mat_.w_sep = payload(idx++);
   volI_ = payload(idx++);
   volJ_ = payload(idx++);
+  const double rAlphaM = payload(idx++);
+  const double rBetaK = payload(idx++);
+  const double rBetaK0 = payload(idx++);
+  const double rBetaKc = payload(idx++);
 
   if (!std::isfinite(mat_.GfII) || mat_.GfII < 0.0) {
     opserr << "ERROR LadrunoAEMInterface2D::recvSelf - invalid GfII value (" << mat_.GfII << ")\n";
@@ -895,6 +928,16 @@ LadrunoAEMInterface2D::recvSelf(
       (!std::isfinite(volI_) || !std::isfinite(volJ_) || !(volI_ > 0.0) || !(volJ_ > 0.0))) {
     opserr << "ERROR LadrunoAEMInterface2D::recvSelf - invalid -principal block volumes ("
            << volI_ << ", " << volJ_ << ")\n";
+    return -1;
+  }
+  if (!std::isfinite(rAlphaM) || !std::isfinite(rBetaK) ||
+      !std::isfinite(rBetaK0) || !std::isfinite(rBetaKc)) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - non-finite Rayleigh damping factors\n";
+    return -1;
+  }
+  if ((rBetaKc != 0.0) != hasKc) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - inconsistent betaKc (" << rBetaKc
+           << ") and Kc presence flag (" << (hasKc ? 1 : 0) << ")\n";
     return -1;
   }
 
@@ -964,7 +1007,40 @@ LadrunoAEMInterface2D::recvSelf(
     }
 
     hasPendingState_ = true;
-    pendingSeparated_ = (stateFlag == 2);
+    pendingSeparated_ = (baseStateFlag == 2);
+  }
+
+  Matrix kcTmp(6, 6);
+  if (hasKc) {
+    for (int r = 0; r < 6; ++r) {
+      for (int c = 0; c < 6; ++c) {
+        const double v = payload(idx++);
+        if (!std::isfinite(v)) {
+          opserr << "ERROR LadrunoAEMInterface2D::recvSelf - non-finite Kc entry\n";
+          return -1;
+        }
+        kcTmp(r, c) = v;
+      }
+    }
+  }
+
+  // Restore Rayleigh factors directly without calling setRayleighDampingFactors,
+  // which would call getTangentStiff() before setDomain() when restoring into a
+  // fresh domain. Element::setRayleighDampingFactors preserves an existing *Kc
+  // when index == -1 self-heals on the first damping evaluation.
+  alphaM = rAlphaM;
+  betaK = rBetaK;
+  betaK0 = rBetaK0;
+  betaKc = rBetaKc;
+  if (hasKc) {
+    if (Kc == nullptr || Kc->noRows() != 6 || Kc->noCols() != 6) {
+      delete Kc;
+      Kc = new Matrix(6, 6);
+    }
+    *Kc = kcTmp;
+  } else if (Kc != nullptr) {
+    delete Kc;
+    Kc = nullptr;
   }
 
   // Rebuild interface caches immediately when restoring into a live domain.
