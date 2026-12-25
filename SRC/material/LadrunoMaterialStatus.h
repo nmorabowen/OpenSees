@@ -208,20 +208,50 @@ struct LadrunoFailedStepRevertScope {
     LadrunoFailedStepRevertScope &operator=(const LadrunoFailedStepRevertScope &);
 };
 
-// Ladruno WP-260r: "no analysis step is open". True from the end of Domain::commit(), from Domain::revertToLastCommit()
-// and from a restore, until the next step starts (Domain::analysisStep, or applyLoad with a time increment other than 0).
-// Materials are still evaluated in between, at the committed strain: by the update that ends a revert, and by every
-// force request to an element without update() (ShellMITC4, ShellNLDKGQ, BbarBrick, ...), recorders included. An
-// IMPL-EX material that extrapolates with a constant ratio must use 0 there, or it reports a state one extrapolation
-// ahead of the converged one. ops_Dt cannot tell: the recorders run with the ops_Dt of the finished step, and an iterate
-// on a plateau under DisplacementControl can have an increment of exactly 0.
+// Ladruno WP-260r: "this evaluation looks at the committed state; no time passes in it". Domain keeps it equal to
+// `dT == 0`, wherever it writes dT. Recorders, eleForce and reactions (on elements without update(), such as ShellMITC4),
+// the update that ends a revert, a restore, held loads, responseSpectrumAnalysis -increment and the integrators that form
+// the unbalance at the old time all evaluate materials like that. An IMPL-EX material with a constant extrapolation ratio
+// must use 0 there: any other ratio reports a state one extrapolation ahead of the committed one. ops_Dt does not say
+// it: Domain::commit leaves the ops_Dt of the finished step, and the recorders run with it.
+//
+// LadrunoStepScope overrides it in the three places where dT is not the answer:
+//   LADRUNO_STEP_OPEN  StaticAnalysis, while a step is solved whose load factor is an unknown (DisplacementControl,
+//                      arc-length): an iterate can land on dT == 0, and the law must not change inside a step. Also the
+//                      material testers, which have no clock.
+//   LADRUNO_STEP_HELD  StaticAnalysis, around Integrator::domainChanged(): it applies lambda and lambda + 1 at the
+//                      committed state and subtracts, so both must use the same law.
 // Written on the main thread, outside the element loops; read inside them.
-inline std::atomic<bool> &ladrunoBetweenStepsFlag(void)
+enum { LADRUNO_STEP_HELD = -1, LADRUNO_STEP_BY_TIME = 0, LADRUNO_STEP_OPEN = 1 };
+
+inline std::atomic<bool> &ladrunoTimeStandsFlag(void)
 {
-    static std::atomic<bool> nBetweenSteps(false);
-    return nBetweenSteps;
+    static std::atomic<bool> bTimeStands(false);
+    return bTimeStands;
 }
-inline bool ladrunoBetweenSteps(void) { return ladrunoBetweenStepsFlag().load(std::memory_order_relaxed); }
-inline void ladrunoSetBetweenSteps(bool between) { ladrunoBetweenStepsFlag().store(between, std::memory_order_relaxed); }
+
+inline std::atomic<int> &ladrunoStepScopeValue(void)
+{
+    static std::atomic<int> iStepScope(LADRUNO_STEP_BY_TIME);
+    return iStepScope;
+}
+
+inline void ladrunoSetTimeStands(bool stands) { ladrunoTimeStandsFlag().store(stands, std::memory_order_relaxed); }
+
+inline bool ladrunoAtCommittedState(void)
+{
+    const int scope = ladrunoStepScopeValue().load(std::memory_order_relaxed);
+    return scope != LADRUNO_STEP_BY_TIME ? scope == LADRUNO_STEP_HELD
+                                         : ladrunoTimeStandsFlag().load(std::memory_order_relaxed);
+}
+
+struct LadrunoStepScope {
+    explicit LadrunoStepScope(int scope) : outer(ladrunoStepScopeValue().exchange(scope)) {}
+    ~LadrunoStepScope() { ladrunoStepScopeValue().store(outer); }
+  private:
+    const int outer;
+    LadrunoStepScope(const LadrunoStepScope &);
+    LadrunoStepScope &operator=(const LadrunoStepScope &);
+};
 
 #endif

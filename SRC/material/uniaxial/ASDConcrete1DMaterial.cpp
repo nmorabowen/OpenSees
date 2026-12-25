@@ -28,7 +28,7 @@
 //
 
 #include <LadrunoThreads.h>   // Ladruno WP-192
-#include <LadrunoMaterialStatus.h>   // Ladruno WP-260r: ladrunoBetweenSteps
+#include <LadrunoMaterialStatus.h>   // Ladruno WP-260r: ladrunoAtCommittedState
 #include <mutex>
 #include <vector>
 #include <ASDConcrete1DMaterial.h>
@@ -1640,8 +1640,8 @@ int ASDConcrete1DMaterial::compute(bool do_implex, bool do_tangent)
 
 	// time factor for explicit extrapolation
 	double time_factor = 1.0;
-	if (implex && do_implex && implex_clock_step)   // Ladruno WP-260r: ratio 1; 0 while no step is open, to show the committed state
-		time_factor = ladrunoBetweenSteps() ? 0.0 : implex_alpha;
+	if (implex && do_implex && implex_clock_step)   // Ladruno WP-260r: ratio 1; 0 where the committed state is evaluated
+		time_factor = ladrunoAtCommittedState() ? 0.0 : implex_alpha;
 	else if (implex && do_implex && (dtime_n_commit > 0.0))
 		time_factor = dtime_n / dtime_n_commit * implex_alpha;
 

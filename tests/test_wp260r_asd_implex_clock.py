@@ -156,23 +156,74 @@ def test_a_failed_step_shows_the_committed_state(mat):
         assert after[0] == pytest.approx(before[0], rel=1e-9)
 
 
+# ------------------------------------------------------------------------------------------------ no time passes
 @pytest.mark.parametrize("element", decks.SHELLS)
 def test_forces_read_between_steps_are_those_of_the_converged_step(element, tmp_path):
     """Three of these shells have no update(): every force request evaluates the materials again at the committed
-    strain. No step is open then, so `step` must use the ratio 0, or the force is one extrapolation ahead (3.29
-    instead of 3.57 per unit area of concrete here). The reference is `reactions` without the flag, which sets
-    ops_Dt = 0 and with it the default ratio."""
+    strain. No time passes then, so `step` must use the ratio 0, or the force is one extrapolation ahead (3.29
+    instead of 3.57 per unit area of concrete here). The reference is `reactions` without the flag on a rising load
+    factor, which sets ops_Dt = 0 and with it the no-flag ratio."""
     want = decks.shell_forces(ops, element, None, str(tmp_path))["reactions"]
     got = decks.shell_forces(ops, element, "step", str(tmp_path))
     assert got == {k: pytest.approx(want, rel=2.0e-5) for k in got}, (element, want)
 
 
-def test_a_step_with_a_zero_increment_is_still_a_step():
-    """The ratio is 0 only while no step is open, not whenever ops_Dt is 0: under DisplacementControl an iterate on a
-    plateau can have an increment of exactly 0, and the law must not change inside the step."""
+@pytest.mark.parametrize("element", decks.SHELLS)
+def test_eigen_and_modal_increments_between_steps(element, tmp_path):
+    """`eigen` makes DisplacementControl rebuild its reference load from the unbalance at lambda and at lambda + 1. Both
+    must see the same law, the committed one: the forces read afterwards do not move, and neither do the iterations and
+    the forces of the later steps. A response-spectrum mode of zero amplitude gives the committed force too."""
+    plain, mode = decks.shell_dc(ops, element, "step")
+    with_eigen, _ = decks.shell_dc(ops, element, "step", eigen_at=15)
+    for k, (a, b) in enumerate(zip(with_eigen, plain)):
+        assert a == pytest.approx(b, rel=1.0e-9), (element, k + 1)
+    for its, force, reaction in plain:
+        assert its <= 2 and force == pytest.approx(reaction, rel=1.0e-7), (element, its, force, reaction)
+    want = decks.shell_forces(ops, "ASDShellQ4", None, str(tmp_path))["eleForce"]       # 15 steps, the same strains
+    assert plain[14][1] == pytest.approx(want, rel=2.0e-4), element
+    assert mode == pytest.approx(plain[-1][1], rel=1.0e-7), element
+
+
+@pytest.mark.parametrize("integrator", sorted(decks.TRANSIENT))
+def test_step_equals_the_default_law_on_equal_time_steps(integrator):
+    """On equal steps the no-flag ratio is 1 inside a step and 0 where an integrator goes back to the old time
+    (KRAlphaExplicit_TP does so in every step, CentralDifferenceLadruno in its first). `step` must give the same."""
+    off, on = (decks.transient(ops, c, integrator) for c in (None, "step"))
+    assert off[-1][2] > off[0][2] + 0.05, "the bar did not soften in the transient part"
+    for k, (a, b) in enumerate(zip(on, off)):
+        assert a == pytest.approx(b, rel=1.0e-7, abs=1.0e-12), (integrator, k + 1)
+
+
+def test_a_held_load_extrapolates_nothing():
+    """A LoadControl step of size 0, which contact augmentation sweeps use: no time passes, so the ratio is 0, as
+    without the flag."""
     held = [1.0] * 15 + [0.0]
-    on, off = (decks.run_point(ops, "concrete1d", c, held)[-1][-1] for c in ("step", None))
-    assert on > 1.0e-2 and off < 1.0e-9, (on, off)
+    on, off = (decks.run_point(ops, "concrete1d", c, held)[-1] for c in ("step", None))
+    assert on == pytest.approx(off, rel=1.0e-12) and on[-1] < 1.0e-9, (on, off)
+
+
+def test_displacement_control_extrapolates_at_a_zero_load_increment():
+    """Under DisplacementControl the load factor is an unknown: an iterate can land on an increment of exactly 0, and
+    the law must not change inside the step. Here the control step itself is 0, so the first evaluation of the step
+    has that increment. The ratio stays 1: the law is the extrapolated one from the first iterate on, and Newton
+    still needs two."""
+    decks.series(ops, "concrete1d", "step")
+    ops.load(3, 1.0)
+    decks._analysis(ops, 1.0e-10)
+    ops.integrator("DisplacementControl", 3, 1, 2.0 * decks.UNIT["concrete1d"])
+    ops.analysis("Static")
+    assert ops.analyze(15) == 0
+    ops.integrator("DisplacementControl", 3, 1, 0.0)
+    assert ops.analyze(1) == 0
+    its, error = ops.testIter(), decks.resp(ops, "concrete1d", "implexError")[0]
+    ops.wipe()
+    assert its <= 2 and error > 1.0e-2, (its, error)
+
+
+def test_the_material_tester_is_not_a_held_load():
+    """The tester strains a material while no Domain time passes; after an analysis it must still extrapolate."""
+    off, on = (decks.tester_curve(ops, c) for c in (None, "step"))
+    assert on == pytest.approx(off, rel=1.0e-9)
 
 
 # ------------------------------------------------------------------------------------------------ cut-back

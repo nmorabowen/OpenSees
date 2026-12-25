@@ -41,7 +41,6 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 //
 
 #include "OpenSeesCommands.h"
-#include <LadrunoMaterialStatus.h>   // Ladruno WP-260r: ladrunoBetweenSteps
 #include <OPS_Globals.h>
 #include <elementAPI.h>
 #include <profiler/Profiler.h>           // Ladruno stack profiler (P5 command)
@@ -2952,7 +2951,6 @@ int OPS_LadrunoTrialResidualNorm()
         (theStaticIntegrator != 0 || theTransientIntegrator != 0)) {
         double committedTime = theDomain->getCurrentTime();
         double savedOpsDt = ops_Dt;
-        const bool savedBetween = ladrunoBetweenSteps();   // Ladruno WP-260r: applyLoad(loadTime) opens a step
         // evaluate the external load at the requested (midpoint) time
         if (reapplyLoad)
             theDomain->applyLoad(loadTime);
@@ -2985,7 +2983,6 @@ int OPS_LadrunoTrialResidualNorm()
         if (reapplyLoad)
             theDomain->applyLoad(committedTime);
         ops_Dt = savedOpsDt;
-        ladrunoSetBetweenSteps(savedBetween);   // Ladruno WP-260r
     }
 
     int one = 1;
