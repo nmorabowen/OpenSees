@@ -23,6 +23,7 @@
 // minor v3 writer, mirroring WP-232's LadrunoMPMIO.
 
 #include "LadrunoAEMIO.h"
+#include "LadrunoAEMConcreteValidation.h"
 #include "LadrunoAEMPattern.h"
 #include "LadrunoAEMPattern3D.h"
 
@@ -684,7 +685,7 @@ int readAEMModel2D(const std::string& path,
                 err("C1-IFACE: MAT_PARAMS need Gf (col 12) >= 0 and w_sep (col 13) >= 0");
                 break;
             }
-            if ((flags[i] & ~15U) != 0U) { err("C1-IFACE: FLAGS has unsupported bits set"); break; }
+            if ((flags[i] & ~31U) != 0U) { err("C1-IFACE: FLAGS has unsupported bits set"); break; }
             if ((flags[i] & 5U) == 5U) {
                 err("C1-IFACE: FLAGS cannot set both shearLocking (bit 0) and gridShear (bit 2)");
                 break;
@@ -702,6 +703,25 @@ int readAEMModel2D(const std::string& path,
                         break;
                     }
                     gfIIVal = v;
+                }
+            }
+            const bool isPrincipal = ((flags[i] & 16U) != 0U);
+            if (isPrincipal) {
+                if (mkind[i] != LadrunoAEMKernel2D::MAT_CONCRETE || !(gfVal > 0.0)) {
+                    err("C1-IFACE: FLAGS bit 4 (-principal) requires concrete interface with Gf > 0");
+                    break;
+                }
+                if (!(mp[6] > 0.0)) {
+                    err("C1-IFACE: FLAGS bit 4 (-principal) requires tau0 > 0");
+                    break;
+                }
+                if (!(mp[1] > 0.0)) {
+                    err("C1-IFACE: FLAGS bit 4 (-principal) requires G > 0");
+                    break;
+                }
+                if (!LadrunoAEM::checkPrincipalTau0Floor(mp[6], mp[7], mp[2])) {
+                    err("C1-IFACE: FLAGS bit 4 (-principal) requires tau0 >= mu * ft");
+                    break;
                 }
             }
 
@@ -728,6 +748,7 @@ int readAEMModel2D(const std::string& path,
             ifc.mat.tension_softening_eps = mp[11];
             ifc.mat.Gf = gfVal;
             ifc.mat.GfII = gfIIVal;
+            ifc.mat.principal = isPrincipal;
             ifc.mat.w_sep = wSepVal;
             ifc.shearLocking = ((flags[i] & 1U) != 0U);
             ifc.cutRebarOnSep = ((flags[i] & 2U) != 0U);

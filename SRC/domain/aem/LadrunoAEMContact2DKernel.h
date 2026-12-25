@@ -171,10 +171,14 @@ public:
         const std::unordered_set<uint64_t>& bondedPairs,
         double* fConOut,
         bool commit = true,
-        const uint8_t* blockActive = nullptr)
+        const uint8_t* blockActive = nullptr,
+        uint8_t* blockContactedOut = nullptr)
     {
         const int nb = static_cast<int>(blocks.size());
         for (int i = 0; i < 3 * nb; ++i) fConOut[i] = 0.0;
+        if (blockContactedOut != nullptr) {
+            for (int i = 0; i < nb; ++i) blockContactedOut[i] = 0;
+        }
         if (nb == 0) return 0;
 
         auto isActive = [&](int idx) -> bool {
@@ -317,6 +321,9 @@ public:
                     fConOut[3 * i + 0] += ft;
                     fConOut[3 * i + 1] += fn;
                     fConOut[3 * i + 2] += rx * fn - ry * ft;
+                    if (blockContactedOut != nullptr) {
+                        blockContactedOut[i] = 1;
+                    }
                 }
             }
         }
@@ -662,6 +669,11 @@ public:
                 fConOut[3 * ref + 0] -= fwx;
                 fConOut[3 * ref + 1] -= fwy;
                 fConOut[3 * ref + 2] -= rrx * fwy - rry * fwx;
+
+                if (blockContactedOut != nullptr && (fwx != 0.0 || fwy != 0.0)) {
+                    blockContactedOut[inc] = 1;
+                    blockContactedOut[ref] = 1;
+                }
             }
         }
 

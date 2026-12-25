@@ -84,7 +84,7 @@ the forward plan (Phase 5 + remaining gates), see [[rc_shell_phase3plus_handout]
 - [[#16 The verification harness|16. The verification harness]]
 
 **Part III — Usage**
-- [[#17 Command grammar|17. Command grammar]]
+- [[#17 Command grammar|17. Command grammar]], with [[#17.1 Where it stands in walls and panels (2026-12-24)|17.1 Where it stands in walls and panels]]
 - [[#18 Worked examples|18. Worked examples]]
 - [[#19 The cyclic quasi-static explicit recipe|19. The cyclic explicit recipe]]
 - [[#20 State recording|20. State recording]]
@@ -123,11 +123,11 @@ missing from `ASDConcrete3D`:
 These gaps are closed by adding **four RC physics layers** (Part I §3–§6) on top of the cloned
 spine (§2), each a flag that is **OFF by default** so the baseline is byte-faithful.
 
-> [!tip] The headline use case
-> **Squat / shear-controlled RC walls.** The MCFT `β` softening + the aggregate-interlock cap
-> directly correct the over-predicted diagonal-strut capacity; the cyclic friction-slip + X-crack
-> wear give the pinching and cyclic strength decay a rotating-coaxial model cannot. Slabs/shells in
-> bending, 2D membrane panels, and 3D continuum RC are the other targets (Part III §18).
+> [!warning] Not released for design of walls
+> The layers were written for squat, shear-controlled RC walls, and that is where the measured results are worst. On walls
+> and panels it had not been run on, 10 of 18 strengths missed on the weak side, and most squat walls reach their peak too early.
+> Read §17.1 before using it in a wall. Slabs/shells in bending, 2D membrane panels, and 3D continuum RC are the other
+> targets (Part III §18); no design release exists for them either.
 
 ## 2. The inherited plastic-damage spine
 
@@ -948,6 +948,50 @@ nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 > `ASDConcrete3D`** (the reduce-to-baseline gate). Units must be consistent — the `v_ci,max =
 > 0.18√fc'/…` MCFT form is calibrated in **SI (MPa, mm)** (Quirk §22.2).
 
+### 17.1 Where it stands in walls and panels (2026-12-24)
+
+**Not released for design.** Judged once, with limits fixed beforehand (0.85-1.15 for walls, 0.80-1.20 for panels, mean
+0.90-1.10), the option set below missed on the weak side in 10 of 18 strengths, 4 of them in runs of SW04 that stopped
+early. The mean of the other 14 was 0.87 of the test. Nothing was too strong in that round.
+
+`-beta -betaC 0.34/ec0 -lublinerReduced -crackedNu 0 -crackGate damage -dualTangent -crackShearLaw vc -agg <mm>
+-crackSpacing <mm>`, without `-tensStiff` and without `-betaFloor`; engine `fc7702e4f`; plane-stress `LadrunoQuad` with
+trusses for the bars. Other options give other numbers, and the defaults are not this set.
+
+| Test | Largest load, model / test |
+|---|---|
+| Squat walls SW02 and SW04 (ETH), 150 mm elements | 0.91 / 0.83 and 0.80 / 0.80 |
+| the same, 75 mm elements | 0.84 / 0.75 and 0.72 / 0.71 (SW04 stopped before the peak of the test) |
+| Squat walls SW9 and SW10, 150 then 75 mm | 0.96 / 0.92, 0.90 / 0.81 and 0.97 / 0.89, 0.95 / 0.81 |
+| Slender wall RW2 | 0.94 / 0.91 |
+| Panels PV4, 6, 11, 16, 21, 22, 28 | 0.89 to 1.05 |
+| Panels PV23 and PV25 (shear with compression) | 0.76 and 0.77 |
+| Panel PV13 (bars in one direction) | 0.66 |
+| Panel SE9 (2.9 % of steel each way), cyclic | 1.26 / 1.29 |
+
+The softening of §3 was fitted by its authors to the PV panels, so those check the code and not the law.
+
+- **Do not use it for** anything past the largest load, squat walls governed by diagonal tension, bars in one direction
+  only, more than 1.8 % of steel each way, loads or stiffness below 0.5 % drift, or response history.
+- **The finer the mesh, the weaker the wall:** 0.02 to 0.11 less from 150 to 75 mm, not shown to end there. `β`
+  (§3) and the crack width of §4.5 are written for the average strain over several cracks, but read the strain of one
+  element, also when all the opening sits in one row. The backbones are scaled to the element (§6), these are not.
+  Without both, the mesh changes the peaks of SW02 and SW04 by 2 to 3 %.
+- **Why SW02 and SW04 fail:** `-beta` alone, without the crack-shear law and with a flat crushing curve, is enough to make
+  SW02 lose its load. `-crackShearLaw vc` holds SW04 down: without it SW04 gives 0.92 to 0.97. With tension stiffening off,
+  no test so far shows that the law is needed; with it on, panel CB4 needs it (1.31 without, 1.07 with). A set without the
+  law has not been judged.
+- **A low strength is safe for the wall and unsafe for what the wall loads,** such as its foundation. Run it a second time
+  with `-tensStiff vc -tensStiffC 200`: mean 1.01 on the same tests, but three panels 21 to 28 % too strong, SE9 1.38, and
+  still 0.86 in one direction of SW02, so it is no upper bound.
+- **Shells:** use `ASDShellQ4` with both `-noeas` and `-drillingNL`. By default its rotation (drilling) stiffness stays
+  elastic, at 0.233 of the initial shear modulus, and carries shear that the damaged concrete no longer can: a wall that loses its load then
+  seems to keep it. With both options the plane-stress peaks repeat within 2.3 % in three cases (SW9 on two meshes, RW2). SW9
+  loses its load in the same step; RW2 does not lose it with either element. Checked for flat walls loaded in their plane, not for bending.
+- **Solver:** a force test (1 N for walls of 2000 to 3000 kN), steps of 0.1 mm, a refused step cut by 0.6. A test on
+  displacement accepts steps that are not in balance. Many runs stop before the end; a run that stops before its peak is
+  not a strength.
+
 ## 18. Worked examples
 
 ### 18.1 Cyclic RC shell wall — OpenSeesPy
@@ -977,8 +1021,11 @@ layers = []
 for _ in range(nlay):
     layers += [1, H/nlay]
 ops.section("LayeredShell", 1, nlay, *layers)
-ops.element("ASDShellQ4", 1, 1, 2, 3, 4, 1)           # add -corotational for large rotation
+ops.element("ASDShellQ4", 1, 1, 2, 3, 4, 1, "-noeas", "-drillingNL")   # both needed in a cracking wall (§17.1); add -corotational for large rotation
 ```
+
+The example shows the commands. For the strength of a wall use the options of §17.1 (`-crackShearLaw vc`, which refuses
+`-cyclic` and `-xcrack`) and read its limits.
 
 ### 18.2 Membrane panel (PlaneStress view) — Tcl
 
