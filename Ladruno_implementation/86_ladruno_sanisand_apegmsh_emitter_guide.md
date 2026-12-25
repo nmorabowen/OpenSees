@@ -27,6 +27,20 @@ been emitting decks that hit at least the first.
 Background: [[86_ladruno_sanisand_adr]] (spec), [[86_ladruno_sanisand_tims_report]] (findings, in
 consumer language).
 
+> **This document is the RATIONALE. The build spec is
+> [[86_ladruno_sanisand_apegmsh_implementation]]** — exact dataclass, emission order,
+> files to touch, acceptance tests. Read that one when you are writing the code, and read
+> its §0 first: it names the branch to work on.
+>
+> **Everything in this guide stands as written.** An earlier version of this box claimed
+> otherwise — that apeGmsh emitted no Manzari-family material, so §2's rule-1 warning and
+> §3.1's RK45 golden-file row were retracted, and that there was no `updateMaterialStage`
+> verb. **All three claims were wrong**, from grepping the apeGmsh working tree (which
+> sits on the unrelated branch `fix/gauss-multiplicity-continuum`) instead of the branch
+> that carries the work. Branch `claude/86-ladruno-sanisand-apegmsh-emitter-fba3b0` has
+> `ManzariDafalias` and `SAniSandMS` primitives *and* the stage verb wired through every
+> emitter. See the implementation spec's Log.
+
 ---
 
 ## 1. The material
