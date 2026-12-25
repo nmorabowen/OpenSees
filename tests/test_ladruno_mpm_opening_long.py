@@ -4,9 +4,10 @@ section 9). Set LADRUNO_MPM_GATES=1 to run them; without it every test skips.
 O4  the V3 footing (232j L3, LadrunoJ2, 4 and 8 cells across B): closed = off to 1e-12.
 O5  V1 at a = 0.5, 1, 2, 3 (R0/8) and a = 1 (R0/16): total volume within +-5 % (registered), solid
     volume within +-0.2 %. a = 6 is reported. The total volume is chaotic in its last digits: a change
-    of 1e-8 in the cohesion moved a = 3 from 1.039 to 1.053 in the study behind the brief.
+    of 1e-8 in the cohesion moved a = 3 from 1.039 to 1.053 in the study behind the brief. On the engine a = 3
+    gives 1.0522: a recorded miss (owner, 2026-12-25). It has no expected-failure mark, so it is red here.
 O6  the undrained column, registered as "p' falls by 80 %". The study behind the brief measured 9 %
-    on route S, so the row is a strict xfail until the owner rules on it.
+    on route S, so the row is a strict xfail. It is a recorded miss (owner, 2026-12-25); the cause is #1462.
 """
 from __future__ import annotations
 
@@ -72,7 +73,8 @@ def test_o5_v1_a6_reported(ops):
 
 
 @pytest.mark.parametrize("route", ["S", "E"])
-@pytest.mark.xfail(strict=True, reason="WP-320 Amendment 1: the law alone lowers p' by 9 % on route S, not 80 %")
+@pytest.mark.xfail(strict=True, reason="WP-320 Amendment 1: the law alone lowers p' by 9 % on route S, not 80 %; "
+                                      "a recorded miss (owner, 2026-12-25), cause #1462")
 def test_o6_registered_fall_of_the_effective_pressure(ops, route):
     p = {law: H.undrained(ops, route, law, T=0.4)[-1][1] for law in ("off", "closed")}
     print(f"O6 route {route}: {p}")

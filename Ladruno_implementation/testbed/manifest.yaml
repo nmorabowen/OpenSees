@@ -2415,7 +2415,7 @@ features:
   - feature: LadrunoMPMSeamTie
     classtag: 33029          # ELE_TAG (element) family; next free ELE slot after LadrunoAEMInterface3D=33028 (numerically equals ND_TAG_LadrunoHS / PATTERN_TAG_LadrunoAEM3D 33029 -- different registries, not a collision)
     tag_symbol: ELE_TAG_LadrunoMPMSeamTie
-    pr: null
+    pr: 1325
     feature_class: element
     required_tiers: [T0, T1]
     pytest: tests/test_ladruno_mpm_seam.py   # N0 (seamCheck against tests/mpm_seam_reference.py), N1 off-path, N9 refusals

@@ -1,7 +1,7 @@
 ---
 title: "WP-1435 — MPM: every setting is honoured or refused"
 program: "#1075 (MPM)"
-status: "brief and gates registered 2026-12-23, before any code"
+status: "brief and gates registered 2026-12-23, before any code; the owner kept the four refusals beyond section 2 on 2026-12-25 (Amendment 2)"
 ---
 
 # WP-1435 — every `mpm` setting is honoured or refused
@@ -227,6 +227,10 @@ digit (9), a sweep that replaces every text of every form (1), classic Tcl (1) a
 | `output .. -every N -dt D` | the last one won | refused: they exclude each other |
 | `wall`, `damping local`, `flip`, `massCutoff` with a NaN | accepted (`wall ymin nan` was no wall) | refused |
 | `units` after the output stage has opened | accepted, not in the file | warns: they go to the next stage |
+
+**Decided (owner, 2026-12-25): four refusals beyond the list of §2 stay.** They are a `pforce` box without a particle; `output`
+with both `-every` and `-dt`; a NaN in `wall`, `damping local`, `flip` or `massCutoff`; and an empty name for `gridvel` or
+`traction`.
 
 **Seen and left as they are:** an option given twice (the last one wins, as in the rest of OpenSees); `gridvel` with every component
 `free` (it is a probe for `condForce`); `track` or `translate` on a free or zero component (documented in the guide, and

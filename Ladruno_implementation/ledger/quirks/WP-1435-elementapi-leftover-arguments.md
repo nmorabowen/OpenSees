@@ -1,6 +1,7 @@
 ---
 wp: WP-1435
 title: "A command drops the arguments it did not read and answers success"
+pr: "#1466"
 date: 2026-12-23
 ---
 ### A command drops the arguments it did not read and answers success
