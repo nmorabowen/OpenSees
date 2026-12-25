@@ -55,6 +55,7 @@
 #include <OPS_Stream.h>
 #include <LadrunoMaterialStatus.h>
 #include <LadrunoSANISAND.h>         // WP-232k (S6): the class-wide stage flag at restore
+#include <LadrunoJ2.h>               // #1510: an exact copy for the debug hooks
 #include <DruckerPrager.h>           // WP-320: the stage flag of a particle with a gap
 #include <StaticAnalysis.h>
 #include <DirectIntegrationAnalysis.h>
@@ -180,7 +181,7 @@ int
 LadrunoMPMPattern::setMode(Mode m, std::string &err)
 {
   if (m == theMode) return 0;
-  if (stepped || !eles.empty()) {
+  if (stepped || !eles.empty() || elementsRestored) {      // #1510: restored elements hold the materials
     err = "the mode is fixed at the first step of an epoch; `mpm reset` first";
     return -1;
   }
@@ -822,6 +823,102 @@ LadrunoMPMPattern::freshDomainStamp(int analysisStamp)
   if (dom->hasDomainChanged() == analysisStamp && changed) dom->domainChange();
 }
 
+// ---------------------------------------------------------------------------
+//  #1510: a debug hook on a matrix-free host
+// ---------------------------------------------------------------------------
+namespace {
+// The trial state included: a hook sets trial strains, and revertToLastCommit does not bring the trial stress back in
+// every material (DruckerPrager), where `mpm particleData sigZZ` and `mpm stage` would read it. getCopy() copies
+// the state of every admitted material but LadrunoJ2, which gives a virgin one; its members hold no pointer.
+NDMaterial *exactCopy(NDMaterial *m)
+{
+  if (m->getClassTag() == ND_TAG_LadrunoJ2) return new LadrunoJ2(*static_cast<const LadrunoJ2 *>(m));
+  return m->getCopy();
+}
+}  // namespace
+
+LadrunoMPMPattern::HookVisit::HookVisit(LadrunoMPMPattern &host)
+  : h(host), active(host.theMode != MODE_EXPLICIT && host.useMatrixFree && host.eles.empty())
+{
+  if (!active) return;
+  stamp = h.getDomain()->hasDomainChanged();
+  matOwnedByEle = h.matOwnedByEle;
+  gridVels = h.gridVels;
+  alPend = h.alPend;
+  piC = h.piC;
+  pendPiPerp = h.pendPiPerp;
+  pendPiC = h.pendPiC;
+  seamTallyRec = h.seamTallyRec;
+  tractionLoads = h.tractionLoads;
+  basesSet = h.basesSet;
+  pendValid = h.pendValid;
+  pendFirst = h.pendFirst;
+  seamRefusedFlag = h.seamRefusedFlag;
+  diagnose = LadrunoMPMPoint::diagnose;
+  nodeBase = h.nodeBase;
+  nextNodeTag = h.nextNodeTag;
+  eleBase = h.eleBase;
+  seamEleNext = h.seamEleNext;
+  seamFreeInside = h.seamFreeInside;
+  seamSupportChanged = h.seamSupportChanged;
+  nDomainChanges = h.nDomainChanges;
+  nConnChanges = h.nConnChanges;
+  nSeamRefusals = h.nSeamRefusals;
+  stepT0 = h.stepT0;
+  own.swap(h.mats);
+  copied = (int)own.size() == h.eng.P.size();
+  h.mats.assign(own.size(), (NDMaterial *)0);
+  for (size_t p = 0; p < own.size() && copied; p++) {
+    if (own[p] != 0) h.mats[p] = exactCopy(own[p]);
+    copied = h.mats[p] != 0;
+  }
+}
+
+bool
+LadrunoMPMPattern::HookVisit::ready(std::string &err) const
+{
+  if (active && !copied) err = "the particle materials are not available, or one cannot be copied";
+  return !active || copied;
+}
+
+LadrunoMPMPattern::HookVisit::~HookVisit()
+{
+  if (!active) return;
+  Domain *dom = h.getDomain();
+  h.teardownModeA();                        // the copies come back from the elements
+  for (NDMaterial *m : h.mats) delete m;
+  h.mats.swap(own);
+  h.matOwnedByEle.swap(matOwnedByEle);
+  h.gridVels.swap(gridVels);
+  h.alPend.swap(alPend);
+  h.piC.swap(piC);
+  h.pendPiPerp.swap(pendPiPerp);
+  h.pendPiC.swap(pendPiC);
+  h.seamTallyRec.swap(seamTallyRec);
+  h.tractionLoads.swap(tractionLoads);
+  h.basesSet = basesSet;
+  h.pendValid = pendValid;
+  h.pendFirst = pendFirst;
+  h.seamRefusedFlag = seamRefusedFlag;
+  LadrunoMPMPoint::diagnose = diagnose;
+  h.nodeBase = nodeBase;
+  h.nextNodeTag = nextNodeTag;              // no one saw the tags of the hook's nodes and elements
+  h.eleBase = eleBase;
+  h.seamEleNext = seamEleNext;
+  h.seamFreeInside = seamFreeInside;
+  h.seamSupportChanged = seamSupportChanged;
+  h.nDomainChanges = nDomainChanges;
+  h.nConnChanges = nConnChanges;
+  h.nSeamRefusals = nSeamRefusals;
+  h.stepT0 = stepT0;
+  // The Domain is the one it was, so its stamp is too: a restore without `wipe` then still reaches the live objects
+  // and keeps the recorders and Parameters. Not when the analysis linked itself to the hook's nodes: it must look again.
+  if (putStampBack) {
+    dom->hasDomainChanged();
+    dom->setDomainChangeStamp(stamp);
+  }
+}
+
 int
 LadrunoMPMPattern::createElements(std::string &err)
 {
@@ -1436,11 +1533,13 @@ LadrunoMPMPattern::debugTangentCheck(double scale, double eps, std::vector<doubl
   }
   if (theMode == MODE_EXPLICIT) { err = "tangentCheck needs mode implicit or quasiStatic"; return -1; }
   if (elementsRestored && relinkElements(err) < 0) return -1;
+  HookVisit visit(*this);                                  // #1510
+  if (!visit.ready(err)) return -1;
   armedWindow = true;
   const int prc = prepareStep(0.0, err);
   if (prc < 0) {
     armedWindow = false;
-    if (prc == -2) aborted = true;
+    if (prc == -2 && !visit.lent()) aborted = true;
     return -1;
   }
   inStep = true;
@@ -1492,11 +1591,13 @@ LadrunoMPMPattern::debugAffineCheck(const double *A, const double *b, std::vecto
     return 0;
   }
   if (elementsRestored && relinkElements(err) < 0) return -1;
+  HookVisit visit(*this);                                  // #1510
+  if (!visit.ready(err)) return -1;
   armedWindow = true;
   const int prc = prepareStep(0.0, err);
   if (prc < 0) {
     armedWindow = false;
-    if (prc == -2) aborted = true;
+    if (prc == -2 && !visit.lent()) aborted = true;
     return -1;
   }
   inStep = true;

@@ -1688,6 +1688,12 @@ LadrunoMPMPattern::setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg
     err = "-precond twoLevel forms its coarse matrix from the tangent: it cannot go with -jvp fd";
     return -1;
   }
+  // #1510: a debug hook before the first step leaves an assembled host its particle elements, which a matrix-free
+  // one must not have. No step ran on them: the materials go back to the host
+  if (on && !stepped && theMode != MODE_EXPLICIT && (elementsRestored || !eles.empty())) {
+    if (elementsRestored && relinkElements(err) < 0) return -1;
+    teardownModeA();
+  }
   useMatrixFree = on;
   mfCfg = cfg;
   return 0;

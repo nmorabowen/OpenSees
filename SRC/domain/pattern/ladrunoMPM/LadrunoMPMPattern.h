@@ -625,6 +625,33 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // prepareStep and the analysis: a stamp that reads the same although the Domain changed is raised once more
   void   freshDomainStamp(int analysisStamp);
   bool   restoredSinceStep = false;         // #1512: recvSelf ran since the last call of freshDomainStamp
+  // #1510: the mode-A debug hooks make particle elements and grid nodes. An assembled host keeps them for its next
+  // step. A matrix-free host has none, and `save` refuses it with some: for the time of one hook this object
+  // lends it copies of its materials, and then puts back everything the hook touched
+  struct HookVisit {
+    explicit HookVisit(LadrunoMPMPattern &host);
+    ~HookVisit();
+    bool ready(std::string &err) const;     // false, with err: a material could not be copied
+    bool lent(void) const { return active; }
+    void analysisLooked(void) { putStampBack = false; }   // the user's analysis was linked to the hook's grid nodes
+   private:
+    HookVisit(const HookVisit &) = delete;
+    HookVisit &operator=(const HookVisit &) = delete;
+    LadrunoMPMPattern &h;
+    bool   active, copied = true, putStampBack = true;
+    int    stamp = 0;
+    std::vector<NDMaterial *> own;          // the host's materials, out of the hook's reach
+    // what prepareStep, prepareStepUP and teardownModeA write on the host besides its elements and nodes
+    std::vector<char>    matOwnedByEle;
+    std::vector<GridVel> gridVels;
+    std::vector<unsigned char> alPend;
+    std::vector<double>  piC, pendPiPerp, pendPiC, seamTallyRec;
+    std::vector<std::pair<int, std::vector<double>>> tractionLoads;
+    bool   basesSet = false, pendValid = false, pendFirst = false, seamRefusedFlag = false, diagnose = false;
+    int    nodeBase = 0, nextNodeTag = 0, eleBase = 0, seamEleNext = 0, seamFreeInside = 0, seamSupportChanged = 0;
+    long   nDomainChanges = 0, nConnChanges = 0, nSeamRefusals = 0;
+    double stepT0 = 0.0;
+  };
   void   updateCondForces(void);
   // WP-1435 (LadrunoMPMAdmission.cpp): no setting is ignored in silence. One bit per step driver:
   // explicit, explicit with contact rows, route S, assembled implicit / quasiStatic, matrix-free
