@@ -21,7 +21,7 @@ updated: 2026-12-25
 > on 10-layer `LayeredShell` sections of `PlateFromPlaneStress(ASDConcrete3D -implex
 > -crackPlanes 4 4 45)` + `PlateRebar(ASDSteel1D)`, Rayleigh `betaKc`, 2 Newton
 > iterations per step), the element state determination (with the element commit) was ~80 % of a 1-thread step.
-> Two change sets, **every nodal displacement of the 8-step run bitwise identical** to the
+> Two change sets, **every nodal displacement bitwise identical** to the
 > unmodified build (same pseudo-times, same iteration counts):
 >
 > 1. **cache what is asked twice** — the section's stress resultant and tangent for the
@@ -34,10 +34,12 @@ updated: 2026-12-25
 >    B / Bd / Rs; ASDConcrete3D crack planes: no refcount traffic on assignment, 1 of 3
 >    `exp` in the smoothing.
 >
-> 1 thread: **9.18 → 6.24 s/step (−32 %)**; ASDShellQ4 time per step 5.53 → 3.48 s
-> (−37 %), commit 1.80 → 0.93 s (−48 %). **24 threads: 1.83 → 1.60 s/step (−12 %).**
+> Measured on the final code (`eeda4e6ed`, 2026-12-25, §4): **1 thread −27 % per step; 16 threads −7 % per iteration in
+> the dynamic ramp and −10 % in the static push**, with every nodal displacement of 24 steps bitwise equal at 1 thread.
 
 ## 1. Model and harness
+
+This section, §2 and §3 describe the first round (2026-12-16, PC). The measurement of the final code is §4.
 
 - Model: `oziel/model/oz_model.py` `build(ops, "nl", steel_implex=True)` — read only;
   gravity, then a displacement-controlled push, `system Pardiso`, `NormDispIncr`.
@@ -92,7 +94,7 @@ per call — not worth a hand solver.
 |---|---|---|
 | 1 | `LayeredShellFiberSection` caches `stressResultant` / `tangent` per trial state (per instance; replaces the WP-192 `thread_local` statics) | the cached value is the one the same code computed for the same layer states; every section call that moves a layer invalidates it (trial deformation, commit, revert, revertToStart, updateParameter, recvSelf); `setParameter` switches the cache off for good; and it is on only if every layer promises that its answers are stored (`Material::ladrunoResponseStored`, below) |
 | 2 | `PlateFromPlaneStress::get(Initial)Tangent` binds the wrapped tangent by reference | same values, no copy |
-| 3 | `ASDShellQ4::getMass` reuses the lumped mass while the 4 section `getRho()` and 12 node coordinates are bitwise unchanged | same inputs → same arithmetic; reset in `setDomain` / `recvSelf`; not used with `-noeas`, whose drilling term reads the Jacobian that the last call on the thread left (#1498), and forming the mass is such a call. **Exception:** in a model that mixes default and `-noeas` shells, the reused mass of a default shell can still change what a `-noeas` shell reads, until #1498 is fixed |
+| 3 | `ASDShellQ4::getMass` reuses the lumped mass while the 4 section `getRho()` and 12 node coordinates are bitwise unchanged | same inputs → same arithmetic; reset in `setDomain` / `recvSelf`; not used with `-noeas`, whose drilling term reads the Jacobian that the last call on the thread left (#1498), and forming the mass is such a call. **Exception:** in a model that mixes default and `-noeas` shells, the reused mass of a default shell can still change what a `-noeas` shell reads, until #1498 is fixed. It does not concern `-noeas` with `-drillingNL` or `-drillingStab 1.0`, where the drilling term that reads the old Jacobian has weight 0 |
 | 4 | B^T D B, drilling Bd^T Bd, Rs^T D Rs skip terms whose B / Bd / Rs factor is exactly 0, same ascending order | each sum starts at +0.0; adding `±0` to it never changes a finite value or its sign, and +0 + (−0) = +0, so skipping the exact-zero products leaves every partial sum unchanged (Inf/NaN inputs aside, which the stock code would propagate anyway) |
 | 5 | T = W R built directly; T u, T^T F and T^T K T applied by 6x6 node blocks | the entries outside the node blocks are exact zeros; the products inside each block run in the same ascending order as the dense loop |
 | 6 | `CrackPlanes::operator=` assigns the normals pointer only if it differs | same object state |
@@ -118,6 +120,39 @@ condensation (a follow-up; changes round-off), removing the per-call heap alloca
 the local coordinate system (risky `Matrix` wrapping semantics for a few %).
 
 ## 4. Profile after
+
+### Final code, 2026-12-25
+
+`eeda4e6ed` against `a1e40684a`, the `ladruno` commit it was merged with, so the two builds differ by this work only.
+One Linux node with nothing else on it (Ryzen 9 5950X, 16 cores, gcc 11, threaded MKL PARDISO), one run at a time, the
+builds in alternating order. The model is an earlier mesh of the same building: 36 305 nodes, 21 234 `ASDShellQ4`, 13 520
+of them layered `-noeas -drillingNL` walls. Gravity, 6 modes, then 24 push steps: a dynamic ramp (Newmark, `betaKc`; to
+1.65 % roof drift) or a static push under load control (to 4.0 %). Only `analyze` is timed; step 1 is left out.
+
+| run | repeats | base, mean s/step | WP-308 | per step | per iteration |
+|---|---:|---:|---:|---:|---:|
+| ramp, 1 thread | 2 | 9.17 | 6.72 | **−26.8 %** | −26.8 % |
+| static push, 1 thread | 1 | 11.40 | 8.27 | **−27.5 %** | −27.5 % |
+| ramp, 16 threads | 3 | 1.54 | 1.40 | −8.9 % | **−7.3 %** |
+| static push, 16 threads | 3 | 1.97 | 1.77 | −10.3 % | **−10.3 %** |
+
+At 16 threads the iteration count itself varies by one or two between runs of the same build (threaded PARDISO), so read
+the last column there. Repeats of one build differ by 1.5 % or less.
+
+Where the time goes, ramp at 1 thread, `-deep`, all 24 steps:
+
+| phase, s/step | base | WP-308 | |
+|---|---:|---:|---:|
+| `elem.tangent` | 1.94 | 1.00 | −49 % |
+| `elem.residual` | 1.84 | 1.26 | −32 % |
+| commit (elements) | 1.46 | 0.85 | −42 % |
+| `elem.update` | 2.53 | 2.23 | −12 % |
+| linearSolve | 1.23 | 1.24 | 0 |
+| **step** | **9.16** | **6.73** | **−27 %** |
+
+### First version, 2026-12-16
+
+On the PC, at `00e2ace96`. That version gave wrong results with soil layers (§3), not on this model.
 
 1 thread, deep, per push step (8 steps; `v1` = changes 1–4 without the Rs rotation, with a generic skip-zero transform; `v2`
 = all):
@@ -155,8 +190,14 @@ base 8.84 → v2 5.95 s/step (−33 %), consistent with the deep runs above.
 
 ## 5. Oracle
 
-The production runs of this section, §4 and §6 are of 2026-12-16 at `00e2ace96`. What came later (the merge with
-`ladruno`, the rule for which layers are cached, no mass reuse with `-noeas`) was compared with a build without WP-308 on
+**Final code on the building model** (`eeda4e6ed`, runs of §4 at 1 thread): all nodal displacements after gravity and after
+each of the 24 steps, the pseudo-times and the iteration counts are **bitwise equal** to the build without WP-308, in the
+ramp and in the static push. As a control, the build without WP-308 was run twice and equals itself. That needs
+`MKL_CBWR=COMPATIBLE` (PARDISO) and `PYTHONHASHSEED=0` (the model script goes through Python sets), or two runs of one build
+already differ by 1e-7 mm.
+
+The other production runs of this section and §6 are of 2026-12-16 at `00e2ace96`. What came later (the merge with
+`ladruno`, the rule for which layers are cached, no mass reuse with `-noeas`) was also compared with a build without WP-308 on
 1,120 small decks (15 shell types and options, 10 layer materials, 13 load sequences; displacements, reactions, forces and
 layer stresses at every step). All are bitwise equal except 5, which compare a build with itself no better: `J2Plasticity`
 layers after a database restore (#1497).
