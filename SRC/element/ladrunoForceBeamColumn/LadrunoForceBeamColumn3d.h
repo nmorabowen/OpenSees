@@ -61,6 +61,7 @@
 #include <Damping.h>
 
 class Response;
+namespace lfbcConv { struct Report; }   // Ladruno WP-299
 class ElementalLoad;
 class UniaxialMaterial;
 class NDMaterial;
@@ -139,6 +140,10 @@ class LadrunoForceBeamColumn3d : public Element
   int setParameter(const char **argv, int argc, Parameter &param);
   int updateParameter(int parameterID, Information &info);
 
+  // Ladruno WP-299: unit-free element convergence, |dW| <= relTol * W_ref (or
+  // |dW| < absFloor). relTol <= 0 restores the legacy absolute test.
+  int setConvergence(double relTol, double absFloor = 0.0);
+
   // WP-255: opt-in monolithic element state determination (Model C's element solve).
   // Newton on x = (e_1..e_n, q) with the section tangents K_s (a section is never
   // inverted), backtracking line search, scaled residual, optional acceptance of a
@@ -161,6 +166,8 @@ class LadrunoForceBeamColumn3d : public Element
   int getInitialDeformations(Vector &v0);
 
  private:
+  // Ladruno WP-299: classify, record and (thinned) print an element-state failure.
+  void reportConvergenceFailure(lfbcConv::Report &r);
   void getForceInterpolatMatrix(double xi, Matrix &b, const ID &code);
   void getDistrLoadInterpolatMatrix(double xi, Matrix &bp, const ID &code);
   void compSectionDisplacements(Vector sectionCoords[], Vector sectionDispls[]) const;
@@ -189,6 +196,17 @@ class LadrunoForceBeamColumn3d : public Element
   int cMass;
   int maxIters;
   double tol;
+  // Ladruno WP-299: unit-free energy test (-relTol). relTol <= 0 keeps the legacy
+  // absolute |dW| < tol (bit-identical); relTol > 0 accepts on |dW| <= relTol * W_ref
+  // or |dW| < relAbsFloor. See LadrunoFBCConvergence.h.
+  double relTol = 0.0;
+  double relAbsFloor = 0.0;
+  // WP-299 failure diagnostic: failures seen (thins the warnings) and the last one.
+  int convFailCount = 0;
+  int convDiagCause = 0;
+  int convDiagIp = -1;
+  double convDiagLam = 1.0;
+  double convDiagRatio = 0.0;
 
   int initialFlag;
 
