@@ -624,9 +624,124 @@ int runCoarse(const CoarseCase &c, int precond, std::vector<double> &x, MFStats 
   return 0;
 }
 
+// WP-1500: the folded coarse matrix against P^T K P, on a cloud of particles at random places with an unsymmetric
+// tangent and F-bar. Same energy v^T K u for every pair of linear fields where no parent is missing, for constant
+// ones below a sloping surface too; and the 3^nd-point stencil, which P^T K P exceeds.
+bool foldCheck(int nd, Basis basis, bool air)
+{
+  Grid g;
+  g.ndm = nd; g.h = 0.5; g.ghost = isBSpline(basis) ? 2 : 1;
+  for (int d = 0; d < nd; d++) g.n[d] = 9;
+  uint64_t seed = 12345;
+  auto rnd = [&]() { seed = seed * 6364136223846793005ULL + 1442695040888963407ULL; return (double)(seed >> 40) / 16777216.0; };
+  const int N = nd == 3 ? 3000 : 400;
+  std::vector<std::vector<long>> sup, cor;
+  std::vector<double> dW, cG;
+  std::vector<char> on((size_t)g.numNodes(), air ? 0 : 1);
+  for (int p = 0; p < N; p++) {
+    double x[3] = {0, 0, 0};
+    AxisSupport a[3], c[3];
+    for (int d = 0; d < nd; d++) x[d] = g.h * (2.0 + 5.0 * rnd());
+    if (air && x[0] + x[nd - 1] > 4.6) { p--; continue; }
+    for (int d = 0; d < nd; d++) {
+      axisSupport(g, basis, d, x[d], 0.25 * g.h, a[d]);
+      axisSupport(g, BASIS_LINEAR, d, (g.cellOf(d, x[d]) + 0.5) * g.h, 0.0, c[d]);
+    }
+    for (int part = 0; part < 2; part++) {
+      const AxisSupport *t = part == 0 ? a : c;
+      std::vector<long> ids;
+      for (int k = 0; k < (nd == 3 ? t[2].count : 1); k++)
+        for (int j = 0; j < t[1].count; j++)
+          for (int i = 0; i < t[0].count; i++) {
+            const int ijk[3] = {t[0].idx[i], t[1].idx[j], nd == 3 ? t[2].idx[k] : 0};
+            const double Sz = nd == 3 ? t[2].S[k] : 1.0;
+            ids.push_back(g.extId(ijk));
+            on[(size_t)ids.back()] = 1;
+            std::vector<double> &G = part == 0 ? dW : cG;
+            G.push_back(t[0].dS[i] * t[1].S[j] * Sz);
+            G.push_back(t[0].S[i] * t[1].dS[j] * Sz);
+            if (nd == 3) G.push_back(t[0].S[i] * t[1].S[j] * t[2].dS[k]);
+          }
+      (part == 0 ? sup : cor).push_back(ids);
+    }
+  }
+  std::vector<int> loc((size_t)g.numNodes(), -1), pOff(1, 0), pLoc, odd((size_t)N, -1), cOff, cLoc;
+  std::vector<long> ext;
+  for (long i = 0; i < g.numNodes(); i++) if (on[(size_t)i]) { loc[(size_t)i] = (int)ext.size(); ext.push_back(i); }
+  std::vector<double> Fi((size_t)N * nd * nd, 0.0), vol((size_t)N, 1.0);
+  for (int p = 0; p < N; p++) {
+    for (long id : sup[p]) pLoc.push_back(loc[(size_t)id]);
+    pOff.push_back((int)pLoc.size());
+    cOff.push_back((int)cLoc.size());
+    for (long id : cor[p]) cLoc.push_back(loc[(size_t)id]);
+    for (int d = 0; d < nd; d++) Fi[(size_t)(p * nd + d) * nd + d] = 1.0;
+  }
+  const std::vector<unsigned char> avg((size_t)N, 1);
+  const std::vector<char> isFixed(ext.size() * nd, 0);
+  MFElementView v;
+  v.nd = nd; v.nAct = (int)ext.size(); v.pOff = pOff.data(); v.pLoc = pLoc.data(); v.pOddOff = odd.data();
+  v.pdW = dW.data(); v.cornerOff = cOff.data(); v.corner = cLoc.data(); v.avg = avg.data(); v.cornerG = cG.data();
+  v.Fi = Fi.data(); v.vol = vol.data(); v.isFixed = isFixed.data();
+  double D[2][9][9], T[2][9];
+  for (int q = 0; q < 2; q++)
+    for (int i = 0; i < 9; i++) { T[q][i] = rnd() - 0.5; for (int j = 0; j < 9; j++) D[q][i][j] = rnd() - 0.5 + (i == j ? 2.0 : 0.0); }
+  auto kernel = [&](int, bool, const double *L, const double *Lh, double *S, double &beta, double &pbar) {
+    for (int i = 0; i < 9; i++) {
+      for (int j = 0; j < 9; j++) S[i] += D[0][i][j] * L[j] + D[1][i][j] * Lh[j];
+      beta += T[0][i] * L[i] + T[1][i] * Lh[i];
+    }
+    pbar = 0.3;
+  };
+  auto loop = [](long n, auto &&fn) { fn(0L, n, 0); };
+  const std::vector<double> nodal(ext.size(), 0.0);
+  MFCoarse A[2];
+  std::vector<double> blk, E[2];
+  const int nf = air ? nd : nd * (nd + 1);                 // the fields: constants, then linear ones
+  long nnz[2], full = 1;
+  for (int q = 0; q < 2; q++) {
+    A[q].setup(g, ext, v, N, q == 1, loop);
+    A[q].setFixedMask(isFixed.data());
+    A[q].assemble(v, nodal, blk, kernel, loop);
+    const int n = A[q].nCoarse();
+    nnz[q] = A[q].nonzeros();
+    std::vector<double> U((size_t)n * nf, 0.0), x;
+    for (int j = 0; j < n; j++) {
+      A[q].column(j, x);
+      for (size_t i = 0; i < x.size(); i++) {
+        int ijk[3];
+        g.extIJK(ext[i / nd], ijk);
+        if (x[i] == 0.0 || ijk[0] % 2 != 0 || ijk[1] % 2 != 0 || ijk[2] % 2 != 0) continue;
+        const int c = (int)(i % nd);
+        U[(size_t)j * nf + c] = 1.0;
+        for (int d = 0; !air && d < nd; d++) U[(size_t)j * nf + nd * (d + 1) + c] = ijk[d];
+      }
+    }
+    E[q].assign((size_t)nf * nf, 0.0);
+    for (int i = 0; i < n; i++)
+      for (int j = 0; j < n; j++) {
+        const double e = A[q].entry(i, j);
+        for (int a = 0; e != 0.0 && a < nf; a++)
+          for (int b = 0; b < nf; b++) E[q][(size_t)a * nf + b] += U[(size_t)i * nf + a] * e * U[(size_t)j * nf + b];
+      }
+  }
+  double diff = 0.0, top = (double)N;                      // the scale of an energy: N particles, unit moduli
+  for (size_t i = 0; i < E[0].size(); i++) diff = std::max(diff, std::fabs(E[0][i] - E[1][i]));
+  for (int d = 0; d < nd; d++) full *= 3;
+  full *= (long)nd * A[1].nCoarse();
+  // on a full lattice the outermost functions lose their particles to folding and are taken out
+  const bool ok = (air ? A[1].nCoarse() == A[0].nCoarse() : A[1].nCoarse() <= A[0].nCoarse()) && diff < 1e-10 * top && nnz[1] <= full && nnz[0] > nnz[1] &&
+                  (air || std::fabs(E[0].back()) > 1e-3 * top);
+  std::printf("[%s] fold %dD %-8s %s: functions %d -> %d, entries %ld -> %ld, energies differ by %.1e of %.1e\n", ok ? "PASS" : "FAIL",
+              nd, basisName(basis), air ? "with air" : "full", A[0].nCoarse(), A[1].nCoarse(), nnz[0], nnz[1], diff, std::fabs(E[0].back()));
+  return ok;
+}
+
 int runCoarseSuite()
 {
   int rc = 0;
+  for (int nd = 2; nd <= 3; nd++)
+    for (Basis b : {BASIS_GIMP, BASIS_BSPLINE2, BASIS_BSPLINE3})
+      for (bool air : {false, true}) if (!foldCheck(nd, b, air)) rc = 1;
   const CoarseCase cases[] = {
       {2, BASIS_GIMP, 1, 0, -2.0, false, true},     {2, BASIS_GIMP, 1, 0, -2.0, true, true},
       {2, BASIS_LINEAR, 0, 0, -2.0, true, true},    {2, BASIS_BSPLINE2, 1, 0, -2.0, true, false},

@@ -78,6 +78,7 @@ class MFCoarse {
  public:
   int nCoarse() const { return nC; }                   // grid unknowns of the coarse space
   int nIncrements() const { return kX; }
+  long nonzeros() const { return (long)row.size(); }   // of the grid part
   const std::vector<double> &increment(int q) const { return X[q]; }
 
   // Once per step: the coarse functions, the bins and their colours, the matrix pattern.

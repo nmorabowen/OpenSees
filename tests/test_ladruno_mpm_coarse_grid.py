@@ -145,7 +145,8 @@ def test_same_run_with_fewer_iterations():
         assert all(abs(a - b) <= 1 for a, b in zip(n0, n1)), (n0, n1)
         assert np.allclose(s1, s0, rtol=1e-5, atol=0.0), (s0, s1)
         assert 3 * c1["mfKrylovIters"] < c0["mfKrylovIters"], (c0, c1)
-        assert c1["mfCoarseBuilds"] == c1["mfNewtonIters"] and c1["mfCoarseFallbacks"] == 0
+        # WP-1500: one build serves several Newton iterates, and every step begins with its own
+        assert len(steps) <= c1["mfCoarseBuilds"] < c1["mfNewtonIters"] and c1["mfCoarseFallbacks"] == 0, c1
         dofs = c1["mfCoarseDofs"]
         if with_increments:
             top = dofs
@@ -156,7 +157,8 @@ def test_same_run_with_fewer_iterations():
 
 @pytest.mark.parametrize("model, dt, ghost", [(_slope, 50.0, None), (_slope, 50.0, 0.01), (_footing3d, 0.02, None)])
 def test_coarse_matrix_is_the_projected_product(model, dt, ghost):
-    """Every entry of the assembled P^T K P against P^T (K (P x)) with the matrix-free product, yielded and F-bar."""
+    """Every entry of the assembled P^T K P against P^T (K (P x)) with the matrix-free product, yielded and F-bar.
+    The check assembles without folding (WP-1500); the C++ check compares the folded matrix with this one."""
     model(*FROM_START)
     if ghost is not None:
         ops.mpm("emptyNodes", "ghost", ghost)
@@ -165,7 +167,7 @@ def test_coarse_matrix_is_the_projected_product(model, dt, ghost):
     assert ops.mpm("analyze", 3, dt) == 0
     err = ops.mpm("debug", "coarseCheck")[0]
     print(f"[WP-1483 coarse matrix {model.__name__} ghost={ghost}] relative error {err:.1e}, yielded {_yielded(model):.2f}, {_info()}")
-    assert _info()["mfCoarseBuilds"] > 3 and 0.0 <= err < 1e-12
+    assert _info()["mfCoarseBuilds"] >= 3 and 0.0 <= err < 1e-12       # one a step at least
     assert _yielded(model) > 0.02
 
 
@@ -216,7 +218,7 @@ def test_bit_identical_across_threads(model, dt):
             out[nt] = (_state(), _info())
     finally:
         ops.ladrunoThreads(1)
-    assert out[1][1]["mfCoarseBuilds"] > 0
+    assert 0 < out[1][1]["mfCoarseBuilds"] < out[1][1]["mfNewtonIters"]       # aged builds are in it too
     for nt, got in out.items():
         assert got == out[1], f"{nt} threads differ from 1"
 
@@ -247,6 +249,7 @@ def test_restart_continues_bit_for_bit(tmp_path):
     assert ops.mpm("debug", "matrixFreeConfig")[15] == 2.0
     assert ops.mpm("analyze", 1, 25.0) == 0
     assert _state() == ref and _info() == c0
+    assert c0["mfCoarseBuilds"] < c0["mfNewtonIters"]     # with builds reused: none of them outlives its step
     ops.wipe()
 
 
