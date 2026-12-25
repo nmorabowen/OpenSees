@@ -61,7 +61,7 @@
 //   stresses use the 3-point rule above; the body force and the mass use 6 points (degree 4),
 //   because r raises their degree and there is no stress there to over-constrain.
 //   A node at r = 0, corner or midside, must be fixed in x: the 3 points lie off the axis, so
-//   a free one gives a finite, wrong stiffness. update() refuses the step when it moves.
+//   a free one gives no error and a slightly wrong stress. update() refuses the step when it moves.
 //
 // MASS (deliberate divergence from SixNodeTri): getMass uses HRZ lumping
 // (diagonal of the consistent mass, ∫ρN_a² dV, rescaled to the exact total) —

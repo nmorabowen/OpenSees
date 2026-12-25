@@ -68,12 +68,12 @@ def _elastic(nodes, elems, *extra, nu=NU):
     _elements(elems, 1, *extra)
 
 
-def _static(dlam=1.0, algorithm="Newton", system="BandGeneral", tol=1.0e-10, iters=50):
+def _static(dlam=1.0, system="BandGeneral", tol=1.0e-10, iters=50, constraints="Transformation"):
     ops.system(system)
     ops.numberer("RCM" if system == "BandGeneral" else "Plain")
-    ops.constraints("Transformation")
+    ops.constraints(constraints)
     ops.test("NormDispIncr", tol, iters, 0)
-    ops.algorithm(algorithm)
+    ops.algorithm("Newton")
     ops.integrator("LoadControl", dlam)
     ops.analysis("Static")
 
@@ -245,17 +245,17 @@ def _axis_problem():
 
 
 def test_a_free_midside_node_on_the_axis_is_refused(capfd):
-    """Corners fixed in r, midsides forgotten: a finite, wrong answer without the check (the
-    reference program gives it: the settlement under the load is off by more than 1 %). The
-    element names the node and fails the step; with every axis node fixed it runs."""
+    """Corners fixed in r, midsides forgotten: without the check a finite answer, slightly wrong
+    and with no message (reference program: the stress at the axis changes by up to 0.8 % on
+    coarse meshes, less on finer ones; 11 % when a corner is free). The element names the node and
+    fails the step; with every axis node fixed it runs."""
     nodes, elems, fixed, loads, corners, mids = _axis_problem()
     assert len(corners) == 3 and len(mids) == 2
     D = ref.dmat(E, NU)
     good = {**fixed, **{2 * i: 0.0 for i in corners + mids}}
     bad = {**fixed, **{2 * i: 0.0 for i in corners}}
-    top = 2 * next(i for i, (r, z) in enumerate(nodes) if r < 1e-12 and z > 1 - 1e-12) + 1
     u_good, u_bad = ref.solve(nodes, elems, D, good, loads), ref.solve(nodes, elems, D, bad, loads)
-    assert np.all(np.isfinite(u_bad)) and abs(u_bad[top] / u_good[top] - 1.0) > 0.01
+    assert np.all(np.isfinite(u_bad)) and np.max(np.abs(u_bad - u_good)) > 5e-4 * np.max(np.abs(u_good))
 
     for case, missing in ((bad, mids), ({**fixed, **{2 * i: 0.0 for i in mids}}, corners)):
         _elastic(nodes, elems)
@@ -416,13 +416,14 @@ def _lame(n, nu, a=1.0, b=2.0, p=1.0):
     return abs(u[2 * ia] / ex - 1.0)
 
 
-@pytest.mark.parametrize("nu", [0.3, 0.4999])
-def test_lame_cylinder(nu):
-    """Closed form, and no locking near incompressibility: 8 cells through the wall within 1 %,
-    and the error falls at least 6 times from 4 to 8 (order > 2.5)."""
+@pytest.mark.parametrize("nu,order", [(0.3, 2.5), (0.4999, 1.8)])
+def test_lame_cylinder(nu, order):
+    """Closed form with 8 cells through the wall within 0.1 %, also near incompressibility (no
+    locking; the quad's std lane is 50 % off at nu = 0.4999 with 16 cells). The order drops
+    there from about 3 to 2, in the reference program too (_lame compares both, 1e-8)."""
     e4, e8 = _lame(4, nu), _lame(8, nu)
-    assert e8 <= 0.01, (e4, e8)
-    assert e8 <= e4 / 6.0, (e4, e8)
+    assert e8 <= 1e-3, (e4, e8)
+    assert math.log2(e4 / e8) >= order, (e4, e8)
 
 
 def _boussinesq(n, q=10.0, a=1.0, L=4.0):
@@ -570,8 +571,7 @@ def test_tangent_of_a_dilating_sand():
     _elements(_CONN, 1)
     for k in range(1, 7):
         ops.fix(k, 1, 1)
-    _static(system="FullGeneral")
-    ops.constraints("Plain")
+    _static(system="FullGeneral", constraints="Plain")     # Transformation would reset the imposed u to 0
     for step in range(1, 16):
         for i, v in enumerate(field(step)):
             ops.setNodeDisp(i // 2 + 1, i % 2 + 1, float(v), "-commit")
@@ -647,22 +647,23 @@ def test_collapse_of_a_dilating_sand_cylinder():
 
 
 def _round_footing(n):
-    """Rigid rough disc, radius 1, on a von Mises clay (k = 1) 4 deep and 5 wide; q / k at the end."""
-    nodes, elems = ref.grid(0.0, 5.0, -4.0, 0.0, 5 * n, 4 * n)
+    """Rigid rough disc, radius 1, on a von Mises clay (k = 1) 2 deep and 3 wide; q / k at the end."""
+    nodes, elems = ref.grid(0.0, 3.0, -2.0, 0.0, 3 * n, 2 * n)
     _model(nodes)
-    ops.nDMaterial("J2Plasticity", 1, 50.0 * 300.0, 300.0, math.sqrt(3), math.sqrt(3), 0.0, 0.0)
+    ops.nDMaterial("LadrunoJ2", 1, 50.0 * 300.0, 300.0, "-iso", "voce", math.sqrt(3), 0.0, 0.0, 0.0)
     _elements(elems, 1)
     foot = [i for i, (r, z) in enumerate(nodes) if z > -1e-12 and r < 1 + 1e-12]
     fixed = {2 * i + 1: -0.12 for i in foot}
     fixed.update({2 * i: 0.0 for i in foot})
     for i, (r, z) in enumerate(nodes):
-        if r < 1e-12 or r > 5 - 1e-12 or z < -4 + 1e-12:
+        if r < 1e-12 or r > 3 - 1e-12 or z < -2 + 1e-12:
             fixed[2 * i] = 0.0
-        if z < -4 + 1e-12:
+        if z < -2 + 1e-12:
             fixed[2 * i + 1] = 0.0
     _bc(fixed, {})
-    _static(1.0 / 40, tol=1e-8)
-    for k in range(40):
+    steps = 40 * n                      # plain Newton diverges with 40 on the finer mesh
+    _static(1.0 / steps, tol=1e-8)
+    for k in range(steps):
         assert ops.analyze(1) == 0, k
     ops.reactions()
     q = -sum(ops.nodeReaction(i + 1, 2) for i in foot) / 0.5
@@ -672,12 +673,12 @@ def _round_footing(n):
 
 def test_round_footing_on_clay():
     """The collapse load of a second program on the same meshes (numpy, own element and own von
-    Mises return map; checks/a2_fem.py of the #1398 review, 25 Dec 2026): 6.945 and 6.223 with
-    three stress points. With six it gives 8.648 and 6.898, so this also pins the rule. The exact
+    Mises return map; checks/a2_fem.py of the #1398 review, 25 Dec 2026): 6.949 and 6.226 with
+    three stress points. With six it gives 8.724 and 6.929, so this also pins the rule. The exact
     load lies between 6.05 / 1.155 = 5.24 and 6.05 (Eason & Shield 1960, rough disc on Tresca clay;
     von Mises with k = c lies inside its hexagon, with k = 1.155 c outside)."""
     q2, q4_ = _round_footing(2), _round_footing(4)
-    assert abs(q2 / 6.945 - 1.0) <= 5e-3 and abs(q4_ / 6.223 - 1.0) <= 5e-3, (q2, q4_)
+    assert abs(q2 / 6.949 - 1.0) <= 2e-3 and abs(q4_ / 6.226 - 1.0) <= 2e-3, (q2, q4_)
 
 
 # =============================================================================================
@@ -691,8 +692,7 @@ def test_a_material_refusal_fails_the_step():
     _elements(_CONN, 1)
     for k in range(1, 7):
         ops.fix(k, 1, 1)
-    _static(system="FullGeneral")
-    ops.constraints("Plain")
+    _static(system="FullGeneral", constraints="Plain")     # Transformation would reset the imposed u to 0
     ops.setNodeDisp(3, 2, float("nan"), "-commit")
     assert ops.analyze(1) < 0
     ops.wipe()
@@ -708,8 +708,7 @@ def _db_open(thick=TWO_PI):
     _elements(elems, 1, "-thick", thick, "-rho", 1.5)
     for k in range(1, len(nodes) + 1):
         ops.fix(k, 1, 1)
-    _static(system="FullGeneral")
-    ops.constraints("Plain")
+    _static(system="FullGeneral", constraints="Plain")     # Transformation would reset the imposed u to 0
 
 
 def _db_step(k):
@@ -728,6 +727,7 @@ def test_database_restore_continues_the_run(live, capfd):
     more steps; steps 9-12 equal the uninterrupted run."""
     _db_open()
     full = [_db_step(k) for k in range(1, 13)]
+    assert ops.eleResponse(1, "material", 1, "gamma_p")[0] > 0.0        # the path is plastic
     with tempfile.TemporaryDirectory(prefix="ladruno_1398_", ignore_cleanup_errors=True) as td:
         _db_open()
         for k in range(1, 9):

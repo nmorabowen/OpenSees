@@ -381,9 +381,10 @@ and small strain only: same strains, materials, θ, loads, refusals and response
   4, 8 and 16 cells (6, 3 and 1 % at 20° of friction and dilation; numpy programs of the #1398
   review). The weight and the mass need the higher degree and carry no stress.
 - **Fix u_r = 0 on every node of the axis, midside nodes included.** No Gauss point lies on
-  the axis, so a free midside node gives a finite, wrong answer. The element checks it: when a
-  node at r = 0 moves by more than 1e-6 of the element's largest displacement, the step fails
-  and a message names the node. A penalty constraint passes.
+  the axis, so a free midside node gives no error, only a slightly wrong stress at the axis (up
+  to 0.8 % on coarse elastic meshes, fading with refinement; 11 % for a corner). The element
+  checks it: when a node at r = 0 moves by more than 1e-6 of the element's largest displacement,
+  the step fails and a message names the node. A penalty constraint passes.
 - **Geostatic stress is not exact in the elements on the axis**, because the two rules differ:
   σ_zz is off by 0.75 % of γH there with 8 cells over the height and 0.4 % with 16, and by less
   than 0.03 % elsewhere.
