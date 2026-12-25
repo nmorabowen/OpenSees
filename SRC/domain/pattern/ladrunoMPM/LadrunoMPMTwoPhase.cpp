@@ -1439,8 +1439,8 @@ LadrunoMPMPattern::debugAssemble(const std::string &path, double dt, const Ladru
     return -1;
   }
   if (!(dt > 0.0)) { err = "dt must be > 0"; return -1; }
+  if (elementsRestored && relinkElements(err) < 0) return -1;   // first: admitAnalysis reads the materials (#1509)
   if (admitAnalysis(driverNow(), A, err) < 0) return -1;
-  if (elementsRestored && relinkElements(err) < 0) return -1;
   Domain *dom = this->getDomain();
   armedWindow = true;
   const int prc = prepareStep(dt, err);

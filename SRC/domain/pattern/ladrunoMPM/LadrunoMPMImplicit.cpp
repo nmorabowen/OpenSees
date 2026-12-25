@@ -689,6 +689,8 @@ LadrunoMPMPattern::admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, 
   // WP-232k (D15): so are SANISAND's and HS's unless -implex freezes an isotropic
   // elastic operator (LadrunoHS::implexTangentIsSymmetric; ladrunoImplexFreezeTangent).
   // WP-268: HSsmall's -implex tangent carries dG_sec/deps and is unsymmetric: refused too.
+  // #1509: and DruckerPrager's with rhoBar different from rho. So the first message below can offer
+  // `mpm tangent reduced` without a condition: it is reached only when no particle's tangent is unsymmetric.
   const std::string unsymSoil = unsymmetricSoil();
   // WP-232l (P7 (1)): a two-phase body's [K, -Q; 0, H] with Q^T in the damping is unsymmetric
   const bool twoPh = anyTwoPhase();
@@ -714,10 +716,7 @@ LadrunoMPMPattern::admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, 
             (solverSym ? ", a symmetric matrix type" : "") +
             ") is refused; use an unsymmetric one: UmfPack, SparseGEN, FullGeneral or"
             " `system Pardiso` (matType 0), or `mpm tangent reduced` (the matrix used before WP-318; the"
-            " converged answer is the same for the same accepted steps, see `mpm info dtHistory`)."
-            " `reduced` is symmetric only for an associated material: with a non-associated one"
-            " (DruckerPrager with rhoBar different from rho) it is unsymmetric too, and Newton can cut"
-            " steps on this system; use an unsymmetric one there";
+            " converged answer is the same for the same accepted steps, see `mpm info dtHistory`)";
       return -1;
     }
     if (sym) {
