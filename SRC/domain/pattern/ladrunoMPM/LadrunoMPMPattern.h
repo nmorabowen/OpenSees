@@ -92,6 +92,9 @@ class LinearSOE;
 class SP_Constraint;
 class Node;
 
+// Ladruno WP-1483: a new direct solver for the matrix-free coarse matrix (LadrunoMPMCoarseSolver.cpp)
+std::unique_ptr<ladruno_mpm::MFCoarseSolver> ladruno_newMPMCoarseSolver();
+
 // The user's analysis, as each engine's bridge sees it (interface §4): classic
 // Tcl from its globals (commands.cpp), Python from the `cmds` singleton
 // (OpenSeesCommands.cpp). Mode F needs none.
@@ -215,6 +218,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err);
   bool   matrixFreeSolver(void) const { return useMatrixFree; }
   const ladruno_mpm::MFConfig &matrixFreeConfig(void) const { return mfCfg; }
+  double coarseCheck(void) const { return mfCoarseCheck; }              // Ladruno WP-1483
+  void   setCoarseCheck(bool on) { mfCfg.checkCoarse = on; mfCoarseCheck = -1.0; }
   // Ladruno WP-303 (#1299): who holds the particle materials across a save. Mode F and a
   // matrix-free mode-A host (which never creates particle elements) keep them in `mats`, so the
   // host's sendSelf sends them after its payload (WP-301 D1); an assembled mode-A host's
@@ -407,6 +412,18 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   Mode                    theMode;
   bool                    useMatrixFree = false;   // Ladruno WP-298
   ladruno_mpm::MFConfig   mfCfg;
+  std::unique_ptr<ladruno_mpm::MFCoarseSolver> mfCoarseSolver;   // Ladruno WP-1483: made when a step first needs it
+  long                    mfCoarseBuildsTotal = 0, mfCoarseFallbackTotal = 0;
+  int                     mfCoarseDofs = 0;
+  long                    mfWallCoarseUs = 0;      // forming, factoring and solving; the products inside the cycle are in mfWallMatVecUs
+  double                  mfCoarseCheck = -1.0;    // `mpm debug coarseCheck`: largest relative error of an entry
+  void                    clearCoarseRecord(void)
+  {
+    eng.mfPrev.clear();
+    mfCoarseBuildsTotal = mfCoarseFallbackTotal = mfWallCoarseUs = 0;
+    mfCoarseDofs = 0;
+    mfCoarseCheck = -1.0;
+  }
   long                    mfNewtonTotal = 0, mfKrylovTotal = 0, mfResEvalsTotal = 0;
   long                    mfMatVecsTotal = 0, mfFdFallbackTotal = 0, mfNonMonotoneTotal = 0;
   long                    mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;
