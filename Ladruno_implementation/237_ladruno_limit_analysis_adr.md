@@ -14,7 +14,7 @@ related:
   - "Fork ADR 236 (draft PR #1117): material history transfer; not a dependency of Level A"
   - "apeGmsh ADR 0136 (apeGmsh#3052, accepted and merged 2026-12-14): adaptive mesh convergence; needed from P4"
 tags: [adr, limit-analysis, conic-optimization, bounds, certificate, apegmsh, wp-237]
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # ADR 237 — Certified finite-element limit analysis
@@ -23,7 +23,8 @@ updated: 2026-12-23
 > decided by the owner separately, on 2026-11-18 or 2026-11-19 unless another date is given; **[proposed]** was a working default or a recommendation of this document.
 > With the acceptance, the [proposed] items are the design to build to. They keep their mark, so a reader can still see which
 > ones the owner decided one by one. In §19.2 the working defaults are still confirmed before the step each one names, and the
-> questions listed as **Open** stay open. Orchestrator rulings recorded in the contract's §18.2 are not owner decisions.
+> questions listed as **Open** stay open. Orchestrator rulings recorded in the contract's §18.2 are not owner decisions, except
+> R12, R15 and R16, which the owner accepted (OD4 and OD8).
 >
 > **Number.** Program issue #1118 claims WP-237 onward, including the lettered packages.
 >
@@ -479,7 +480,7 @@ an estimate.
 
 ## 11. Certificate and terminology
 
-### 11.1 What "certified" means [proposed; contract §17.5]
+### 11.1 What "certified" means [proposed; the Lower's speed cap owner-accepted; contract §17.5]
 
 A value is a **certified Lower** or **certified Upper** for one problem hash, formulation id, query and `domain_claim`
 when the independent checker, from the problem and result files only, has shown for the final field `x_c`, evaluated in
@@ -500,7 +501,7 @@ double precision:
 most 1000 times the reference stress that its certificate states. A Lower holds up to its floor against mechanisms whose fastest point
 moves at most 1000 times faster than the mean speed at which the reference load works. Beyond a cap the floor grows in proportion.
 A bracket needs neither assumption: it stretches each floor to the stress and speed of the other bound. The Lower's cap is ruling R15
-of the contract, *proposed* and waiting for the owner (§19.2).
+of the contract, accepted by the owner on 2026-12-24 (OD8, §19.2).
 
 This is a double-precision certificate with a reported floor. It is not interval arithmetic and not a machine proof. It
 says nothing about whether the idealisation represents a real material.
@@ -1057,14 +1058,18 @@ values the decision turns a gate that failed into one that the jump pair passes.
 formulation, and more computing on the closed gate mesh does not change 0.117. The values are evidence for the decision, not a P0 pass: P0
 still needs every gate row certified by one reviewed checker version. They are in the contract's §19.4.
 
-**Waiting for the owner: rulings R15 and R16 of the contract** (amendment 6, its §18.2 and §19.6). Both were written on 2026-12-24, **after**
-all stored results were known, and are marked *proposed* there.
+**OD8, decided by the owner on 2026-12-24, after results** (contract amendment 6, its §18.1, §18.2 and §19.6). The owner accepts rulings R15 and
+R16 of the contract as written. Neither moves a gap limit, gate line or gate mesh.
 
 - **R15** gives the certified Lower claim its speed cap (§11.1). The earlier claim had none, but its proof used a premise that the rounded
   coordinates of refined meshes do not meet.
-- **R16** tightens records and `support` queries after the review of checker 0.3.0. It moves no limit.
+- **R16** tightens records and `support` queries after the review of checker 0.3.0. It moves no limit. One part, the weight of a footing
+  rotation in the rounding rule, does not tighten; it makes that rule independent of the unit of length.
 
-*Disclosure.* Checker versions 0.1.0, 0.2.0 and 0.3.0 are withdrawn, because reviews found certificates that were false on constructed
+*Disclosure.* Both rulings were written, and accepted, **after** all stored results were known. The cap of 1000 was set after the speed ratios of
+the stored Uppers had been seen; they lie between 2 and 20. R16's limit on the change of value was set at 100 after the largest stored quotient,
+28, had been seen. The checker that implements both rulings, version 0.3.1, had already certified again every result that an earlier version had
+certified when the owner decided. Checker versions 0.1.0, 0.2.0 and 0.3.0 are withdrawn, because reviews found certificates that were false on constructed
 documents or at extreme scales. No false certificate was found for a stored gate result. Values that this ADR quotes as certified by
 237c were written by withdrawn versions and count as evidence for the decision they accompany, not for a gate.
 
@@ -1110,8 +1115,8 @@ a provisional K1 table for the four angles.
   others are from memory and are marked `(m)` in the list.
 - `T` near `6N` for production tetrahedral meshes (§10.1): recalled.
 - Applicability of [Zha11]: title and metadata only.
-- The jump formulation's accuracy and cost: certified values exist for some P0 meshes (§19.2; contract §18.3 and §19.4), from checker
-  versions that have not been admitted for gate certification. There is no complete study.
+- The jump formulation's accuracy and cost: since 2026-12-24 it is certified on every P0 gate mesh by checker 0.3.1, which its review admitted
+  (WP-237d, PR #1348, `solver_study_results/summary.md`). On mesh 5, which gates nothing, only the two `phi = 10` cases certify.
 - Premise (b) of the strip lemma, the mechanism inside the box, at `phi = 20` degrees: recalled, not proved (§12.1).
 - Solver reach at scale and `AlmostSolved` behaviour: only the runs quoted in §19.2 are given. This repository holds no reproducible record
   at scale.
@@ -1195,6 +1200,7 @@ This records the method of the table in §10.1. It is not a reference implementa
 - **2026-12-24, contract amendment 6.** The floor is a proved bound, the claims state their two caps, and the Lower clears yield by the distance to
   an exact field (§11.1 to §11.3); R15 and R16 wait for the owner, and checker versions up to 0.3.0 are withdrawn (§19.2). No limit, gate line
   or kill threshold moves.
+- **2026-12-24, OD8.** The owner accepted R15 and R16 as written, after results (§11.1, §19.2). Text only.
 
 ## Implementation log
 

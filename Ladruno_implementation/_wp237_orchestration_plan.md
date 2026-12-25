@@ -3,7 +3,7 @@ title: "WP-237 orchestration plan — work packages, roles, gates and protocol f
 project: Ladruno
 status: "Proposed (2026-11-18). ADR 237 was accepted by the owner on 2026-12-23; this plan was not part of that decision. Program issue #1118 claims WP-237 onward"
 companion: 237_ladruno_limit_analysis_adr
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # WP-237 orchestration plan
@@ -247,6 +247,7 @@ Decided on 2026-12-15: MKL PARDISO is allowed for the solve (ADR §14.1), and tw
 Decided on 2026-12-23: ADR 237 is accepted, continuous P2 is a control on the Prandtl cohesion strip (OD7), and 237f waits for P0
 exit and a provisional K1 table for the four angles. All came after results; the disclosure is in the ADR's §19.2 and the
 contract's §19.4 (amendment 4).
+Decided on 2026-12-24, after results: rulings R15 and R16 of contract amendment 6 are accepted as written (OD8, ADR §19.2).
 
 Still open:
 
