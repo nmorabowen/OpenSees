@@ -710,6 +710,8 @@ initopensees(void)
 "        • LadrunoSANISAND — -dualFreezeStep diagnostic, frozen substep size (WP-311)\n"
 "        • LadrunoDual — SSE2 lanes and fused accumulate, bit-identical (WP-313)\n"
 "        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
+"        • ASDConcrete3D/1D, ASDSteel1D — -implexClock step, fixed IMPL-EX ratio (WP-260r)\n"
+"        • LadrunoRCConcrete/FiniteStrain — -implexClock step, fixed IMPL-EX ratio (WP-260r2)\n"
 "        • LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)\n"
 "\n";
         // FEATURES-END

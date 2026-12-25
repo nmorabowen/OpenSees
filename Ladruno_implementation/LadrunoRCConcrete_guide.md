@@ -537,6 +537,51 @@ thresholds are recomputed at commit to advance the state and measure the IMPL-EX
 > `loadConst`), so the raw `Δt_{n+1}/Δt_n` would detonate the extrapolation. The material guards `t_f`
 > (falls back to `α`, clamps to `2α`) — supply roughly uniform load steps.
 
+### 7.1 `-implexClock step`: a constant ratio (WP-260r2)
+
+```tcl
+nDMaterial LadrunoRCConcrete $tag $E $nu ... -implex -implexClock step -dualTangent
+```
+
+Under `DisplacementControl` and arc-length, `Δt_{n+1}` is the increment of the load factor. That is an unknown, so it
+changes at every iteration, and the stress law moves inside the step. `-implexClock step` sets `t_f = α`, and `t_f = 0`
+where the committed state is evaluated and no time passes. Both materials take it; without it the results are
+bit-identical to before. It needs `-implex`. Use it for uniform steps of the controlled displacement: it is off for one
+step after a change of step size. Do not use it with `ExplicitBathe`, `CentralDifference`,
+`CentralDifferenceNoDamping` or `CentralDifferenceAlternative`. The rule behind it is explained for the ASD materials in
+[260r_asd_implex_clock.md](260r_asd_implex_clock.md). These materials differ from them in four ways:
+
+- `LadrunoRCConcrete` reports the implicit stress as soon as the step is committed. **`LadrunoRCFiniteStrain` reports the
+  extrapolated one** until something evaluates it again, with either law, while its `damage` is already the implicit one.
+  After equal steps the two agree. After a step three times larger than the last the stress read was 3.22, and 2.84 (the
+  implicit value) once a refused step had evaluated it again.
+- `-implexControl` only prints a warning here. It refuses no step, so it causes no cut-backs.
+- Without the option the ratio is `α` where the load factor turns, and never more than `2α`.
+- There are no `dTime` / `dTimeCommit` parameters.
+
+**Use it with `-dualTangent` and plain Newton.** The ASD materials then need 2 iterations per step. This one needs 2 at
+first and up to 6 past cracking, because it recomputes the stress split and the crack shear at the current strain in every
+iteration, so the frozen law is still nonlinear. The default tangent leaves that part out, and with it the clock saves
+little. A 3 x 3 m layered wall, 6 x 6 `ASDShellQ4`, `DisplacementControl`, 12 steps of 0.25 mm, iterations in total (largest in one step):
+
+| tangent, algorithm | plain law: no flag | `step` | with `-beta`, `-tensStiff vc`, `-interlock -cyclic`: no flag | `step` |
+|---|---|---|---|---|
+| `-dualTangent`, `Newton` | stops at step 7 | **39** (4) | 114 (18) | **45** (5) |
+| `-dualTangent`, `KrylovNewton` | 80 (11) | 50 (6) | 79 (10) | 64 (8) |
+| default, `KrylovNewton` | 141 (21) | 112 (17) | 85 (10) | 76 (9) |
+| default, `Newton` | stops at step 7 | 267 (58) | 111 (14) | 109 (14) |
+
+The first row holds on 12 x 12 shells (stops at step 8 against 41; 144 against 51) and, with the add-ons, at steps four
+times smaller (438 against 158). The base shear moves by up to 0.7 % with the add-ons and up to 2 % with the plain law,
+during cracking. With `step` it is the one of the same path driven by `LoadControl`, where the time increment is constant: within 0.5 % while the first cracks form and 0.12 % after. These are
+iterations, not times: `-dualTangent` costs about 5.8 times more per trial in the condensed views, so time your own model.
+
+> [!warning] Without `-implexClock step`, forces of shells without `update()` are wrong after every step (#1490)
+> On `ShellMITC4`, `ShellDKGQ` and `ShellNLDKGQ` (and other elements that evaluate their materials when a force is asked
+> for) the default law extrapolates once more in `eleForce`, in `reactions` and in the recorders. Measured on a cracked
+> unit shell: 3.28 instead of 3.47. `ASDShellQ4` is right after a converged step, and shows it after a refused step or a
+> restore.
+
 `-implex` is **default OFF** ⇒ fully-implicit, bit-identical. For a *meshed cyclic wall* `-implex`
 helps but does not fully cure the reversals — the robust cyclic tool is quasi-static explicit
 (Part III §19).
@@ -895,7 +940,7 @@ nDMaterial LadrunoRCConcrete $tag $E $nu \
     [-cyclic] \
     [-xcrack [-degKappa $k] [-degSlipRef $sr] [-degMin $dm]] \
     [-shearRetention {mcft|const|dsfm|rots}] [-shearRetFactor $μ] \
-    [-implex [-implexAlpha $a] [-implexControl $errTol $timeRedLim]] \
+    [-implex [-implexAlpha $a] [-implexClock step] [-implexControl $errTol $timeRedLim]] \
     [-tensStiff {vc|cm} [-tensStiffC $c] [-tensStiffAlpha $a]] \
     [-betaC $C] [-crackedNu $nu_c] \
     [-addonPlane {membrane|spatial}] [-crackGate {strain|damage}] \
@@ -919,7 +964,7 @@ nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 | `-rho` | mass density (also the element mass for explicit, §19) | 0.0 |
 | `-beta` / `-lublinerReduced` | enable MCFT compression softening (§3) / reduce the Lubliner t–c interaction | OFF / OFF |
 | `-secant` / `-numericalTangent` | secant / forward-difference tangent | algorithmic |
-| `-dualTangent` | exact algorithmic tangent: d(sigma)/d(eps) of the executed return map by one `Dual<6>` pass (WP-263). **Recommended (decision D2, 2026-11-29), not the default, in implicit and IMPL-EX analyses.** Like-for-like (2x2 RC panel, 60 steps, `-noeas`, same curves), total Newton iterations dual vs default: implicit 144 vs 1166; `-implex -implexAlpha 0` 166 vs 586; `-implex` with sp + LoadControl 174 vs 655 (3.5-8x fewer). For IMPL-EX runs prefer LoadControl (sp) or `-implexAlpha 0`: under DisplacementControl the pseudo-time clock (`ops_Dt` = the iterate's dlambda) moves the extrapolation with every Newton iterate, which confounds any tangent. Valid under `-implex`: it differentiates the extrapolated map, and after the commit the material keeps that explicit-pass tangent. With the default tangent the commit leaves the IMPLICIT tangent (indefinite on softening, and not condensed in PlaneStress/PlateFiber), which DisplacementControl's predictor then reads; that is pre-WP behaviour, kept for bit-identity. The sigma_33 condensation iterates on the secant slope and takes the dual at the root, so the stress path is the default's. On a capped interlock crack it keeps the default's `-betaSrMin` shear floor (the exact capped tangent is singular and breaks ASDShellQ4's EAS update); `-betaSrMin 0` gives the exact map. Not exact at an equal tensile principal pair (a kink) or in the BeamFiber `-crackCheck sum` cap (its own FD term, n1 rotation omitted). Cost about 3.7x per call, about 5.8x per trial in the condensed views | algorithmic (secant W_B C0 + cross-terms) |
+| `-dualTangent` | exact algorithmic tangent: d(sigma)/d(eps) of the executed return map by one `Dual<6>` pass (WP-263). **Recommended (decision D2, 2026-11-29), not the default, in implicit and IMPL-EX analyses.** Like-for-like (2x2 RC panel, 60 steps, `-noeas`, same curves), total Newton iterations dual vs default: implicit 144 vs 1166; `-implex -implexAlpha 0` 166 vs 586; `-implex` with sp + LoadControl 174 vs 655 (3.5-8x fewer). For IMPL-EX runs under DisplacementControl add `-implexClock step` (§7.1). Without it prefer LoadControl (sp) or `-implexAlpha 0`: under DisplacementControl the pseudo-time clock (`ops_Dt` = the iterate's dlambda) moves the extrapolation with every Newton iterate, which confounds any tangent. Valid under `-implex`: it differentiates the extrapolated map, and after the commit the material keeps that explicit-pass tangent. With the default tangent the commit leaves the IMPLICIT tangent (indefinite on softening, and not condensed in PlaneStress/PlateFiber), which DisplacementControl's predictor then reads; that is pre-WP behaviour, kept for bit-identity. The sigma_33 condensation iterates on the secant slope and takes the dual at the root, so the stress path is the default's. On a capped interlock crack it keeps the default's `-betaSrMin` shear floor (the exact capped tangent is singular and breaks ASDShellQ4's EAS update); `-betaSrMin 0` gives the exact map. Not exact at an equal tensile principal pair (a kink) or in the BeamFiber `-crackCheck sum` cap (its own FD term, n1 rotation omitted). Cost about 3.7x per call, about 5.8x per trial in the condensed views | algorithmic (secant W_B C0 + cross-terms) |
 | `-interlock` | enable aggregate-interlock shear bound (§4.1) | OFF |
 | `-agg` / `-crackStrain` / `-crackSpacing` / `-lch` / `-betaSrMin` | `a_g` / crack-freeze strain / spacing `s_θ` (mm; **required** with the interlock, WP-316; a value that is not positive and finite is refused. `LadrunoRCFiniteStrain` does not check it: unset or not positive means `lch`, else 1.0, and `inf` removes the shear, all without a message) / explicit `lch` (used as `s_θ` when only it is given) / residual shear floor. With `-tensStiff` and the damage gate, a `-crackStrain` above about `1.5 ft/E` weakens or removes the tension stiffening (§5.2) | 16 / 0 / none: refused / auto / 0.01 |
 | `-cyclic` | enable cyclic friction-slip (⇒ `-interlock`, §4.2) | OFF |
@@ -928,6 +973,7 @@ nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 | `-shearRetention` / `-shearRetFactor` | crack-shear slip-stiffness mode (§4.4) / `const`-mode `μ` | mcft / 0.4 |
 | `-crackShearLaw` | `legacy` (§4.1-§4.4) or `vc`, a cap with the compression term (§4.5; ⇒ `-interlock -crackGate damage`; MPa and mm). `LadrunoRCFiniteStrain` refuses it | legacy |
 | `-implex` / `-implexAlpha` / `-implexControl` | enable IMPL-EX (§7) / extrapolation multiplier / advisory `$errTol $timeRedLim` | OFF / 1.0 / off |
+| `-implexClock` | `step`: a constant extrapolation ratio, for `DisplacementControl` and arc-length with uniform steps; use it with `-dualTangent` and plain Newton (§7.1). Refused without `-implex` | off (ratio of time increments) |
 | `-tensStiff` / `-tensStiffC` / `-tensStiffAlpha` | tension stiffening `vc`|`cm` (§5) / `vc` coeff `c>0` (ignored in `cm`) / `cm` scale | OFF / **200** (500 before C2) / 1.0 |
 | `-betaC` | MCFT softening coefficient `C` in `β = 1/(0.8 + C ε1)` (§3); V&C 1986: `0.34/|ε'c|` | 170 |
 | `-crackedNu` | Poisson ratio of the elastic operator once `ε1 ≥ ε_cr` (irreversible latch, §5.1); must be in [0, 0.5) | off (elastic `ν` kept) |
