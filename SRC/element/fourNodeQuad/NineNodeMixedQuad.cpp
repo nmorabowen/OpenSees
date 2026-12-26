@@ -591,6 +591,7 @@ NineNodeMixedQuad::addInertiaLoadToUnbalance(const Vector &accel)
   static const int numberNodes = 9 ;
   static const int ndf = 2 ; 
 
+  static Vector r(18);   // Ladruno (#1562): R*a_g, not the shared resid
   int i;
 
   // check to see if have mass
@@ -607,13 +608,13 @@ NineNodeMixedQuad::addInertiaLoadToUnbalance(const Vector &accel)
   int tangFlag = 1 ;
   formInertiaTerms( tangFlag ) ;
 
-  // store computed RV for nodes in resid vector
+  // store computed RV for nodes
   int count = 0;
 
   for (i=0; i<numberNodes; i++) {
     const Vector &Raccel = nodePointers[i]->getRV(accel);
     for (int j=0; j<ndf; j++)
-      resid(count++) = Raccel(i);
+      r(count++) = Raccel(j);   // Ladruno (#1562): direction j, not node i
   }
 
   // create the load vector if one does not exist
@@ -621,7 +622,7 @@ NineNodeMixedQuad::addInertiaLoadToUnbalance(const Vector &accel)
     load = new Vector(numberNodes*ndf);
 
   // add -M * RV(accel) to the load vector
-  load->addMatrixVector(1.0, mass, resid, -1.0);
+  load->addMatrixVector(1.0, mass, r, -1.0);
   
   return 0;
 }

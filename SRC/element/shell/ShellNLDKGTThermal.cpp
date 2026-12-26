@@ -1422,7 +1422,7 @@ ShellNLDKGTThermal::addInertiaLoadToUnbalance(const Vector &accel)
   for (i=0; i<3; i++) {
     const Vector &Raccel = nodePointers[i]->getRV(accel);
     for (int j=0; j<6; j++)
-      resid(count++) = Raccel(i);
+      r(count++) = Raccel(j);   // Ladruno (#1562): direction j, not node i
   }
 
   formInertiaTerms( tangFlag ) ;

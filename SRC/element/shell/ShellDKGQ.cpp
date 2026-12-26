@@ -1059,6 +1059,7 @@ ShellDKGQ::addInertiaLoadToUnbalance(const Vector &accel)
 {
   int tangFlag = 1 ;
 
+  static Vector r(24);   // Ladruno (#1562): R*a_g, not the shared resid
   int i;
 
   int allRhoZero = 0;
@@ -1074,13 +1075,13 @@ ShellDKGQ::addInertiaLoadToUnbalance(const Vector &accel)
   for (i=0; i<4; i++) {
     const Vector &Raccel = nodePointers[i]->getRV(accel);
     for (int j=0; j<6; j++)
-      resid(count++) = Raccel(i);
+      r(count++) = Raccel(j);   // Ladruno (#1562): direction j, not node i
   }
 
   formInertiaTerms( tangFlag ) ;
   if (load == 0) 
     load = new Vector(24);
-  load->addMatrixVector(1.0, mass, resid, -1.0);
+  load->addMatrixVector(1.0, mass, r, -1.0);
 
   return 0;
 }
