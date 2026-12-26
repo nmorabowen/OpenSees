@@ -7305,17 +7305,27 @@ eigenAnalysis(ClientData clientData, Tcl_Interp *interp, int argc,
       Tcl_SetResult(interp, resDataPtr, TCL_STATIC);
     }
 
+    // Ladruno #1555: a failed eigen leaves no modes of an earlier one behind
+    if (result != 0) {
+      EigenSOE::clearDomainModes(theDomain);
+      numEigen = 0;
+    }
+
     // Ladruno ADR-43: a FEAST failure (including a -certify Sturm/inertia
     // REFUSE) must stop the deck — mirroring OPS_eigenFeast's "analysis
-    // failed" error. Upstream classic swallows ARPACK failures (falls
-    // through to TCL_OK); that behavior is kept byte-identical for the
-    // non-FEAST solvers.
+    // failed" error. Ladruno #1555: so must a failure of any other solver.
+    // Upstream classic returned TCL_OK with an empty result, so a deck went on
+    // without modes; the Python interpreter always raised.
     if (result != 0 && typeSolver == EigenSOE_TAGS_LadrunoCMS) {
       opserr << "WARNING eigen -ladrunoCMS: analysis failed\n";
       return TCL_ERROR;
     }
     if (result != 0 && typeSolver == EigenSOE_TAGS_FeastEigenSOE) {
       opserr << "WARNING eigen -feast: analysis failed\n";
+      return TCL_ERROR;
+    }
+    if (result != 0) {   // Ladruno #1555
+      opserr << "WARNING eigen: analysis failed\n";
       return TCL_ERROR;
     }
 

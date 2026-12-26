@@ -15,6 +15,10 @@
 
 
 #include <EigenSOE.h>
+#include <Domain.h>     // Ladruno #1555: clearDomainModes
+#include <Node.h>
+#include <NodeIter.h>
+#include <Vector.h>
 #include <EigenSolver.h>
 #include <AnalysisModel.h>
 
@@ -63,6 +67,21 @@ EigenSOE::getSolver(void)
 const Vector &
 EigenSOE::getEigenvector(int mode) {
     return theSolver->getEigenvector(mode);
+}
+
+// Ladruno #1555: an empty spectrum, not an unset one: Domain::getEigenvalues and
+// Node::getEigenvectors end the process when unset, while with zero modes
+// nodeEigenvector, modalProperties and the recorders refuse with a message.
+void
+EigenSOE::clearDomainModes(Domain &theDomain)
+{
+  theDomain.setEigenvalues(Vector(0));
+  theDomain.unsetModalProperties();
+
+  Node *theNode;
+  NodeIter &theNodes = theDomain.getNodes();
+  while ((theNode = theNodes()) != 0)
+    theNode->setNumEigenvectors(0);
 }
 
 double 

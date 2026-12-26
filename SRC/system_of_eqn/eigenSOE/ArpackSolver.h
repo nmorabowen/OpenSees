@@ -94,6 +94,11 @@ class ArpackSolver : public EigenSolver
     void myMv(int n, double *v, double *result);
     void myCopy(int n, double *v, double *result);
     int getNCV(int n, int nev);
+
+    // Ladruno #1555: the sizes the work arrays were allocated for
+    int sizeMax;
+    int ncvMax;
+    void setWorkSpace(int n, int nev, int ncv);
 };
 
 #endif
