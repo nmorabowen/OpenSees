@@ -2580,7 +2580,7 @@ const Vector & SFI_MVLEM_3D::getResistingForceIncInertia()
 	}
 
 	// Transform forces from local to global cs
-	SFI_MVLEM_3DR.addMatrixTransposeVector(1.0, T, SFI_MVLEM_3DRlocal, 1.0);
+	SFI_MVLEM_3DR.addMatrixTransposeVector(0.0, T, SFI_MVLEM_3DRlocal, 1.0);   // Ladruno (#1563): replace, SFI_MVLEM_3DR already holds R
 
 	// Add the damping forces if rayleigh damping
 	if (alphaM != 0.0 || betaK != 0.0 || betaK0 != 0.0 || betaKc != 0.0)
