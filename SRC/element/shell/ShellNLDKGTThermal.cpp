@@ -228,6 +228,9 @@ connectedExternalNodes(3), CstrainGauss(32),TstrainGauss(32),load(0), Ki(0)
   for (int i = 0 ;  i < 4; i++ ) 
     theDamping[i] = 0;
 
+  for (int i = 0; i < 8; i++)   // Ladruno (#1562)
+    residThermal[i] = 0.0;
+
   sg[0] = one_over_three;
   sg[1] =  one_over_five;
   sg[2] = three_over_five;
@@ -321,7 +324,7 @@ connectedExternalNodes(3), CstrainGauss(32),TstrainGauss(32),load(0), Ki(0)
   for (int i = 0; i < 18; i++)
 	  dataMix[i] = 0.0;
 
-  for (int i = 0; i < 6; i++)
+  for (int i = 0; i < 8; i++)   // Ladruno (#1562): 4 Gauss points x 2
 	  residThermal[i] = 0.0;
 
   counterTemperature = 0;

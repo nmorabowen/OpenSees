@@ -216,5 +216,5 @@ class ShellNLDKGTThermal : public Element {
 
     double* dataMix; //LMJ
     int counterTemperature;//LMJ
-    double residThermal[6];//LMJ
+    double residThermal[8];//LMJ  // Ladruno (#1562): was 6, gp 4 read past the end
 } ; 
