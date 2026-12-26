@@ -75,6 +75,14 @@ bodies are seen whole).
                 skipped, never guessed. Waive the accumulation statement:
                     // ladruno-lint: sign-ok <reason>
 
+  ground-index  An element's `addInertiaLoadToUnbalance()` that reads the node's
+                R*a_g vector with the NODE index (`theNodes[i]->getRV(accel)`, then
+                `Raccel(i)` where the direction `j` is meant), or that multiplies the
+                mass by a `static Vector` it declares and never fills. Seven shells and
+                quads did one or both, so UniformExcitation drove them with the wrong
+                acceleration, or with none, and `analyze` returned 0 (#1562). Scans
+                every element file, vanilla included. No waiver.
+
   sequence  L7 Arithmetic (+ - *) combining TWO or more calls to element accessors
                 that return references into element storage -- getResistingForce*,
                 getRayleighDampingForces, get*Force*, getTangentStiff,
@@ -879,6 +887,39 @@ def check_ground_sign(root, rel, used_waivers=None, stamped_only=False):
                         f"'{vec}', and the residual {how} '{vec}' -- the ground-motion inertia load has the "
                         "wrong sign (the residual must gain +M*R*a_g). Use Q += -M*R*a_g with P -= Q, or "
                         "waive with '// ladruno-lint: sign-ok <reason>'")
+    return findings
+
+
+# --------------------------------------------------------------------------
+# ground-index (#1562)
+# --------------------------------------------------------------------------
+# No interpreter command builds these, so nothing can run them; reported in #1562.
+GROUND_INDEX_UNREACHABLE = {"SRC/element/feap/fElement.cpp"}
+RV_BIND = re.compile(r"\bVector\s*&?\s*(\w+)\s*=\s*[^;]*?\[\s*([A-Za-z_]\w*)\s*\]\s*(?:->|\.)\s*getRV\s*\(")
+
+
+def check_ground_index(root, rel):
+    findings = []
+    element_dir = (root / "SRC" / "element").resolve()
+    for path, _, cl in _sources(root, stamped_only=False, needles=("addInertiaLoadToUnbalance",)):
+        if element_dir not in path.resolve().parents or rel(path) in GROUND_INDEX_UNREACHABLE:
+            continue
+        for f in functions(cl):
+            if not f.name.endswith("::addInertiaLoadToUnbalance"):
+                continue
+            stmts = statements(cl, f)
+            body = ";\n".join(s for s, _, _ in stmts)
+            where = f"ground-index {rel(path)}:{stmts[0][1] + 1 if stmts else 1}: {f.name}"
+            for vec, node in sorted(set(RV_BIND.findall(body))):
+                if re.search(r"\b" + vec + r"\s*\(\s*" + node + r"\s*\)", body):
+                    findings.append(
+                        f"{where} reads '{vec}({node})', and '{node}' is the node index: the argument of "
+                        "the node's R*a_g vector is the direction")
+            for vec in re.findall(r"\bstatic\s+Vector\s+(\w+)\s*\(", body):
+                uses = len(re.findall(r"\b" + vec + r"\b", body))
+                in_product = len(re.findall(r"addMatrixVector\s*\([^,]+,[^,]+,\s*" + vec + r"\s*,", body))
+                if in_product and uses == in_product + 1:
+                    findings.append(f"{where} multiplies by the static Vector '{vec}', which it never fills")
     return findings
 
 
@@ -1915,6 +1956,9 @@ _RULE_LIST = [
     Rule("tcl-integrator-install", None, check_tcl_integrator_install, None, "classic-Tcl integrator",
          "a classic-Tcl `integrator` branch that builds an integrator without `ladrunoSetIntegratorIfAny`: "
          "switching to it on a live analysis was a silent no-op (WP-171 follow-up)"),
+    Rule("ground-index", None, check_ground_index, None, "all element files",
+         "a ground-motion load that reads the node's R*a_g vector with the node index instead of the "
+         "direction, or multiplies the mass by a vector it never fills (#1562)"),
 ]
 RULES = {r.slug: r for r in _RULE_LIST}
 ALIASES = {r.alias: r.slug for r in _RULE_LIST if r.alias}
