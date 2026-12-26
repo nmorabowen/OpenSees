@@ -228,7 +228,8 @@ double ShellDKGT::wg[4] ;
 ShellDKGT::ShellDKGT( ) :                            
 Element( 0, ELE_TAG_ShellDKGT ),
 connectedExternalNodes(3), load(0), Ki(0), applyLoad(0)
-{ 
+{
+  appliedB[0] = appliedB[1] = appliedB[2] = 0.0;  // Ladruno #1559 
   for (int i = 0 ;  i < 4; i++ ) 
     materialPointers[i] = 0;
 
@@ -271,6 +272,7 @@ ShellDKGT::ShellDKGT(  int tag,
 Element( tag, ELE_TAG_ShellDKGT ),
 connectedExternalNodes(3), load(0), Ki(0), applyLoad(0)
 {
+  appliedB[0] = appliedB[1] = appliedB[2] = 0.0;  // Ladruno #1559
   int i;
   connectedExternalNodes(0) = node1 ;           
   connectedExternalNodes(1) = node2 ;
@@ -1604,8 +1606,9 @@ ShellDKGT::formResidAndTangent( int tang_flag )
               // shape2d( sg[i], tg[i], xl, shp, xsj ) ;
               shape2d( sg[i], tg[i], qg[i], xl, shp, xsj, sx) ;
 
-              //volume element to also be saved
-              ddvol = wg[i] * xsj ;  
+              // Ladruno #1559: same volume element as stiffness and mass
+              // (0.5*wg*xsj); wg*xsj applied twice the weight
+              ddvol = dvol[i] ;
 
 
               //node loop to compute accelerations
@@ -1628,7 +1631,9 @@ ShellDKGT::formResidAndTangent( int tang_flag )
                 temp = shp[massIndex][j] * ddvol ;
 
                 for ( p = 0; p < 3; p++ )
-                  resid( jj+p ) += ( temp * momentum(p) ) ;
+                  // Ladruno #1559: the factors are an acceleration, so rho*a is
+                  // an external load and leaves the residual with a minus sign
+                  resid( jj+p ) -= ( temp * momentum(p) ) ;
               }
           }
       }

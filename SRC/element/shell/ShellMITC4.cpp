@@ -1749,7 +1749,9 @@ ShellMITC4::formResidAndTangent( int tang_flag )
             temp = shp[massIndex][j] * ddvol ;
 
             for ( p = 0; p < 3; p++ )
-              resid( jj+p ) += ( temp * momentum(p) ) ;
+              // Ladruno #1559: the factors are an acceleration, so rho*a is an
+              // external load and leaves the residual with a minus sign
+              resid( jj+p ) -= ( temp * momentum(p) ) ;
           }
       }
   }
