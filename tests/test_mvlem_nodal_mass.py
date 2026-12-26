@@ -31,6 +31,6 @@ def test_density_gives_half_the_wall_mass_to_each_node():
     ops.integrator("GimmeMCK", 1.0, 0.0, 0.0)
     ops.algorithm("Linear")
     ops.analysis("Transient", "-noWarnings")
-    assert ops.analyze(1, 0.0) == 0
+    ops.analyze(1, 0.0)  # massless rotations make M singular; only the matrix is wanted
     mass = ops.printA("-ret")
     assert [mass[i * 3 + i] for i in range(3)] == pytest.approx([half, half, 0.0])

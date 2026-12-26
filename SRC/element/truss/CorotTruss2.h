@@ -123,6 +123,7 @@ class CorotTruss2 : public Element
     static Matrix M12;
     
     Vector *theVector;
+    Vector load;   // Ladruno (#1563): -M*R*a_g of UniformExcitation
 
     static Vector V2;
     static Vector V4;

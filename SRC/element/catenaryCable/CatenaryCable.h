@@ -157,6 +157,7 @@ class CatenaryCable : public Element
 
     Node *theNodes[2];
     Vector *load;
+    Vector groundLoad = Vector(6);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
     Vector *load_incl_inertia;
     Vector *load_lastcommit;
     

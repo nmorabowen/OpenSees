@@ -2361,7 +2361,8 @@ const Matrix & SFI_MVLEM_3D::getDamp(void)
 // N/A to this model - no element loads
 void SFI_MVLEM_3D::zeroLoad(void)
 {
-	// does nothing - no elemental loads
+	if (theLoad != 0)
+		theLoad->Zero();   // Ladruno (#1563): -M*R*a_g of UniformExcitation
 }
 
 // N/A to this model - no element loads
@@ -2373,49 +2374,22 @@ int SFI_MVLEM_3D::addLoad(ElementalLoad *theLoad, double loadFactor)
 
 int SFI_MVLEM_3D::addInertiaLoadToUnbalance(const Vector &accel)
 {
-	if (density == 0.0)
+	if (density == 0.0 || theLoad == 0)
 		return 0;
 
-	// Get R * accel from the nodes
-	const Vector& Raccel1 = theNodes[0]->getRV(accel);
-	const Vector& Raccel2 = theNodes[1]->getRV(accel);
-	const Vector& Raccel3 = theNodes[2]->getRV(accel);
-	const Vector& Raccel4 = theNodes[3]->getRV(accel);
-
-	if (6 != Raccel1.Size() || 6 != Raccel2.Size() || 6 != Raccel3.Size() || 6 != Raccel4.Size()) {
-		opserr << "FourNodeQuad::addInertiaLoadToUnbalance matrix and vector sizes are incompatible\n";
-		return -1;
-	}
-
-	Vector RaccelG(24);
-	RaccelG.Zero();
-	Vector RaccelL(24);
-	RaccelL.Zero();
-
-	// Assign nodal accelerations in global cs into a vector
-	for (int i = 0; i < 6; i++) {
-		RaccelG(i) = Raccel1(i);
-		RaccelG(i + 6) = Raccel2(i);
-		RaccelG(i + 12) = Raccel3(i);
-		RaccelG(i + 18) = Raccel4(i);
-	}
-
-	// Transform accelerations from global to local cs
-	RaccelL.addMatrixVector(0.0, T, RaccelG, 1.0);
-
-	// Compute mass matrix
-	this->getMass();
-
-	// Want to add ( - fact * M R * accel ) to unbalance
-	// Take advantage of lumped mass matrix
-	for (int i = 0; i < 4; i++) {
-		for (int j = 0; j < 3; j++) {
-			SFI_MVLEM_3DRlocal(6 * i + j) += - SFI_MVLEM_3DMlocal(6 * i + j, 6 * i + j) * RaccelL(6 * i + j);
+	// Ladruno (#1563): accumulate -M*R*a_g in the load vector. It used to go into the
+	// shared residual, which getResistingForce() then overwrote.
+	Vector RaccelG(theLoad->Size());
+	for (int n = 0; n < 4; n++) {
+		const Vector &Raccel = theNodes[n]->getRV(accel);
+		if (Raccel.Size() != 6) {
+			opserr << "SFI_MVLEM_3D::addInertiaLoadToUnbalance - incompatible RV size\n";
+			return -1;
 		}
+		for (int i = 0; i < 6; i++)
+			RaccelG(6*n + i) = Raccel(i);
 	}
-
-	// Transform forces from local to global cs
-	SFI_MVLEM_3DR.addMatrixTransposeVector(1.0, T, SFI_MVLEM_3DRlocal, 1.0);
+	theLoad->addMatrixVector(1.0, this->getMass(), RaccelG, -1.0);
 
 	return 0;
 }
@@ -2526,6 +2500,9 @@ const Vector & SFI_MVLEM_3D::getResistingForce()
 	SFI_MVLEM_3DR.addMatrixTransposeVector(0.0, T, SFI_MVLEM_3DRlocal, 1.0);
 
 	// Return element force vector
+	if (theLoad != 0)
+		SFI_MVLEM_3DR.addVector(1.0, *theLoad, -1.0);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
+
 	return SFI_MVLEM_3DR;
 }
 
@@ -2581,6 +2558,8 @@ const Vector & SFI_MVLEM_3D::getResistingForceIncInertia()
 
 	// Transform forces from local to global cs
 	SFI_MVLEM_3DR.addMatrixTransposeVector(0.0, T, SFI_MVLEM_3DRlocal, 1.0);   // Ladruno (#1563): replace, SFI_MVLEM_3DR already holds R
+	if (theLoad != 0)   // ladruno-lint: double-ok rebuilt from scratch above, so the load is not in it yet
+		SFI_MVLEM_3DR.addVector(1.0, *theLoad, -1.0);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
 
 	// Add the damping forces if rayleigh damping
 	if (alphaM != 0.0 || betaK != 0.0 || betaK0 != 0.0 || betaKc != 0.0)

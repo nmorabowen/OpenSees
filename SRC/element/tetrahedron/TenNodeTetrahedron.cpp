@@ -792,7 +792,7 @@ TenNodeTetrahedron::addLoad(ElementalLoad *theLoad, double loadFactor)
 int
 TenNodeTetrahedron::addInertiaLoadToUnbalance(const Vector &accel)
 {
-    static const int numberNodes = 4 ;
+    static const int numberNodes = NumNodes ;   // Ladruno (#1563): was 4, from the 4-node element
     static const int numberGauss = 1 ;
     static const int ndf = 3 ;
 

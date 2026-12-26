@@ -884,7 +884,8 @@ const Matrix & MVLEM::getDamp(void)
 void
 MVLEM::zeroLoad(void)
 {
-	// does nothing - no elemental loads
+	if (theLoad != 0)
+		theLoad->Zero();   // Ladruno (#1563): -M*R*a_g of UniformExcitation
 }
 
 int
@@ -896,6 +897,21 @@ MVLEM::addLoad(ElementalLoad *theLoad, double loadFactor)
 int
 MVLEM::addInertiaLoadToUnbalance(const Vector &accel)
 {
+	if (NodeMass == 0.0 || theLoad == 0)
+		return 0;
+
+	// Ladruno (#1563): accumulate -M*R*a_g with the lumped mass of getMass()
+	const Vector &Raccel1 = theNodes[0]->getRV(accel);
+	const Vector &Raccel2 = theNodes[1]->getRV(accel);
+	if (Raccel1.Size() != 3 || Raccel2.Size() != 3) {
+		opserr << "MVLEM::addInertiaLoadToUnbalance - incompatible RV size\n";
+		return -1;
+	}
+	(*theLoad)(0) -= NodeMass*Raccel1(0);
+	(*theLoad)(1) -= NodeMass*Raccel1(1);
+	(*theLoad)(3) -= NodeMass*Raccel2(0);
+	(*theLoad)(4) -= NodeMass*Raccel2(1);
+
 	return 0;
 }
 
@@ -927,6 +943,9 @@ const Vector & MVLEM::getResistingForce()
 	MVLEMR(5) += -MVLEMR(0)*(1 - c)*h;
 
 	// Return element force vector
+	if (theLoad != 0)
+		MVLEMR.addVector(1.0, *theLoad, -1.0);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
+
 	return MVLEMR;
 }
 
