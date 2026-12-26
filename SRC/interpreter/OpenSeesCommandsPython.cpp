@@ -717,7 +717,9 @@ static char eigen_docstring[] =
     "solver can be used instead of the default Arpack solver.\n\n"
     "numEigenvalues -- number of eigenvalues required\n"
     "solver -- optional string detailing type of solver: -genBandArpack,\n"
-    "          -symmBandLapack, -fullGenLapack (default: -genBandArpack)";
+    "          -symmBandLapack, -fullGenLapack (default: -genBandArpack)\n"
+    "-noSkipCheck -- default solver only: do not search for modes that the solver\n"
+    "          skipped (copies of repeated modes). Faster for few modes.";
 
 static char eleLoad_docstring[] =
     "* eleLoad(['-ele',eleTag1,eleTag2,...][,'-type',...][,'-range',eleTag1,eleTag2]) -> patternTag\n\n"

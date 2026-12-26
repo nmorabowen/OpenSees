@@ -300,7 +300,7 @@ OpenSeesCommands::setSOE(LinearSOE* soe)
 int
 OpenSeesCommands::eigen(int typeSolver, double shift,
 			bool generalizedAlgo, bool findSmallest,
-            EigenSOE *providedEigenSOE)
+            EigenSOE *providedEigenSOE, bool skipCheck)
 {
     //
     // create a transient analysis if no analysis exists
@@ -406,6 +406,10 @@ OpenSeesCommands::eigen(int typeSolver, double shift,
         }
     }
 
+
+    // Ladruno #1557: per call, the SOE is reused
+    if (theEigenSOE != 0 && theEigenSOE->getClassTag() == EigenSOE_TAGS_ArpackSOE)
+	static_cast<ArpackSOE *>(theEigenSOE)->setSkipCheck(skipCheck);
 
     // run analysis
     int result = 0;
@@ -2486,6 +2490,7 @@ int OPS_eigenAnalysis()
     int typeSolver = EigenSOE_TAGS_ArpackSOE;
     double shift = 0.0;
     bool findSmallest = true;
+    bool skipCheck = true;   // Ladruno #1557
 
     // Check type of eigenvalue analysis
     bool pythonSparseEigen = false;
@@ -2507,6 +2512,9 @@ int OPS_eigenAnalysis()
 
 	else if ((strcmp(type,"-findLargest") == 0))
 	    findSmallest = false;
+
+	else if (strcmp(type,"-noSkipCheck") == 0)   // Ladruno #1557
+	    skipCheck = false;
 
 	else if ((strcmp(type,"genBandArpack") == 0) ||
 		 (strcmp(type,"-genBandArpack") == 0) ||
@@ -2587,7 +2595,7 @@ int OPS_eigenAnalysis()
     }
 
     // set eigen soe
-    if (cmds->eigen(typeSolver,shift,generalizedAlgo,findSmallest, providedEigenSOE) < 0) {
+    if (cmds->eigen(typeSolver,shift,generalizedAlgo,findSmallest, providedEigenSOE, skipCheck) < 0) {
 	opserr<<"WANRING failed to do eigen analysis\n";
 	return -1;
     }
