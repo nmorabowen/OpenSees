@@ -196,8 +196,13 @@ def _find_exe():
     exe = os.environ.get("LADRUNO_TCL_EXE")
     if exe:
         return exe if Path(exe).exists() else None
-    cand = REPO / "dist" / "bin" / ("OpenSees.exe" if os.name == "nt" else "OpenSees")
-    return str(cand) if cand.exists() else None
+    name = "OpenSees.exe" if os.name == "nt" else "OpenSees"
+    # Zone-A has build/Release and no dist/
+    for cand in (REPO / "build" / "Release" / name, REPO / "build" / "build" / "Release" / name,
+                 REPO / "dist" / "bin" / name):
+        if cand.exists():
+            return str(cand)
+    return None
 
 
 @pytest.mark.skipif(_find_exe() is None,
