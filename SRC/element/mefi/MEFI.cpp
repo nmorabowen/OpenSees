@@ -464,9 +464,9 @@ MEFI::getMass()
 void 
 MEFI::zeroLoad(void)
 {
+  	Q.Zero();   // Ladruno (#1563): -M*R*a_g of UniformExcitation
   	return;
-
-}//end zeroLoad
+}
 
 // N/A to this model - no element loads
 int 
@@ -479,7 +479,7 @@ MEFI::addLoad(ElementalLoad *theLoad, double loadFactor)
 int 
 MEFI::addInertiaLoadToUnbalance(const Vector &accel)
 {
-	Q.Zero();
+	// Ladruno (#1563): accumulate; zeroLoad() resets, so several patterns add up
 	K.Zero();
 	//compute mass matrix
 	K = this->getMass();

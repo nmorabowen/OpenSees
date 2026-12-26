@@ -203,6 +203,7 @@ class ForceBeamColumnCBDI3d: public Element
   enum {NEBD = 6};         // number of element dof's in the basic system
 
   int numEleLoads; // Number of element load objects
+  Vector load = Vector(12);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
   int sizeEleLoads;
   ElementalLoad **eleLoads;
   double *eleLoadFactors;

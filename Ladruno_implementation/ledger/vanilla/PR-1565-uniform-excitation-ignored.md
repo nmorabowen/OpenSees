@@ -1,0 +1,42 @@
+---
+wp: PR-1565
+title: "UniformExcitation reaches the element mass of beams, walls and others that ignored it"
+date: 2026-12-26
+pr: "#1565"
+files: ["`SRC/element/catenaryCable/CatenaryCable.cpp`", "`SRC/element/catenaryCable/CatenaryCable.h`", "`SRC/element/forceBeamColumn/ElasticForceBeamColumn2d.cpp`", "`SRC/element/forceBeamColumn/ElasticForceBeamColumn2d.h`", "`SRC/element/forceBeamColumn/ElasticForceBeamColumn3d.cpp`", "`SRC/element/forceBeamColumn/ElasticForceBeamColumn3d.h`", "`SRC/element/forceBeamColumn/ElasticForceBeamColumnWarping2d.cpp`", "`SRC/element/forceBeamColumn/ElasticForceBeamColumnWarping2d.h`", "`SRC/element/forceBeamColumn/ForceBeamColumn2dThermal.cpp`", "`SRC/element/forceBeamColumn/ForceBeamColumn2dThermal.h`", "`SRC/element/forceBeamColumn/ForceBeamColumnCBDI2d.cpp`", "`SRC/element/forceBeamColumn/ForceBeamColumnCBDI2d.h`", "`SRC/element/forceBeamColumn/ForceBeamColumnCBDI3d.cpp`", "`SRC/element/forceBeamColumn/ForceBeamColumnCBDI3d.h`", "`SRC/element/forceBeamColumn/ForceBeamColumnWarping2d.cpp`", "`SRC/element/forceBeamColumn/ForceBeamColumnWarping2d.h`", "`SRC/element/mefi/MEFI.cpp`", "`SRC/element/mixedBeamColumn/MixedBeamColumn2d.cpp`", "`SRC/element/mixedBeamColumn/MixedBeamColumn2d.h`", "`SRC/element/mixedBeamColumn/MixedBeamColumn3d.cpp`", "`SRC/element/mixedBeamColumn/MixedBeamColumn3d.h`", "`SRC/element/mixedBeamColumn/MixedBeamColumnAsym3d.cpp`", "`SRC/element/mixedBeamColumn/MixedBeamColumnAsym3d.h`", "`SRC/element/mvlem/E_SFI.cpp`", "`SRC/element/mvlem/E_SFI_MVLEM_3D.cpp`", "`SRC/element/mvlem/MVLEM.cpp`", "`SRC/element/mvlem/MVLEM_3D.cpp`", "`SRC/element/mvlem/SFI_MVLEM.cpp`", "`SRC/element/mvlem/SFI_MVLEM_3D.cpp`", "`SRC/element/surfaceLoad/TriSurfaceLoad.cpp`", "`SRC/element/surfaceLoad/TriSurfaceLoad.h`", "`SRC/element/tetrahedron/TenNodeTetrahedron.cpp`", "`SRC/element/truss/CorotTruss2.cpp`", "`SRC/element/truss/CorotTruss2.h`"]
+table: "main"
+---
+| `SRC/element/catenaryCable/CatenaryCable.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/catenaryCable/CatenaryCable.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ElasticForceBeamColumn2d.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ElasticForceBeamColumn2d.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ElasticForceBeamColumn3d.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ElasticForceBeamColumn3d.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ElasticForceBeamColumnWarping2d.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ElasticForceBeamColumnWarping2d.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ForceBeamColumn2dThermal.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ForceBeamColumn2dThermal.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ForceBeamColumnCBDI2d.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ForceBeamColumnCBDI2d.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ForceBeamColumnCBDI3d.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ForceBeamColumnCBDI3d.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ForceBeamColumnWarping2d.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/forceBeamColumn/ForceBeamColumnWarping2d.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mefi/MEFI.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. Several patterns add up; `zeroLoad` resets. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mixedBeamColumn/MixedBeamColumn2d.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mixedBeamColumn/MixedBeamColumn2d.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mixedBeamColumn/MixedBeamColumn3d.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mixedBeamColumn/MixedBeamColumn3d.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mixedBeamColumn/MixedBeamColumnAsym3d.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mixedBeamColumn/MixedBeamColumnAsym3d.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mvlem/E_SFI.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mvlem/E_SFI_MVLEM_3D.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. The inertia residual counts the element force once, not twice. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mvlem/MVLEM.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. The nodal mass is computed in `setDomain`: the constructor did it with height 0. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mvlem/MVLEM_3D.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. The inertia residual counts the element force once, not twice. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mvlem/SFI_MVLEM.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/mvlem/SFI_MVLEM_3D.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. The inertia residual counts the element force once, and covers all 24+m DOFs. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/surfaceLoad/TriSurfaceLoad.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. Inertia force of the right sign and direction; mass area known from `setDomain`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/surfaceLoad/TriSurfaceLoad.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/tetrahedron/TenNodeTetrahedron.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. The load covered 4 of the 10 nodes. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/truss/CorotTruss2.cpp` | `// Ladruno (#1563)` applies -M*R*a_g of `UniformExcitation`. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |
+| `SRC/element/truss/CorotTruss2.h` | `// Ladruno (#1563)` declares the load vector or method for it. | [#1565](https://github.com/nmorabowen/OpenSees/pull/1565) |

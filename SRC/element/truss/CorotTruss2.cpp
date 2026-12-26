@@ -641,7 +641,7 @@ CorotTruss2::getMass(void)
 void 
 CorotTruss2::zeroLoad(void)
 {
-	return;
+	load.Zero();   // Ladruno (#1563): -M*R*a_g of UniformExcitation
 }
 
 int 
@@ -657,6 +657,26 @@ CorotTruss2::addLoad(ElementalLoad *theLoad, double loadFactor)
 int 
 CorotTruss2::addInertiaLoadToUnbalance(const Vector &accel)
 {
+	if (rho == 0.0 || Lo == 0.0)
+		return 0;
+
+	// Ladruno (#1563): accumulate -M*R*a_g with the lumped mass of getMass()
+	const Vector &Raccel1 = theNodes[0]->getRV(accel);
+	const Vector &Raccel2 = theNodes[1]->getRV(accel);
+	const int numDOF2 = numDOF/2;
+	if (Raccel1.Size() != numDOF2 || Raccel2.Size() != numDOF2) {
+		opserr << "CorotTruss2::addInertiaLoadToUnbalance - incompatible RV size\n";
+		return -1;
+	}
+	if (load.Size() != numDOF) {
+		load.resize(numDOF);
+		load.Zero();
+	}
+	const double M = 0.5*rho*Lo;
+	for (int i = 0; i < numDIM; i++) {
+		load(i)         -= M*Raccel1(i);
+		load(i+numDOF2) -= M*Raccel2(i);
+	}
 	return 0;
 }
 
@@ -686,6 +706,8 @@ CorotTruss2::getResistingForce()
         P(i+numDOF2) =  qg(i);
     }
 
+    if (load.Size() == numDOF)
+        P.addVector(1.0, load, -1.0);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
     return *theVector;
 }
 

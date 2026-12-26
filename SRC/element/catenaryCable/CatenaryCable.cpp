@@ -636,6 +636,7 @@ void
 CatenaryCable::zeroLoad(void)
 {
   load->Zero();
+  groundLoad.Zero();   // Ladruno (#1563): -M*R*a_g of UniformExcitation
 }
 
 int 
@@ -662,42 +663,22 @@ CatenaryCable::addLoad(ElementalLoad *theLoad, double loadFactor)
 int 
 CatenaryCable::addInertiaLoadToUnbalance(const Vector &accel)
 {
-  opserr << "CatenaryCable::addInertiaLoadToUnbalance\n";
-  /* 
+  if (rho == 0.0)
+    return 0;
 
-  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+  // Ladruno (#1563): accumulate -M*R*a_g with the element's own mass matrix
+  static Vector Raccel(6);
+  for (int i = 0; i < 2; i++) {
+    const Vector &R = theNodes[i]->getRV(accel);
+    if (R.Size() < 3) {
+      opserr << "CatenaryCable::addInertiaLoadToUnbalance - incompatible RV size\n";
+      return -1;
+    }
+    for (int j = 0; j < 3; j++)
+      Raccel(3*i + j) = R(j);
+  }
+  groundLoad.addMatrixVector(1.0, this->getMass(), Raccel, -1.0);
 
-  IS NOT GETTING CALLED
-
-  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-
-  */
-  // static Vector resid(6);
-  // resid.Zero();
-
-  getResistingForce();
-
-  // // check for a quick return
-  // if ( rho == 0.0) 
-  //   return 0;
-
-  // int count = 0;
-  // for (int i = 0; i < 2; i++) 
-  // {
-  //   const Vector &Raccel = theNodes[i]->getRV(accel);
-  //   for (int j = 0; j < 3; j++)
-  //     resid(count++) = Raccel(j);
-  // }
-  
-
-
-  // opserr << "accel = " << accel;
-  // opserr << "load = " << accel;
-
-  // // want to add ( - fact * M R * accel ) to unbalance
-  // computeMass();
-  // load->addMatrixVector(1.0, Mass, resid, -1.0);
-  
   return 0;
 }
 
@@ -731,7 +712,10 @@ CatenaryCable::getResistingForce()
 
   PE = PE_n + 0.5*((*load_lastcommit + *load)^(disp));
 
-  return *load;
+  static Vector residual(6);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
+  residual = *load;
+  residual.addVector(1.0, groundLoad, -1.0);
+  return residual;
 }
 
 
@@ -795,7 +779,7 @@ CatenaryCable::getResistingForceIncInertia()
 
   // check for a quick return
   if ( rho == 0.0) 
-    return *load;
+    return *load;   // no mass, so no ground load either
 
   int count = 0;
   for (int i = 0; i < 2; i++) 
@@ -811,6 +795,7 @@ CatenaryCable::getResistingForceIncInertia()
   }
 
   *load_incl_inertia = *load;
+  load_incl_inertia->addVector(1.0, groundLoad, -1.0);   // ladruno-lint: double-ok rebuilt from scratch above, so the load is not in it yet
   load_incl_inertia->addMatrixVector(1.0, Mass, accel, 1.0);
 
   // add the damping forces if rayleigh damping
