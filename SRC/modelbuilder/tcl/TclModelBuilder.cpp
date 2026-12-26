@@ -2380,6 +2380,12 @@ TclCommand_addElementalLoad(ClientData clientData, Tcl_Interp *interp, int argc,
 	    return TCL_ERROR;
       }
     }
+
+    // Ladruno: refuse, before any load is added, on elements that have a density and
+    // would silently drop it. Zero factors lose nothing.
+    if ((xf != 0.0 || yf != 0.0 || zf != 0.0) &&
+        ladrunoCheckElementLoad(*theTclDomain, theEleTags, LOAD_TAG_SelfWeight) < 0)
+      return TCL_ERROR;
     
     for (int i=0; i<theEleTags.Size(); i++) {
       theLoad = new SelfWeight(eleLoadTag, xf, yf, zf, theEleTags(i));
