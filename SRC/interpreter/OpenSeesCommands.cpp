@@ -443,6 +443,10 @@ OpenSeesCommands::eigen(int typeSolver, double shift,
 	}
 	OPS_SetDoubleOutput(&numEigen, data, false);
 	delete [] data;
+    } else {
+	// Ladruno #1555: a failed eigen leaves no modes of an earlier one behind
+	EigenSOE::clearDomainModes(*theDomain);
+	numEigen = 0;
     }
 
     return result;
