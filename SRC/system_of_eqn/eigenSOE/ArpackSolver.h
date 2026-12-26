@@ -99,6 +99,12 @@ class ArpackSolver : public EigenSolver
     int sizeMax;
     int ncvMax;
     void setWorkSpace(int n, int nev, int ncv);
+
+    // Ladruno #1557: find the modes ARPACK skipped, and put them in
+    int addSkippedModes(int nev);
+    int findSkippedMode(int nev, int round, double thetaLast,
+			double &theta, double *mode);
+    int applyOperator(double *Mx, double *result);
 };
 
 #endif

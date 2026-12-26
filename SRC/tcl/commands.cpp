@@ -6886,6 +6886,7 @@ eigenAnalysis(ClientData clientData, Tcl_Interp *interp, int argc,
   int loc = 1;
   double shift = 0.0;
   bool findSmallest = true;
+  bool skipCheck = true;   // Ladruno #1557
 
 #if defined(_PARALLEL_INTERPRETERS) && defined(_LADRUNO_CMS)
   bool cms = strcmp(argv[1], "-ladrunoCMS") == 0 ||
@@ -7016,6 +7017,9 @@ eigenAnalysis(ClientData clientData, Tcl_Interp *interp, int argc,
 
     else if ((strcmp(argv[loc],"-findLargest") == 0))
       findSmallest = false;
+
+    else if (strcmp(argv[loc],"-noSkipCheck") == 0)   // Ladruno #1557
+      skipCheck = false;
     
     else if ((strcmp(argv[loc],"genBandArpack") == 0) || 
          (strcmp(argv[loc],"-genBandArpack") == 0) ||
@@ -7265,6 +7269,10 @@ eigenAnalysis(ClientData clientData, Tcl_Interp *interp, int argc,
     for (int i=0; i<requiredDataSize; i++)
       resDataPtr[i] = '\n';
     
+    // Ladruno #1557: per call, the SOE is reused
+    if (theEigenSOE != 0 && theEigenSOE->getClassTag() == EigenSOE_TAGS_ArpackSOE)
+      static_cast<ArpackSOE *>(theEigenSOE)->setSkipCheck(skipCheck);
+
     int result = 0;
 
     if (theStaticAnalysis != 0) {

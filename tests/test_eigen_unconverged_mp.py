@@ -49,7 +49,7 @@ for {set c 0} {$c < 600} {incr c} {
         if {$a eq "" || abs($a-$b) > 1.0e-8*$b} { incr bad }
     }
 }
-puts "RANK$pid-DONE bad=$bad"
+puts "RANK$pid-DONE bad=$bad END"
 """
 
 _FAIL = """
@@ -72,7 +72,7 @@ set first [llength [eigen 3]]
 set failed [catch {eigen -findLargest 3}]
 set stale [catch {nodeEigenvector $hi 1 1}]
 set last [llength [eigen 3]]
-puts "RANK$pid-DONE first=$first failed=$failed stale=$stale last=$last"
+puts "RANK$pid-DONE first=$first failed=$failed stale=$stale last=$last END"
 """
 
 
@@ -82,7 +82,7 @@ def _two_ranks(deck, cwd):
     p = subprocess.run([_MPIEXEC, "-n", "2", _MP, "deck.tcl"], cwd=cwd, stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, timeout=120)
     out = p.stdout + p.stderr
-    done = dict(re.findall(r"RANK(\d)-DONE (.*)", out))
+    done = dict(re.findall(r"RANK(\d)-DONE (.*?) END", out))
     assert sorted(done) == ["0", "1"], out[-3000:]
     return done, out
 
