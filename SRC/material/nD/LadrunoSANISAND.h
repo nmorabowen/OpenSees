@@ -248,9 +248,10 @@ struct LadrunoReplayRequest            // Ladruno WP-127
     double dt;                   // ops_Dt for the call (the P2-5c hold rule reads it)
     bool   primed;               // the P2-7 reversal-noise guard armed (a plastic commit happened)
     double prevIncrNorm;         // ||last committed d_eps|| for -reversalRel
+    bool   keepTrace;            // keep the given traces of alpha, alpha_in and z (to test the entry rule)
     LadrunoReplayRequest()
       : compressionPositive(true), planeStrain(false), axiSymmetric(false), e(0.0), traceCap(10000),
-        dt(1.0), primed(true), prevIncrNorm(0.0)
+        dt(1.0), primed(true), prevIncrNorm(0.0), keepTrace(false)
     {
         for (int i = 0; i < 6; i++)
             sigma[i] = alpha[i] = alphaIn[i] = fabric[i] = dStrain[i] = 0.0;

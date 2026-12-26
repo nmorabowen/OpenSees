@@ -1227,7 +1227,34 @@ ManzariDafalias::ladrunoSasIntegrate(void)
     // ---- 0. entry: the committed state must be admissible ------------------
     {
         const double p0 = one3 * tr6(S) + m_Presidual;
-        const double ta = tr6(A), tz = tr6(Z);
+        double ta = tr6(A), tz = tr6(Z);
+        // Ladruno (TIMs step 3b): a SMALL stored trace is taken out, not refused. The
+        // guard below reads the COMMITTED state, so refusing it is a dead end no step
+        // cut can leave (one point of a B/24 footing: tr(alpha) = 2.5e-6 of its norm
+        // stopped the push at s/B 0.035). Small = up to 10 TolR, the accuracy of the
+        // substeps that made the state, and never above 1e-3; more still refuses. At
+        // or below 1e-6 nothing is touched, so every update that was accepted before
+        // is the same bit for bit.
+        {
+            const double tol = fmin(1.0e-3, fmax(1.0e-6, 10.0 * mTolR));
+            const double nA = fmax(norm6(A), m_m), nZ = fmax(norm6(Z), m_m);
+            const bool overA = fabs(ta) > 1.0e-6 * nA, overZ = fabs(tz) > 1.0e-6 * nZ;
+            if ((overA || overZ) && finite6(A) && finite6(Z) && fabs(ta) <= tol * nA && fabs(tz) <= tol * nZ) {
+                if (!mLadrunoSas.traceTold) {
+                    mLadrunoSas.traceTold = true;
+                    LadrunoOutputGuard ladrunoOut;
+                    opserr << "LadrunoSANISAND tag " << this->getTag() << ": SAS-ME took a small trace out of the"
+                           << " stored state (alpha " << ta / nA << ", fabric " << tz / nZ
+                           << " of their norms; refused above " << tol << "). Once per integration point." << endln;
+                }
+                for (int i = 0; i < 3; i++) {
+                    if (overA) A[i] -= one3 * ta;
+                    if (overZ) Z[i] -= one3 * tz;
+                }
+                ta = tr6(A);
+                tz = tr6(Z);
+            }
+        }
         if (!finite6(S) || !finite6(A) || !finite6(Z) || !finite6(ain) || !(p0 > 0.0)
             || fabs(ta) > 1.0e-6 * fmax(norm6(A), m_m)
             || fabs(tz) > 1.0e-6 * fmax(norm6(Z), m_m)) {

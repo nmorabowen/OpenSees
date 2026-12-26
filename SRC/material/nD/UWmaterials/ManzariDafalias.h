@@ -128,12 +128,13 @@ struct LadrunoSasState {                                                    // L
     bool   refused;             // Ladruno WP-129: the LAST update was refused (reset at every integrate())
     bool   warned;              // Ladruno WP-129: per-instance warn-once for a refused update
     bool   commitRefusalWarned; // Ladruno WP-129: per-instance warn-once for a refused commit
+    bool   traceTold;           // Ladruno (TIMs step 3b): per-instance message-once for a small stored trace taken out
     bool   sep, sep_n;          // Ladruno WP-152: separated (tension cutoff), trial / committed
     double sepTr, sepTr_n;      // Ladruno WP-152: tr(eps) at entry (internal, compression positive), trial / committed
     int    sepEvent;            // Ladruno WP-152: this TRIAL's transition (0 none, 1 entry E1, 2 entry E2, 3 exit), counted at commit
     int    sepCode;             // Ladruno WP-152: the refusal code this TRIAL's entry masked (3, 4, 6 or 9), recorded at commit
     double sepP0;               // Ladruno WP-152: the committed p0 at this TRIAL's entry, recorded at commit
-    LadrunoSasState() : allowed(false), refused(false), warned(false), commitRefusalWarned(false),   // Ladruno WP-129
+    LadrunoSasState() : allowed(false), refused(false), warned(false), commitRefusalWarned(false), traceTold(false),   // Ladruno WP-129
                         sep(false), sep_n(false), sepTr(0.0), sepTr_n(0.0), sepEvent(0), sepCode(0), sepP0(0.0) {   // Ladruno WP-152
         for (int i = 0; i < LSAS_COUNT; i++) stats[i] = 0.0;   // Ladruno WP-129
     }   // Ladruno WP-129

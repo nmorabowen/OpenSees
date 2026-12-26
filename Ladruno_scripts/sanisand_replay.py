@@ -127,7 +127,7 @@ def _vec6(v, name):
 
 def replay(ops, tag, sigma, alpha, alpha_in, z, e, dstrain, convention,
            mat_type="3D", trace=10000, dt=1.0, primed=True,
-           prev_incr_norm=0.0):
+           prev_incr_norm=0.0, keep_trace=False):
     """Run one replay; returns a dict (see module docstring for semantics)."""
     if convention not in ("compressionPositive", "tensionPositive"):
         raise ValueError("convention must be 'compressionPositive' or "
@@ -141,6 +141,8 @@ def replay(ops, tag, sigma, alpha, alpha_in, z, e, dstrain, convention,
             "-dStrain", *_vec6(dstrain, "dstrain"),
             "-type", mat_type, "-trace", int(trace), "-dt", float(dt),
             "-primed", 1 if primed else 0, "-prevIncrNorm", float(prev_incr_norm)]
+    if keep_trace:                       # hand alpha, alpha_in and z over with the traces they were stored with
+        args.append("-keepTrace")
     out = ops.ladrunoSANISANDReplay(*args)
     if out is None or len(out) < 6:
         raise RuntimeError(f"ladrunoSANISANDReplay failed (returned {out!r}); "

@@ -690,7 +690,21 @@ struct SasKernel {
         // 0. entry
         {
             const T p0 = one3 * trace(S) + P.Presidual;
-            const T ta = trace(A), tz = trace(Z);
+            T ta = trace(A), tz = trace(Z);
+            {   // a small stored trace is taken out, not refused: the same rule as LadrunoSANISANDSasME.cpp
+                const double tol = fmin(1.0e-3, fmax(1.0e-6, 10.0 * P.TolR));
+                const double nA = fmax(value(normContr(A)), P.m), nZ = fmax(value(normContr(Z)), P.m);
+                const bool overA = fabs(value(ta)) > 1.0e-6 * nA, overZ = fabs(value(tz)) > 1.0e-6 * nZ;
+                if ((overA || overZ) && fin6(A) && fin6(Z)
+                    && fabs(value(ta)) <= tol * nA && fabs(value(tz)) <= tol * nZ) {
+                    for (int i = 0; i < 3; i++) {
+                        if (overA) A[i] -= one3 * ta;
+                        if (overZ) Z[i] -= one3 * tz;
+                    }
+                    ta = trace(A);
+                    tz = trace(Z);
+                }
+            }
             if (!fin6(S) || !fin6(A) || !fin6(Z) || !fin6(ain) || !(p0 > 0.0)
                 || fabs(value(ta)) > 1.0e-6 * fmax(value(normContr(A)), P.m)
                 || fabs(value(tz)) > 1.0e-6 * fmax(value(normContr(Z)), P.m)) {

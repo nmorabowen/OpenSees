@@ -7361,6 +7361,8 @@ LadrunoSANISAND::ladrunoReplayRun(const LadrunoReplayRequest &q,
         Vector &v = *tens[k];
         const double t = v(0) + v(1) + v(2);
         tr0[k] = t;
+        if (q.keepTrace)                    // -keepTrace: hand the state over as it was stored
+            continue;
         const double scale = (this->GetNorm_Contr(v) > m_m) ? this->GetNorm_Contr(v) : m_m;
         if (fabs(t) > 1.0e-6 * scale)
             opserr << "WARNING ladrunoSANISANDReplay: tr(" << names[k] << ") = " << t
@@ -7504,7 +7506,7 @@ LadrunoSANISAND::ladrunoReplayRun(const LadrunoReplayRequest &q,
 //        -sigma s1..s6 -alpha a1..a6 -alphaIn ai1..ai6 -fabric z1..z6
 //        -voidRatio $e -dStrain d1..d6
 //        <-type 3D|PlaneStrain|AxiSymmetric> <-trace $maxRecords> <-dt $dt>
-//        <-primed 0|1> <-prevIncrNorm $norm>
+//        <-primed 0|1> <-prevIncrNorm $norm> <-keepTrace>
 //
 //  Operates on a PRIVATE getCopy($type) of the nDMaterial prototype $matTag,
 //  so no element, domain or analysis is involved and nothing the call does
@@ -7531,7 +7533,7 @@ OPS_LadrunoSANISANDReplay(void)   // Ladruno WP-127
         opserr << "WARNING want: ladrunoSANISANDReplay matTag -convention"
                   " compressionPositive|tensionPositive -sigma 6 -alpha 6 -alphaIn 6"
                   " -fabric 6 -voidRatio e -dStrain 6 <-type 3D|PlaneStrain|AxiSymmetric>"
-                  " <-trace maxRecords> <-dt dt> <-primed 0|1> <-prevIncrNorm norm>" << endln;
+                  " <-trace maxRecords> <-dt dt> <-primed 0|1> <-prevIncrNorm norm> <-keepTrace>" << endln;
         return -1;
     }
     int tag = 0, numData = 1;
@@ -7579,6 +7581,9 @@ OPS_LadrunoSANISANDReplay(void)   // Ladruno WP-127
                 opserr << "WARNING ladrunoSANISANDReplay: -type " << t << " unknown (3D|PlaneStrain|AxiSymmetric)" << endln;
                 return -1;
             }
+            continue;
+        } else if (strcmp(flag, "-keepTrace") == 0) {
+            q.keepTrace = true;
             continue;
         } else if (strcmp(flag, "-trace") == 0 || strcmp(flag, "-primed") == 0) {
             int iv = 0;
