@@ -650,6 +650,11 @@ int OPS_ElementalLoad()
 	    opserr<<"WARNING eleLoad - invalid value for SelfWeight\n";
 	    return -1;
 	}
+	// Ladruno: refuse, before any load is added, on elements that have a density and
+	// would silently drop it. Zero factors lose nothing.
+	if ((data[0] != 0.0 || data[1] != 0.0 || data[2] != 0.0) &&
+	    ladrunoCheckElementLoad(*theDomain, theEleTags, LOAD_TAG_SelfWeight) < 0)
+	    return -1;
 	for (int i=0; i<theEleTags.Size(); i++) {
 	    theLoad = new SelfWeight(eleLoadTag, data[0], data[1], data[2], theEleTags(i));
 

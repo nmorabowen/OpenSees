@@ -35,6 +35,8 @@
 #ifndef ELE_TAG_DispBeamColumn3dWithSensitivity
 #define ELE_TAG_DispBeamColumn3dWithSensitivity 1110000
 #endif
+// elastic2dGNL and inelastic2dYS01/02/03 are all built with class tag -1
+#define ELE_TAG_UpdatedLagrangianBeam2D -1
 
 namespace {
 
@@ -42,6 +44,7 @@ struct ElementClass {
   int classTag;
   const char *name;   // not getClassType(): DispBeamColumn3dWithSensitivity
                       // reports itself as "DispBeamColumn3d"
+  const char *instead;  // what to use for this class, for messages; may be left out
 };
 
 // addLoad() handles LOAD_TAG_Beam3dUniformLoad but not
@@ -97,6 +100,110 @@ const ElementClass ignoresEveryLoad[] = {
   {ELE_TAG_GradientInelasticBeamColumn3d, "GradientInelasticBeamColumn3d"},
 };
 
+// LOAD_TAG_SelfWeight: the element has a mass density (per length, area or volume,
+// its own or its material's) and addLoad() does not apply the load. Elements with
+// no density (zeroLength, links, bearings, joints, contact, boundaries...) are NOT
+// here: nothing is lost there, and a script may load a whole -range. ElasticBeam2d
+// also stands for BeamColumnwLHNMYS, which is built with its tag.
+// tests/test_eleload_refuse_dropped_selfweight.py sorts every element class of the
+// sources into: applies it, listed here, or no density.
+const char useBeamUniform[] =
+  "use -beamUniform with the weight per length (rho*A*g) in the element's local axes";
+const char useCableUniform[] =
+  "use -beamUniform wx wy wz with the weight per unstretched length in GLOBAL axes";
+const char useNodalLoads[] = "put the element's weight on its nodes with the load command";
+const char useOwnBodyForce[] = "use the element's own body force arguments";
+const char useMpmGravity[] = "use mpm gravity";
+
+const ElementClass noSelfWeight[] = {
+  {ELE_TAG_Actuator, "Actuator", useNodalLoads},
+  {ELE_TAG_ActuatorCorot, "ActuatorCorot", useNodalLoads},
+  {ELE_TAG_ASDShellQ4, "ASDShellQ4", useNodalLoads},
+  {ELE_TAG_ASDShellT3, "ASDShellT3", useNodalLoads},
+  {ELE_TAG_CatenaryCable, "CatenaryCable", useCableUniform},
+  {ELE_TAG_ComponentElement2d, "ComponentElement2d", useBeamUniform},
+  {ELE_TAG_ComponentElement3d, "ComponentElement3d", useBeamUniform},
+  {ELE_TAG_ConstantPressureVolumeQuad, "ConstantPressureVolumeQuad", useNodalLoads},
+  {ELE_TAG_CorotTruss, "CorotTruss", useNodalLoads},
+  {ELE_TAG_CorotTruss2, "CorotTruss2", useNodalLoads},
+  {ELE_TAG_CorotTrussSection, "CorotTrussSection", useNodalLoads},
+  {ELE_TAG_CurvedPipe, "CurvedPipe", useBeamUniform},
+  {ELE_TAG_DispBeamColumn2d, "DispBeamColumn2d", useBeamUniform},
+  {ELE_TAG_DispBeamColumn2dInt, "DispBeamColumn2dInt", useBeamUniform},
+  {ELE_TAG_DispBeamColumn2dThermal, "DispBeamColumn2dThermal", useBeamUniform},
+  {ELE_TAG_DispBeamColumn2dWithSensitivity, "DispBeamColumn2dWithSensitivity", useBeamUniform},
+  {ELE_TAG_DispBeamColumn3d, "DispBeamColumn3d", useBeamUniform},
+  {ELE_TAG_DispBeamColumn3dID, "DispBeamColumn3dID", useBeamUniform},
+  {ELE_TAG_DispBeamColumn3dThermal, "DispBeamColumn3dThermal", useBeamUniform},
+  {ELE_TAG_DispBeamColumn3dWithSensitivity, "DispBeamColumn3dWithSensitivity", useBeamUniform},
+  {ELE_TAG_DispBeamColumnAsym3d, "DispBeamColumnAsym3d", useBeamUniform},
+  {ELE_TAG_DispBeamColumnNL2d, "DispBeamColumnNL2d", useBeamUniform},
+  {ELE_TAG_DispBeamColumnNL3d, "DispBeamColumnNL3d", useBeamUniform},
+  {ELE_TAG_DispBeamColumnWarping3d, "DispBeamColumnWarping3d", useNodalLoads},
+  {ELE_TAG_E_SFI, "E_SFI", useNodalLoads},
+  {ELE_TAG_E_SFI_MVLEM_3D, "E_SFI_MVLEM_3D", useNodalLoads},
+  {ELE_TAG_ElasticBeam2d, "ElasticBeam2d", useBeamUniform},
+  {ELE_TAG_ElasticBeam3d, "ElasticBeam3d", useBeamUniform},
+  {ELE_TAG_ElasticBeamWarping3d, "ElasticBeamWarping3d", useNodalLoads},
+  {ELE_TAG_ElasticForceBeamColumn2d, "ElasticForceBeamColumn2d", useBeamUniform},
+  {ELE_TAG_ElasticForceBeamColumn3d, "ElasticForceBeamColumn3d", useBeamUniform},
+  {ELE_TAG_ElasticForceBeamColumnWarping2d, "ElasticForceBeamColumnWarping2d", useBeamUniform},
+  {ELE_TAG_ElasticTimoshenkoBeam2d, "ElasticTimoshenkoBeam2d", useBeamUniform},
+  {ELE_TAG_ElasticTimoshenkoBeam3d, "ElasticTimoshenkoBeam3d", useBeamUniform},
+  {ELE_TAG_EnhancedQuad, "EnhancedQuad", useNodalLoads},
+  {ELE_TAG_ForceBeamColumn2d, "ForceBeamColumn2d", useBeamUniform},
+  {ELE_TAG_ForceBeamColumn2dThermal, "ForceBeamColumn2dThermal", useBeamUniform},
+  {ELE_TAG_ForceBeamColumn3d, "ForceBeamColumn3d", useBeamUniform},
+  {ELE_TAG_ForceBeamColumn3dThermal, "ForceBeamColumn3dThermal", useBeamUniform},
+  {ELE_TAG_ForceBeamColumnCBDI2d, "ForceBeamColumnCBDI2d", useBeamUniform},
+  {ELE_TAG_ForceBeamColumnCBDI3d, "ForceBeamColumnCBDI3d", useBeamUniform},
+  {ELE_TAG_ForceBeamColumnWarping2d, "ForceBeamColumnWarping2d", useBeamUniform},
+  {ELE_TAG_LadrunoDispBeamColumn2d, "LadrunoDispBeamColumn2d", useBeamUniform},
+  {ELE_TAG_LadrunoDispBeamColumn3d, "LadrunoDispBeamColumn3d", useBeamUniform},
+  {ELE_TAG_LadrunoForceBeamColumn2d, "LadrunoForceBeamColumn2d", useBeamUniform},
+  {ELE_TAG_LadrunoForceBeamColumn3d, "LadrunoForceBeamColumn3d", useBeamUniform},
+  {ELE_TAG_LadrunoIMKBeam, "LadrunoIMKBeam", useBeamUniform},
+  {ELE_TAG_LadrunoIMKBeam2d, "LadrunoIMKBeam2d", useBeamUniform},
+  {ELE_TAG_LadrunoMPMPoint, "LadrunoMPMPoint", useMpmGravity},
+  {ELE_TAG_LadrunoSolidShell, "LadrunoSolidShell", useNodalLoads},
+  {ELE_TAG_MEFI, "MEFI", useNodalLoads},
+  {ELE_TAG_MINI, "MINI", useOwnBodyForce},
+  {ELE_TAG_MixedBeamColumn2d, "MixedBeamColumn2d", useBeamUniform},
+  {ELE_TAG_MixedBeamColumn3d, "MixedBeamColumn3d", useBeamUniform},
+  {ELE_TAG_MixedBeamColumnAsym3d, "MixedBeamColumnAsym3d", useBeamUniform},
+  {ELE_TAG_ModElasticBeam2d, "ModElasticBeam2d", useBeamUniform},
+  {ELE_TAG_ModElasticBeam3d, "ModElasticBeam3d", useBeamUniform},
+  {ELE_TAG_MVLEM, "MVLEM", useNodalLoads},
+  {ELE_TAG_MVLEM_3D, "MVLEM_3D", useNodalLoads},
+  {ELE_TAG_N4BiaxialTruss, "N4BiaxialTruss", useNodalLoads},
+  {ELE_TAG_NineNodeMixedQuad, "NineNodeMixedQuad", useNodalLoads},
+  {ELE_TAG_PFEMElement2D, "PFEMElement2D", useOwnBodyForce},
+  {ELE_TAG_PFEMElement2DBubble, "PFEMElement2DBubble", useOwnBodyForce},
+  {ELE_TAG_PFEMElement2DCompressible, "PFEMElement2DCompressible", useOwnBodyForce},
+  {ELE_TAG_PFEMElement2DFIC, "PFEMElement2DFIC", useOwnBodyForce},
+  {ELE_TAG_PFEMElement2Dmini, "PFEMElement2Dmini", useOwnBodyForce},
+  {ELE_TAG_PFEMElement2DQuasi, "PFEMElement2DQuasi", useOwnBodyForce},
+  {ELE_TAG_PFEMElement3D, "PFEMElement3D", useOwnBodyForce},
+  {ELE_TAG_PFEMElement3DBubble, "PFEMElement3DBubble", useOwnBodyForce},
+  {ELE_TAG_Pipe, "Pipe", useBeamUniform},
+  {ELE_TAG_SFI_MVLEM, "SFI_MVLEM", useNodalLoads},
+  {ELE_TAG_SFI_MVLEM_3D, "SFI_MVLEM_3D", useNodalLoads},
+  {ELE_TAG_ShellDKGQ, "ShellDKGQ", useNodalLoads},
+  {ELE_TAG_ShellMITC4Thermal, "ShellMITC4Thermal", useNodalLoads},
+  {ELE_TAG_ShellMITC9, "ShellMITC9", useNodalLoads},
+  {ELE_TAG_ShellNLDKGQ, "ShellNLDKGQ", useNodalLoads},
+  {ELE_TAG_ShellNLDKGQThermal, "ShellNLDKGQThermal", useNodalLoads},
+  {ELE_TAG_ShellNLDKGT, "ShellNLDKGT", useNodalLoads},
+  {ELE_TAG_ShellNLDKGTThermal, "ShellNLDKGTThermal", useNodalLoads},
+  {ELE_TAG_TaylorHood2D, "TaylorHood2D", useOwnBodyForce},
+  {ELE_TAG_TimoshenkoBeamColumn2d, "TimoshenkoBeamColumn2d", useBeamUniform},
+  {ELE_TAG_TimoshenkoBeamColumn3d, "TimoshenkoBeamColumn3d", useBeamUniform},
+  {ELE_TAG_Truss, "Truss", useNodalLoads},
+  {ELE_TAG_Truss2, "Truss2", useNodalLoads},
+  {ELE_TAG_TrussSection, "TrussSection", useNodalLoads},
+  {ELE_TAG_UpdatedLagrangianBeam2D, "UpdatedLagrangianBeam2D", useNodalLoads},
+};
+
 struct DroppedLoad {
   int loadClassTag;
   const char *what;        // the load, as the user wrote it
@@ -119,7 +226,14 @@ const DroppedLoad theDroppedLoads[] = {
    "elasticBeamColumn, ElasticTimoshenkoBeam, dispBeamColumn, forceBeamColumn, "
    "LadrunoDispBeamColumn, LadrunoForceBeamColumn, LadrunoIMKBeam",
    noBeam2dPartial, count(noBeam2dPartial)},
+  {LOAD_TAG_SelfWeight,
+   "a -selfWeight load",
+   "the quad, triangle, brick, tetrahedron and u-p elements that take their own body "
+   "force (the load scales it), LadrunoMembrane",
+   noSelfWeight, count(noSelfWeight)},
 };
+
+const int maxErrorLines = 10;   // of ladrunoCheckElementLoad
 
 const DroppedLoad *findLoad(int loadClassTag)
 {
@@ -129,12 +243,12 @@ const DroppedLoad *findLoad(int loadClassTag)
   return 0;
 }
 
-// the class name when this class drops the load, 0 otherwise
-const char *findClass(const DroppedLoad &load, int eleClassTag)
+// the entry of this class when it drops the load, 0 otherwise
+const ElementClass *findClass(const DroppedLoad &load, int eleClassTag)
 {
   for (int i = 0; i < load.numClasses; i++)
     if (load.classes[i].classTag == eleClassTag)
-      return load.classes[i].name;
+      return &load.classes[i];
   return 0;
 }
 
@@ -144,7 +258,8 @@ const char *
 ladrunoDroppingClassName(int eleClassTag, int loadClassTag)
 {
   const DroppedLoad *load = findLoad(loadClassTag);
-  return load != 0 ? findClass(*load, eleClassTag) : 0;
+  const ElementClass *entry = load != 0 ? findClass(*load, eleClassTag) : 0;
+  return entry != 0 ? entry->name : 0;
 }
 
 const char *
@@ -183,21 +298,28 @@ ladrunoCheckElementLoad(Domain &theDomain, const ID &eleTags, int loadClassTag)
   if (load == 0)
     return 0;
 
-  int res = 0;
+  int numDropped = 0;
   for (int i = 0; i < eleTags.Size(); i++) {
     Element *theEle = theDomain.getElement(eleTags(i));
     if (theEle == 0)
       continue;
-    const char *name = findClass(*load, theEle->getClassTag());
-    if (name == 0)
+    const ElementClass *entry = findClass(*load, theEle->getClassTag());
+    if (entry == 0)
       continue;
-    opserr << "ERROR eleLoad - element " << eleTags(i) << " (" << name
+    if (++numDropped > maxErrorLines)
+      continue;
+    opserr << "ERROR eleLoad - element " << eleTags(i) << " (" << entry->name
            << ") does not support " << load->what
-           << ": the load would have been dropped\n";
-    res = -1;
+           << ": the load would have been dropped";
+    if (entry->instead != 0)
+      opserr << "; " << entry->instead;
+    opserr << "\n";
   }
-  if (res < 0)
-    opserr << "ERROR eleLoad - no load was added by this command. Elements that support it: "
-           << load->supported << endln;
-  return res;
+  if (numDropped == 0)
+    return 0;
+  if (numDropped > maxErrorLines)
+    opserr << "ERROR eleLoad - ... and " << numDropped - maxErrorLines << " more elements\n";
+  opserr << "ERROR eleLoad - no load was added by this command. Elements that support it: "
+         << load->supported << endln;
+  return -1;
 }

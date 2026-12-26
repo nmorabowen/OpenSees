@@ -24,7 +24,7 @@
 // ElementalLoad::applyLoad() is void: when an element's addLoad() does not
 // know a load type it prints a warning (or not even that) and the load is
 // gone, while analyze() still returns 0. The eleLoad command asks here first
-// and refuses (3-D -beamUniform); LadrunoMembrane asks about the frames it sends
+// and refuses (3-D -beamUniform, -selfWeight); LadrunoMembrane asks about the frames it sends
 // its slab load to (3-D and 2-D). A class or load type with no entry behaves as
 // it always did.
 //
@@ -61,8 +61,8 @@ const char *ladrunoLoadSupporters(int loadClassTag);
 bool ladrunoElementDropsLoad(Domain &theDomain, int eleTag, int loadClassTag);
 
 // Checks every element BEFORE any load is created, so a refused command adds
-// nothing. Prints one error per element that would drop the load; returns 0
-// when there is none, -1 otherwise.
+// nothing. Prints one error per element that would drop the load (the first 10,
+// then how many more); returns 0 when there is none, -1 otherwise.
 int ladrunoCheckElementLoad(Domain &theDomain, const ID &eleTags, int loadClassTag);
 
 #endif

@@ -337,8 +337,8 @@ def test_tcl_deck():
 # --------------------------------------------------------------------------
 def _code(path):
     text = path.read_text(encoding="utf-8", errors="replace")
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    return re.sub(r"//[^\n]*", " ", text)
+    # one pass: a `//****` line does not open a block comment
+    return re.sub(r"//[^\n]*|/\*.*?\*/", " ", text, flags=re.S)
 
 
 SUPPORT = "LadrunoElementLoadSupport.cpp"
