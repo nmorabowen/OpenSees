@@ -607,6 +607,8 @@ MVLEM::setDomain(Domain *theDomain)
   
   // Call the DomainComponent class method THIS IS VERY IMPORTANT
   this->DomainComponent::setDomain(theDomain);
+  // Ladruno (#1563): the constructor computes the nodal mass while h is still 0
+  NodeMass = density * A * h / 2;
   ops_TheActiveElement = this; // Ladruno WP-200
 
   // Ensure connected nodes have correct number of dof's
