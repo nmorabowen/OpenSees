@@ -1,4 +1,4 @@
-"""#1555 on two ranks: the retry and the failure of `eigen` are taken by all of them.
+"""#1555 on two OpenSeesMP ranks: the retry and the failure of `eigen` are taken by all of them.
 
 With `system Mumps` the ranks run ARPACK in lockstep (M*v is merged and every request is
 compared), so a rank that retried or gave up alone would leave the other one waiting. The
