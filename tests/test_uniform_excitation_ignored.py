@@ -45,6 +45,21 @@ def _beam(kind, *extra):
     return make
 
 
+def _asym(kind):
+    """With its own section: under section Elastic the asymmetric beam reads memory it
+    never set (NaN reactions under MALLOC_PERTURB_, with or without ground motion)."""
+    def make(ndm):
+        ops.uniaxialMaterial("Elastic", 1, 2.0e7)
+        ops.section("FiberAsym", 1, 0.0, 0.0, "-GJ", 8800.0)
+        for y in (-0.15, 0.15):
+            for z in (-0.15, 0.15):
+                ops.fiber(y, z, 0.0225, 1)
+        ops.geomTransf("Linear", 1, 1.0, 0.0, 0.0)
+        ops.beamIntegration("Lobatto", 1, 1, 5)
+        ops.element(kind, 1, 1, 2, 1, 1, "-mass", 2.0)
+    return make
+
+
 def _warping(kind):
     def make(ndm):
         ops.section("Elastic", 1, 2.0e7, 0.09, 6.75e-4)
@@ -116,7 +131,7 @@ for _k in ("elasticForceBeamColumn", "forceBeamColumnCBDI", "mixedBeamColumn"):
     CASES[_k + "2d"] = (*BEAM2, _beam(_k), (1, 2), (1,), 10.0)
     CASES[_k + "3d"] = (*BEAM3, _beam(_k), (1, 2, 3), (1,), 14.0)
 CASES["forceBeamColumnThermal2d"] = (*BEAM2, _beam("forceBeamColumnThermal"), (1, 2), (1,), 10.0)
-CASES["mixedBeamColumnAsym3d"] = (*BEAM3, _beam("mixedBeamColumnAsym"), (1, 2, 3), (1,), 14.0)
+CASES["mixedBeamColumnAsym3d"] = (*BEAM3, _asym("mixedBeamColumnAsym"), (1, 2, 3), (1,), 14.0)
 CASES["corotTruss2_2d"] = (2, 2, LINE2, _truss("CorotTruss2"), (1, 2), (1,), 10.0)
 CASES["corotTruss2_3d"] = (3, 3, LINE3, _truss("CorotTruss2"), (1, 2, 3), (1,), 14.0)
 CASES["CatenaryCable"] = (3, 3, LINE3, _cable, (1, 2, 3), (1,), 15.0)
@@ -137,7 +152,7 @@ for _k in WARPING:
     CASES[_k] = (2, 4, LINE2, _warping(_k), (1, 2), (1,), None)
 
 ALL = [(name, d) for name, c in CASES.items() for d in c[4]]
-# With the elastic section used here the asymmetric mixed beam cannot run a history.
+# The asymmetric mixed beam did not get a history to run with either section.
 NO_HISTORY = WARPING + ("mixedBeamColumnAsym3d",)
 HISTORY = [(name, d) for name, d in ALL if name not in NO_HISTORY]
 def model(name, fix_all=False, fix_base=True):
