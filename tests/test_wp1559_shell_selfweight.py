@@ -167,6 +167,10 @@ def test_patterns_add_hold_and_remove(shell):
 def test_free_fall_acceleration_is_the_factors(shell):
     """Load and inertia together: M*a = rho*h*A*g gives a = g, undamped by betaK."""
     eles, _, _, nodes = _mesh(shell, "skew", fixed=False)
+    # a rigid fall has no rotation; holding it removes the zero-energy
+    # rotational mode of a free ShellDKGT mesh (rotations carry no inertia)
+    for i in nodes:
+        ops.fix(i, 0, 0, 0, 1, 1, 1)
     ops.rayleigh(0.0, 1.0e-3, 0.0, 0.0)
     ops.timeSeries("Constant", 1)
     ops.pattern("Plain", 1, 1)
