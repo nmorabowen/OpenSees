@@ -2550,9 +2550,9 @@ const Vector & SFI_MVLEM_3D::getResistingForceIncInertia()
 	const Vector& accel3 = theNodes[2]->getTrialAccel();
 	const Vector& accel4 = theNodes[3]->getTrialAccel();
 
-	Vector accelG(24);
+	Vector accelG(SFI_MVLEM_3DR.Size());   // Ladruno (#1563): T also carries the m panel DOFs
 	accelG.Zero();
-	Vector accelL(24);
+	Vector accelL(SFI_MVLEM_3DR.Size());   // Ladruno (#1563): T also carries the m panel DOFs
 	accelL.Zero();
 
 	// Assign nodal accelerations in global cs into a vector
