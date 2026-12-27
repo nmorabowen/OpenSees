@@ -58,9 +58,10 @@ def _elastic(E=3e7):
 BARS_IN = (2, 0.04, 4, 0.0008, 5, 0.0008, 2, 0.1, 4, 0.0008, 2, 0.04)
 
 
-def _wall(shell, material=_cracking, nx=2, nz=4, width=2.0, height=4.0, rho=0.0, layers=BARS_IN):
-    """Layered cantilever wall in the XZ plane, unit loads along X at the top.
-    Returns the top nodes."""
+def _wall(shell, material=_cracking, nx=2, nz=4, width=2.0, height=4.0, rho=0.0, layers=BARS_IN,
+          mirror=False):
+    """Layered cantilever wall in the XZ plane, unit loads along X at the top; `mirror`:
+    triangles on the other diagonal. Returns the top nodes."""
     element, options = shell
     ops.wipe()
     ops.model('basic', '-ndm', 3, '-ndf', 6)
@@ -85,7 +86,7 @@ def _wall(shell, material=_cracking, nx=2, nz=4, width=2.0, height=4.0, rho=0.0,
         for i in range(nx):
             a, b, c, d = tag(i, k), tag(i + 1, k), tag(i + 1, k + 1), tag(i, k + 1)
             for nodes in ([(a, b, c, d)] if element != 'ASDShellT3'
-                          else [(a, b, c), (a, c, d)]):
+                          else [(a, b, d), (d, b, c)] if mirror else [(a, b, c), (a, c, d)]):
                 e += 1
                 ops.element(element, e, *nodes, 10, *options)
     ops.timeSeries('Linear', 1)
@@ -132,7 +133,7 @@ def _apart(a, b):
 
 # --- #1498: a shell does not see the others ------------------------------------
 
-def _one_shell(options, other=None, threads=1):
+def _one_shell(options, other=None):
     """One elastic shell under a load, and perhaps another one 100 m away with
     neither load nor connection. Returns the displacements of the loaded one."""
     ops.wipe()
@@ -149,11 +150,7 @@ def _one_shell(options, other=None, threads=1):
     ops.pattern('Plain', 1, 1)
     ops.load(4, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0)
     _analysis(('LoadControl', 1.0))
-    ops.ladrunoThreads(threads)
-    try:
-        assert ops.analyze(2) == 0
-    finally:
-        ops.ladrunoThreads(1)
+    assert ops.analyze(2) == 0
     return ops.nodeDisp(3) + ops.nodeDisp(4)
 
 
@@ -164,6 +161,32 @@ def test_an_unconnected_shell_changes_nothing(options, width):
     alone = np.array(_one_shell(options))
     # another solution order may move the last digit, not the fifth
     assert _apart(alone, np.array(_one_shell(options, other=width))) < 1e-14
+
+
+@pytest.mark.parametrize('options', [(), ('-noeas',), ('-noeas', '-drillingNL')], ids=lambda o: ' '.join(o) or 'default')
+def test_a_rotated_shell_feels_nothing(options):
+    """Distorted, so its Jacobian is another one at every point: the drilling matrix of the
+    centre needs that of the centre. Held at one node, which a moment turns against a
+    spring; the others must follow with no strain."""
+    ops.wipe()
+    ops.model('basic', '-ndm', 3, '-ndf', 6)
+    ops.section('ElasticMembranePlateSection', 1, 3e7, 0.2, 0.2, 0.0)
+    corners = {1: (0.0, 0.0), 2: (1.3, 0.2), 3: (0.9, 1.4), 4: (-0.2, 0.7)}
+    for n, (x, y) in corners.items():
+        ops.node(n, x, y, 0.0)
+    ops.node(9, 0.0, 0.0, 0.0)
+    ops.fix(9, 1, 1, 1, 1, 1, 1)
+    ops.fix(1, 1, 1, 1, 1, 1, 0)
+    ops.uniaxialMaterial('Elastic', 9, 1e3)
+    ops.element('zeroLength', 9, 9, 1, '-mat', 9, '-dir', 6)
+    ops.element('ASDShellQ4', 1, 1, 2, 3, 4, 1, *options)
+    ops.timeSeries('Linear', 1)
+    ops.pattern('Plain', 1, 1)
+    ops.load(1, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    _analysis(('LoadControl', 1.0))
+    assert ops.analyze(1) == 0
+    for n, (x, y) in corners.items():
+        assert ops.nodeDisp(n) == pytest.approx([-1e-3 * y, 1e-3 * x, 0, 0, 0, 1e-3], abs=1e-11)
 
 
 # --- #1499: back at the committed state ----------------------------------------
@@ -229,10 +252,12 @@ def test_path_after_a_refused_step(shell, steps):
 
 
 @pytest.mark.parametrize('shell', ['Q4', 'Q4-drillingNL', 'Q4-noeas-drillingNL', 'T3-reduced-drillingNL'])
-@pytest.mark.parametrize('integrator', [('Newmark', 0.5, 0.25), ('HHT', 0.8)], ids=lambda i: i[0])
-def test_transient_path_after_a_refused_step(shell, integrator):
+@pytest.mark.parametrize('integrator, updated', [(('Newmark', 0.5, 0.25), True), (('HHT', 0.8), True), (('Newmark', 0.5, 0.25), False)],
+                         ids=['Newmark', 'HHT', 'Newmark-not-updated'])
+def test_transient_path_after_a_refused_step(shell, integrator, updated):
     """These integrators update the elements before they ask for a force, so the
-    condensation data of the last commit are read again in the next step."""
+    condensation data of the last commit are read again in the next step. The step is
+    refused after some iterations, or before the elements hear of it."""
     paths = []
     for refuse in (False, True):
         top = _wall(ALL[shell], rho=2.4)
@@ -242,8 +267,12 @@ def test_transient_path_after_a_refused_step(shell, integrator):
         u = []
         for step in range(30):
             if refuse and step == 25:
-                _analysis(integrator, 1e-30, 1, kind='Transient')
-                assert ops.analyze(1, 0.02) != 0
+                if updated:
+                    _analysis(integrator, 1e-30, 1, kind='Transient')
+                    assert ops.analyze(1, 0.02) != 0
+                else:
+                    _analysis(('DisplacementControl', 1, 1, 1e-3))      # node 1 is fixed
+                    assert ops.analyze(1) != 0
                 _analysis(integrator, kind='Transient')
             assert ops.analyze(1, 0.004) == 0
             u.append(ops.nodeDisp(top[0], 1))
@@ -394,11 +423,15 @@ def test_initial_stiffness_leaves_no_residual_behind(monkeypatch):
 
 def test_initial_stiffness_follows_a_parameter():
     """The section keeps its initial tangent, but not past a parameter."""
-    _wall(SHELLS['Q4'], _elastic)
+    def stored():
+        return ops.eleResponse(1, 'section', 1, 'answersStored')
+    _wall(SHELLS['Q4'], _elastic, layers=(1, 0.05) * 4)
+    assert stored() == [1.0]                    # else it keeps nothing, and there is no test
     before = _initial_stiffness()
     for e in ops.getEleTags():
         ops.parameter(e, 'element', e, 'fiber', 'E')
         ops.updateParameter(e, 6e7)
+    assert stored() == [0.0]
     after = _initial_stiffness()
     assert abs(after - before).max() > 0.1 * abs(before).max()
     assert (after == _matrix(0.0, 0.0, 1.0)).all()              # the layers are elastic
@@ -450,14 +483,47 @@ def _panels(kind, material, plate=False, rho=0.0):
     return [13, 14, 15]
 
 
+def _initial_stiffness_past(top, steps, du, new):
+    """The initial stiffness is still `new` on a softened model. It is asked for the first
+    time within a step, while the layers flow: `quad` keeps its first answer, and between
+    two steps the tangent of a layer can be the elastic one."""
+    path = _push(top, steps, du)
+    assert path[-1] - path[-2] < 0.5 * path[0]
+    ops.algorithm('Newton', '-initial')
+    ops.analyze(1)                                      # whether it converges or not
+    assert abs(_initial_stiffness() - new).max() < 1e-12 * abs(new).max()
+
+
 @pytest.mark.parametrize('kind', ['quad', 'shell'])
 @pytest.mark.parametrize('material', PLANE_STRESS)
 def test_initial_tangent_in_plane_stress(material, kind):
     """On a new model it is the tangent: E/(1 - nu^2), not the lambda + 2 mu of 3D."""
     _panels(kind, lambda: ops.nDMaterial(*PLANE_STRESS[material]))
     new, tangent = _initial_stiffness(), _matrix(0.0, 0.0, 1.0)
-    assert abs(tangent).max() > 1e3
-    assert abs(new - tangent).max() < 1e-12 * abs(tangent).max()        # false for a nan
+    size = abs(tangent).max()
+    assert size > 1e3
+    assert abs(new - tangent).max() < 1e-12 * size                      # false for a nan
+    if material == 'LadrunoHS':
+        return                                  # its elastic stiffness follows the stress
+    bulk, shear = PLANE_STRESS[material][2:4]
+    young = 9 * bulk * shear / (3 * bulk + shear)
+    _panels(kind, lambda: ops.nDMaterial('ElasticIsotropic', 1, young, young / 2 / shear - 1))
+    assert abs(new - _matrix(0.0, 0.0, 1.0)).max() < 1e-12 * size
+    top = _panels(kind, lambda: ops.nDMaterial(*PLANE_STRESS[material]))
+    _initial_stiffness_past(top, 15, 2e-4, new)
+
+
+@pytest.mark.parametrize('kind', ['quad', 'shell'])
+def test_initial_tangent_of_fsam(kind):
+    """That of the uncracked panel, before and after it cracks. A new FSAM has no other
+    tangent to compare with: it starts from this one. So compare with the response."""
+    top = _panels(kind, _fsam, plate=True)
+    new = _initial_stiffness()
+    load = np.zeros(len(new))
+    load[[ops.nodeDOFs(n)[0] for n in top]] = 1.0
+    softness = np.linalg.solve(new, load)[ops.nodeDOFs(top[0])[0]]
+    assert _push(top, 1, 1e-7)[0] * softness == pytest.approx(1e-7, rel=1e-2)
+    _initial_stiffness_past(_panels(kind, _fsam, plate=True), 10, 1e-4, new)
 
 
 def test_reading_the_initial_tangent_leaves_the_current_one():
@@ -579,11 +645,96 @@ def test_bending_softens_the_drilling_stiffness(shell, softer):
     assert abs(soft[1] / soft[0] - 1) < 1e-6
 
 
-@pytest.mark.parametrize('shell', ['Q4-drillingNL', 'Q4-noeas-drillingNL'])
+@pytest.mark.parametrize('shell', DRILLING_NL)
 def test_a_push_from_the_other_side_is_the_mirror_image(shell):
     paths = []
     for du in (1e-4, -1e-4):
-        top = _wall(DRILLING_NL[shell])
+        top = _wall(DRILLING_NL[shell], mirror=du < 0)
         paths.append(_push([top[1]], 18, du))            # the node on the axis of the wall
     assert paths[0][-1] < 0.95 * 18 * paths[0][0]        # it cracked
     assert abs(paths[1] / paths[0] + 1).max() < 1e-7
+
+
+def _linear(shell):
+    """The same element with a drilling stiffness that stays."""
+    element, options = DRILLING_NL[shell]
+    options = tuple(o for o in options if o != '-drillingNL')
+    return element, options + (('-drillingStab', 1.0) if element == 'ASDShellQ4' else ())
+
+
+def _twist_stiffness(nodes, dof):
+    """Tangent of the rotations about the normal (dof 5 of the walls), one value per node."""
+    k = np.diag(_matrix(0.0, 0.0, 1.0))
+    return np.array([k[ops.nodeDOFs(n)[dof - 1]] for n in nodes])
+
+
+def _strained(shell, material, layers, field, steps=10):
+    """One shell with its nodes led to the displacements field(x, y) by stiff springs, which
+    makes one strain in all of it. Returns its twist stiffness."""
+    element, options = shell
+    corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)][:3 if element == 'ASDShellT3' else 4]
+    nodes = range(1, 1 + len(corners))
+    ops.wipe()
+    ops.model('basic', '-ndm', 3, '-ndf', 6)
+    material()
+    ops.section('LayeredShell', 10, len(layers) // 2, *layers)
+    ops.uniaxialMaterial('Elastic', 90, 1e12)
+    ops.timeSeries('Linear', 1)
+    ops.pattern('Plain', 1, 1)
+    for n, (x, y) in zip(nodes, corners):
+        ops.node(n, x, y, 0.0)
+        ops.node(10 + n, x, y, 0.0)
+        ops.fix(10 + n, 1, 1, 1, 1, 1, 1)
+        ops.element('zeroLength', 10 + n, 10 + n, n, '-mat', *[90] * 6, '-dir', *range(1, 7))
+        ops.load(n, *(1e12 * u for u in field(x, y)), 0.0)
+    ops.element(element, 1, *nodes, 10, *options)
+    _analysis(('LoadControl', 1.0 / steps), 1e-12, 50)
+    assert ops.analyze(steps) == 0
+    return _twist_stiffness(nodes, 6) - 1e12
+
+
+ONE_STRAIN = {      # displacements and two rotations that make one component of the section strain
+    'membrane-x': lambda x, y, e: (e * x, 0, 0, 0, 0),
+    'membrane-y': lambda x, y, e: (0, e * y, 0, 0, 0),
+    'membrane-xy': lambda x, y, e: (e * y / 2, e * x / 2, 0, 0, 0),
+    'bending-x': lambda x, y, e: (0, 0, -5 * e * x * x, 0, 10 * e * x),
+    'bending-y': lambda x, y, e: (0, 0, 5 * e * y * y, 10 * e * y, 0),
+    'bending-xy': lambda x, y, e: (0, 0, -10 * e * x * y, -10 * e * x, 10 * e * y),
+    'shear-xz': lambda x, y, e: (0, 0, e * x, 0, 0),
+    'shear-yz': lambda x, y, e: (0, 0, e * y, 0, 0),
+}
+
+
+@pytest.mark.parametrize('shell', DRILLING_NL)
+def test_every_strain_softens_the_drilling_stiffness(shell):
+    """J2 layers strained far past yield, one component at a time and either way."""
+    def material():         # with no hardening the enhanced strains would have no stiffness
+        ops.nDMaterial('LadrunoJ2', 1, 1.6e7, 1.2e7, '-iso', 'voce', 3e3, 0.0, 0.0, 1e6)
+    lost = {}
+    for name, field in ONE_STRAIN.items():
+        for e in (5e-3, -5e-3):
+            stiff, soft = (_strained(s, material, (1, 0.05) * 4, lambda x, y: field(x, y, e))
+                           for s in (_linear(shell), DRILLING_NL[shell]))
+            lost[name, e > 0] = (stiff - soft).sum() / stiff.sum()
+        assert lost[name, True] == pytest.approx(lost[name, False], rel=1e-4)
+    assert max(lost.values()) > (0.9 if 'Q4' in shell else 0.01)       # the membrane of T3 twists too
+    assert min(lost.values()) > 0.9 * max(lost.values())
+
+
+@pytest.mark.parametrize('shell', DRILLING_NL)
+@pytest.mark.parametrize('share, counts', [(1e-5, True), (1e-8, False)])
+def test_share_of_the_work_that_counts(shell, share, counts):
+    """The bars along Y yield, all else is elastic, and most of the work is along X."""
+    ex = 1e-2
+    ey = ex * (share * 0.16 * 3e7 / (0.16 * 3e7 + 0.04 * 200e6)) ** 0.5
+
+    def material():
+        ops.nDMaterial('ElasticIsotropic', 1, 3e7, 0.0)
+        ops.uniaxialMaterial('ElasticPP', 2, 200e6, 0.15 * ey)
+        ops.nDMaterial('PlateRebar', 3, 2, 90.0)
+
+    stiff, soft = (_strained(s, material, (1, 0.04, 3, 0.02, 1, 0.08, 3, 0.02, 1, 0.04),
+                             lambda x, y: (ex * x, ey * y, 0, 0, 0))
+                   for s in (_linear(shell), DRILLING_NL[shell]))
+    lost = (stiff - soft).sum() / stiff.sum()
+    assert lost > 0.01 if counts else abs(lost) < 1e-6

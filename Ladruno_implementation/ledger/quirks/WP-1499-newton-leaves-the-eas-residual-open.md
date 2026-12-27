@@ -13,9 +13,17 @@ pr: "#1570"
   forces are asked for. `Newton` asks for the tangent right before it updates, so the
   internal DOFs are corrected with a residual of zero. With `-corotational` the tangent call
   forms the forces too, and the two algorithms agree.
-- **Consequence for tests:** the path after a refused step is that of an uninterrupted run to
-  1e-9 with `-noeas` or `-corotational`, but only to 1e-4 by default, because the open
-  residual makes the forces depend on the section tangent.
+- **After a refused step or a restore** (`DisplacementControl`, `Newton`) the path is that of an
+  uninterrupted run to 1e-9 with `-noeas` or `-corotational`, but not by default: the section
+  comes back with its elastic tangent, and the open residual makes the answer depend on it.
+  The size depends on the mesh and the layers: 1e-4 of the load factor on a regular cracking
+  wall; on a distorted 2 x 2 wall 0.1 to 1 % of the stresses with concrete and **2 to 9 %**
+  with J2 layers, displacements up to 1 %.
+- **It may also not converge** there: J2 layers, distorted mesh, the same step size again. A
+  quarter of the step converged in every case. Unloading one step and loading again can fail in the
+  same way, with no refused step, so it is not the revert.
 - **Fix/status:** open, issue #1573. It changes every nonlinear result with the default
-  element, so it is the owner's decision. Workaround: `-noeas`, or an algorithm that does
-  not form a tangent before each update. Learned 2026-12-27.
+  element, so it is the owner's decision. Workaround: `-noeas`. An algorithm that forms no
+  tangent before an update (`ModifiedNewton`, `KrylovNewton`) helps only without `betaK0`: with
+  it every residual asks for the initial stiffness, which clears `Q_residual` as well, and
+  `betaK0 = 1e-15` moves the answer by 1 to 5 %. Learned 2026-12-27.
