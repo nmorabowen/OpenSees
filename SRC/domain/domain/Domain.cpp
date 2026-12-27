@@ -4233,11 +4233,14 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
   const int oldGeoTag = currentGeoTag;
   const int curMatchTag = isDatastore ? dbGeoTag : currentGeoTag;
 
-  // Ladruno (WP-1528 R3 A2): guard every early failure return after clearAll()
-  // (or mid-restore) so a failed restore leaves lastChannel = 0, dbGeoTag = 0,
-  // and currentGeoTag >= max(old, restored) + 1 (never matching a half-built Domain).
+  // Ladruno (WP-1528 R3 A2): guard every early failure return so a failed
+  // restore advances currentGeoTag >= max(old, restored) + 1. Only a failed
+  // rebuild (after clearAll()) zeroes dbGeoTag and lastChannel; a failed
+  // in-place restore leaves the live component list intact so a subsequent
+  // good restore of the same save still stays in place.
   struct RecvFailGuard {
     bool armed;
+    bool didClear;
     bool isDb;
     int oldTag;
     int restTag;
@@ -4248,11 +4251,13 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
       if (armed && isDb) {
         const int hi = (oldTag > restTag) ? oldTag : restTag;
         if (curGeo <= hi) curGeo = hi + 1;
-        dbGeo = 0;
-        lastCh = 0;
+        if (didClear) {
+          dbGeo = 0;
+          lastCh = 0;
+        }
       }
     }
-  } failGuard = { false, isDatastore, oldGeoTag, domainData(0),
+  } failGuard = { false, false, isDatastore, oldGeoTag, domainData(0),
                   currentGeoTag, dbGeoTag, lastChannel };
 
   if (curMatchTag == 0 || lastChannel != theChannel.getTag() || domainData(0) != curMatchTag) {
@@ -4308,6 +4313,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     // leaves a fresh number >= max(old, restored).
     if (isDatastore) {
       currentGeoTag = (oldGeoTag > geoTag) ? oldGeoTag : geoTag;
+      failGuard.didClear = true;
       failGuard.armed = true;
     }
 
