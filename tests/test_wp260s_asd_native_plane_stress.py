@@ -202,16 +202,30 @@ def test_parser():
     ops.wipe()
 
 
+_HISTORY = """
+import opensees as ops
+from _testbed import asd_implex_decks as decks
+ops.model("basic", "-ndm", 3, "-ndf", 6)
+ops.nDMaterial("ASDConcrete3D", 1, decks.E_C, 0.2, *decks.LAWS, "-implex", "-nativePlaneStress")
+ops.nDMaterial("PlateFromPlaneStress", 2, 1, 11910.0)
+print("VIRGIN accepted")
+ops.NDTest("SetStrain", 1, 1.0e-6, 0.0, 0.0, 0.0, 0.0, 0.0)
+ops.NDTest("CommitState", 1)
+try:
+    ops.nDMaterial("PlateFromPlaneStress", 3, 1, 11910.0)
+except Exception:
+    print("LOADED refused")
+"""
+
+
 def test_a_point_with_a_history_is_refused():
     """A plane-stress copy starts from zero. Of a 3D material that `NDTest` has loaded it is refused, and
-    `PlateFromPlaneStress` passes that on: it used to keep a null pointer, and the first section crashed."""
-    _make(*NATIVE)
-    ops.nDMaterial("PlateFromPlaneStress", 2, 1, 11910.0)
-    ops.NDTest("SetStrain", 1, 1.0e-6, 0.0, 0.0, 0.0, 0.0, 0.0)
-    ops.NDTest("CommitState", 1)
-    with pytest.raises(Exception):
-        ops.nDMaterial("PlateFromPlaneStress", 3, 1, 11910.0)
-    ops.wipe()
+    `PlateFromPlaneStress` passes that on: it used to keep a null pointer, and the first section crashed. In a fresh
+    process, because `NDTest` on this material crashes after a `wipe` (#1494)."""
+    argv, env = pinned_child(["-c", _HISTORY])
+    p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       env=env, timeout=300)
+    assert "VIRGIN accepted" in p.stdout and "LOADED refused" in p.stdout and p.returncode == 0, (p.stdout, p.stderr[-2000:])
 
 
 # ------------------------------------------------------------------------------------------------ Tcl point driver
@@ -273,7 +287,8 @@ def test_point_driver_and_views(tmp_path):
     ("ndTest material 1 ThreeDimensional", 1)])
 def test_warning_where_the_flag_does_nothing(tmp_path, use, warns):
     law = f"{decks.E_C} 0.2 " + " ".join(map(str, decks.LAWS)) + " -implex"
-    out = _tcl(tmp_path, f"model basic -ndm 3 -ndf 6\nnDMaterial ASDConcrete3D 1 {law} -nativePlaneStress\n{use}\n{use.replace(' 2 1', ' 3 1')}\nputs DONE\n")
+    out = _tcl(tmp_path, "\n".join(["model testNDMaterial", f"nDMaterial ASDConcrete3D 1 {law} -nativePlaneStress", use,
+                                    use.replace(" 2 1", " 3 1"), "puts DONE", ""]))      # twice: one warning is enough
     assert "DONE" in out and out.count("'-nativePlaneStress' has no effect here") == warns, out[-2000:]
 
 
