@@ -15,7 +15,8 @@ import argparse, hashlib, json, os, subprocess, sys
 
 
 def child(harness, pyd_dir, deck, size, threads):
-    os.add_dll_directory(pyd_dir)
+    if hasattr(os, "add_dll_directory"):      # Windows only
+        os.add_dll_directory(pyd_dir)
     sys.path.insert(0, pyd_dir)
     sys.path.insert(0, harness)
     import decks
