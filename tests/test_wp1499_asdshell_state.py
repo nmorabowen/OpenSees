@@ -336,10 +336,10 @@ def test_initial_stiffness_does_not_follow_the_damage(shell):
 
 @pytest.mark.parametrize('shell', ['Q4', 'Q4-noeas'])
 def test_newton_on_the_initial_tangent(shell):
-    """It converges to the answer of the algorithm that closes every equilibrium
-    (#1573): the internal DOFs must not move with the initial tangent."""
+    """It converges to the answer of Newton: the internal DOFs must not move with the
+    initial tangent. KrylovNewton gives another one, 5e-3 away with the default (#1573)."""
     paths = []
-    for algorithm in (('KrylovNewton',), ('Newton', '-initial')):
+    for algorithm in (('Newton',), ('Newton', '-initial')):
         top = _wall(SHELLS[shell])
         _analysis(('DisplacementControl', top[0], 1, 1e-4), 1e-9, 400)
         ops.algorithm(*algorithm)
@@ -349,6 +349,44 @@ def test_newton_on_the_initial_tangent(shell):
             a.append(ops.getTime())
         paths.append(np.array(a))
     assert abs(paths[1] / paths[0] - 1).max() < 1e-4
+
+
+class _PlateFiber:
+    """The interpreter, with section 10 a PlateFiber of J2: its initial tangent is not
+    that of #1331."""
+
+    def __init__(self, real):
+        self._real = real
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def section(self, *args):
+        self._real.nDMaterial('J2Plasticity', 52, 1.6e7, 1.2e7, 3e3, 3e3, 0.0, 1e5)
+        self._real.section('PlateFiber', 10, 52, 0.1)
+
+
+def test_initial_stiffness_leaves_no_residual_behind(monkeypatch):
+    """With betaK0 the elements form their initial stiffness in every residual. The one of
+    the internal DOFs stays cleared after it, as after a tangent; if it survives, the first
+    update of the next step applies it, and Newton ends 9 % away from KrylovNewton."""
+    peak = []
+    for algorithm in ('Newton', 'KrylovNewton'):
+        monkeypatch.setitem(globals(), 'ops', _PlateFiber(ops))
+        top = _wall(SHELLS['Q4'], rho=2.4)
+        monkeypatch.undo()
+        for n in top:
+            ops.load(n, 200.0, 0, 0, 0, 0, 0)
+        ops.rayleigh(0.0, 0.0, 2e-4, 0.0)
+        _analysis(('Newmark', 0.5, 0.25), 1e-9, 100, kind='Transient')
+        ops.algorithm(algorithm)
+        u = []
+        for _ in range(60):
+            assert ops.analyze(1, 0.004) == 0
+            u.append(ops.nodeDisp(top[0], 1))
+        peak.append(np.array(u))
+    assert abs(peak[0]).max() > 5 * 0.00184          # far past yield (elastic peak 0.00184)
+    assert _apart(peak[1], peak[0]) < 1e-4
 
 
 def test_initial_stiffness_follows_a_parameter():

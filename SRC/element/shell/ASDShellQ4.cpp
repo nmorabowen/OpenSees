@@ -1229,18 +1229,16 @@ const Matrix& ASDShellQ4::getInitialStiff()
     auto& LHS = ASDShellQ4Globals::instance().LHS_initial;
     auto& RHS = ASDShellQ4Globals::instance().RHS;
     // Ladruno WP-1499 (#1331): the next update() moves the AGQI internal DOFs with the
-    // condensation data of the last call; those of the initial tangent are not for it
-    static thread_local Vector Q_residual(4);
+    // condensation matrices of the last call; those of the initial tangent are not for it.
+    // Q_residual stays cleared, as after any call without forces (#1573)
     static thread_local Matrix KQQ_inv(4, 4);
     static thread_local Matrix KQU(4, 24);
     if (m_eas) {
-        Q_residual = m_eas->Q_residual;
         KQQ_inv = m_eas->KQQ_inv;
         KQU = m_eas->KQU;
     }
     calculateAll(LHS, RHS, (OPT_LHS | OPT_LHS_IS_INITIAL));
     if (m_eas) {
-        m_eas->Q_residual = Q_residual;
         m_eas->KQQ_inv = KQQ_inv;
         m_eas->KQU = KQU;
     }
