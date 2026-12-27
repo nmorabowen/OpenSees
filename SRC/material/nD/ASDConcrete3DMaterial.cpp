@@ -1151,17 +1151,17 @@ double ASDConcrete3DMaterial::HardeningLaw::computeMaxStress() const
 	return smax;
 }
 
-int ASDConcrete3DMaterial::HardeningLaw::serializationDataSize() const
+int ASDConcrete3DMaterial::HardeningLaw::serializationDataSize(bool with_original) const
 {
 	// number of points (variable, 4 components each)
 	int np = static_cast<int>(m_points.size());
 	// number of fixed data
 	int nn = 10;
 	// we need to save 2 copies
-	return (nn + np * 4) * 2;
+	return (nn + np * 4) * (with_original ? 2 : 1);   // Ladruno WP-260s
 }
 
-void ASDConcrete3DMaterial::HardeningLaw::serialize(Vector& data, int& pos)
+void ASDConcrete3DMaterial::HardeningLaw::serialize(Vector& data, int& pos, bool with_original)
 {
 	// internal
 	auto lam = [&data, &pos] (HardeningLaw & x) {
@@ -1184,13 +1184,15 @@ void ASDConcrete3DMaterial::HardeningLaw::serialize(Vector& data, int& pos)
 	};
 	// save the current
 	lam(*this);
+	if (!with_original)   // Ladruno WP-260s
+		return;
 	// save the original
 	HardeningLaw original(*this);
 	original.deRegularize();
 	lam(original);
 }
 
-void ASDConcrete3DMaterial::HardeningLaw::deserialize(Vector& data, int& pos)
+void ASDConcrete3DMaterial::HardeningLaw::deserialize(Vector& data, int& pos, bool with_original)
 {
 	// internal
 	auto lam = [&data, &pos](HardeningLaw& x) {
@@ -1213,6 +1215,8 @@ void ASDConcrete3DMaterial::HardeningLaw::deserialize(Vector& data, int& pos)
 	};
 	// recover the current
 	lam(*this);
+	if (!with_original)   // Ladruno WP-260s
+		return;
 	// recover the original
 	HardeningLaw original;
 	lam(original);

@@ -50,6 +50,7 @@ are shared by all points with equal options and equal characteristic length; a p
 | `crackPattern` / `crushPattern` | three directions | the first one and its width are equal; the 2nd and 3rd may differ, because the 3D law can report an inclined plane that holds smoothed values only |
 | `-implexControl` | also asks at the unconverged iterates of its own loop | asks at the solution only, so it refuses a step a little less often |
 | `getStrain` after `revertToLastCommit` | the discarded strain | the committed strain |
+| damage, crack widths and patterns asked for inside a step, before its commit | the extrapolated ones | the committed ones; recorders and `eleResponse` after a step see no difference |
 | stiffness across a uniaxial stress | nearly 0 or nearly all of it, by the sign of a round-off | the mean of the two, see "A principal stress of zero" |
 
 All other outputs, parameters and options have the same names and meaning, `sendSelf` / `recvSelf` and databases included.
@@ -57,8 +58,8 @@ The layered-shell cache of WP-308 stays on with it (`eleResponse $ele material $
 
 **Which copies get it.** Those asked for as `PlaneStress`, `PlaneStress2D`, `BeamFiber2dPS` or `TimoshenkoFiber2dPS`: a
 plane-stress element, `PlateFromPlaneStress`, `MinMax`. A 3D element, `PlateFiber`, `BeamFiber` and a wrapper that holds the 3D law,
-such as `InitStrain`, use the law as without the flag, and the material says so once. A 3D material that already has a history
-(from `NDTest`) refuses the copy.
+such as `InitStrain`, use the law as without the flag, and the material says so once. A 3D material that has already been
+strained (by `NDTest`) refuses the copy.
 
 **For a comparison in one build**, `nDMaterial PlaneStress $tag2 $tag` always builds the wrapper, also over a material with the
 flag.

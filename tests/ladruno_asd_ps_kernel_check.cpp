@@ -151,11 +151,16 @@ struct Cfg {
 
 using ASD = ASDConcrete3DMaterial;
 
-static ASD* makeASD(const Cfg& c, bool native = false, bool control = false, double softer = 1.0)
+static ASD* makeASD(const Cfg& c, bool native = false, bool control = false, double softer = 1.0, int more = 0)
 {
-  std::vector<double> ts(TS);
+  std::vector<double> te(TE), ts(TS), td(TD);
   for (std::size_t i = 3; i < ts.size(); ++i) ts[i] *= softer;   // another concrete: other stresses after the peak
-  ASD::HardeningLaw ht(1, ASD::HardeningLawType::Tension, E0, TE, ts, TD);
+  for (int i = 0; i < more; ++i) {                               // and more points, at the end
+    te.push_back(te.back() + 0.1);
+    ts.push_back(ts.back());
+    td.push_back(td.back());
+  }
+  ASD::HardeningLaw ht(1, ASD::HardeningLawType::Tension, E0, te, ts, td);
   ASD::HardeningLaw hc(1, ASD::HardeningLawType::Compression, E0, CE, CS, CD);
   ASD* m = new ASD(1, E0, c.nu, 0.0, c.eta, c.Kc, true, control, 0.05, 0.01, c.alpha, false, true, c.lchRef, ht, hc, c.cdf,
                    c.nct, c.ncc, c.smooth);
@@ -608,6 +613,7 @@ struct Pipe : public Channel {   // what is sent is received in the same order
 static int verdict(const char* name, bool ok, double value)
 {
   std::printf("%s material: %s (%.1e)\n", ok ? "ok" : "FAIL", name, value);
+  std::fflush(stdout);   // a crash later on must not hide it
   return ok ? 0 : 1;
 }
 
@@ -798,6 +804,8 @@ static int materialChecks()
     }
     Vector x;
     if (c.nct > 0) refused = refused && !ask(*a, { "damage", "-avg" }, x) && !ask(*a, { "cw", "-avg" }, x);
+    if (c.nct == 0) each[9] = std::max(each[9], answerGap(*b, *a, { "cw", "-avg" }));   // one tension plane
+    refused = refused && !ask(*a, { "" }, x);
     if (c.nct == 0 && c.ncc == 0) each[6] = std::max(each[6], answerGap(*b, *a, { "damage", "-avg" }));
     if (c.nct > 1) refused = refused && !ask(*a, { "crackInfo", "1", "0", "1" }, x);
     refused = refused && std::unique_ptr<NDMaterial>(a->getCopy("PlateFiber")) == nullptr;
@@ -846,41 +854,121 @@ static int materialChecks()
     ladrunoAsdConcrete3DResetStorage();
   }
 
-  // A uniaxial stress, in axes turned by an angle: the stiffness across it is the same at every angle. It is the mean of
-  // the ones for a small tension and a small compression.
+  // What a point sends is its own: the same record where another concrete, with more points, holds its tag. Any shorter
+  // record is refused, and so is one with a wrong number of points.
+  {
+    const auto record = [&](bool other) {
+      ladrunoAsdConcrete3DResetStorage();
+      std::unique_ptr<ASD> o(other ? makeASD(Cfg(), true, false, 0.5, 40) : 0);
+      Mat m = native(Cfg());
+      push(*m, { 1.0e-4, 0.0, 0.0 });
+      m->commitState();
+      Pipe pipe;
+      m->sendSelf(0, pipe);
+      return pipe;
+    };
+    const Pipe a = record(false), b = record(true);
+    worst = a.vecs[0].Size() == b.vecs[0].Size() ? 0.0 : 1.0e300;
+    for (int i = 0; worst < 1.0 && i < a.vecs[0].Size(); ++i) worst = std::max(worst, std::fabs(a.vecs[0](i) - b.vecs[0](i)));
+    bad += verdict("the record of a point where another law holds its tag", worst == 0.0, worst);
+    int taken = 0;
+    const int full = a.vecs[0].Size();
+    const auto offer = [&](const Vector& v) {
+      Pipe q;
+      q.ids.push_back(a.ids[0]);
+      q.ids[0](5) = v.Size();
+      q.vecs.push_back(v);
+      LadrunoASDConcretePS r;
+      return r.recvSelf(0, q, broker) == 0;
+    };
+    for (int n = 1; n < full; ++n) {
+      Vector v(n);
+      for (int i = 0; i < n; ++i) v(i) = a.vecs[0](i);
+      taken += offer(v);
+    }
+    const int first = full - 10 - 4 * static_cast<int>(CE.size()) - 10 - 4 * static_cast<int>(TE.size());   // of the tension law
+    for (double points : { -1.0, 0.0, 1.0, 1.0e9, std::nan("") }) {
+      Vector v(a.vecs[0]);
+      v(first + 2) = points;
+      taken += offer(v);
+    }
+    bad += verdict("records that are cut or have a wrong number of points are refused", taken == 0 && offer(a.vecs[0]), taken);
+    ladrunoAsdConcrete3DResetStorage();
+  }
+
+  // Equal points, another stress tolerance (it is set before steep segments are cut): not the same law.
+  {
+    const auto steep = [](double y) {
+      const std::vector<double> x = { 0.0, 1.0e-4, 1.01e-4, 5.0e-4, 5.0e-3 }, d = { 0.0, 0.0, 0.0, 0.5, 0.99 };
+      const std::vector<double> t = { 0.0, 1.0e-4 * E0, 1.0e-4 * E0 + y, 1.5, 0.1 };
+      ASD::HardeningLaw ht(1, ASD::HardeningLawType::Tension, E0, x, t, d), hc(1, ASD::HardeningLawType::Compression, E0, CE, CS, CD);
+      ASD m(1, E0, 0.2, 0.0, 0.0, 2.0 / 3.0, true, false, 0.05, 0.01, 1.0, false, false, 1.0, ht, hc, 0.0, 4, 4, 45.0);
+      m.setNativePlaneStress(true);
+      return Mat(m.getCopy("PlaneStress"));
+    };
+    const Mat a = steep(0.05), b = steep(0.10);
+    Pipe pa, pb;
+    a->sendSelf(0, pa); b->sendSelf(0, pb);
+    const Vector &x = pa.vecs[0], &y = pb.vecs[0];
+    int apart = 0, at = -1;
+    for (int i = 0; i < x.Size() && x.Size() == y.Size(); ++i) if (x(i) != y(i)) { ++apart; at = i; }
+    bad += verdict("laws that differ in the stress tolerance only are kept apart", apart == 1 && std::fabs(y(at) / 1.0e-7 - 1.0) < 1.0e-6, apart);
+  }
+
+  // A value that is no number does not reach the law; a 3D point that has been strained gives no plane-stress copy.
+  {
+    Mat a = native(Cfg()), b = native(Cfg());
+    for (const char* name : { "E", "v" }) for (double x : { std::nan(""), HUGE_VAL }) setParam(*a, name, x);
+    push(*a, { 1.0e-4, 0.0, 0.0 }); push(*b, { 1.0e-4, 0.0, 0.0 });
+    std::unique_ptr<ASD> m(makeASD(Cfg(), true));
+    Vector e(6);
+    e(0) = 1.0e-5;
+    const bool virgin = Mat(m->getCopy("PlaneStress")) != nullptr;
+    m->setTrialStrain(e);
+    bad += verdict("E or v that is no number, and a copy of a strained 3D point, are refused", gap(*a, *b) == 0.0 && virgin
+                   && Mat(m->getCopy("PlaneStress")) == nullptr, gap(*a, *b));
+  }
+
+  // A uniaxial stress, in axes turned by an angle: the stiffness across it and in shear is the same at every angle. Across,
+  // it is the mean of the ones for a small tension and a small compression. Third state: compression along a crack.
   worst = 0.0;
-  for (int sg = 0; sg < 2; ++sg) {
-    double first = 0.0, dt = 0.0, dc = 0.0;
+  for (int state = 0; state < 3; ++state) {
+    double first[2] = { 0.0, 0.0 }, dt = 0.0, dc = 0.0;
     for (int deg = 0; deg <= 90; deg += 5) {
       Shared sh((Cfg()));
       Kernel k(sh);
       ops_Dt = 1.0;
       const double t = deg * 3.14159265358979323846 / 180.0, c = std::cos(t), s = std::sin(t);
-      double across = 0.0;
-      const auto at = [&](double along, double y) {   // strains along and across; returns the stress across
-        const double e[3] = { along * c * c + y * s * s, along * s * s + y * c * c, 2.0 * (along - y) * s * c };
+      double along = 0.0, across = 0.0;
+      // strains in the axes of the load; returns the stress across it, or the shear stress
+      const auto at = [&](double x, double y, double g, bool shear = false) {
+        const double e[3] = { x * c * c + y * s * s - g * s * c, x * s * s + y * c * c + g * s * c, 2.0 * (x - y) * s * c + g * (c * c - s * s) };
         k.trial(e);
-        return k.sig[0] * s * s + k.sig[1] * c * c - 2.0 * k.sig[2] * s * c;
+        return shear ? (k.sig[1] - k.sig[0]) * s * c + k.sig[2] * (c * c - s * s)
+                     : k.sig[0] * s * s + k.sig[1] * c * c - 2.0 * k.sig[2] * s * c;
       };
+      const double h = 1.0e-5;
       double E2 = 0.0;
-      const int steps = 12;
-      for (int i = 1; i <= steps + 1; ++i) {
-        const double along = (sg ? -2.5e-4 : 2.0e-5) * std::min(i, steps);
-        const double h = 1.0e-5, r = at(along, across);
-        E2 = (at(along, across + h) - r) / h;
-        for (int it = 0; it < 3; ++it) across -= at(along, across) / E2;
-        at(along, across);
-        if (i <= steps) k.commit();
-      }
-      if (deg == 0) { first = E2; dt = k.K.dt; dc = k.K.dc; }
-      worst = std::max(worst, std::fabs(E2 - first) / E0);
+      const auto uniaxial = [&](double x) {   // no stress across
+        along = x;
+        const double r = at(along, across, 0.0);
+        E2 = (at(along, across + h, 0.0) - r) / h;
+        for (int it = 0; it < 3; ++it) across -= at(along, across, 0.0) / E2;
+        at(along, across, 0.0);
+      };
+      if (state == 2) for (int i = 1; i <= 10; ++i) { across = 3.0e-5 * i; at(0.0, across, 0.0); k.commit(); }
+      for (int i = 1; i <= 12; ++i) { uniaxial((state == 0 ? 2.0e-5 : -2.5e-4) * i); k.commit(); }
+      uniaxial(along);
+      const double now[2] = { E2, (at(along, across, h, true) - at(along, across, 0.0, true)) / h };
+      if (deg == 0) { first[0] = now[0]; first[1] = now[1]; dt = k.K.dt; dc = k.K.dc; }
+      for (int q = 0; q < 2; ++q) worst = std::max(worst, std::fabs(now[q] - first[q]) / E0);
     }
-    const double mean = 1.0 - 0.5 * (dt + dc);
-    std::printf("   across a uniaxial %s, damage %.3f / %.3f: %.4f E' at every angle, mean of the two signs %.4f\n",
-                sg ? "compression" : "tension", dt, dc, first / (E0 / (1.0 - 0.04)), mean);
-    worst = std::max(worst, std::fabs(first / (E0 / (1.0 - 0.04)) - mean));
+    const double mean = 1.0 - 0.5 * (dt + dc), E2 = first[0] / (E0 / (1.0 - 0.04)), G = first[1] / (E0 / 2.4);
+    std::printf("   uniaxial %s, damage %.3f / %.3f: across %.4f E', shear %.4f G at every angle; mean of the two signs %.4f\n",
+                state == 0 ? "tension" : state == 1 ? "compression" : "compression along a crack", dt, dc, E2, G, mean);
+    worst = std::max(worst, std::fabs(E2 - mean));
   }
-  bad += verdict("stiffness across a uniaxial stress, axes turned by 0 to 90 degrees", worst < 1.0e-9, worst);
+  bad += verdict("stiffness across a uniaxial stress and in shear, axes turned by 0 to 90 degrees", worst < 1.0e-9, worst);
 
   // The options outlive nothing: with the last point gone the registry holds no live model.
   {

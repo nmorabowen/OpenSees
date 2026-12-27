@@ -139,9 +139,10 @@ public:
 		// get max stress value
 		double computeMaxStress() const;
 		// serialization
-		int serializationDataSize() const;
-		void serialize(Vector& data, int& pos);
-		void deserialize(Vector& data, int& pos);
+		// Ladruno WP-260s: with_original = false leaves the copy of the original law, and the storage, out
+		int serializationDataSize(bool with_original = true) const;
+		void serialize(Vector& data, int& pos, bool with_original = true);
+		void deserialize(Vector& data, int& pos, bool with_original = true);
 		// properties
 		inline bool isValid() const { return m_valid; }
 		inline int tag()const { return m_tag; }

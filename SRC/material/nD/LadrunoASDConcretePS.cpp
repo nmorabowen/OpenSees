@@ -66,13 +66,16 @@ struct LadrunoASDConcretePS::Options {
   double d[ND] = {};
   int nct = 0, ncc = 0;
   bool control = false, clockStep = false, autoReg = false;
-  ASD::HardeningLaw ht, hc;          // before regularization
+  // Before regularization. They never go through the storage of the 3D law, which keeps one law per tag for the whole
+  // process: after a restore that can be another concrete's.
+  ASD::HardeningLaw ht, hc;
   ASD::CrackPlanes pt, pc;           // the planes of the 3D law, for the outputs
 
   bool same(const Options& o) const
   {
     const auto law = [](const ASD::HardeningLaw& a, const ASD::HardeningLaw& b) {
-      if (a.points().size() != b.points().size() || a.strainTolerance() != b.strainTolerance()) return false;
+      if (a.points().size() != b.points().size() || a.strainTolerance() != b.strainTolerance()
+          || a.stressTolerance() != b.stressTolerance()) return false;
       for (std::size_t i = 0; i < a.points().size(); ++i) {
         const auto& p = a.points()[i];
         const auto& q = b.points()[i];
@@ -115,7 +118,7 @@ struct Registry {
   std::multimap<int, std::weak_ptr<const Options>> options;   // by material tag
   // By options, E, v, characteristic length. An entry whose model is gone is replaced or swept, never read.
   std::map<std::tuple<const Options*, double, double, double>, std::weak_ptr<const Model>> models;
-  std::size_t sweepAt = 256;
+  std::size_t sweepOptionsAt = 256, sweepModelsAt = 256;
 
   // ladruno-lint: wipe-ok holds weak references only: the last point of a model takes its data with it
   static Registry& instance()
@@ -124,6 +127,15 @@ struct Registry {
     return r;
   }
 };
+
+// Drops the entries whose data is gone, each time the map has doubled.
+template <class M> void sweep(M& map, std::size_t& at)
+{
+  if (map.size() <= at) return;
+  for (auto it = map.begin(); it != map.end();)
+    it = it->second.expired() ? map.erase(it) : std::next(it);
+  at = 2 * map.size() + 256;
+}
 
 PS::Law view(const ASD::HardeningLaw& h, std::vector<PS::LawPoint>& pts)
 {
@@ -161,7 +173,7 @@ LadrunoASDConcretePS::Model::make(const std::shared_ptr<const Options>& o, doubl
   m->lch = lch;
   m->ht = o->ht;
   m->hc = o->hc;
-  if (lch > 0.0) {   // the options hold the original laws: after a restore the storage may hold another concrete's
+  if (lch > 0.0) {
     m->ht.regularize(lch, o->d[Options::LCHREF], false);
     m->hc.regularize(lch, o->d[Options::LCHREF], false);
   }
@@ -193,6 +205,7 @@ static std::shared_ptr<const LadrunoASDConcretePS::Options> shareOptions(Ladruno
   const int tag = o.tag;
   const auto p = std::make_shared<const LadrunoASDConcretePS::Options>(std::move(o));
   r.options.emplace(tag, p);
+  sweep(r.options, r.sweepOptionsAt);
   return p;
 }
 
@@ -206,11 +219,7 @@ LadrunoASDConcretePS::Model::get(const std::shared_ptr<const Options>& o, double
   if (m) return m;
   m = make(o, E, v, lch);
   slot = m;
-  if (r.models.size() > r.sweepAt) {
-    for (auto it = r.models.begin(); it != r.models.end();)
-      it = it->second.expired() ? r.models.erase(it) : std::next(it);
-    r.sweepAt = 2 * r.models.size() + 256;
-  }
+  sweep(r.models, r.sweepModelsAt);
   return m;
 }
 
@@ -229,9 +238,9 @@ LadrunoASDConcretePS* LadrunoASDConcretePS::create(ASDConcrete3DMaterial& a)
     opserr << "ASDConcrete3D " << a.getTag() << " Error: '-nativePlaneStress' needs '-implex'.\n";
     return 0;
   }
-  if (a.commit_done) {
+  if (a.commit_done || a.regularization_done) {   // the second: a trial strain, which may have regularized the laws
     opserr << "ASDConcrete3D " << a.getTag() << " Error: '-nativePlaneStress' cannot take a plane-stress copy of a point "
-              "that already has a history.\n";
+              "that has already been strained.\n";
     return 0;
   }
   Options o;
@@ -255,10 +264,6 @@ LadrunoASDConcretePS* LadrunoASDConcretePS::create(ASDConcrete3DMaterial& a)
   o.autoReg = a.auto_regularize;
   o.ht = a.ht;
   o.hc = a.hc;
-  if (a.regularization_done && a.auto_regularize) {
-    o.ht.deRegularize();
-    o.hc.deRegularize();
-  }
   // The 3D constructor's expression, from the laws: a restored 3D material has the default ratio (#1414).
   const double ftmax = o.ht.computeMaxStress();
   o.d[Options::FCFT] = ftmax > 0.0 ? std::max(5.0, o.hc.computeMaxStress() / ftmax) : 1.0;
@@ -508,10 +513,10 @@ int LadrunoASDConcretePS::sendSelf(int commitTag, Channel& theChannel)
   const double* p = planes(true);
   for (int i = 0; i < model->nT + model->nC; ++i) put(p[i]);
   ASD::HardeningLaw ht(o.ht), hc(o.hc);
-  Vector laws(ht.serializationDataSize() + hc.serializationDataSize());
+  Vector laws(ht.serializationDataSize(false) + hc.serializationDataSize(false));
   int pos = 0;
-  ht.serialize(laws, pos);
-  hc.serialize(laws, pos);
+  ht.serialize(laws, pos, false);
+  hc.serialize(laws, pos, false);
   for (int i = 0; i < laws.Size(); ++i) put(laws(i));
 
   static thread_local ID id(NID);
@@ -568,8 +573,19 @@ int LadrunoASDConcretePS::recvSelf(int commitTag, Channel& theChannel, FEM_Objec
   visitState(st, K, [&get](double& x) { x = get(); });
   std::vector<double> p(nT + nC);
   for (double& x : p) x = get();
-  o.ht.deserialize(data, n);
-  o.hc.deserialize(data, n);
+  for (ASD::HardeningLaw* h : { &o.ht, &o.hc }) {
+    const int left = data.Size() - n, head = ASD::HardeningLaw().serializationDataSize(false);
+    const double points = left >= head ? data(n + 2) : 0.0;   // the third number of a law; it can be NaN
+    if (!(points >= 2.0 && points <= (left - head) / 4)) {
+      opserr << "LadrunoASDConcretePS::recvSelf() - the record holds no complete hardening laws\n";
+      return -1;
+    }
+    h->deserialize(data, n, false);
+  }
+  if (n != data.Size() || !o.ht.isValid() || !o.hc.isValid()) {
+    opserr << "LadrunoASDConcretePS::recvSelf() - this is not a record of this class and version\n";
+    return -1;
+  }
   o.nct = id(2);
   o.ncc = id(3);
   o.tag = id(4);
@@ -613,6 +629,10 @@ int LadrunoASDConcretePS::setParameter(const char** argv, int argc, Parameter& p
 int LadrunoASDConcretePS::updateParameter(int parameterID, Information& info)
 {
   const double x = info.theDouble;
+  if ((parameterID == 1000 || parameterID == 1001) && !std::isfinite(x)) {   // they are keys of the registry
+    opserr << "ASDConcrete3D " << this->getTag() << " Error: parameter " << (parameterID == 1000 ? "E" : "v") << " = " << x << "\n";
+    return -1;
+  }
   switch (parameterID) {
   case 1000: setModel(Model::get(model->opt, x, model->v, model->lch)); return 0;
   case 1001: setModel(Model::get(model->opt, model->E, x, model->lch)); return 0;
@@ -760,9 +780,10 @@ Response* LadrunoASDConcretePS::setResponse(const char** argv, int argc, OPS_Str
     { "implexError", "ImplexError", "", 3000, false, { "Error" } },
     { "time", "Time", "", 4000, false, { "dTime", "dTimeCommit", "dTimeInitial" } } };
   const char* q = argv[0];
+  if (*q == '\0') return 0;   // it would match an empty alias
   for (const auto& t : table) {
     if (strcmp(q, t.a) != 0 && strcmp(q, t.b) != 0 && strcmp(q, t.c) != 0) continue;
-    const std::size_t planes = std::max(model->opt->pt.count(), model->opt->pc.count());
+    const std::size_t planes = std::max(model->opt->pt.count(), t.id == 2007 ? 0 : model->opt->pc.count());   // cw: tension
     if (t.avg && argc > 1 && strcmp(argv[1], "-avg") == 0 && planes > 1) {
       opserr << "ASDConcrete3D " << this->getTag() << " Error: '" << q << " -avg' averages over all the crack planes of the "
                 "3D law; with '-nativePlaneStress' only the ones that plane stress can reach exist. Use '" << q << "'.\n";
