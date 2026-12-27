@@ -1427,8 +1427,9 @@ int OPS_InitialStateAnalysis()
 	InitialStateParameter theP(false);
 	theP.setDomain(theDomain);
 
-	// Ladruno (WP-1528 R2): announce domain change when a transient integrator is active.
-	theDomain->ladrunoAfterRevertToStart(OPS_LadrunoGetTransientIntegratorClassTag());
+	// Ladruno (WP-1528 R2 B3): three-group dispatch when no static analysis is in use.
+	theDomain->ladrunoAfterRevertToStart(
+	    OPS_LadrunoGetTransientIntegratorClassTag(), "InitialStateAnalysis off");
 
 	return 0;
 

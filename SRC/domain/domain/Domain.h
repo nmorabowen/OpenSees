@@ -276,10 +276,17 @@ class Domain
     virtual bool getDomainChangeFlag(void);    
     virtual void domainChange(void);    
     virtual void setDomainChangeStamp(int newStamp);
-    // Ladruno (WP-1528 R2): shared post-revertToStart helper for `reset` and
-    // `InitialStateAnalysis off` (Tcl and Python). Announces a domain change when a
-    // transient integrator is active, except TRBDF2/BackwardEuler/Houbolt (warns).
-    void ladrunoAfterRevertToStart(int transientIntegratorClassTag);
+    // Ladruno (WP-1528 R3 B7): database list key getters/setters for debug hooks
+    // that save and restore the Domain stamp around temporary grid objects.
+    int getDbGeoTag(void) const { return dbGeoTag; }
+    void setDbGeoTag(int newTag) { dbGeoTag = newTag; }
+    // Ladruno (WP-1528 R4 B6): monotonic object-addition serial counter (survives wipe/restore)
+    unsigned long long getLadrunoNextSerial(void) const { return ladrunoNextSerial; }
+    // Ladruno (WP-1528 R2/R3): shared three-group post-revertToStart helper for
+    // `reset` and `InitialStateAnalysis off`, plus `restore` kept-analysis warning.
+    void ladrunoAfterRevertToStart(int transientIntegratorClassTag,
+                                   const char *cmdName = "reset");
+    void ladrunoWarnRestoreIntegrator(int transientIntegratorClassTag);
 
 
     // methods for output
@@ -331,6 +338,11 @@ class Domain
 
     virtual int buildEleGraph(Graph *theEleGraph);
     virtual int buildNodeGraph(Graph *theNodeGraph);
+
+    // Ladruno (WP-1528 R4 A4): stamp added objects from Domain, PartitionedDomain, Subdomain
+    void ladrunoStamp(Element *e);
+    void ladrunoStamp(Node *n);
+    void ladrunoStamp(Pressure_Constraint *p);
 
     Recorder **theRecorders;
     int numRecorders;    

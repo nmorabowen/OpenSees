@@ -2144,6 +2144,17 @@ int OPS_recorderValue(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
 	return TCL_OK;
 }
 
+// Ladruno (WP-1528 R3 B5): called from TclDatabaseCommands.cpp after restore()
+// succeeds, to warn when a kept transient analysis uses a Group-2 integrator.
+void Tcl_LadrunoAfterRestore()
+{
+	if (theStaticAnalysis == 0 &&
+	    (theTransientAnalysis != 0 || theVariableTimeStepTransientAnalysis != 0) &&
+	    theTransientIntegrator != 0) {
+		theDomain.ladrunoWarnRestoreIntegrator(theTransientIntegrator->getClassTag());
+	}
+}
+
 int 
 resetModel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
 {
@@ -2152,10 +2163,12 @@ resetModel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
 	if (theTransientIntegrator != 0) {
 		theTransientIntegrator->revertToStart();
 	}
-	// Ladruno (WP-1528 R2): announce domain change after revertToStart when a
-	// transient integrator is active (except TRBDF2/BackwardEuler/Houbolt).
+	// Ladruno (WP-1528 R2 B3): three-group post-revertToStart dispatch when no
+	// static analysis is in use.
 	theDomain.ladrunoAfterRevertToStart(
-	    theTransientIntegrator != 0 ? theTransientIntegrator->getClassTag() : -1);
+	    (theStaticAnalysis == 0 && theTransientIntegrator != 0)
+	        ? theTransientIntegrator->getClassTag() : -1,
+	    "reset");
 	
 	return TCL_OK;
 }
@@ -10413,9 +10426,11 @@ InitialStateAnalysis(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Ch
     InitialStateParameter theP(false);
     theP.setDomain(&theDomain);
 
-    // Ladruno (WP-1528 R2): announce domain change when a transient integrator is active.
+    // Ladruno (WP-1528 R2 B3): three-group dispatch when no static analysis is in use.
     theDomain.ladrunoAfterRevertToStart(
-        theTransientIntegrator != 0 ? theTransientIntegrator->getClassTag() : -1);
+        (theStaticAnalysis == 0 && theTransientIntegrator != 0)
+            ? theTransientIntegrator->getClassTag() : -1,
+        "InitialStateAnalysis off");
 
     return TCL_OK;
     

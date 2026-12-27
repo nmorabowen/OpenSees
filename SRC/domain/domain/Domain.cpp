@@ -524,7 +524,7 @@ Domain::addElement(Element *element)
   // add the element to the container object for the elements
   bool result = theElements->addComponent(element);
   if (result == true) {
-    element->setLadrunoSerial(ladrunoNextSerial++);   // Ladruno (WP-1528 R4): monotonic identity
+    this->ladrunoStamp(element);   // Ladruno (WP-1528 R4 A4): monotonic identity
     element->setDomain(this);
     element->update();
     // finally check the ele has correct number of dof
@@ -563,7 +563,7 @@ Domain::addNode(Node * node)
   
   bool result = theNodes->addComponent(node);
   if (result == true) {
-      node->setLadrunoSerial(ladrunoNextSerial++);   // Ladruno (WP-1528 R4): monotonic identity
+      this->ladrunoStamp(node);   // Ladruno (WP-1528 R4 A4): monotonic identity
       node->setDomain(this);
       this->domainChange();
 
@@ -719,7 +719,7 @@ Domain::addPressure_Constraint(Pressure_Constraint *pConstraint)
         return false;
     } 
 
-    pConstraint->setLadrunoSerial(ladrunoNextSerial++);   // Ladruno (WP-1528 R4): monotonic identity
+    this->ladrunoStamp(pConstraint);   // Ladruno (WP-1528 R4 A4): monotonic identity
     pConstraint->setDomain(this);
     this->domainChange();  
 
@@ -3128,23 +3128,87 @@ Domain::setDomainChangeStamp(int newStamp)
 
 
 void
-Domain::ladrunoAfterRevertToStart(int transientIntegratorClassTag)
+Domain::ladrunoStamp(Element *e)
 {
-    // Ladruno (WP-1528 R2): shared helper for `reset` and `InitialStateAnalysis off`
-    // (Tcl and Python). Announces a domain change when a transient integrator is in
-    // use so cached vectors/starters re-seed on the next analyze(). TRBDF2,
-    // BackwardEuler, and Houbolt retain multi-step history that domainChanged()
-    // cannot repair (and makes Houbolt far worse): leave them untouched and warn.
-    if (transientIntegratorClassTag < 0)
+    if (e != 0)
+        e->setLadrunoSerial(ladrunoNextSerial++);
+}
+
+void
+Domain::ladrunoStamp(Node *n)
+{
+    if (n != 0)
+        n->setLadrunoSerial(ladrunoNextSerial++);
+}
+
+void
+Domain::ladrunoStamp(Pressure_Constraint *p)
+{
+    if (p != 0)
+        p->setLadrunoSerial(ladrunoNextSerial++);
+}
+
+static bool
+ladrunoIsUnrepairableTransientIntegrator(int tag)
+{
+    // Ladruno (WP-1528 R2 B3 / R3 B5): the ten transient integrators that remember
+    // older steps or old loads and cannot be repaired by domainChange().
+    switch (tag) {
+    case INTEGRATOR_TAGS_TRBDF2:
+    case INTEGRATOR_TAGS_TRBDF3:
+    case INTEGRATOR_TAGS_BackwardEuler:
+    case INTEGRATOR_TAGS_Houbolt:
+    case INTEGRATOR_TAGS_ParkLMS3:
+    case INTEGRATOR_TAGS_HHT_TP:
+    case INTEGRATOR_TAGS_HHTGeneralized_TP:
+    case INTEGRATOR_TAGS_AlphaOS_TP:
+    case INTEGRATOR_TAGS_AlphaOSGeneralized_TP:
+    case INTEGRATOR_TAGS_HHTGeneralizedExplicit_TP:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void
+Domain::ladrunoAfterRevertToStart(int transientIntegratorClassTag,
+                                  const char *cmdName)
+{
+    // Ladruno (WP-1528 R2 B3): shared three-group helper for `reset` and
+    // `InitialStateAnalysis off` (Tcl and Python).
+    // Group 1: no transient analysis or already right today -> do nothing
+    //   (keeps Newmark/LadrunoHHT/LadrunoGeneralizedAlpha/KRAlphaExplicit from
+    //   opening an extra MPCO stage or disturbing -factorOnce).
+    if (transientIntegratorClassTag < 0 ||
+        transientIntegratorClassTag == INTEGRATOR_TAGS_Newmark ||
+        transientIntegratorClassTag == INTEGRATOR_TAGS_LadrunoHHT ||
+        transientIntegratorClassTag == INTEGRATOR_TAGS_LadrunoGeneralizedAlpha ||
+        transientIntegratorClassTag == INTEGRATOR_TAGS_KRAlphaExplicit)
         return;
-    if (transientIntegratorClassTag == INTEGRATOR_TAGS_TRBDF2 ||
-        transientIntegratorClassTag == INTEGRATOR_TAGS_BackwardEuler ||
-        transientIntegratorClassTag == INTEGRATOR_TAGS_Houbolt) {
-        opserr << "WARNING reset: integrator remembers older steps; build the "
-                  "analysis again after reset\n";
+
+    // Group 2: integrators that remember older steps or old loads -> print one
+    //   line naming the command and announce nothing.
+    if (ladrunoIsUnrepairableTransientIntegrator(transientIntegratorClassTag)) {
+        const char *cmd = (cmdName != 0) ? cmdName : "reset";
+        opserr << "WARNING " << cmd
+               << ": integrator remembers older steps; build the analysis again after "
+               << cmd << "\n";
         return;
     }
+
+    // Group 3: all other transient integrators -> announce domainChange().
     this->domainChange();
+}
+
+void
+Domain::ladrunoWarnRestoreIntegrator(int transientIntegratorClassTag)
+{
+    // Ladruno (WP-1528 R3 B5): warn when `restore` runs with a kept transient
+    // analysis whose integrator domainChange() does not repair.
+    if (ladrunoIsUnrepairableTransientIntegrator(transientIntegratorClassTag)) {
+        opserr << "WARNING restore: integrator remembers older steps; build the "
+                  "analysis again after restore\n";
+    }
 }
 
 
@@ -4163,14 +4227,40 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
   // Ladruno (WP-1528 R3): read old currentGeoTag BEFORE clearAll() zeroes it,
   // and compare databases against dbGeoTag so repeated restores of the same
-  // save stay in-place without rebuilding. Parallel channels stay unchanged.
+  // save in the saving process stay in-place without rebuilding. Parallel
+  // channels stay unchanged.
   const bool isDatastore = (theChannel.isDatastore() == 1);
   const int oldGeoTag = currentGeoTag;
   const int curMatchTag = isDatastore ? dbGeoTag : currentGeoTag;
 
+  // Ladruno (WP-1528 R3 A2): guard every early failure return after clearAll()
+  // (or mid-restore) so a failed restore leaves lastChannel = 0, dbGeoTag = 0,
+  // and currentGeoTag >= max(old, restored) + 1 (never matching a half-built Domain).
+  struct RecvFailGuard {
+    bool armed;
+    bool isDb;
+    int oldTag;
+    int restTag;
+    int &curGeo;
+    int &dbGeo;
+    int &lastCh;
+    ~RecvFailGuard() {
+      if (armed && isDb) {
+        const int hi = (oldTag > restTag) ? oldTag : restTag;
+        if (curGeo <= hi) curGeo = hi + 1;
+        dbGeo = 0;
+        lastCh = 0;
+      }
+    }
+  } failGuard = { false, isDatastore, oldGeoTag, domainData(0),
+                  currentGeoTag, dbGeoTag, lastChannel };
+
   if (curMatchTag == 0 || lastChannel != theChannel.getTag() || domainData(0) != curMatchTag) {
 
-    lastChannel = theChannel.getTag();
+    // Ladruno (WP-1528 R3 A1/A2): leave lastChannel = 0 through the rebuild
+    // (clearAll() zeroes it, matching upstream so a second restore after a
+    // rebuilding restore rebuilds too — essential for static saves, load-pattern
+    // additions, and cross-process reuse).
     
     // set the currrentGeoTag
     int geoTag = domainData(0);
@@ -4212,7 +4302,14 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
     // clear out the all the components in the current domain
     this->clearAll();
-    lastChannel = theChannel.getTag();   // Ladruno (WP-1528 R3): clearAll() zeroed lastChannel
+    // Ladruno (WP-1528 R3 A1/A2): lastChannel and dbGeoTag stay 0 until the
+    // successful end (lastChannel stays 0 after a rebuild, as upstream). Advance
+    // currentGeoTag right after clearAll() so any early failure return also
+    // leaves a fresh number >= max(old, restored).
+    if (isDatastore) {
+      currentGeoTag = (oldGeoTag > geoTag) ? oldGeoTag : geoTag;
+      failGuard.armed = true;
+    }
 
     currentTime = domainTime(0);
     committedTime = currentTime;
@@ -4561,6 +4658,10 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
   } else {
 
+    // Ladruno (WP-1528 R3 A2): arm failGuard on in-place component recv too
+    if (isDatastore)
+      failGuard.armed = true;
+
     // in this block .. we have the components they just have to recv themselves again
     
     Node *theNode;
@@ -4657,12 +4758,13 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
   }
 
   // now set the domains lastGeoSendTag and currentDomainChangedFlag
+  failGuard.armed = false;   // Ladruno (WP-1528 R3 A2): succeeded
   if (isDatastore) {
     // Ladruno (WP-1528 R3): after every database restore (rebuild or in-place),
     // advance currentGeoTag to max(old, restored) + 1 so kept analyses (#1540)
     // always see a domain change and later saves after a change (#1541) never
     // reuse an earlier stamp, while dbGeoTag stays at the restored list key so
-    // repeated restores of the same save do not rebuild.
+    // repeated restores of the same save in the saving process do not rebuild.
     dbGeoTag = domainData(0);
     currentGeoTag = ((oldGeoTag > dbGeoTag) ? oldGeoTag : dbGeoTag) + 1;
     lastGeoSendTag = dbGeoTag;

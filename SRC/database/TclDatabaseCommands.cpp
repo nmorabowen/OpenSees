@@ -77,6 +77,7 @@ int
 restore(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv);
 
 extern FE_Datastore *theDatabase;
+extern void Tcl_LadrunoAfterRestore();   // Ladruno (WP-1528 R3 B5)
 
 int
 TclAddDatabase(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv, 
@@ -235,6 +236,8 @@ restore(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
       opserr << "WARNING - database failed to restoreState \n";
       return TCL_ERROR;
     }
+
+    Tcl_LadrunoAfterRestore();   // Ladruno (WP-1528 R3 B5)
     
     return TCL_OK;
 }

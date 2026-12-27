@@ -683,7 +683,7 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
     return -1;
   }
   began = true;
-  restoredSinceStep = true;                  // #1512: the Domain's stamp went back to the saved number
+  restoredSinceStep = true;                  // #1512: mark restore for freshDomainStamp (WP-1528 R3 advances currentGeoTag)
   restoreReleased = releaseOwnMaterials();   // WP-301 (Q1): a restore without `wipe`
   restoreCount++;                            // WP-301 (round 4): restoreProbe
   this->setTag(hdr(0));

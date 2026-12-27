@@ -172,7 +172,7 @@ CentralDifferenceLadruno::CentralDifferenceLadruno()
       committedPrevKE(0.0),
       cflUseTangent(false), cflRecomputeEvery(0), cflStepCount(0),
       committedCflStepCount(0),
-      cflFirstComputation(true), lumping(CTSLumping::Diagonal), betaKWarned(false),
+      cflFirstComputation(true), cflWarnPending(false), lumping(CTSLumping::Diagonal), betaKWarned(false),
       smsEffectiveLimit(0.0),
       theProjector(0), massBuilt(false), Aproj(0),
       useMassCache(true), massTangentValid(false), massCacheNoted(false),
@@ -211,7 +211,7 @@ CentralDifferenceLadruno::CentralDifferenceLadruno(
       prevKE(0.0), committedPrevKE(0.0), cflUseTangent(cflUseTangent_),
       cflRecomputeEvery(cflRecomputeEvery_), cflStepCount(0),
       committedCflStepCount(0),
-      cflFirstComputation(true), lumping(lumping_), betaKWarned(false),
+      cflFirstComputation(true), cflWarnPending(false), lumping(lumping_), betaKWarned(false),
       smsEffectiveLimit(0.0),
       theProjector(0), massBuilt(false), Aproj(0),
       useMassCache(true), massTangentValid(false), massCacheNoted(false),
@@ -309,6 +309,33 @@ static inline double cdl_reported(double damped, double undamped)
     return undamped;
 }
 
+// Ladruno (WP-1528 R1 B1): detect parallel systems of equations from the SOE
+// classTag (not an MPI build flag alone). With a parallel SOE, ranks hold
+// different local node subsets and deciding canPreserve per rank would desync
+// the collective starter solve and hang; always start anew on parallel SOEs.
+static bool cdl_isParallelSOE(const LinearSOE *soe)
+{
+    if (soe == 0)
+        return false;
+    switch (soe->getClassTag()) {
+    case LinSOE_TAGS_PetscSOE:
+    case LinSOE_TAGS_ShadowPetscSOE:
+    case LinSOE_TAGS_ActorPetscSOE:
+    case LinSOE_TAGS_ProfileSPDLinSOEGather:
+    case LinSOE_TAGS_DistributedBandGenLinSOE:
+    case LinSOE_TAGS_DistributedBandSPDLinSOE:
+    case LinSOE_TAGS_DistributedProfileSPDLinSOE:
+    case LinSOE_TAGS_DistributedSparseGenColLinSOE:
+    case LinSOE_TAGS_DistributedSparseGenRowLinSOE:
+    case LinSOE_TAGS_DistributedDiagonalSOE:
+    case LinSOE_TAGS_MumpsParallelSOE:
+    case LinSOE_TAGS_MPIDiagonalSOE:
+        return true;
+    default:
+        return false;
+    }
+}
+
 int CentralDifferenceLadruno::domainChanged()
 {
     AnalysisModel *theModel = this->getAnalysisModel();
@@ -330,8 +357,11 @@ int CentralDifferenceLadruno::domainChanged()
     // resizing/reseeding so we can compare every free direction's committed (u, v)
     // against the last committed state using eqnByNode (which still holds the old
     // equation numbering). Only runs on an actual domainChanged() — zero cost in commit().
+    // Parallel SOEs always start anew (B1).
+    const bool parallelSOE = cdl_isParallelSOE(theLinSOE);
+    const double savedDtOld = dtOld;
     const bool tryPreserve =
-        (hasLastCommitted && dtOld > 0.0 && eqnTableCoversAll &&
+        (!parallelSOE && hasLastCommitted && savedDtOld > 0.0 && eqnTableCoversAll &&
          Ut != 0 && Vfull != 0 && Vhalf != 0 && Aprev != 0);
     Vector oldUt, oldVfull, oldVhalf, oldAprev;
     if (tryPreserve) {
@@ -340,6 +370,14 @@ int CentralDifferenceLadruno::domainChanged()
         oldVhalf = *Vhalf;
         oldAprev = *Aprev;
     }
+
+    // Ladruno (WP-1528 R1 A3): default to a fresh start BEFORE seedFromCommitted()
+    // and enforceIC() so any early return (e.g. enforceIC violation -> -1, or OOM)
+    // never leaves full-step v_n sitting in Vhalf with firstStep == false.
+    firstStep = true;
+    dtOld = 0.0;
+    hasLastCommitted = false;
+    cflWarnPending = false;
 
     // (Re)allocate state if the size changed.
     if (Ut == 0 || Ut->Size() != size) {
@@ -490,14 +528,14 @@ int CentralDifferenceLadruno::domainChanged()
             *Vfull = *Vhalf;       // keep Vfull in new eqn order across back-to-back changes
             *Vhalf = nextVhalf;
             *Aprev = nextAprev;
+            dtOld = savedDtOld;
+            hasLastCommitted = true;
             firstStep = false;
             canPreserve = true;
         }
     }
 
     if (!canPreserve) {
-        firstStep = true;
-        dtOld = 0.0;
         cflStepCount = 0;
         committedCflStepCount = 0;
         // The KE-proxy divergence baseline is stale across a fresh start (a smaller /
@@ -505,7 +543,6 @@ int CentralDifferenceLadruno::domainChanged()
         // breaker re-arms on the first nonzero KE of the new mesh.
         prevKE = 0.0;
         committedPrevKE = 0.0;
-        hasLastCommitted = false;
     }
 
     // Ladruno (WP-1528 R1): rebuild the (nodeTag, dof) -> eqn table ONCE here when
@@ -558,6 +595,11 @@ int CentralDifferenceLadruno::domainChanged()
     }
     if (!canPreserve && compute_critical_timestep == 2)   // recompute cadence: mark fresh-needed
         compute_critical_timestep = 1;
+    // Ladruno (WP-1528 R1 B2): after a kept change, check deltaT against the new
+    // limit on the next newStep() (and warn under -verbose) without touching
+    // cflStepCount of -recompute.
+    if (canPreserve)
+        cflWarnPending = true;
 
     const double inf = std::numeric_limits<double>::infinity();
     const double dt_cr = cdl_reported(damped_minimum_critical_timestep,
@@ -680,6 +722,7 @@ int CentralDifferenceLadruno::revertToLastStep(void)
     firstStep = true;
     dtOld = 0.0;
     hasLastCommitted = false;
+    cflWarnPending = false;
     updateCount = 0;
     prevKE = committedPrevKE;                     // keep the -divergence breaker armed
     cflStepCount = committedCflStepCount;         // keep the -recompute cadence
@@ -693,6 +736,7 @@ int CentralDifferenceLadruno::revertToStart(void)
     firstStep = true;
     dtOld = 0.0;
     hasLastCommitted = false;
+    cflWarnPending = false;
     eqnByNode.clear();
     eqnTableCoversAll = false;
     updateCount = 0;
@@ -817,6 +861,27 @@ int CentralDifferenceLadruno::newStep(double _deltaT)
                        << " - expect INSTABILITY.\n";
         }
         cflFirstComputation = false;
+        cflWarnPending = false;
+    } else if (cflWarnPending) {
+        // Ladruno (WP-1528 R1 B2): compare deltaT against the new limit just
+        // computed in domainChanged() without touching -recompute's step count.
+        cflWarnPending = false;
+        if (cflFirstComputation || verbose) {
+            const double dt_cr = cdl_reported(damped_minimum_critical_timestep,
+                                              undamped_minimum_critical_timestep);
+            if (smsEffectiveLimit > 0.0) {
+                if (deltaT > smsEffectiveLimit)
+                    opserr << "  WARNING dt = " << deltaT
+                           << " exceeds the POST-SCALING effective stable step "
+                           << smsEffectiveLimit
+                           << " (dtTarget capped by excluded/self-reported elements)"
+                              " - expect INSTABILITY.\n";
+            } else if (dt_cr > 0.0 && deltaT > dt_cr) {
+                opserr << "  WARNING dt = " << deltaT
+                       << " exceeds the central-difference stability limit " << dt_cr
+                       << " - expect INSTABILITY.\n";
+            }
+        }
     }
 
     // Optional hard CFL guard (stability factor 1.0 -- no Noh-Bathe 2x).

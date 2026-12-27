@@ -783,11 +783,13 @@ int LadrunoRecorder::record(int commitTag, double timeStamp)
 	}
 	else if (!user_barrier && !kind_flip &&
 	         new_stamp != m_data->last_seen_stamp &&
-	         !m_data->stage_failed && topologyFingerprint() == m_data->topology_fp) {
-		// WP-165 (R6): the stamp moved but the node/element set did not (contact
-		// re-emit, eleLoad, an SP pattern, ...): keep the MODEL_STAGE, its sources,
-		// envelopes and energy integrals. Every cached Element*/Node* is still the
-		// live object (the fingerprint hashes the pointers, not just the tags).
+	         !m_data->stage_failed) {
+		const unsigned long long fp = topologyFingerprint();
+		if (fp != 0ULL && fp == m_data->topology_fp) {
+		// WP-165 (R6) / WP-1528 (R4): the stamp moved but the node/element set did not
+		// (contact re-emit, eleLoad, an SP pattern, ...): keep the MODEL_STAGE, its
+		// sources, envelopes and energy integrals. Every cached Element*/Node* is still
+		// the live object (the fingerprint hashes tags and monotonic Domain serial numbers).
 		m_data->last_seen_stamp = new_stamp;
 		// apeGmsh #2034: a PartitionedDomain worker runs no interpreter, so a
 		// user `domainChange` on P0 reaches it only as a stamp move; it cannot
@@ -800,8 +802,12 @@ int LadrunoRecorder::record(int commitTag, double timeStamp)
 			          "worker cannot see a user `domainChange` stage barrier, so "
 			          "this part file may hold fewer MODEL_STAGEs than part 0\n";
 		}
+		} else {
+			goto ladruno_rebuild_stage;
+		}
 	}
 	else if (user_barrier || kind_flip || new_stamp != m_data->last_seen_stamp) {
+	ladruno_rebuild_stage:
 		m_data->last_seen_stamp = new_stamp;
 		// WP-164: close out the ending stage BEFORE the stamp moves — envelopes
 		// are now rewritten on the flush cadence, not every step, so their last
@@ -973,27 +979,33 @@ unsigned long long LadrunoRecorder::topologyFingerprint() const
 		NodeIter& it = dom->getNodes();
 		Node* n = 0;
 		while ((n = it()) != 0) {
+			const unsigned long long ser = n->getLadrunoSerial();
+			if (ser == 0ULL) return 0ULL;   // WP-1528 R4 A4: unstamped object -> always rebuild
 			mix((unsigned long long)(long long)n->getTag());
-			mix(n->getLadrunoSerial());
+			mix(ser);
 		}
 	}
 	{
 		ElementIter& it = dom->getElements();
 		Element* e = 0;
 		while ((e = it()) != 0) {
+			const unsigned long long ser = e->getLadrunoSerial();
+			if (ser == 0ULL) return 0ULL;   // WP-1528 R4 A4: unstamped object -> always rebuild
 			mix((unsigned long long)(long long)e->getTag());
-			mix(e->getLadrunoSerial());
+			mix(ser);
 		}
 	}
 	{
 		Pressure_ConstraintIter& it = dom->getPCs();
 		Pressure_Constraint* pc = 0;
 		while ((pc = it()) != 0) {
+			const unsigned long long ser = pc->getLadrunoSerial();
+			if (ser == 0ULL) return 0ULL;   // WP-1528 R4 A4: unstamped object -> always rebuild
 			mix((unsigned long long)(long long)pc->getTag());
-			mix(pc->getLadrunoSerial());
+			mix(ser);
 		}
 	}
-	return h;
+	return (h == 0ULL) ? 1ULL : h;
 }
 
 #define LADRUNO_FOR_EACH_SINK(BODY) \

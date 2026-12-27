@@ -263,6 +263,7 @@ private:
     std::unordered_map<int, std::vector<int> > nodeRegions;
     int cachedNumElements;
     int cachedNumNodes;
+    unsigned long long cachedNextSerial;   // Ladruno (WP-1528 R4 B6): O(1) Domain serial counter sentinel
     int maxNumDOF;
     Vector velScratch;
 

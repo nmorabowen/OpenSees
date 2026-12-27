@@ -641,7 +641,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     HookVisit &operator=(const HookVisit &) = delete;
     LadrunoMPMPattern &h;
     bool   active, copied = true, putStampBack = true;
-    int    stamp = 0;
+    int    stamp = 0, dbStamp = 0;   // WP-1528 R3 B7: save both currentGeoTag and dbGeoTag
     std::vector<NDMaterial *> own;          // the host's materials, out of the hook's reach
     // what prepareStep, prepareStepUP and teardownModeA write on the host besides its elements and nodes
     std::vector<char>    matOwnedByEle;

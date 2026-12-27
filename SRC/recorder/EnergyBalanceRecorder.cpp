@@ -306,6 +306,7 @@ EnergyBalanceRecorder::EnergyBalanceRecorder()
       regionTags(), numRegions(0),
       region_acc(),
       cacheValid(false), cachedNumElements(-1), cachedNumNodes(-1),
+      cachedNextSerial(0ULL),
       maxNumDOF(0), velScratch(),
       sweepNumSafe(0), sweepAnnounced(0)   // Ladruno WP-196
 {
@@ -333,6 +334,7 @@ EnergyBalanceRecorder::EnergyBalanceRecorder(
       regionTags(regions), numRegions(regions.Size()),
       region_acc((size_t)regions.Size()),
       cacheValid(false), cachedNumElements(-1), cachedNumNodes(-1),
+      cachedNextSerial(0ULL),
       maxNumDOF(0), velScratch(),
       sweepNumSafe(0), sweepAnnounced(0)   // Ladruno WP-196
 {
@@ -426,6 +428,7 @@ EnergyBalanceRecorder::buildCache(void)
     // (recorders never receive domainChanged(); see header).
     cachedNumElements = theDomain->getNumElements();
     cachedNumNodes = theDomain->getNumNodes();
+    cachedNextSerial = theDomain->getLadrunoNextSerial();   // Ladruno (WP-1528 R4 B6)
 
     // Ladruno ADR-69 P2: resolve the -ownedNodes region into a node set.
     // A missing region warns and owns NO nodes (loud, visible misconfig -
@@ -469,23 +472,27 @@ EnergyBalanceRecorder::record(int commitTag, double timeStamp)
         }
     }
 
-    // Ladruno ADR-69 P2.1: removal/addition safety. Nothing routes
-    // domainChanged() to recorders (Domain::record() calls them directly;
-    // the analysis propagates domain changes only to its own components),
-    // and Domain::hasDomainChanged() is stateful (the Analysis consumes it),
-    // so re-validate structurally on every record: entity-count change or
-    // any hourglass cache entry whose tag no longer resolves to the SAME
-    // Element* (removed, or removed-and-replaced) forces a cache rebuild
+    // Ladruno ADR-69 P2.1 / WP-1528 (R4 B6): removal/addition safety. Nothing
+    // routes domainChanged() to recorders (Domain::record() calls them directly;
+    // the analysis propagates domain changes only to its own components), and
+    // Domain::hasDomainChanged() is stateful (the Analysis consumes it), so
+    // re-validate structurally on every record: entity-count change, any move
+    // of Domain's monotonic serial counter (catches newly added hourglass
+    // elements even when an element without hourglass control was replaced
+    // under the same tag), or any hourglass cache entry whose tag no longer
+    // resolves to the same non-zero serial number forces a cache rebuild
     // BEFORE the hgCache getResponse() virtual calls below could touch a
     // freed element.
     if (cacheValid == true) {
         if (theDomain->getNumElements() != cachedNumElements ||
-            theDomain->getNumNodes() != cachedNumNodes)
+            theDomain->getNumNodes() != cachedNumNodes ||
+            theDomain->getLadrunoNextSerial() != cachedNextSerial)
             cacheValid = false;
         else
             for (size_t i = 0; i < hgCache.size(); ++i) {
                 Element *cur = theDomain->getElement(hgCache[i].tag);
-                if (cur == 0 || cur->getLadrunoSerial() != hgCache[i].serial) {
+                if (cur == 0 || cur->getLadrunoSerial() == 0ULL ||
+                    cur->getLadrunoSerial() != hgCache[i].serial) {
                     cacheValid = false;
                     break;
                 }

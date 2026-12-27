@@ -809,11 +809,9 @@ LadrunoMPMPattern::teardownModeA(void)
 }
 
 // #1512. The analysis (StaticAnalysis, DirectIntegrationAnalysis) keeps the Domain's stamp and rebuilds its
-// DOF_Groups and FE_Elements when that number differs. A restore makes every node and element anew and sets the
-// stamp back to the saved number. One step after the save the analysis holds saved + 1; the first step after the
-// restore raises the Domain to saved + 1 again, the analysis sees no change, and it writes to nodes that were
-// deleted. So the number is compared here, and raised once more when it says "no change" after one. It never says
-// so in a run without a restore, whose stamps are the same as before.
+// DOF_Groups and FE_Elements when that number differs. Before WP-1528, a restore set the stamp back to the saved
+// number, so the first step after the restore could match the analysis' stored stamp and write to deleted nodes.
+// WP-1528 R3 advances currentGeoTag past max(old, restored) on restore; this check remains as a harmless guard.
 void
 LadrunoMPMPattern::freshDomainStamp(int analysisStamp)
 {
@@ -842,6 +840,7 @@ LadrunoMPMPattern::HookVisit::HookVisit(LadrunoMPMPattern &host)
 {
   if (!active) return;
   stamp = h.getDomain()->hasDomainChanged();
+  dbStamp = h.getDomain()->getDbGeoTag();   // WP-1528 R3 B7: preserve database list key too
   matOwnedByEle = h.matOwnedByEle;
   gridVels = h.gridVels;
   alPend = h.alPend;
@@ -911,11 +910,13 @@ LadrunoMPMPattern::HookVisit::~HookVisit()
   h.nConnChanges = nConnChanges;
   h.nSeamRefusals = nSeamRefusals;
   h.stepT0 = stepT0;
-  // The Domain is the one it was, so its stamp is too: a restore without `wipe` then still reaches the live objects
-  // and keeps the recorders and Parameters. Not when the analysis linked itself to the hook's nodes: it must look again.
+  // The Domain is the one it was, so its stamp and database key are too: a restore without `wipe` then still
+  // reaches the live objects and keeps the recorders and Parameters. Not when the analysis linked itself to the
+  // hook's nodes: it must look again.
   if (putStampBack) {
     dom->hasDomainChanged();
     dom->setDomainChangeStamp(stamp);
+    dom->setDbGeoTag(dbStamp);   // WP-1528 R3 B7: restore dbGeoTag independently of currentGeoTag
   }
 }
 
