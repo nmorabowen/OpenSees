@@ -130,8 +130,8 @@ To compare two runs digit by digit, leave `-drillingNL` out.
 
 ## On a building
 
-A wall building with 21,234 shells and 36,305 nodes: gravity, then 24 push steps, static or as a slow transient ramp, `66dae4561`,
-1 thread. Largest difference of any displacement of any node at the worst step, over the largest movement in that step. The
+A wall building with 21,234 shells and 36,305 nodes: gravity, then 24 push steps, static or as a slow transient ramp, `dc874e361`,
+1 thread (the later `de416349a` changes `-shearRetention` only, which this model does not use). Largest difference of any displacement of any node at the worst step, over the largest movement in that step. The
 limits are the owner's: 1e-6 with linear drilling, and with `-drillingNL` twice what the wrapper shows against itself.
 
 | Drilling | Push | wrapper against itself, load x (1 + 1e-10) | native against wrapper | Limit | |
@@ -151,7 +151,7 @@ movement of about 1 m. Their causes:
 - *`-drillingNL`, ramp:* not the rule, the value is the same without it. The tolerance of the wrapper's inner loop, 1e-8, has this
   size.
 
-With 16 threads one of two wrapper runs of the ramp was 5.7e-7 from the other. The two native runs were within 1.8e-9.
+With 16 threads two wrapper runs of the ramp were 5.7e-7 apart in one job and 1.8e-8 in another. Two native runs were within 1.8e-9.
 
 ## Speed
 
@@ -178,10 +178,10 @@ exclusive node, steps 2 to 24, with `-drillingNL`; 16 threads: mean of two pairs
 
 | Push | threads | wrapper | native | native against wrapper | memory |
 |---|---|---|---|---|---|
-| ramp | 1 | 6.60 s/step | 4.19 | -37 % | 3.8 -> 2.2 GB |
-| | 16 | 1.44 | 1.12 | -22 % | 3.9 -> 2.3 GB |
-| static | 1 | 8.13 | 5.01 | -38 % | 3.6 -> 2.1 GB |
-| | 16 | 1.80 | 1.34 | -25 % | 3.8 -> 2.2 GB |
+| ramp | 1 | 6.66 s/step | 4.26 | -36 % | 3.8 -> 2.2 GB |
+| | 16 | 1.43 | 1.10 | -23 % | 3.9 -> 2.3 GB |
+| static | 1 | 8.19 | 4.97 | -39 % | 3.6 -> 2.1 GB |
+| | 16 | 1.81 | 1.33 | -26 % | 3.8 -> 2.2 GB |
 
 ## Files
 
