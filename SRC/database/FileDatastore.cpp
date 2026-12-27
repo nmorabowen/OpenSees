@@ -190,8 +190,10 @@ FileDatastore::restoreState(int commitTag)
   fileError = saidTwice = saidNoMark = false;
   maxTagSeen = 0;
   stateTag = commitTag;
+  readBefore.clear();
   int result = FE_Datastore::restoreState(commitTag);
   this->resetFilePointers();
+  readBefore.clear();
   // Ladruno #1577: the last tag given is stored once for all the saves, by the process that saved last. It can be below the tags of this one
   this->tagInUse(maxTagSeen);
   if (fileError && result >= 0) {       // an object did not look at what the channel returned
@@ -224,6 +226,8 @@ FileDatastore::closeFiles(MAP_FILES &theFiles)
         result = this->fileFailed("could not write", theFileStruct->fileName);
       delete theFile;
       theFileStruct->theFile = 0;
+      if (theFileStruct->toWrite == false)
+	readBefore[theFileStruct->fileName].swap(theFileStruct->where);
       theFileStruct->where.clear();
     }
   }
@@ -1020,12 +1024,17 @@ FileDatastore::openFile(char *fileName, FileDatastoreOutputFile *theFileStruct, 
   res->seekg(0, ios::end);
   STREAM_POSITION_TYPE fileEnd = res->tellg();
   int maxDataTag = -1;
+  if (toWrite)
+    readBefore.clear();
+  const map<std::string, std::unordered_map<int, STREAM_POSITION_TYPE> >::iterator before = readBefore.find(fileName);
 
   if (fileEnd == 0 && toWrite) {
     *(theIntData.dbTag) = 0;
     res->write(data, sizeof(int));
     fileEnd = sizeof(int);
-  } else {
+  } else if (before != readBefore.end())
+    theFileStruct->where.swap(before->second);
+  else {
     int header = 0;
     bool twice = false, newList = false;
     if (toWrite == false && fileEnd >= (int)sizeof(int)) {

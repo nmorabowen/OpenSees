@@ -166,6 +166,8 @@ class FileDatastore: public FE_Datastore
     bool fileError;         // Ladruno #1505: a file failed since commitState or restoreState began
     bool saidTwice, saidNoMark;     // one warning in a restore
     int maxTagSeen;         // the largest database tag in the files this restore opened
+    // `where` of the files this restore has read and closed: in a database of an older build it goes to and fro between two numbers
+    map<std::string, std::unordered_map<int, STREAM_POSITION_TYPE> > readBefore;
 
     int currentMaxInt;
     int currentMaxDouble;
