@@ -444,8 +444,11 @@ int CentralDifferenceLadruno::domainChanged()
                 allMatch = false;
                 break;
             }
-            const Vector &cDisp = dg->getCommittedDisp();
-            const Vector &cVel  = dg->getCommittedVel();
+            // Copy cDisp by value BEFORE calling getCommittedVel():
+            // TransformationDOF_Group reuses a single *modUnbalance scratch
+            // buffer for both getCommittedDisp() and getCommittedVel().
+            const Vector cDisp(dg->getCommittedDisp());
+            const Vector &cVel = dg->getCommittedVel();
             if (cDisp.Size() < idSize || cVel.Size() < idSize) {
                 allMatch = false;
                 break;

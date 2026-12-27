@@ -258,6 +258,91 @@ def test_r1_cdl_preserves_state_under_ladruno_projection_equal_dof():
         ops.wipe()
 
 
+@pytest.mark.parametrize("numberer", ["Plain", "RCM"])
+def test_r1_cdl_preserves_state_under_transformation_equal_dof(numberer):
+    """R1: under constraints('Transformation') with equalDOF, empty domainChange()
+    every 10 steps keeps leap-frog state bit-identical and the tie holds."""
+    dt = 2.0e-6
+    n_blocks = 12
+    chunk = 10
+
+    def run(with_changes: bool) -> tuple[np.ndarray, float]:
+        n_nodes = _build_aem_wall(
+            nx=4, ny=4, alpha_m=200.0, with_equal_dof=True,
+            handler="Transformation", numberer=numberer,
+        )
+        for k in range(n_blocks):
+            if with_changes and k > 0:
+                ops.domainChange()
+            assert ops.analyze(chunk, dt) == 0
+        disp = np.array([ops.nodeDisp(t) for t in range(1, n_nodes + 1)], dtype=float)
+        tie_err = max(
+            abs(ops.nodeDisp(13, 1) - ops.nodeDisp(14, 1)),
+            abs(ops.nodeDisp(13, 2) - ops.nodeDisp(14, 2)),
+        )
+        return disp, tie_err
+
+    try:
+        ref, tie_ref = run(False)
+        chg, tie_chg = run(True)
+        assert float(np.max(np.abs(ref))) > 1.0e-6
+        assert tie_ref < 1.0e-12
+        assert tie_chg < 1.0e-12, f"Transformation equalDOF tie lost: err={tie_chg:.3e}"
+        assert np.array_equal(chg, ref), (
+            f"Transformation + equalDOF ({numberer}) drifted across domainChange: "
+            f"max_diff={np.max(np.abs(chg - ref)):.3e}"
+        )
+    finally:
+        ops.wipe()
+
+
+def test_r1_cdl_added_fix_preserves_remaining_free_dofs():
+    """R1: adding a `fix` mid-run (free -> fixed) keeps leap-frog state bit-identical
+    on all remaining free DOFs (whereas removing a `fix`, fixed -> free, starts anew)."""
+    dt = 1.0e-4
+
+    def run(add_fix_midrun: bool) -> np.ndarray:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 1.0, 0.0)
+        ops.node(3, 0.0, 1.0)
+        ops.fix(1, 1, 1)
+        ops.fix(2, 0, 1)
+        ops.mass(2, 1.0, 1.0)
+        ops.mass(3, 1.0, 1.0)
+        ops.uniaxialMaterial("Elastic", 1, 1.0e5)
+        ops.element("truss", 1, 1, 2, 1.0, 1)
+        ops.element("truss", 2, 1, 3, 1.0, 1)
+        ops.rayleigh(500.0, 0.0, 0.0, 0.0)
+        ops.timeSeries("Linear", 1, "-factor", 1.0e4)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, 1.0, 0.0)
+        ops.load(3, 0.5, 1.0)
+        ops.constraints("Transformation")
+        ops.numberer("RCM")
+        ops.system("Diagonal")
+        ops.algorithm("Linear")
+        ops.integrator("CentralDifferenceLadruno")
+        ops.analysis("Transient", "-noWarnings")
+        assert ops.analyze(20, dt) == 0
+        if add_fix_midrun:
+            # Constrain node 3 DOF 1 (free -> fixed) mid-run; node 2 (and node 3 DOF 2) stay free
+            ops.fix(3, 1, 0)
+        assert ops.analyze(20, dt) == 0
+        return np.array([ops.nodeDisp(2, 1), ops.nodeVel(2, 1), ops.nodeAccel(2, 1)], dtype=float)
+
+    try:
+        ref = run(False)
+        with_fix = run(True)
+        assert abs(ref[0]) > 1.0e-9
+        assert np.array_equal(with_fix, ref), (
+            f"Adding fix mid-run drifted remaining free DOF: max_diff={np.max(np.abs(with_fix - ref)):.3e}"
+        )
+    finally:
+        ops.wipe()
+
+
 def test_r1_cdl_keeps_divergence_ke_and_recompute_cadence_and_sms():
     """R1: -divergence running-max KE, -recompute cadence, and SMS subclasses
     all keep state across empty domainChange()."""
