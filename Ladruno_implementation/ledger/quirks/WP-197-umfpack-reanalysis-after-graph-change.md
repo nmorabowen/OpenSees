@@ -18,4 +18,13 @@ status: "fixed-by WP-197"
 - **Status.** Fixed by WP-197 (`Ap.clear(); Ai.clear(); Ax.assign(nnz, 0.0)`). On a binary built
   before WP-197, call `wipeAnalysis` after every graph change and rebuild the analysis, and
   treat any "DISCARDED" line as a failed run. Pardiso, MUMPS, SparseGEN, BandGen, ProfileSPD,
-  FullGeneral and PFEMGeneral rebuild their patterns by index or clear first and are not affected.
+  FullGeneral and PFEMGeneral rebuild their patterns by index or clear first, so they do not have
+  this defect. SparseGEN had another one after the same changes: see the follow-up.
+
+#### Follow-up (WP-1576)
+
+This entry said that SparseGEN is "not affected" by a graph change. Its matrix was right, its solver was not: SuperLU
+kept the elimination tree of the old system, and the answer was wrong without a message (#1576). Repaired by WP-1576;
+quirk "`system SparseGEN` gives a wrong answer after the model changed under a kept analysis". Run for that entry, not
+read: Pardiso, BandGeneral, ProfileSPD and FullGeneral follow nine changes in a row under one kept analysis, static
+and transient, within 1.2e-14 of UmfPack. MUMPS and PFEMGeneral are read only.
