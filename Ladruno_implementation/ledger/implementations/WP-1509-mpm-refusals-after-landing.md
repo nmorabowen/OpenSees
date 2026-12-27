@@ -1,5 +1,6 @@
 ---
 wp: WP-1509
+pr: "#1579"
 title: "WP-1509: MPM -- a symmetric solver is refused for a non-associated DruckerPrager; restore and debug hooks repaired"
 date: 2026-12-25
 status: "shipped"

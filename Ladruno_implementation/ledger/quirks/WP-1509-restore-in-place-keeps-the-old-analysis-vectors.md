@@ -1,5 +1,6 @@
 ---
 wp: WP-1509
+pr: "#1579"
 title: "A restore into a live finite element model: an analysis that was not rebuilt keeps its old vectors"
 date: 2026-12-25
 ---
@@ -22,6 +23,6 @@ date: 2026-12-25
     second `database`) and on MPM mode A, there after `mpm reset` too. A new `system`,
     `algorithm`, `test`, `numberer` or `constraints` did not end it in mode A.
 - **Rule:** after a `restore` build the analysis again. `mpm analyze` no longer needs it: it compares the two stamps before
-  each step (`LadrunoMPMPattern::freshDomainStamp`). Plain `analyze` still does; that is not repaired here.
+  each step (`LadrunoMPMPattern::freshDomainStamp`). Plain `analyze` still does; that is #1540.
 - **For code that restores a Domain:** a stamp that goes backwards does not mean "changed". Compare it with what the
   analysis holds (`ladrunoDomainStamp()`), or raise it past that.
