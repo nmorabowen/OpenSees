@@ -33,3 +33,28 @@ a duplicate: never clean a Parameter whose target survives.
 
 The rebuild is no longer silent: on a datastore, `Domain::recvSelf` prints one WARNING naming the
 Parameter tags and the recorder count it deletes (#1301); they still have to be re-issued.
+
+#### Follow-up (WP-1509)
+
+"Harmless for the numbers" held only for an analysis built again after the restore. The rebuilt Domain takes the saved
+stamp, so an analysis that was kept could see no change and use deleted nodes: a segmentation fault when exactly one step
+had followed the save (#1512). `mpm analyze` now raises the stamp in that case. The plain finite element case is in the quirk
+"`restore` without `wipe` and with the same transient analysis".
+
+**Repaired (#1539): the grid conditions doubled when no step followed the save.** The restore then reaches the live host, and
+`unpackState` cleared `hostSPTags` and left the SP_Constraints in the pattern, where no one owned them. The next step added
+its own. In assembled mode A, for a new analysis as for a kept one, on builds before WP-1509 too:
+
+- a wrong answer without a message where a `gridvel` moves (Transformation, Penalty) or ends (Penalty): velocities off by
+  their own size;
+- too many equations, a singular matrix, under Lagrange;
+- under Penalty and Lagrange the process ends (`exit(-1)`) once the node of an old constraint is retired, as `mpm reset` does.
+
+On a build without the repair, `wipe` before the restore avoids it, and so does a step between the save and the restore: the
+Domain is then rebuilt. A `mpm timeSeries` given after the save stayed too, in every mode, when the saved host had none.
+
+**For code that restores into a live host:** a list that names objects in the Domain or in the pattern says what is there, not
+what the record holds. Emptying it loses the objects. Deleting them inside `recvSelf` is no better: the analysis the user kept
+still points at them (Penalty, Lagrange, Transformation), and nothing tells it, because raising the Domain's stamp there would
+send the next restore through `Domain::clearAll`. So the host keeps the tags, and the next step removes the constraints before
+it makes its own and raises the stamp.

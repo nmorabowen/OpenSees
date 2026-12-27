@@ -131,7 +131,8 @@ def test_mode_a_2d_static_synthesized_and_contract1_sidecar(tmp_path):
             0.0, 1.0, 1.0, 1.0, 0.3, 10,
             "-E", 25.0e9, "-G", 10.4e9,
             "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 3.0e6, 0.7, 0.25, 0.10, 0.002,
-            "-gf", 150.0,
+            # P4a: L=1.0 m matches Contract 1 sidecar blocks2d.aem.h5; GfII=400 > 360.6 J/m^2 satisfies longest()
+            "-gf", 150.0, "-gfII", 400.0,
             "-rebar", 0.1, 1.0, 3.14159265e-4, 0.0, 1.0, 200.0e9, 77.0e9, 420.0e6, 550.0e6, 0.01, 0.12, 0.2, 0.1,
             "-rebar", 0.9, 1.0, 3.14159265e-4, 0.0, 1.0, 200.0e9, 77.0e9, 420.0e6, 550.0e6, 0.01, 0.12, 0.2, 0.1,
         )

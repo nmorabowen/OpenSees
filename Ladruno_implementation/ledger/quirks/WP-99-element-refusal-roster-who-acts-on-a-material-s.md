@@ -17,8 +17,8 @@ legacy_seq: 447
   returns 0 and the refusal is invisible).
 - **The audit (2026-09-14, on `9c2f964ea`+WP-99).** Every `.cpp` under
   `SRC/element` that mentions both `setTrialStrain` and `NDMaterial`, classified
-  by what its own `update()` does. **52 elements: 26 FORWARD, 1 SENTINEL-only,
-  25 DISCARD.** Reproduce with
+  by what its own `update()` does. **52 elements: 26 FORWARD, 2 SENTINEL-only,
+  24 DISCARD** (was 1 / 25; see the WP-317 follow-up). Reproduce with
   `grep -rln setTrialStrain SRC/element --include=*.cpp` and read each
   `update()`.
   **If you script that grep, do not key the definition on `)` followed by `{`.**
@@ -33,7 +33,7 @@ legacy_seq: 447
     material refusal cuts the step.
   - **SENTINEL** — only `LADRUNO_MATERIAL_REFUSED` cuts the step; every other
     nonzero code is ignored. Deliberate, per ADR-33/34 (ASDConcrete3D's negative
-    "best-state" codes must not fail a step). `LadrunoBrick` is the only one.
+    "best-state" codes must not fail a step). `LadrunoBrick` and `LadrunoSolidShell`.
   - **DISCARD** — the code cannot reach the analysis at all, either because
     the element has no `update()` override (so `Element::update()` returns 0),
     or because its `update()` calls `setTrialStrain` and returns 0 regardless,
@@ -90,7 +90,7 @@ legacy_seq: 447
 | `IGAKLShell` | **DISCARD** | no `update()` override at all -> `Element::update()` returns 0 | `:3165` |
 | `IGAKLShell_BendingStrip` | **DISCARD** | no `update()` override at all -> `Element::update()` returns 0 | `:2445` |
 | `LadrunoDispBeamColumn3d` | **DISCARD** | `update()`@646 does not call it (called from a void `form*` routine); returns 0/err/solveHingeJump(v, L)/solveHingeJumpBiaxial(v, L) | `:832` |
-| `LadrunoSolidShell` | **DISCARD** | `update()`@274 does not call it (called from a void `form*` routine); returns 0 | `:670` |
+| `LadrunoSolidShell` | **SENTINEL** | `update()`@276 returns `trialRc` when `setTrialStrain` returned `LADRUNO_MATERIAL_REFUSED` (since `c5b1b5a11`) | `:689` |
 | `NineNodeMixedQuad` | **DISCARD** | no `update()` override at all -> `Element::update()` returns 0 | `:1003` |
 | `SimpleContact2D` | **DISCARD** | `update()`@368 calls it and drops the code (`return 0`) | `:432` |
 | `SimpleContact3D` | **DISCARD** | `update()`@470 calls it and drops the code (`return 0`) | `:552` |
@@ -122,3 +122,13 @@ legacy_seq: 447
   every material (`tests/test_adr84_p2a_strict_convergence.py::test_stdbrick_swallows_the_refusal`
   pins it). Pick a FORWARD element for any gate whose meaning depends on a
   refusal being seen.
+
+#### Follow-up (WP-317)
+
+- `LadrunoSolidShell` forwards the sentinel since `c5b1b5a11` (2026-09-28); its row and the
+  counts above are corrected.
+- The continuum and u-p elements were run on one refused trial (LadrunoHS, strain -0.5, every
+  displacement DOF prescribed) and the verdicts hold: rc -3 where the code is forwarded, rc -4
+  (only the commit is refused) for `stdBrick`, `bbarBrick`, `SSPbrick`, `SSPquad`,
+  `enhancedQuad`, `nineNodeMixedQuad`, `FourNodeTetrahedron`, `brickUP`, `bbarBrickUP`,
+  `SSPbrickUP` and `SSPquadUP`.

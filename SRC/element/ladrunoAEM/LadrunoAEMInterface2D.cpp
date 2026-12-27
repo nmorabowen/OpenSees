@@ -35,6 +35,7 @@
 #include <ElementalLoad.h>
 #include <FEM_ObjectBroker.h>
 #include <Information.h>
+#include <LadrunoThreads.h>
 #include <Node.h>
 #include <OPS_Globals.h>
 #include <classTags.h>
@@ -55,13 +56,19 @@ LadrunoAEMInterface2D::LadrunoAEMInterface2D(
     bool corotational,
     bool includeKg,
     bool cutRebarOnMatrixSep,
-    const std::vector<RebarInput>& rebars)
+    const std::vector<RebarInput>& rebars,
+    bool gridShear,
+    double volI,
+    double volJ)
   : Element(tag, ELE_TAG_LadrunoAEMInterface2D),
     connectedExternalNodes_(2),
     thickness_(thickness),
     nSprings_(nSprings),
     mat_(mat),
     shearLocking_(shearLocking),
+    gridShear_(gridShear),
+    volI_(volI),
+    volJ_(volJ),
     corotational_(corotational),
     includeKg_(includeKg),
     cutRebarOnMatrixSep_(cutRebarOnMatrixSep),
@@ -70,8 +77,14 @@ LadrunoAEMInterface2D::LadrunoAEMInterface2D(
     valid_(false),
     hasPendingState_(false),
     pendingSeparated_(false),
+    pendingApart_(false),
+    pendingSigma2_(0.0),
     pendingMatStates_(),
     pendingRebarStates_(),
+    userAlphaM_(0.0),
+    userBetaK_(0.0),
+    userBetaK0_(0.0),
+    userBetaKc_(0.0),
     K_(6, 6),
     Ki_(6, 6),
     M0_(6, 6),
@@ -100,6 +113,9 @@ LadrunoAEMInterface2D::LadrunoAEMInterface2D()
     nSprings_(0),
     mat_(),
     shearLocking_(false),
+    gridShear_(false),
+    volI_(0.0),
+    volJ_(0.0),
     corotational_(true),
     includeKg_(true),
     cutRebarOnMatrixSep_(true),
@@ -108,8 +124,14 @@ LadrunoAEMInterface2D::LadrunoAEMInterface2D()
     valid_(false),
     hasPendingState_(false),
     pendingSeparated_(false),
+    pendingApart_(false),
+    pendingSigma2_(0.0),
     pendingMatStates_(),
     pendingRebarStates_(),
+    userAlphaM_(0.0),
+    userBetaK_(0.0),
+    userBetaK0_(0.0),
+    userBetaKc_(0.0),
     K_(6, 6),
     Ki_(6, 6),
     M0_(6, 6),
@@ -207,6 +229,12 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
     return;
   }
 
+  if (shearLocking_ && gridShear_) {
+    opserr << "WARNING LadrunoAEMInterface2D " << this->getTag()
+           << ": -gridShear cannot be combined with -shearLocking\n";
+    return;
+  }
+
   const double ci[2] = {crdsI(0), crdsI(1)};
   const double cj[2] = {crdsJ(0), crdsJ(1)};
 
@@ -221,14 +249,29 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
       nSprings_,
       mat_,
       shearLocking_,
-      cutRebarOnMatrixSep_);
+      cutRebarOnMatrixSep_,
+      gridShear_);
 
   if (mat_.kind == LadrunoAEMKernel2D::MAT_CONCRETE && mat_.Gf > 0.0) {
+    const double shearCf = iface_.springs.empty() ? (gridShear_ ? 2.0 : 1.0) : iface_.springs[0].shear_cf;
+    const double Gs = mat_.G * shearCf;
     double lMax = 0.0;
-    if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(iface_.L, mat_.E, mat_.ft, mat_.Gf, &lMax)) {
+    std::string guardReason;
+    if (!LadrunoAEM::checkP4aSnapBackGuard(
+            iface_.L, mat_.E, Gs, mat_.ft, mat_.tau0, mat_.Gf, mat_.GfII, &lMax, &guardReason,
+            shearLocking_, shearCf, mat_.principal, mat_.mu)) {
+      opserr << "WARNING LadrunoAEMInterface2D " << this->getTag()
+             << ": " << guardReason.c_str() << "\n";
+      return;
+    }
+  } else if (mat_.kind == LadrunoAEMKernel2D::MAT_GF_ONLY && mat_.Gf > 0.0) {
+    double lMax = 0.0;
+    if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(
+            iface_.L, mat_.E, mat_.ft, mat_.Gf, &lMax)) {
       opserr << "WARNING LadrunoAEMInterface2D " << this->getTag()
              << ": snap-back violation (L=" << iface_.L
-             << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
+             << " >= 2*E*G_f/ft^2=" << lMax
+             << "); refine block size or increase -gf\n";
       return;
     }
   }
@@ -257,11 +300,25 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
   // Apply pending serialized committed state if recvSelf ran before setDomain.
   if (hasPendingState_) {
     iface_.separated = pendingSeparated_;
+    iface_.apart = pendingApart_;
+    iface_.sigma2 = pendingSigma2_;
     if (pendingMatStates_.size() == iface_.springs.size()) {
       for (size_t s = 0; s < iface_.springs.size(); ++s) {
         iface_.springs[s].state = pendingMatStates_[s];
         iface_.springs[s].trial = pendingMatStates_[s];
       }
+    }
+    if (iface_.apart) {
+      for (size_t s = 0; s < iface_.springs.size(); ++s) {
+        iface_.springs[s].state.sig_c = 0.0;
+        iface_.springs[s].state.tau_c = 0.0;
+        iface_.springs[s].trial.sig_c = 0.0;
+        iface_.springs[s].trial.tau_c = 0.0;
+      }
+    }
+    if (mat_.principal && pendingSpringK_.size() == iface_.springs.size()) {
+      iface_.springK = pendingSpringK_;
+      iface_.springKTrial = pendingSpringK_;
     }
     if (pendingRebarStates_.size() == iface_.rebars.size()) {
       for (size_t r = 0; r < iface_.rebars.size(); ++r) {
@@ -270,12 +327,15 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
       }
     }
     hasPendingState_ = false;
+    pendingApart_ = false;
     pendingMatStates_.clear();
+    pendingSpringK_.clear();
     pendingRebarStates_.clear();
   }
 
   valid_ = true;
   this->update();
+  this->syncActingRayleighFactors();
 }
 
 void
@@ -301,6 +361,69 @@ LadrunoAEMInterface2D::setDomain(Domain* theDomain)
   this->buildInterfaceFromDomain(theDomain);
 }
 
+bool
+LadrunoAEMInterface2D::allMatrixSpringsCut(void) const
+{
+  if (iface_.apart || iface_.separated) {
+    return true;
+  }
+  if (!valid_ || iface_.springs.empty()) {
+    return false;
+  }
+  for (size_t s = 0; s < iface_.springs.size(); ++s) {
+    if (!iface_.springs[s].state.cut) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void
+LadrunoAEMInterface2D::syncActingRayleighFactors(void)
+{
+  double actAM = userAlphaM_;
+  double actBK = userBetaK_;
+  double actBK0 = userBetaK0_;
+  double actBKc = userBetaKc_;
+  if (iface_.apart) {
+    actAM = 0.0;
+    actBK = 0.0;
+    actBK0 = 0.0;
+    actBKc = 0.0;
+  } else if (this->allMatrixSpringsCut()) {
+    actBK0 = 0.0;
+  }
+  if (actAM == alphaM && actBK == betaK && actBK0 == betaK0 && actBKc == betaKc &&
+      ((actBKc != 0.0) == (Kc != nullptr))) {
+    return;
+  }
+  this->Element::setRayleighDampingFactors(actAM, actBK, actBK0, actBKc);
+}
+
+int
+LadrunoAEMInterface2D::setRayleighDampingFactors(
+    double am, double bk, double bk0, double bkc)
+{
+  userAlphaM_ = am;
+  userBetaK_ = bk;
+  userBetaK0_ = bk0;
+  userBetaKc_ = bkc;
+
+  double actAM = am;
+  double actBK = bk;
+  double actBK0 = bk0;
+  double actBKc = bkc;
+  if (iface_.apart) {
+    actAM = 0.0;
+    actBK = 0.0;
+    actBK0 = 0.0;
+    actBKc = 0.0;
+  } else if (this->allMatrixSpringsCut()) {
+    actBK0 = 0.0;
+  }
+  return this->Element::setRayleighDampingFactors(actAM, actBK, actBK0, actBKc);
+}
+
 int
 LadrunoAEMInterface2D::commitState(void)
 {
@@ -309,13 +432,38 @@ LadrunoAEMInterface2D::commitState(void)
     return retVal;
   }
 
-  if (valid_) {
-    const bool justSeparated = LadrunoAEMKernel2D::commitInterface(iface_);
-    if (justSeparated) {
-      // Re-evaluate with Mode-A local compression-only penalty so any active
-      // compressive contact persists after crushing/separation.
+  if (valid_ && theNodes_[0] != nullptr && theNodes_[1] != nullptr) {
+    const Vector& dispI = theNodes_[0]->getDisp();
+    const Vector& dispJ = theNodes_[1]->getDisp();
+    const double qi[3] = {
+        (dispI.Size() >= 3) ? dispI(0) : 0.0,
+        (dispI.Size() >= 3) ? dispI(1) : 0.0,
+        (dispI.Size() >= 3) ? dispI(2) : 0.0};
+    const double qj[3] = {
+        (dispJ.Size() >= 3) ? dispJ(0) : 0.0,
+        (dispJ.Size() >= 3) ? dispJ(1) : 0.0,
+        (dispJ.Size() >= 3) ? dispJ(2) : 0.0};
+    const bool needUpdate = LadrunoAEMKernel2D::commitInterfaceModeA2D(
+        iface_, qi, qj, corotational_);
+    if (needUpdate) {
+      // Re-evaluate after separation or transition to permanent apart so P_/K_
+      // reflect the post-cut or zero apart response in the same commit.
       this->update();
+      if (Kc != nullptr) {
+        bool anyMatrixForce = false;
+        for (size_t s = 0; s < iface_.springs.size(); ++s) {
+          const LadrunoAEMKernel2D::MatrixSpringState& tr = iface_.springs[s].trial;
+          if (tr.sig_c != 0.0 || tr.tau_c != 0.0) {
+            anyMatrixForce = true;
+            break;
+          }
+        }
+        if (!anyMatrixForce) {
+          *Kc = K_;
+        }
+      }
     }
+    this->syncActingRayleighFactors();
   }
   return 0;
 }
@@ -323,12 +471,7 @@ LadrunoAEMInterface2D::commitState(void)
 int
 LadrunoAEMInterface2D::revertToLastCommit(void)
 {
-  for (size_t s = 0; s < iface_.springs.size(); ++s) {
-    iface_.springs[s].trial = iface_.springs[s].state;
-  }
-  for (size_t r = 0; r < iface_.rebars.size(); ++r) {
-    iface_.rebars[r].trial = iface_.rebars[r].state;
-  }
+  LadrunoAEMKernel2D::revertInterfaceTrial(iface_);
   return this->update();
 }
 
@@ -340,7 +483,12 @@ LadrunoAEMInterface2D::revertToStart(void)
     return retVal;
   }
   LadrunoAEMKernel2D::revertInterfaceToStart(iface_);
-  return this->update();
+  const int retUpdate = this->update();
+  this->syncActingRayleighFactors();
+  if (retUpdate == 0 && Kc != nullptr) {
+    *Kc = K_;
+  }
+  return retUpdate;
 }
 
 int
@@ -398,7 +546,7 @@ LadrunoAEMInterface2D::getMass(void)
 double
 LadrunoAEMInterface2D::getExplicitCriticalTimeStep(void)
 {
-  if (!valid_ || !this->isActive() || iface_.separated) {
+  if (!valid_ || !this->isActive() || iface_.apart) {
     return -1.0;
   }
   return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStep(
@@ -415,7 +563,7 @@ LadrunoAEMExplicitCFL::InterfaceCFLBounds
 LadrunoAEMInterface2D::computeExplicitCriticalTimeStepWithDegreeMap(
     const std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo>& infoByNode)
 {
-  if (!valid_ || !this->isActive() || iface_.separated) {
+  if (!valid_ || !this->isActive() || iface_.apart) {
     return LadrunoAEMExplicitCFL::InterfaceCFLBounds();
   }
   return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStepWithMap(
@@ -561,7 +709,7 @@ uint8_t
 LadrunoAEMInterface2D::committedStateCode(void) const
 {
   if (!valid_) return 0;
-  return LadrunoAEMKernel2D::computeInterfaceStateCode(iface_);
+  return LadrunoAEMKernel2D::computeInterfaceStateCode(iface_, true);
 }
 
 void
@@ -584,18 +732,77 @@ LadrunoAEMInterface2D::committedRebarStates(
   LadrunoAEMKernel2D::computeRebarStates(iface_, qi, qj, out, corotational_);
 }
 
+bool
+LadrunoAEMInterface2D::isWhole(void) const
+{
+  if (!valid_ || iface_.separated) {
+    return false;
+  }
+  for (size_t s = 0; s < iface_.springs.size(); ++s) {
+    const LadrunoAEMKernel2D::MatrixSpringState& st = iface_.springs[s].state;
+    if (st.cracked || st.cut) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void
+LadrunoAEMInterface2D::addBlockStress(double Si[4], double Sj[4]) const
+{
+  if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr) {
+    return;
+  }
+  const Vector& dispI = theNodes_[0]->getDisp();
+  const Vector& dispJ = theNodes_[1]->getDisp();
+  if (dispI.Size() < 3 || dispJ.Size() < 3) {
+    return;
+  }
+  LadrunoAEMKernel2D::addBlockStress2D<true>(
+      iface_, dispI(2), dispJ(2), corotational_, Si, Sj);
+}
+
+bool
+LadrunoAEMInterface2D::faceVolumeGeometry(
+    double& area, double nOutI[2], double rI[2], double rJ[2]) const
+{
+  if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr ||
+      iface_.springs.empty()) {
+    return false;
+  }
+  const Vector& crdsI = theNodes_[0]->getCrds();
+  const Vector& crdsJ = theNodes_[1]->getCrds();
+  if (crdsI.Size() < 2 || crdsJ.Size() < 2) {
+    return false;
+  }
+  area = iface_.b * thickness_;
+  nOutI[0] = iface_.n0[0];
+  nOutI[1] = iface_.n0[1];
+  const double mx = 0.5 * (p0_[0] + p1_[0]);
+  const double my = 0.5 * (p0_[1] + p1_[1]);
+  rI[0] = mx - crdsI(0);
+  rI[1] = my - crdsI(1);
+  rJ[0] = mx - crdsJ(0);
+  rJ[1] = my - crdsJ(1);
+  return true;
+}
+
 int
 LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
 {
+  constexpr int kFormatVersion = 5;  // #1469/#1467/#1477: user Rayleigh factors + Kc + apart (stateFlag=3)
   const int dbTag = this->getDbTag();
   const int nRebars = static_cast<int>(rebars_.size());
-  const int stateFlag =
+  const int baseStateFlag =
       (valid_ && static_cast<int>(iface_.springs.size()) == nSprings_ &&
        static_cast<int>(iface_.rebars.size()) == nRebars)
-          ? (iface_.separated ? 2 : 1)
+          ? (iface_.apart ? 3 : (iface_.separated ? 2 : 1))
           : 0;
+  const bool hasKc = (!iface_.apart && userBetaKc_ != 0.0 && Kc != nullptr &&
+                      Kc->noRows() == 6 && Kc->noCols() == 6);
+  const int stateFlag = baseStateFlag | (hasKc ? 4 : 0);
 
-  ID idata(11);
+  ID idata(14);
   idata(0) = this->getTag();
   idata(1) = connectedExternalNodes_(0);
   idata(2) = connectedExternalNodes_(1);
@@ -607,6 +814,9 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   idata(8) = cutRebarOnMatrixSep_ ? 1 : 0;
   idata(9) = nRebars;
   idata(10) = stateFlag;
+  idata(11) = gridShear_ ? 1 : 0;
+  idata(12) = mat_.principal ? 1 : 0;
+  idata(13) = kFormatVersion;
 
   if (theChannel.sendID(dbTag, commitTag, idata) < 0) {
     opserr << "LadrunoAEMInterface2D::sendSelf - failed to send ID\n";
@@ -617,7 +827,9 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., nSprings=8, nRebars=7 -> both size 56).
   const int payloadSize =
-      19 + nRebars * 13 + ((stateFlag > 0) ? (nSprings_ * 8 + nRebars * 8) : 0);
+      26 + nRebars * 13 +
+      ((baseStateFlag > 0) ? (1 + nSprings_ * 12 + nRebars * 8) : 0) +
+      (hasKc ? 36 : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -639,7 +851,14 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   payload(idx++) = mat_.min_stiff_factor;
   payload(idx++) = mat_.tension_softening_eps;
   payload(idx++) = mat_.Gf;
+  payload(idx++) = mat_.GfII;
   payload(idx++) = mat_.w_sep;
+  payload(idx++) = volI_;
+  payload(idx++) = volJ_;
+  payload(idx++) = userAlphaM_;
+  payload(idx++) = userBetaK_;
+  payload(idx++) = userBetaK0_;
+  payload(idx++) = userBetaKc_;
 
   for (int r = 0; r < nRebars; ++r) {
     const RebarInput& rb = rebars_[static_cast<size_t>(r)];
@@ -658,7 +877,8 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
     payload(idx++) = rb.mat.softening_factor;
   }
 
-  if (stateFlag > 0) {
+  if (baseStateFlag > 0) {
+    payload(idx++) = iface_.sigma2;
     for (int s = 0; s < nSprings_; ++s) {
       const LadrunoAEMKernel2D::MatrixSpringState& st =
           iface_.springs[static_cast<size_t>(s)].state;
@@ -668,8 +888,14 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.eps_max_c;
       payload(idx++) = st.eps_p_c;
       payload(idx++) = st.eps_cut_c;
+      payload(idx++) = st.gam_p;
       payload(idx++) = st.sig_c;
       payload(idx++) = st.tau_c;
+      payload(idx++) = st.z;
+      payload(idx++) = st.x;
+      payload(idx++) = (mat_.principal && static_cast<size_t>(s) < iface_.springK.size())
+                           ? iface_.springK[static_cast<size_t>(s)]
+                           : 0.0;
     }
 
     for (int r = 0; r < nRebars; ++r) {
@@ -686,6 +912,14 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
     }
   }
 
+  if (hasKc) {
+    for (int r = 0; r < 6; ++r) {
+      for (int c = 0; c < 6; ++c) {
+        payload(idx++) = (*Kc)(r, c);
+      }
+    }
+  }
+
   if (theChannel.sendVector(dbTag, commitTag, payload) < 0) {
     opserr << "LadrunoAEMInterface2D::sendSelf - failed to send payload\n";
     return -1;
@@ -698,11 +932,20 @@ int
 LadrunoAEMInterface2D::recvSelf(
     int commitTag, Channel& theChannel, FEM_ObjectBroker& /*theBroker*/)
 {
+  constexpr int kFormatVersion = 5;
   const int dbTag = this->getDbTag();
 
-  ID idata(11);
+  ID idata(14);
   if (theChannel.recvID(dbTag, commitTag, idata) < 0) {
-    opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive ID\n";
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - failed to receive ID (size 14); "
+              "database may have been saved by an incompatible earlier build\n";
+    return -1;
+  }
+
+  if (idata(13) != kFormatVersion) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - unsupported serialization version "
+           << idata(13) << " (expected " << kFormatVersion
+           << "); database saved by an earlier or incompatible build cannot be restored\n";
     return -1;
   }
 
@@ -716,19 +959,42 @@ LadrunoAEMInterface2D::recvSelf(
   includeKg_ = (idata(7) != 0);
   cutRebarOnMatrixSep_ = (idata(8) != 0);
   const int nRebars = idata(9);
-  const int stateFlag = idata(10);
+  const int rawStateFlag = idata(10);
+  gridShear_ = (idata(11) != 0);
+  mat_.principal = (idata(12) != 0);
+
+  if (mat_.principal && ladruno_parallelBuild()) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - -principal is refused in "
+              "OpenSeesSP / OpenSeesMP: a block on a partition boundary would miss faces\n";
+    return -1;
+  }
+
+  if (shearLocking_ && gridShear_) {
+    opserr << "LadrunoAEMInterface2D::recvSelf - contradictory shearLocking and gridShear flags\n";
+    return -1;
+  }
 
   if (nSprings_ < 0 || nRebars < 0) {
     opserr << "LadrunoAEMInterface2D::recvSelf - negative spring/rebar count\n";
     return -1;
   }
 
-  const bool hasState = (stateFlag > 0 && nSprings_ > 0);
+  if ((rawStateFlag & ~7) != 0) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - invalid stateFlag (" << rawStateFlag << ")\n";
+    return -1;
+  }
+  const int baseStateFlag = rawStateFlag & 3;
+  const bool isApartFlag = (baseStateFlag == 3);
+  const bool hasKc = ((rawStateFlag & 4) != 0);
+
+  const bool hasState = (baseStateFlag > 0 && nSprings_ > 0);
   const int payloadSize =
-      19 + nRebars * 13 + (hasState ? (nSprings_ * 8 + nRebars * 8) : 0);
+      26 + nRebars * 13 + (hasState ? (1 + nSprings_ * 12 + nRebars * 8) : 0) +
+      (hasKc ? 36 : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
-    opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive payload\n";
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - failed to receive payload (size "
+           << payloadSize << "); database may be from an incompatible earlier build\n";
     return -1;
   }
 
@@ -751,7 +1017,36 @@ LadrunoAEMInterface2D::recvSelf(
   mat_.min_stiff_factor = payload(idx++);
   mat_.tension_softening_eps = payload(idx++);
   mat_.Gf = payload(idx++);
+  mat_.GfII = payload(idx++);
   mat_.w_sep = payload(idx++);
+  volI_ = payload(idx++);
+  volJ_ = payload(idx++);
+  const double rAlphaM = payload(idx++);
+  const double rBetaK = payload(idx++);
+  const double rBetaK0 = payload(idx++);
+  const double rBetaKc = payload(idx++);
+
+  if (!std::isfinite(mat_.GfII) || mat_.GfII < 0.0) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - invalid GfII value (" << mat_.GfII << ")\n";
+    return -1;
+  }
+  if (mat_.principal &&
+      (!std::isfinite(volI_) || !std::isfinite(volJ_) || !(volI_ > 0.0) || !(volJ_ > 0.0))) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - invalid -principal block volumes ("
+           << volI_ << ", " << volJ_ << ")\n";
+    return -1;
+  }
+  if (!std::isfinite(rAlphaM) || !std::isfinite(rBetaK) ||
+      !std::isfinite(rBetaK0) || !std::isfinite(rBetaKc)) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - non-finite Rayleigh damping factors\n";
+    return -1;
+  }
+  const bool expectKc = (!isApartFlag && rBetaKc != 0.0);
+  if (expectKc != hasKc) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - inconsistent betaKc (" << rBetaKc
+           << ") and Kc presence flag (" << (hasKc ? 1 : 0) << ")\n";
+    return -1;
+  }
 
   rebars_.clear();
   if (nRebars > 0) {
@@ -776,11 +1071,16 @@ LadrunoAEMInterface2D::recvSelf(
 
   hasPendingState_ = false;
   pendingSeparated_ = false;
+  pendingApart_ = false;
+  pendingSigma2_ = 0.0;
   pendingMatStates_.clear();
+  pendingSpringK_.clear();
   pendingRebarStates_.clear();
 
   if (hasState) {
+    pendingSigma2_ = payload(idx++);
     pendingMatStates_.resize(static_cast<size_t>(nSprings_));
+    pendingSpringK_.assign(static_cast<size_t>(nSprings_), 0.0);
     for (int s = 0; s < nSprings_; ++s) {
       LadrunoAEMKernel2D::MatrixSpringState& st =
           pendingMatStates_[static_cast<size_t>(s)];
@@ -790,8 +1090,12 @@ LadrunoAEMInterface2D::recvSelf(
       st.eps_max_c = payload(idx++);
       st.eps_p_c = payload(idx++);
       st.eps_cut_c = payload(idx++);
+      st.gam_p = payload(idx++);
       st.sig_c = payload(idx++);
       st.tau_c = payload(idx++);
+      st.z = payload(idx++);
+      st.x = payload(idx++);
+      pendingSpringK_[static_cast<size_t>(s)] = payload(idx++);
     }
 
     if (nRebars > 0) {
@@ -811,7 +1115,62 @@ LadrunoAEMInterface2D::recvSelf(
     }
 
     hasPendingState_ = true;
-    pendingSeparated_ = (stateFlag == 2);
+    pendingSeparated_ = (baseStateFlag >= 2);
+    pendingApart_ = isApartFlag;
+  }
+
+  Matrix kcTmp(6, 6);
+  if (hasKc) {
+    for (int r = 0; r < 6; ++r) {
+      for (int c = 0; c < 6; ++c) {
+        const double v = payload(idx++);
+        if (!std::isfinite(v)) {
+          opserr << "ERROR LadrunoAEMInterface2D::recvSelf - non-finite Kc entry\n";
+          return -1;
+        }
+        kcTmp(r, c) = v;
+      }
+    }
+  }
+
+  // Restore user Rayleigh factors and compute acting factors directly without
+  // calling setRayleighDampingFactors (which would call getTangentStiff() before
+  // setDomain() on a cold restore). Element::setRayleighDampingFactors preserves
+  // an existing *Kc when index == -1 self-heals on the first damping evaluation.
+  userAlphaM_ = rAlphaM;
+  userBetaK_ = rBetaK;
+  userBetaK0_ = rBetaK0;
+  userBetaKc_ = rBetaKc;
+  bool allCut = isApartFlag || (baseStateFlag >= 2);
+  if (!allCut && hasState && !pendingMatStates_.empty()) {
+    allCut = true;
+    for (size_t s = 0; s < pendingMatStates_.size(); ++s) {
+      if (!pendingMatStates_[s].cut) {
+        allCut = false;
+        break;
+      }
+    }
+  }
+  if (isApartFlag) {
+    alphaM = 0.0;
+    betaK = 0.0;
+    betaK0 = 0.0;
+    betaKc = 0.0;
+  } else {
+    alphaM = rAlphaM;
+    betaK = rBetaK;
+    betaK0 = allCut ? 0.0 : rBetaK0;
+    betaKc = rBetaKc;
+  }
+  if (hasKc) {
+    if (Kc == nullptr || Kc->noRows() != 6 || Kc->noCols() != 6) {
+      delete Kc;
+      Kc = new Matrix(6, 6);
+    }
+    *Kc = kcTmp;
+  } else if (Kc != nullptr) {
+    delete Kc;
+    Kc = nullptr;
   }
 
   // Rebuild interface caches immediately when restoring into a live domain.
@@ -840,7 +1199,12 @@ LadrunoAEMInterface2D::Print(OPS_Stream& s, int flag)
       << ", nSprings=" << nSprings_
       << ", nRebars=" << static_cast<int>(rebars_.size()) << "\n";
     s << "  Separated: " << (iface_.separated ? 1 : 0)
+      << ", apart: " << (iface_.apart ? 1 : 0)
       << ", damage: " << LadrunoAEMKernel2D::interfaceDamageRatio(iface_) << "\n";
+    if (mat_.principal) {
+      s << "  Principal: on, volI=" << volI_ << ", volJ=" << volJ_
+        << ", sigma2=" << iface_.sigma2 << "\n";
+    }
     s << "  Resisting Force: " << P_;
   }
 }
@@ -880,6 +1244,9 @@ LadrunoAEMInterface2D::setResponse(const char** argv, int argc, OPS_Stream& outp
              std::strcmp(argv[0], "dtCritical") == 0) {
     output.tag("ResponseType", "dtCritical");
     theResponse = new ElementResponse(this, 5, Vector(1));
+  } else if (mat_.principal && std::strcmp(argv[0], "sigma2") == 0) {
+    output.tag("ResponseType", "sigma2");
+    theResponse = new ElementResponse(this, 6, Vector(1));
   }
 
   output.endTag();
@@ -914,6 +1281,11 @@ LadrunoAEMInterface2D::getResponse(int responseID, Information& eleInformation)
       Vector v(1);
       const double dt = this->getExplicitCriticalTimeStep();
       v(0) = (dt > 0.0) ? dt : 0.0;
+      return eleInformation.setVector(v);
+    }
+    case 6: {
+      Vector v(1);
+      v(0) = iface_.sigma2;
       return eleInformation.setVector(v);
     }
     default:

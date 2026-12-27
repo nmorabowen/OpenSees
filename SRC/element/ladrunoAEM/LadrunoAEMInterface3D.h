@@ -84,7 +84,10 @@ class LadrunoAEMInterface3D : public Element
       bool includeKg,
       bool symmetrizeK,
       bool cutRebarOnMatrixSep = true,
-      const std::vector<RebarInput3D>& rebars = std::vector<RebarInput3D>());
+      const std::vector<RebarInput3D>& rebars = std::vector<RebarInput3D>(),
+      bool gridShear = false,
+      double volI = 0.0,
+      double volJ = 0.0);
   LadrunoAEMInterface3D();
   ~LadrunoAEMInterface3D();
 
@@ -102,6 +105,8 @@ class LadrunoAEMInterface3D : public Element
   int revertToLastCommit(void);
   int revertToStart(void);
   int update(void);
+  int setRayleighDampingFactors(
+      double alphaM, double betaK, double betaK0, double betaKc) override;
   void onActivate(void) override {}
   void onDeactivate(void) override {}
 
@@ -136,6 +141,26 @@ class LadrunoAEMInterface3D : public Element
   int numSprings(void) const { return static_cast<int>(iface_.springs.size()); }
   const std::vector<RebarInput3D>& rebarInputs(void) const { return rebars_; }
   const LadrunoAEMKernel3D::Versor& qCommit(int side) const { return qCommit_[side]; }
+  bool gridShear(void) const { return gridShear_; }
+  bool principal(void) const { return mat_.principal; }
+  double volI(void) const { return volI_; }
+  double volJ(void) const { return volJ_; }
+  bool volumeSeenI(void) const { return volumeSeenI_; }
+  bool volumeSeenJ(void) const { return volumeSeenJ_; }
+  void markVolumeSeenI(void) { volumeSeenI_ = true; }
+  void markVolumeSeenJ(void) { volumeSeenJ_ = true; }
+  const LadrunoAEMKernel3D::MatrixMat3D& matParams(void) const { return mat_; }
+  const double* sigma2(void) const { return iface_.sigma2; }
+  void setSigma2(const double s2[3])
+  {
+    iface_.sigma2[0] = s2[0];
+    iface_.sigma2[1] = s2[1];
+    iface_.sigma2[2] = s2[2];
+  }
+  bool isWhole(void) const;
+  void addBlockStress(double Si[9], double Sj[9]) const;
+  bool faceVolumeGeometry(
+      double& area, double nOutI[3], double rI[3], double rJ[3]) const;
   bool isValid(void) const { return valid_; }
   double committedDamage(void) const;
   bool committedSeparated(void) const { return iface_.separated; }
@@ -147,6 +172,8 @@ class LadrunoAEMInterface3D : public Element
  private:
   void buildInterfaceFromDomain(Domain* theDomain);
   double computeMaxCrackWidth(void) const;
+  bool allMatrixSpringsCut(void) const;
+  void syncActingRayleighFactors(void);
 
   ID connectedExternalNodes_;
   Node* theNodes_[2];
@@ -164,6 +191,11 @@ class LadrunoAEMInterface3D : public Element
   bool includeKg_;
   bool symmetrizeK_;
   bool cutRebarOnMatrixSep_;
+  bool gridShear_;
+  double volI_;
+  double volJ_;
+  bool volumeSeenI_ = false;
+  bool volumeSeenJ_ = false;
   std::vector<RebarInput3D> rebars_;
 
   // multiplicative SO(3) nodal orientation tracking
@@ -176,9 +208,18 @@ class LadrunoAEMInterface3D : public Element
   LadrunoAEMKernel3D::Interface3DData iface_;
   bool valid_;
 
+  // user-supplied Rayleigh factors (saved in sendSelf; restored on reset;
+  // base Element holds the currently acting factors per #1467/#1469/#1477)
+  double userAlphaM_ = 0.0;
+  double userBetaK_ = 0.0;
+  double userBetaK0_ = 0.0;
+  double userBetaKc_ = 0.0;
+
   // pending restored state when recvSelf runs before setDomain
   bool hasPendingState_;
   bool pendingSeparated_;
+  bool pendingApart_ = false;
+  double pendingSigma2_[3];
   LadrunoAEMKernel3D::Versor pendingQCommit_[2];
   double pendingAlphaCommit_[2][3];
   std::vector<LadrunoAEMKernel3D::Spring3DState> pendingSpringStates_;

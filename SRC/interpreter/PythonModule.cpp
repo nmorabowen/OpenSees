@@ -687,6 +687,10 @@ initopensees(void)
 "        • mpm — mode F on ladrunoThreads, bit-identical to 1 thread; soil models thread the transfer loops (WP-253)\n"
 "        • mpm — multi-body frictional contact, multi-velocity grid, mode F (mpm contact, WP-232m)\n"
 "        • mpm — mode-F database restart: particle materials, contact rows and tallies in the pack (WP-301)\n"
+"        • mpm — seam: FE and MPM in one implicit analysis, tied (WP-232n)\n"
+"        • mpm — tangent full: exact mode-A matrix, the default (WP-318)\n"
+"        • mpm — contact: normal between closest points, 2D and 3D (WP-319)\n"
+"        • mpm — opening closed: DruckerPrager soil that opens closes its gap before it builds pressure (WP-320)\n"
 "        • testNDMaterial — nD material tester: views, mixed strain/stress control, explicit commit (WP-248)\n"
 "        • LadrunoDual — dual tangents & DDM: J2, C3D, UP, hinges (WP-262..267)\n"
 "        • LadrunoRCConcrete -dualTangent — exact crack-model tangent (WP-263)\n"
@@ -701,9 +705,17 @@ initopensees(void)
 "        • -corotTangent lever — rotational lever, LadrunoUP default (WP-276)\n"
 "        • LadrunoSANISAND — dual tangent by default, safe first step (WP-278)\n"
 "        • LadrunoSANISAND — lazy dual tangent, computed only when read (WP-279/280)\n"
+"        • LadrunoHSSmall -smallStrainMeasure plaxis (WP-310 G10)\n"
+"        • LadrunoHS -contractancy psi|liDafalias — contractant flow (WP-310 G11)\n"
+"        • LadrunoHS -tension rankine — principal-stress cutoff (WP-310 G05)\n"
+"        • LadrunoHS phi 0 — Undrained B / su branch, no cap (WP-310 G13)\n"
 "        • LadrunoSANISAND — SAS-ME (IntScheme 129) -dualTangent on, exact substep-chain tangent (WP-286)\n"
 "        • LadrunoSANISAND — -dualFreezeStep diagnostic, frozen substep size (WP-311)\n"
+"        • LadrunoDual — SSE2 lanes and fused accumulate, bit-identical (WP-313)\n"
 "        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
+"        • ASDConcrete3D/1D, ASDSteel1D — -implexClock step, fixed IMPL-EX ratio (WP-260r)\n"
+"        • LadrunoRCConcrete/FiniteStrain — -implexClock step, fixed IMPL-EX ratio (WP-260r2)\n"
+"        • LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)\n"
 "\n";
         // FEATURES-END
         PySys_FormatStdout("%s\n", kFeatures);

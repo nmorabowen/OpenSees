@@ -1,8 +1,8 @@
 {
-  "generated_utc": "2026-12-14T06:58:36.041463+00:00",
+  "generated_utc": "2026-12-23T03:01:59.177178+00:00",
   "platform": "Windows-11-10.0.26100-SP0",
   "python": "3.12.10",
-  "git_commit": "e1f5415b7-dirty",
+  "git_commit": "07c5e6726-dirty",
   "CMAKE_CXX_FLAGS": "/DWIN32 /D_WINDOWS /GR /EHsc",
   "CMAKE_CXX_FLAGS_RELEASE": "/O2 /Ob2 /DNDEBUG",
   "CMAKE_GENERATOR": "Ninja",
@@ -11,5 +11,6 @@
   "dt": "2.6953653050797210e-05",
   "total_steps": "42666",
   "checkpoints": "10666,21333,31999,42666",
-  "note": "42,666 explicit velocity-Verlet steps compared at 1e-10 depend on FMA/AVX2 contraction and compiler version. Re-run aem_prototypes/regenerate_golden_2d.py if toolchain flags change."
+  "note": "42,666 explicit velocity-Verlet steps compared at 1e-10 depend on FMA/AVX2 contraction and compiler version. Re-run aem_prototypes/regenerate_golden_2d.py if toolchain flags change.",
+  "regeneration_reason": "Round 20 P2 + P3: closed-crack concrete springs now use incremental elastic-plastic Coulomb slip memory (gam_p), and concrete compression uses the Sargin / EN 1992-1-1 \u00a73.1.5 ascending curve (exact initial slope E) with continuous zero-jump unloading (eps_p_c <= eps_max_c - sPeak/E). Both laws govern Mode-F bonded concrete interfaces (numSeparated=3, max SAT overlap=3.40 mm)."
 }

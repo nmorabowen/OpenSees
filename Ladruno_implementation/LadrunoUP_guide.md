@@ -34,10 +34,12 @@ element LadrunoUP $tag $n1 … $nk $matTag \
     <-alpha $biotAlpha> <-Ks $Ks>           ;# defaults 1.0 / <=0 (infinite grains)
     <-body $b1 $b2 <$b3>>       ;# accelerations, default 0
     <-fluidBody $f1 $f2 <$f3>>  ;# defaults to -body; drives the seepage source
-    <-formulation std|bbar> <-pOrder equal|linear> <-lumped> \
+    <-formulation std|bbar>     ;# default std; use bbar for undrained loading (section 5)
+    <-pOrder equal|linear> <-lumped> \
     <-stab auto <$alpha0> | off | $alpha>   ;# equal-order default: auto (alpha0=0.25)
     <-dynSeepage on|off>        ;# default OFF (P4 B5 adjudication); on = research opt-in
-    <-geom linear|corot>        ;# corot = 3D-only large-rotation u-p (ADR 78); finite reserved
+    <-geom linear|corot|hypo>   ;# default linear. 3D only: corot (large rotation, ADR 78) and hypo (large
+                                ;# strain, H8 with -formulation std, ADR 79); finite reserved
 ```
 
 `(ndm, k)` selects the provider: **(2,3) T3 · (2,4) Q4 · (2,6) Bézier T6 ·
@@ -131,18 +133,39 @@ DOF order is per-node-interleaved `[ux uy (uz) p]`; the pressure DOF is slot
   `sp` a prescribed head under a load pattern).
 - **Impervious boundary** = leave the p slot free (the natural, no-flux BC).
 
-> [!warning] Statics need ≥1 drained node per hydraulically-connected region — but an all-impervious static does NOT fail loudly
-> With no p fixed anywhere, H is a pure-Neumann Laplacian (`H·1 = 0`) and the
-> block-triangular static tangent `det(K)·det(H)` is structurally singular — the
-> first thing a user building a sealed model hits. **The ADR's original "loud
-> singularity" expectation is REFUTED (P1 finding):** every serial general solver
-> (UmfPack / FullGeneral / BandGeneral / SparseGeneral) factorizes the singular
-> system through round-off and returns **rc = 0 with an arbitrary,
-> solver-dependent pressure level** — the p-RHS is consistent, so no solver reports
-> the rank deficiency. The singularity is real (σ_min/σ_max < 1e-12), but the
-> symptom is a *silently arbitrary p level*, not a crash. Provide a drained node.
-> Pinned (strict xfail on the loud-failure claim + companion SVD test):
-> `tests/test_ladruno_up_element_analytic.py::test_all_impervious_static_*`.
+> [!warning] A static step needs at least one drained node per hydraulically-connected region, and it is never undrained
+> With no p fixed anywhere, H is a pure-Neumann Laplacian (`H·1 = 0`), the static tangent is
+> singular (σ_min/σ_max < 1e-12) and the pressure level is undetermined. What you see depends
+> on the solver, the algorithm and the test (WP-317, serial builds):
+> - Newton with `NormDispIncr`: FullGeneral, BandGeneral, SparseGeneral / SuperLU and Pardiso
+>   stop at the first step, rc -3. UmfPack can go on with rc 0.
+> - `algorithm Linear`, or Newton with `NormUnbalance`, on an elastic column: **rc 0 with an
+>   arbitrary pressure**. Ten Q4 under 10 kPa with `NormUnbalance`: p = 7.2 / 5.8 / 6.8 /
+>   10.0 kPa and settlement 2.6 / 3.8 / 2.9 / 0.0 mm with FullGeneral / BandGeneral /
+>   SparseGeneral / Pardiso; the drained settlement is 9.0 mm.
+>
+> Fix p at one node at least. The answer is then the DRAINED one: a Static step has no storage
+> row, so a sealed model is not undrained. A sealed LadrunoHS CIU sheared to 5 % gives
+> q = 84.74 kPa and p = 0 (UmfPack, or any general solver with one p fixed), against 62.70 kPa
+> in a transient analysis. Use `Transient` for undrained loading and for consolidation.
+> Pinned on a 4-element elastic column with `algorithm Linear` only: the singular tangent, rc 0
+> with UmfPack, and a pressure level that differs between UmfPack and FullGeneral
+> (`tests/test_ladruno_up_element_analytic.py::test_all_impervious_static_*`). The Newton
+> results and the LadrunoHS numbers are measured, not pinned.
+
+> [!warning] Transient + prescribed displacements: use Penalty or Lagrange, never Transformation (or Plain)
+> Under `constraints('Transformation')` an `sp`-prescribed displacement DOF moves but keeps
+> **velocity 0**: the handler writes only the trial displacement, and the integrator sets
+> velocities only on DOFs that have an equation (`DOF_Group::setNodeVel`, `loc >= 0`). The
+> storage row integrates $Q^T\dot{\mathbf u}$, so it never sees the prescribed motion.
+> **Measured (WP-294 G12):** a closed-drainage LadrunoHS CIU with the top face prescribed
+> follows a wrong, compressible path until Newton fails (rc -3 after 3103 of 4000 steps);
+> upstream brickUP runs the same deck to the end with rc 0, eps_v = 37 % at eps_a = 40 % and
+> u = -63 940 kPa. Under `constraints('Penalty', 1e12, 1e12)` or `Lagrange` both match the
+> isochoric path to 0.05 %. `Plain` ignores a non-zero `sp` (warning). Fixities (zero `sp`)
+> are fine under Transformation. Pinned:
+> `tests/test_wp294_g12_hs_undrained_routes.py::test_transient_sp_dof_has_no_velocity_under_transformation`;
+> quirk `WP-294-transient-sp-dof-has-no-velocity-under-transformation`.
 
 **Static well-posedness** also needs `k̄ > 0`. When it holds, statics are a genuine
 new capability upstream cannot offer (drained solid + steady-state seepage
@@ -226,15 +249,45 @@ first-step Δp is bounded — a gate in the init battery).
   residual term stays FD-gated). Pinned: `tests/test_ladruno_up_element_analytic.py`
   sweep, `tests/test_ladruno_up_element_b5.py` documentation gate; LEDGER_quirks
   row; ADR §12 log 2026-07-13.
+- **Undrained loading with Q4 or H8: give `-formulation bbar`, keep `-stab auto`** (WP-317).
+  The default is `-formulation std`, which is too strong when the soil cannot drain, with
+  rc 0. Smooth rigid strip on soft LadrunoHS clay (half width 1 m, half domain 5 x 5 m,
+  sealed, transient), load in kPa at 0.3 m settlement for 2 / 4 / 8 elements per half width:
+  `std` 225.5 / 205.4 / 197.0, `bbar` 194.5 / 182.4 / 176.0; `FluidSolidPorous` in a B-bar
+  `LadrunoQuad` gives 194.5 / 182.5 / 176.2. At 0.6 m `std` is 25 to 31 % above `bbar`.
+  `-stab auto` changes the `bbar` load at 0.3 m by less than 0.1 %, but with LadrunoHS it is too
+  weak for the FIRST pore pressures: near a drained surface they checkerboard up to 1.75 times
+  the load, rc 0, and settle with drainage. If you need them, give `-stab $a` with
+  a = 0.25 h² / Eoed(σ'v) ([[210_ladruno_hs_plan]] "Undrained and consolidation routes"). On T3
+  `-formulation bbar` has no effect, and T3 is stronger than `std` Q4 here: 236.1 / 209.8 at
+  2 / 4 elements. Use Q4 with `bbar`. The same holds in 3D. Smooth rigid square
+  footing on the same clay (half side 1 m, quarter domain 3 x 3 x 3 m, 0.3 m), 2 / 3 elements
+  per half side: `std` 359.6 / 318.7 kPa, `bbar` 261.7 / 236.1. `-geom hypo` accepts only
+  `-formulation std`, so expect too high an undrained capacity there.
 - **`-stab off` for wave propagation.** The auto-α Laplacian (h² on ṗ) targets the
   undrained/checkerboard limit; on the B5 fast-wave column it injects ~10%
   spurious deep-station p ringing (measured p = 1.08 at ξ=40 vs β = 0.973).
   Consolidation/footing runs keep `-stab auto`; **wave-propagation runs opt out
-  explicitly** with `-stab off`.
+  explicitly** with `-stab off`. Measured (WP-317, strip load of 10 kPa on an elastic
+  layer, E 3000 kPa, ν 0.3, 5 x 4 m, drained surface, Q4, 4 elements per half width, p at the first four nodes below the axis just after
+  loading): `off` 16.1 / -0.6 / 12.1 / -0.6 kPa, `auto` 8.4 / 7.1 / 6.1 / 5.3. Upstream
+  `quadUP` has no stabilisation and gives the `off` values. A 1D column with a drained
+  end shows it too, right after loading: 10 kPa on 16 elements gives 19.8 / 0.4 / 19.4 / 0.7 kPa
+  with `off` and 10.0 at every node with `auto`. It fades with drainage if Δt grows by at most
+  about 1.5 times per step. With Δt doubled at every step the final settlement of a LadrunoHS
+  column was 29 mm with `off` and 25 mm with `auto` instead of 16.7, rc 0.
 - **Δt guidance.** For dynamics use ≈ CFL/2 of the fast (undrained P) wave; for
   consolidation resolve `T/100` at the target `Tv`. Under u-p, refining Δt does
   *not* refine the p field beyond the mesh — the boundary layer is spatial.
-- **Convergence test: NormDispIncr, not NormUnbalance.** Under `Penalty`
+- **Upstream comparison elements want a uniform Δt after an instantaneous load.** quadUP
+  (p = the rate DOF) with a 1e-3 s first step and then 0.137 s keeps a p error of 3.1 / 2.7 /
+  1.2 % of p0 at Tv 0.1 / 0.2 / 0.5 on the 10-element HS column (4.3 / 3.3 / 1.4 % with
+  ElasticIsotropic, so not the material); with a uniform Δt, 0.58 / 0.39 / 0.025 %. LadrunoUP
+  (honest p) shows no such effect with the same schedule (0.39 / 0.22 / 0.056 %). WP-294 G12.
+- **Convergence test: NormDispIncr, not NormUnbalance** (except after a runtime parameter
+  update, where a displacement test accepts a false step: run `analyze` twice, quirk
+  `WP-317-displacement-test-accepts-a-parameter-update-step`; for a safety factor with `Msf`
+  use the march and the force test of [[210_ladruno_hs_plan]] "Strength reduction"). Under `Penalty`
   prescribed-head constraints, a `NormUnbalance` floor bites at the `H·p` penalty
   scale (huge residual entries at the constrained DOFs) and the test stalls. Use
   `ops.test("NormDispIncr", tol, maxIter)`. The two-leg upstream equivalence gates
@@ -257,7 +310,8 @@ All nodes carry p; every node is `ndf = ndm+1`; stabilization is on by default
 error). This is the everyday lane for structured meshes.
 
 **T3 honesty (REWORDED from the ADR — P2 refutation).** Crossed-diagonal T3
-inherits CST's undrained locking, **but LESS than full-integration Q4**: the ADR's
+inherits CST's undrained locking, **but LESS than full-integration Q4** in elastic settlement
+(at the undrained collapse load of section 5 T3 is worse than Q4): the ADR's
 "worse than Q4" framing is refuted against the std-Q4 reference. Measured
 settlement ratios as ν → 0.49: crossed-T3 / std-Q4 goes 0.998 → **1.262** (the
 union-jack centre bubble relieves dilatation; std-Q4 itself locks, dropping to
@@ -330,10 +384,10 @@ frame-on-soil / dry-cover-on-saturated-core models.
 
 ## 7. Stabilization (equal-order lanes)
 
-Equal-order pairs must satisfy inf-sup or pressure **checkerboards** and volumetric
-locking appear at the undrained/incompressible limit. The cure is the pressure-
-Laplacian stabilization `S* = S + H̃`, `H̃ = ∫(∇N_p)ᵀ α ∇N_p dV`, in the damp p-p
-slot. **On by default** for equal-order shapes (McGann lineage); a one-line notice
+Equal-order pairs must satisfy inf-sup or the pressure **checkerboards** at the
+undrained/incompressible limit. The cure is the pressure-Laplacian stabilization
+`S* = S + H̃`, `H̃ = ∫(∇N_p)ᵀ α ∇N_p dV`, in the damp p-p slot. It does not cure volumetric
+locking of the solid part: that needs `-formulation bbar` (section 5). **On by default** for equal-order shapes (McGann lineage); a one-line notice
 prints when `-stab` is omitted so `-stab off` is always an explicit opt-out.
 
 **Auto formula (papers-verified, `-stab auto <α0>`):**
@@ -345,9 +399,9 @@ alpha = alpha0 * h^2 / (K_s + 4*G_s/3)
 - `α₀` default **0.25**, supported range **[0.1, 0.5]** (McGann 2012/2015; a
   once-per-process warning prints outside it). `α₀ ≤ 0` de-stabilizes → fatal.
 - `K_s, G_s` are the **drained skeleton** moduli, extracted from the material's
-  **initial elastic tangent** per element per material — so the value is correct
-  after `updateMaterialStage`/plasticity, not frozen at construction (a fix over
-  SSP's frozen `Kstab`).
+  **initial elastic tangent** per element per material, not frozen at construction (a fix
+  over SSP's frozen `Kstab`). For a hardening soil this is the UNLOADING modulus, so alpha is
+  too small for the first pore pressures on loading (WP-317, section 5).
 - **`h` = largest EDGE length** (not the diagonal). This definition back-calculates
   McGann's own footing example (α₀ ≈ 0.254 with h = 3 m); pinned across the family
   (Q4/H8 side, simplex largest vertex-pair).
@@ -415,6 +469,7 @@ family's 21 (`stressZZ`); anything else returns a null response.
 | **B3** | Boone–Ingraffea poroelastic column (the only α≠1 gate) | `test_ladruno_up_element_analytic.py` | hard numbers u(0⁺)=0.254 mm, u(∞)=0.079 mm, p(0⁺)=0.410 MPa |
 | **B4** | McGann checkerboard footing — stabilization gate | `test_ladruno_up_element_equiv.py` (2D), `_h8.py` (3D) | `CB_lap` off/auto suppression + **α=6.8e-5** twin-run identity (6.686e-5, ±2%) |
 | **B5** | Simon–Zienkiewicz–Paul dynamic column (full-Biot closed form) + step-load p-oscillation under both Newmark sets | `test_ladruno_up_element_b5.py` | σ̂ front + π̂ plateau hard gates at stations ξ > 40 |
+| **LadrunoHS** (WP-294 G12) | Closed-drainage CIU of LadrunoHS (soft clay, 100 kPa, eps_a 40 %, H8, Newmark 0.6/0.3025, `Penalty`) against the validated isochoric row; HS consolidation column (Q4 1x10, K0nc state, a 2 kPa step, `-stab off -dynSeepage off`) against Terzaghi with the drained secant Eoed | `test_wp294_g12_hs_undrained_routes.py` | CIU q at 5 % +0.0285 %, p' at 40 % +0.0485 % (gate 0.5 %), u = 100 + σ'_x to 1e-11 kPa, Q^T u + S p conserved (u = Q̄ε_v to 5e-10); column p 0.39 / 0.22 / 0.056 % of p0 at Tv 0.1 / 0.2 / 0.5 (gates 2 / 1 / 1 %), U within 0.0031, final settlement +0.040 % (gate 0.5 %) |
 
 Plus: two-leg upstream equivalence vs **quadUP** (P1) and **brickUP** (P2) — leg 1
 tight (γ=½/β=¼, `-dynSeepage off`, machine-identical, 3.6e-15/1.1e-15) and leg 2
@@ -480,8 +535,8 @@ drained-equivalence gate against a dry `LadrunoBrick -geom corot` twin).
 
 ## 10. Limitations and roadmap
 
-- **v1 solid part is `-formulation std|bbar`; `-geom linear|corot` (corot 3D
-  lanes, ADR 78).** `-geom finite` u-p is a reserved research phase (material-
+- **v1 solid part is `-formulation std|bbar`; `-geom linear|corot|hypo` (corot and
+  hypo 3D only, ADR 78 and 79).** `-geom finite` u-p is a reserved research phase (material-
   side blocker, ADR 78 §1.1); EAS/URI/hourglass are not u-p axes.
 - **Equal-order quadratic is a reserved axis** (no theory/gate) — quadratic shapes
   are Taylor–Hood only.

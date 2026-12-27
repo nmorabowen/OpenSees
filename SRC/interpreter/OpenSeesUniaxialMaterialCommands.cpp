@@ -44,6 +44,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 
 // Description: command to create uniaxial material
 
+#include <LadrunoMaterialStatus.h>   // Ladruno WP-260r: LadrunoStepScope
 #include <HystereticBackbone.h>
 #include <LimitCurve.h>
 #include <StiffnessDegradation.h>
@@ -859,7 +860,8 @@ int OPS_setStrain() {
       }
   }
 
-  material->setTrialStrain(strain, strainRate);
+  { LadrunoStepScope ladrunoStep(LADRUNO_STEP_OPEN);   // Ladruno WP-260r: a strain step, although no Domain time passes
+    material->setTrialStrain(strain, strainRate); }
   material->commitState();
 
   return 0;

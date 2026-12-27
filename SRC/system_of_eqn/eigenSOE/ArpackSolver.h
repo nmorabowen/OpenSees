@@ -94,6 +94,17 @@ class ArpackSolver : public EigenSolver
     void myMv(int n, double *v, double *result);
     void myCopy(int n, double *v, double *result);
     int getNCV(int n, int nev);
+
+    // Ladruno #1555: the sizes the work arrays were allocated for
+    int sizeMax;
+    int ncvMax;
+    void setWorkSpace(int n, int nev, int ncv);
+
+    // Ladruno #1557: find the modes ARPACK skipped, and put them in
+    int addSkippedModes(int nev);
+    int findSkippedMode(int nev, int round, double thetaLast,
+			double &theta, double *mode);
+    int applyOperator(double *Mx, double *result);
 };
 
 #endif

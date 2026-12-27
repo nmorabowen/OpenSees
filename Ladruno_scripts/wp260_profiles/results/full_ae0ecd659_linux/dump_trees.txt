@@ -1,0 +1,390 @@
+=== d1a_brick_sanisand[S] ===
+root: 0.0000s (c=0)
+  step: 6.6962s (c=16)
+    commit: 0.0130s (c=16)
+      commit.elements: 0.0129s (c=16)
+    newStep: 0.0290s (c=16)
+      elem.update: 0.0265s (c=16) [33002:n=5760:0.0262s]
+        brick.geo: 0.0021s (c=5760)
+        sanisand.sasME.update: 0.0119s (c=46080)
+          sanisand.sasME.predictor: 0.0028s (c=46080)
+    solveCurrentStep: 6.6542s (c=16)
+      formTangent: 0.0364s (c=4)
+        elem.tangent: 0.0361s (c=4) [33002:n=1440:0.0356s]
+      formUnbalance: 0.1085s (c=89)
+        dof.residual: 0.0010s (c=89)
+        elem.residual: 0.1074s (c=89) [33002:n=32040:0.1058s]
+          brick.geo: 0.0110s (c=32040)
+          brick.inertia: 0.0207s (c=32040)
+            brick.geo: 0.0082s (c=32040)
+      linearSolve: 0.0044s (c=73)
+        soe.factor: 0.0013s (c=4)
+        soe.trisolve: 0.0030s (c=73)
+      update: 6.5046s (c=73)
+        elem.update: 6.5026s (c=73) [33002:n=26280:6.5013s]
+          brick.geo: 0.0093s (c=26280)
+          sanisand.sasME.update: 6.4304s (c=210240)
+            sanisand.sasME.predictor: 0.0238s (c=210240)
+            sanisand.sasME.substeps: 6.2286s (c=202464)
+              sanisand.sasME.alphaCheck: 0.7385s (c=6753744)
+              sanisand.sasME.drift: 1.0091s (c=6753744)
+              sanisand.sasME.stages: 2.7576s (c=14489024)
+                sanisand.sasME.stageArithmetic: 0.5313s (c=14489024)
+                sanisand.sasME.stateDependent: 1.0835s (c=14489024)
+            sanisand.sasME.tangent: 0.1310s (c=202464)
+=== d1a_brick_sanisand[L] ===
+root: 0.0000s (c=0)
+  step: 24.8767s (c=10)
+    commit: 0.1457s (c=10)
+      commit.elements: 0.1448s (c=10)
+    newStep: 0.2506s (c=10)
+      elem.update: 0.2207s (c=10) [33002:n=28800:0.2188s]
+        brick.geo: 0.0103s (c=28800)
+        sanisand.sasME.update: 0.0856s (c=230400)
+          sanisand.sasME.predictor: 0.0137s (c=230400)
+    solveCurrentStep: 24.4803s (c=10)
+      formTangent: 0.2384s (c=3)
+        dof.tangent: 0.0020s (c=3)
+          soe.addA: 0.0012s (c=10647)
+        elem.tangent: 0.2363s (c=3) [33002:n=8640:0.2322s]
+          brick.geo: 0.0032s (c=8640)
+          soe.addA: 0.0031s (c=8640)
+      formUnbalance: 0.7368s (c=56)
+        dof.residual: 0.0115s (c=56)
+        elem.residual: 0.7252s (c=56) [33002:n=161280:0.7053s]
+          brick.geo: 0.0575s (c=161280)
+          brick.inertia: 0.1371s (c=161280)
+            brick.geo: 0.0427s (c=161280)
+      linearSolve: 0.0622s (c=46)
+        soe.factor: 0.0179s (c=3)
+        soe.trisolve: 0.0443s (c=46)
+      update: 23.4411s (c=46)
+        elem.update: 23.4284s (c=46) [33002:n=132480:23.4129s]
+          brick.geo: 0.0504s (c=132480)
+          sanisand.sasME.update: 22.7799s (c=1059840)
+            sanisand.sasME.predictor: 0.1244s (c=1059840)
+            sanisand.sasME.substeps: 21.6800s (c=995328)
+              sanisand.sasME.alphaCheck: 2.5431s (c=23215915)
+              sanisand.sasME.drift: 3.4674s (c=23215915)
+              sanisand.sasME.stages: 9.6506s (c=50969892)
+                sanisand.sasME.stageArithmetic: 1.8685s (c=50969892)
+                sanisand.sasME.stateDependent: 3.7702s (c=50969892)
+            sanisand.sasME.tangent: 0.6783s (c=995328)
+=== d1b_brick_concrete3d[S] ===
+root: 0.0000s (c=0)
+  step: 1.3340s (c=16)
+    newStep: 0.3946s (c=16)
+      elem.tangent: 0.1772s (c=16) [33002:n=5760:0.1752s]
+        brick.geo: 0.0021s (c=5760)
+        soe.addA: 0.0016s (c=5760)
+      elem.update: 0.1655s (c=16) [33002:n=5760:0.1652s]
+        brick.geo: 0.0021s (c=5760)
+      soe.factor: 0.0470s (c=16)
+      soe.trisolve: 0.0045s (c=16)
+    solveCurrentStep: 0.9388s (c=16)
+      formTangent: 0.1675s (c=15)
+        elem.tangent: 0.1675s (c=15) [33002:n=5400:0.1656s]
+          brick.geo: 0.0019s (c=5400)
+          soe.addA: 0.0014s (c=5400)
+      formUnbalance: 0.0758s (c=78)
+        elem.residual: 0.0753s (c=78) [33002:n=28080:0.0742s]
+          brick.geo: 0.0096s (c=28080)
+      linearSolve: 0.0610s (c=62)
+        soe.factor: 0.0440s (c=15)
+        soe.trisolve: 0.0170s (c=62)
+      update: 0.6335s (c=62)
+        elem.update: 0.6156s (c=62) [33002:n=22320:0.6146s]
+          brick.geo: 0.0080s (c=22320)
+        soe.trisolve: 0.0167s (c=62)
+=== d1b_brick_concrete3d[L] ===
+root: 0.0000s (c=0)
+  step: 9.9308s (c=10)
+    commit: 0.0124s (c=10)
+      commit.elements: 0.0116s (c=10)
+    newStep: 2.5961s (c=10)
+      elem.tangent: 0.9192s (c=10) [33002:n=28800:0.8972s]
+        brick.geo: 0.0127s (c=28800)
+        soe.addA: 0.0170s (c=28800)
+      elem.update: 0.8212s (c=10) [33002:n=28800:0.8162s]
+        brick.geo: 0.0126s (c=28800)
+      soe.factor: 0.7731s (c=10)
+      soe.trisolve: 0.0768s (c=10)
+    solveCurrentStep: 7.3223s (c=10)
+      convTest: 0.0031s (c=54)
+      formTangent: 0.9169s (c=10)
+        elem.tangent: 0.9153s (c=10) [33002:n=28800:0.8939s]
+          brick.geo: 0.0107s (c=28800)
+          soe.addA: 0.0167s (c=28800)
+      formUnbalance: 0.5213s (c=64)
+        dof.residual: 0.0040s (c=64)
+        elem.residual: 0.5171s (c=64) [33002:n=184320:0.5034s]
+          brick.geo: 0.0662s (c=184320)
+      linearSolve: 1.2270s (c=54)
+        soe.factor: 0.7712s (c=10)
+        soe.trisolve: 0.4558s (c=54)
+      update: 4.6494s (c=54)
+        elem.update: 4.2342s (c=54) [33002:n=155520:4.2111s]
+          brick.geo: 0.0682s (c=155520)
+        soe.trisolve: 0.3873s (c=54)
+=== d2_cpml_wave[S] ===
+root: 0.0000s (c=0)
+  step: 0.8172s (c=16)
+    commit: 0.0984s (c=16)
+      commit.elements: 0.0957s (c=16)
+      commit.nodes: 0.0026s (c=16)
+    newStep: 0.3116s (c=16)
+      elem.update: 0.2453s (c=16) [33002:n=16000:0.0303s, 33023:n=21632:0.2104s]
+        brick.geo: 0.0051s (c=16000)
+    solveCurrentStep: 0.4071s (c=16)
+      formUnbalance: 0.0829s (c=16)
+        dof.residual: 0.0014s (c=16)
+        elem.residual: 0.0814s (c=16) [33002:n=16000:0.0563s, 33023:n=21632:0.0224s]
+          brick.geo: 0.0046s (c=16000)
+          brick.inertia: 0.0109s (c=16000)
+            brick.geo: 0.0041s (c=16000)
+      linearSolve: 0.0745s (c=16)
+        soe.trisolve: 0.0745s (c=16)
+      update: 0.2497s (c=16)
+        elem.update: 0.2436s (c=16) [33002:n=16000:0.0305s, 33023:n=21632:0.2051s]
+          brick.geo: 0.0056s (c=16000)
+=== d2_cpml_wave[L] ===
+root: 0.0000s (c=0)
+  step: 7.2143s (c=8)
+    commit: 0.6389s (c=8)
+      commit.elements: 0.6151s (c=8)
+      commit.nodes: 0.0238s (c=8)
+    newStep: 2.1719s (c=8)
+      elem.update: 1.7297s (c=8) [33002:n=216000:0.3823s, 33023:n=126144:1.2881s]
+        brick.geo: 0.0626s (c=216000)
+    solveCurrentStep: 4.4035s (c=8)
+      formUnbalance: 0.9280s (c=8)
+        dof.residual: 0.0135s (c=8)
+        elem.residual: 0.9142s (c=8) [33002:n=216000:0.7423s, 33023:n=126144:0.1389s]
+          brick.geo: 0.0634s (c=216000)
+          brick.inertia: 0.1502s (c=216000)
+            brick.geo: 0.0559s (c=216000)
+      linearSolve: 1.7326s (c=8)
+        soe.trisolve: 1.7326s (c=8)
+      update: 1.7428s (c=8)
+        elem.update: 1.6830s (c=8) [33002:n=216000:0.3804s, 33023:n=126144:1.2431s]
+          brick.geo: 0.0625s (c=216000)
+=== d3a_explicit_cdl_cpml[S] ===
+root: 0.0000s (c=0)
+  step: 3.1058s (c=80)
+    commit: 0.7380s (c=80)
+      commit.elements: 0.7346s (c=80)
+      commit.nodes: 0.0032s (c=80)
+    newStep: 1.1702s (c=80)
+      elem.update: 1.1469s (c=80) [33002:n=40960:0.0195s, 33023:n=74240:1.1202s]
+    solveCurrentStep: 1.1974s (c=80)
+      formUnbalance: 0.0800s (c=80)
+        dof.residual: 0.0030s (c=80)
+        elem.residual: 0.0769s (c=80) [33002:n=40960:0.0379s, 33023:n=74240:0.0317s]
+      update: 1.1171s (c=80)
+        elem.update: 1.1113s (c=80) [33002:n=40960:0.0178s, 33023:n=74240:1.0865s]
+=== d3a_explicit_cdl_cpml[L] ===
+root: 0.0000s (c=0)
+  step: 5.6346s (c=25)
+    commit: 1.5068s (c=25)
+      commit.elements: 1.4837s (c=25)
+      commit.nodes: 0.0230s (c=25)
+    newStep: 1.9530s (c=25)
+      elem.update: 1.8440s (c=25) [33002:n=200000:0.1451s, 33023:n=116800:1.6342s]
+    solveCurrentStep: 2.1747s (c=25)
+      formUnbalance: 0.3706s (c=25)
+        dof.residual: 0.0107s (c=25)
+        elem.residual: 0.3596s (c=25) [33002:n=200000:0.2368s, 33023:n=116800:0.0864s]
+      update: 1.8036s (c=25)
+        elem.update: 1.7693s (c=25) [33002:n=200000:0.1442s, 33023:n=116800:1.5609s]
+=== d3b_explicit_bathe_cpml[S] ===
+root: 0.0000s (c=0)
+  step: 3.7923s (c=60)
+    commit: 0.5545s (c=60)
+      commit.elements: 0.5514s (c=60)
+      commit.nodes: 0.0025s (c=60)
+    newStep: 1.1517s (c=60)
+      elem.update: 1.1332s (c=60) [33002:n=30720:0.0151s, 33023:n=55680:1.1122s]
+    solveCurrentStep: 2.0859s (c=60)
+      formUnbalance: 0.0598s (c=60)
+        dof.residual: 0.0024s (c=60)
+        elem.residual: 0.0572s (c=60) [33002:n=30720:0.0287s, 33023:n=55680:0.0237s]
+      update: 2.0259s (c=60)
+        dof.residual: 0.0018s (c=60)
+        elem.residual: 0.0510s (c=60) [33002:n=30720:0.0265s, 33023:n=55680:0.0199s]
+        elem.update: 1.9582s (c=120) [33002:n=61440:0.0271s, 33023:n=111360:1.9201s]
+=== d3b_explicit_bathe_cpml[L] ===
+root: 0.0000s (c=0)
+  step: 7.0416s (c=20)
+    commit: 1.2164s (c=20)
+      commit.elements: 1.1962s (c=20)
+      commit.nodes: 0.0192s (c=20)
+    newStep: 1.8997s (c=20)
+      elem.update: 1.8098s (c=20) [33002:n=160000:0.1149s, 33023:n=93440:1.6413s]
+    solveCurrentStep: 3.9254s (c=20)
+      formUnbalance: 0.2991s (c=20)
+        dof.residual: 0.0082s (c=20)
+        elem.residual: 0.2907s (c=20) [33002:n=160000:0.1925s, 33023:n=93440:0.0698s]
+      update: 3.6260s (c=20)
+        dof.residual: 0.0081s (c=20)
+        elem.residual: 0.2941s (c=20) [33002:n=160000:0.1948s, 33023:n=93440:0.0696s]
+        elem.update: 3.2330s (c=40) [33002:n=320000:0.2294s, 33023:n=186880:2.8957s]
+=== d3c_explicit_sms_cons[S] ===
+root: 0.0000s (c=0)
+  step: 0.7275s (c=150)
+    commit: 0.0059s (c=150)
+      commit.elements: 0.0044s (c=150)
+      commit.nodes: 0.0014s (c=150)
+    newStep: 0.1681s (c=150)
+      elem.update: 0.1620s (c=150) [33002:n=105600:0.1584s]
+        brick.geo: 0.0370s (c=105600)
+    solveCurrentStep: 0.5533s (c=150)
+      formUnbalance: 0.2891s (c=150)
+        dof.residual: 0.0019s (c=150)
+        elem.residual: 0.2872s (c=150) [33002:n=105600:0.2834s]
+          brick.geo: 0.0368s (c=105600)
+      linearSolve: 0.0976s (c=150)
+        soe.trisolve: 0.0976s (c=150)
+      update: 0.1666s (c=150)
+        elem.update: 0.1624s (c=150) [33002:n=105600:0.1585s]
+          brick.geo: 0.0370s (c=105600)
+=== d4_mpm_modeA[S] ===
+root: 0.0000s (c=0)
+  mpm.a.step: 0.6337s (c=12)
+    mpm.a.prepare: 0.0498s (c=12)
+      mpm.a.p2g: 0.0078s (c=12)
+      mpm.a.repoint: 0.0206s (c=12)
+      mpm.a.support: 0.0201s (c=12)
+    step: 0.5839s (c=12)
+      commit: 0.0044s (c=12)
+        commit.elements: 0.0043s (c=12)
+          mpm.a.g2p: 0.0037s (c=12)
+      domainChanged: 0.0578s (c=12)
+        dc.clearAll: 0.0014s (c=12)
+        dc.handle: 0.0120s (c=12)
+        dc.numberDOF: 0.0116s (c=12)
+        dc.setSize: 0.0306s (c=12)
+          dc.s.fill: 0.0022s (c=12)
+          dc.s.graph: 0.0275s (c=12)
+      newStep: 0.0191s (c=12)
+        elem.update: 0.0185s (c=12) [33026:n=48000:0.0169s]
+      solveCurrentStep: 0.5024s (c=12)
+        formTangent: 0.2073s (c=46)
+          dof.tangent: 0.0053s (c=46)
+            soe.addA: 0.0025s (c=53042)
+          elem.tangent: 0.2017s (c=46) [33026:n=184000:0.1397s]
+            fastScatter.build: 0.0352s (c=12)
+            soe.addA: 0.0164s (c=184000)
+        formUnbalance: 0.0347s (c=58)
+          dof.residual: 0.0013s (c=58)
+          elem.residual: 0.0334s (c=58) [33026:n=232000:0.0262s]
+        linearSolve: 0.1858s (c=46)
+          soe.factor: 0.1209s (c=46)
+          soe.symbolic: 0.0477s (c=12)
+          soe.trisolve: 0.0169s (c=46)
+        update: 0.0739s (c=46)
+          elem.update: 0.0721s (c=46) [33026:n=184000:0.0660s]
+=== d5_mcft_2cld12[S] ===
+root: 0.0000s (c=0)
+  step: 6.4217s (c=24)
+    commit: 0.1513s (c=24)
+      commit.elements: 0.1513s (c=24)
+    newStep: 2.8670s (c=24)
+      elem.update: 2.8667s (c=24) [33025:n=96:2.8667s]
+    solveCurrentStep: 3.4033s (c=24)
+      update: 3.4028s (c=61)
+        elem.update: 3.4025s (c=61) [33025:n=244:3.4025s]
+=== d6a_shell_asdq4[S] ===
+root: 0.0000s (c=0)
+  step: 1.1056s (c=6)
+    commit: 0.1020s (c=6)
+      commit.elements: 0.1019s (c=6)
+    newStep: 0.1527s (c=6)
+      elem.tangent: 0.0497s (c=6) [203:n=2400:0.0483s]
+        soe.addA: 0.0010s (c=2400)
+      elem.update: 0.0809s (c=6) [203:n=2400:0.0807s]
+      soe.factor: 0.0192s (c=6)
+      soe.trisolve: 0.0025s (c=6)
+    solveCurrentStep: 0.8509s (c=6)
+      formTangent: 0.0484s (c=6)
+        elem.tangent: 0.0483s (c=6) [203:n=2400:0.0472s]
+      formUnbalance: 0.2656s (c=43)
+        elem.residual: 0.2652s (c=43) [203:n=17200:0.2636s]
+      linearSolve: 0.0380s (c=37)
+        soe.factor: 0.0186s (c=6)
+        soe.trisolve: 0.0193s (c=37)
+      update: 0.4972s (c=37)
+        elem.update: 0.4821s (c=37) [203:n=14800:0.4812s]
+        soe.trisolve: 0.0139s (c=37)
+=== d6a_shell_asdq4[L] ===
+root: 0.0000s (c=0)
+  step: 21.4579s (c=10)
+    commit: 1.4980s (c=10)
+      commit.elements: 1.4967s (c=10)
+      commit.nodes: 0.0013s (c=10)
+    newStep: 2.6486s (c=10)
+      elem.tangent: 0.8505s (c=10) [203:n=33600:0.8212s]
+        soe.addA: 0.0208s (c=33600)
+      elem.update: 1.1647s (c=10) [203:n=33600:1.1579s]
+      soe.factor: 0.5154s (c=10)
+      soe.trisolve: 0.1083s (c=10)
+    solveCurrentStep: 17.3112s (c=10)
+      convTest: 0.0087s (c=73)
+      formTangent: 0.8464s (c=10)
+        elem.tangent: 0.8441s (c=10) [203:n=33600:0.8166s]
+          soe.addA: 0.0205s (c=33600)
+      formUnbalance: 6.0625s (c=83)
+        dof.residual: 0.0069s (c=83)
+        elem.residual: 6.0549s (c=83) [203:n=278880:6.0140s]
+      linearSolve: 1.3247s (c=73)
+        soe.factor: 0.5172s (c=10)
+        soe.trisolve: 0.8075s (c=73)
+      update: 9.0541s (c=73)
+        elem.update: 8.3039s (c=73) [203:n=245280:8.2517s]
+        soe.trisolve: 0.7012s (c=73)
+=== d6b_shell_nldkgq[S] ===
+root: 0.0000s (c=0)
+  step: 1.0361s (c=6)
+    commit: 0.0996s (c=6)
+      commit.elements: 0.0996s (c=6)
+    newStep: 0.1561s (c=6)
+      elem.tangent: 0.1339s (c=6) [157:n=2400:0.1324s]
+        soe.addA: 0.0013s (c=2400)
+      soe.factor: 0.0192s (c=6)
+      soe.trisolve: 0.0025s (c=6)
+    solveCurrentStep: 0.7804s (c=6)
+      formTangent: 0.1339s (c=6)
+        elem.tangent: 0.1338s (c=6) [157:n=2400:0.1325s]
+          soe.addA: 0.0010s (c=2400)
+      formUnbalance: 0.5985s (c=39)
+        elem.residual: 0.5982s (c=39) [157:n=15600:0.5969s]
+      linearSolve: 0.0329s (c=33)
+        soe.factor: 0.0189s (c=6)
+        soe.trisolve: 0.0141s (c=33)
+      update: 0.0136s (c=33)
+        soe.trisolve: 0.0122s (c=33)
+=== d6b_shell_nldkgq[L] ===
+root: 0.0000s (c=0)
+  step: 18.4908s (c=10)
+    commit: 1.4480s (c=10)
+      commit.elements: 1.4465s (c=10)
+      commit.nodes: 0.0014s (c=10)
+    newStep: 2.5885s (c=10)
+      elem.tangent: 1.9499s (c=10) [157:n=33600:1.9187s]
+        soe.addA: 0.0249s (c=33600)
+      elem.update: 0.0014s (c=10) [157:n=33600:0.0006s]
+      soe.factor: 0.5184s (c=10)
+      soe.trisolve: 0.1098s (c=10)
+    solveCurrentStep: 14.4543s (c=10)
+      convTest: 0.0082s (c=68)
+      formTangent: 1.9452s (c=10)
+        elem.tangent: 1.9425s (c=10) [157:n=33600:1.9116s]
+          soe.addA: 0.0249s (c=33600)
+      formUnbalance: 10.4793s (c=78)
+        dof.residual: 0.0085s (c=78)
+        elem.residual: 10.4704s (c=78) [157:n=262080:10.4366s]
+      linearSolve: 1.2995s (c=68)
+        soe.factor: 0.5172s (c=10)
+        soe.trisolve: 0.7822s (c=68)
+      update: 0.7093s (c=68)
+        elem.update: 0.0094s (c=68) [157:n=228480:0.0037s]
+        soe.trisolve: 0.6558s (c=68)

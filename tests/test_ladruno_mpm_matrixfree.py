@@ -9,6 +9,7 @@ Verifies exact agreement between Mode A (`UmfPack` / `Pardiso`) and `mpm mode im
 """
 from __future__ import annotations
 
+import math
 import os
 import sys
 import time
@@ -620,6 +621,128 @@ print('RC=', rc, flush=True)
     print(f"[PASS R2-8(e) Refusal Lowest Index 1T=={n_high}T] {outs[1]}")
 
 
+def _run_2d_j2_slope(matrix_free: bool, jvp=()):
+    """WP-1478: an undrained 2D slope (LadrunoJ2, 1016 particles) loaded slowly to 1.25; collapse is near 1.42."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    cu, E, h = 50.0, 5.0e4, 1.25
+    s = h / 2
+    ops.nDMaterial("LadrunoJ2", 1, E / 1.2, E / 2.6, "-iso", "voce", math.sqrt(3.0) * cu, 0.0, 0.0, 0.0)
+    ops.timeSeries("Path", 7, "-time", 0.0, 300.0, 1.0e9, "-values", 0.0, 1.0, 1.0)
+    ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", h, "-cells", 32, 14, "-basis", "gimp")
+    ops.mpm("mode", "quasiStatic", *(["-matrixFree"] if matrix_free else []))
+    if matrix_free:
+        ops.mpm("solver", "matrixFree", "-tol", 1e-8, "-maxIter", 40, "-krylov", 150, *jvp)
+    n = 0
+    for i in range(64):
+        x = (i + 0.5) * s
+        top = 15.0 if x <= 15.0 else 5.0 if x >= 25.0 else 30.0 - x
+        k = 0
+        while (k + 0.5) * s < top:
+            n += 1
+            ops.mpm("particle", n, 1, 1, 2.0, s * s, "-x", x, (k + 0.5) * s, "-lp", s / 2, s / 2)
+            k += 1
+    ops.mpm("fix", "xmin", "x"); ops.mpm("fix", "xmax", "x"); ops.mpm("fix", "ymin", "xy")
+    ops.mpm("gravity", 0.0, -30.0); ops.mpm("timeSeries", 7); ops.mpm("antiLocking", "fbar")
+    ops.mpm("cut", 2.0, 0)
+    if not matrix_free:
+        ops.system("UmfPack"); ops.numberer("RCM"); ops.constraints("Transformation")
+        ops.integrator("LoadControl", 1.0); ops.test("NormUnbalance", 1e-7, 40, 0)
+        ops.algorithm("KrylovNewton"); ops.analysis("Static")
+    x0 = np.array(ops.mpm("particleData", "x"), dtype=float)
+    for dload in (50.0, 50.0, 25.0):
+        assert ops.mpm("analyze", 1, dload) == 0
+    return np.array(ops.mpm("particleData", "x"), dtype=float) - x0, _mf_counts()
+
+
+def _mf_counts():
+    return {k: int(ops.mpm("info", "mf" + k)) for k in ("NewtonIters", "ResEvals", "MatVecs", "FdFallbacks")}
+
+
+def test_wp1478_spreading_yield_keeps_the_tangent_product():
+    """WP-1478 (#1478): J2 yielding contracts slowly for two Newton iterations in a row with an exact
+    tangent. That alone must not trade the tangent product for finite differences."""
+    u_a, _ = _run_2d_j2_slope(False)
+    for jvp in ((), ("-jvp", "tangent")):
+        u_m, c = _run_2d_j2_slope(True, jvp)
+        du = np.linalg.norm(u_m - u_a) / np.linalg.norm(u_a)
+        print(f"[WP-1478 J2 slope {jvp}] du={du:.2e} {c}")
+        assert du < 1e-7
+        assert c["FdFallbacks"] == 0, c
+        assert c["ResEvals"] < 3 * c["NewtonIters"], c
+
+
+def _run_2d_sanisand_cap(jvp=()):
+    """WP-1478: SANISAND with IntScheme 1 (ModifiedEuler) and TanType 0, the elastic tangent: a product that
+    is wrong once the sand yields. A heavy elastic layer confines the sand; a strip presses on it."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.nDMaterial(
+        "LadrunoSANISAND", 1, 264.32, 0.3129, 0.6944, 1.3309, 0.71, 0.027,
+        0.83, 0.45, 101.0, 0.005, 1.3, 0.968, 3.5, 0.05, 5.75, 12.5, 1100.0, 2.0,
+        1, 0, "-Presidual", 5.0, "-maxSubsteps", 1000,
+    )
+    ops.nDMaterial("ElasticIsotropic", 2, 5.0e4, 0.3)
+    ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.5, "-cells", 6, 6, "-basis", "gimp")
+    ops.mpm("body", 1, "box", 0.0, 0.0, 3.0, 1.5, "-ppc", 2, "-mat", 1, "-rho", 2.0)
+    ops.mpm("body", 2, "box", 0.0, 1.5, 3.0, 2.0, "-ppc", 2, "-mat", 2, "-rho", 10.0)
+    ops.mpm("fix", "xmin", "x"); ops.mpm("fix", "xmax", "x"); ops.mpm("fix", "ymin", "xy")
+    ops.mpm("gravity", 0.0, -9.81); ops.mpm("antiLocking", "fbar")
+    ops.mpm("mode", "implicit", "-matrixFree")
+    ops.mpm("solver", "matrixFree", "-tol", 1e-7, "-maxIter", 60, "-krylov", 80, "-newmark", 0.6, 0.3025, *jvp)
+    assert ops.mpm("analyze", 5, 0.2) == 0
+    ops.mpm("stage", 1, 1)
+    ops.mpm("gridvel", "cap", "box", 0.99, 1.99, 2.01, 2.01, "v", 0.0, -0.02)
+    x0 = np.array(ops.mpm("particleData", "x"), dtype=float)
+    c0 = _mf_counts()
+    assert ops.mpm("analyze", 4, 0.01) == 0
+    c = {k: v - c0[k] for k, v in _mf_counts().items()}
+    return np.array(ops.mpm("particleData", "x"), dtype=float) - x0, c
+
+
+def test_wp1478_inexact_tangent_is_still_left():
+    """WP-1478: the guard keeps its job. With a wrong tangent the default leaves the product and converges in
+    fewer Newton iterations than `-jvp tangent`, which stays on it because the user asked."""
+    u_d, c_d = _run_2d_sanisand_cap()
+    u_t, c_t = _run_2d_sanisand_cap(("-jvp", "tangent"))
+    du = np.linalg.norm(u_t - u_d) / np.linalg.norm(u_d)
+    print(f"[WP-1478 SANISAND TanType 0] default {c_d} | -jvp tangent {c_t} | du={du:.2e}")
+    assert c_d["FdFallbacks"] > 0 and c_t["FdFallbacks"] == 0
+    assert 2 * c_d["NewtonIters"] < c_t["NewtonIters"]
+    assert du < 1e-4
+
+
+def test_wp1478_explicit_jvp_is_kept_and_restored(tmp_path):
+    """WP-1478: `mpm debug matrixFreeConfig` index 14 reads 1 = tangent by default, 2 = `-jvp tangent` given,
+    0 = fd. A later `mpm solver` without -jvp keeps it, and so does a restart pack."""
+    def jvp():
+        return ops.mpm("debug", "matrixFreeConfig")[14]
+
+    def model():
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.nDMaterial("ElasticIsotropic", 1, 1.0e7, 0.3)
+        ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.5, "-cells", 4, 4, "-basis", "bspline2")
+        ops.mpm("body", 1, "box", 0.0, 0.0, 2.0, 2.0, "-ppc", 2, "-mat", 1, "-rho", 2000.0)
+        ops.mpm("fix", "ymin", "xy"); ops.mpm("gravity", 0.0, -10.0)
+        ops.mpm("mode", "implicit", "-matrixFree")
+
+    for i, (args, code) in enumerate((((), 1.0), (("-jvp", "tangent"), 2.0), (("-jvp", "fd"), 0.0))):
+        model()
+        ops.mpm("solver", "matrixFree", *args)
+        ops.mpm("solver", "matrixFree", "-tol", 1e-8)
+        assert jvp() == code
+        assert ops.mpm("analyze", 1, 0.01) == 0
+        ops.database("File", str(tmp_path / f"jvp{i}"))
+        assert ops.save(1) in (0, None)
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.database("File", str(tmp_path / f"jvp{i}"))
+        assert ops.restore(1) in (0, None)
+        assert jvp() == code
+    ops.wipe()
+
+
 if __name__ == "__main__":
     test_2d_elastic_transient_parity()
     test_2d_elastic_quasistatic_parity()
@@ -632,4 +755,6 @@ if __name__ == "__main__":
     test_r28_threaded_trial_refusal_lowest_index()
     test_material_statelessness_audit()
     test_3d_dp_parity_and_speedup()
+    test_wp1478_spreading_yield_keeps_the_tangent_product()
+    test_wp1478_inexact_tangent_is_still_left()
     print("\nALL END-TO-END OPENSEESPY PARITY, AUDIT & 3D SPEEDUP TESTS PASSED!")

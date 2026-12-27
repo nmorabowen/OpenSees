@@ -298,11 +298,13 @@ def test_dynamic_leg():
 
 # ------------------------------------------------------------------------------------------------ 4. default
 # Pinned on the build BEFORE WP-291 (e3a18da6c, win32 / MSVC): sha256 over float.hex of [q, stress(6),
-# tangent(36), implexError] at every step of the short deck below, and q at its last step.
+# tangent(36), implexError] at every step of the short deck below, and q at its last step. The two HSsmall
+# rows were pinned again by WP-323, whose strain measure gives the same numbers on this triaxial path but not
+# the same bits: stress, tangent and implexError moved by at most 1.0e-12 relative. "hs" did not move.
 _PIN = {
     "hs": ("ac664ca07fef1da156e130eccc1afbaa82adb780508fccc189b97a3e55b9d587", 252.84345506551136),
-    "hss": ("1ea0b9a49a2af8eac15cc822034a61643b6f29908b52c5aec7c3bb0250d8ff85", 253.0197615203157),
-    "hss_frozen": ("e899dbd47795f58207f198a2474b8bdd2cf0e4fb5eeff16fd2e578fccd12692c", 253.0197615203337),
+    "hss": ("271bfd5e8b22c84aba12fe4cc3206fb0240e00b7107c6f7e8d05de9b035cebb0", 253.01976152031926),
+    "hss_frozen": ("1815127abdfb366ca9b0b4c46fad12b70ae9082b004cb8c89024c7bf61382276", 253.01976152029226),
 }
 _SHORT = [1.0] * 12 + [0.5] * 4 + [0.1] * 3 + [1.0] * 11      # h = 1e-3
 _PIN_MATS = {"hs": HS + ["-implex"], "hss": HSS + ["-implex"],
@@ -329,7 +331,7 @@ def _short_digest(mat):
 @pytest.mark.parametrize("key", sorted(_PIN))
 def test_default_bit_identity(key):
     """-implex with no clock option and with `-implexClock step` run the old expression: the same bits as each other
-    and, on win32, as the build before WP-291 (stress, tangent and implexError at every step, through a halving and a
+    and, on win32, as the pinned build (stress, tangent and implexError at every step, through a halving and a
     1/10 cut). Elsewhere the pinned last q holds to 1e-9 relative."""
     d0, q0 = _short_digest(_PIN_MATS[key])
     d1, q1 = _short_digest(_PIN_MATS[key] + ["-implexClock", "step"])

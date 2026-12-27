@@ -1,6 +1,6 @@
 # Building Ladruno OpenSees
 
-End-user procedure for compiling this fork from source on Windows. All commands are run from the fork's root directory (the directory containing this `BUILDING.md`).
+End-user procedure for compiling this fork from source on Windows; for Linux, see [Linux](#linux). All commands are run from the fork's root directory (the directory containing this `BUILDING.md`).
 
 For the *why* behind toolchain choices, patches, and gotchas, see [Ladruno_internal/01_compilation_journal.md](Ladruno_internal/01_compilation_journal.md). This file only documents the *what* and *how*.
 
@@ -167,6 +167,45 @@ Produces `Ladruno_files\Ladruno_OpenSees_<version>_setup.exe`: a single self-con
 The older zip + `install.ps1` packager (`make_installer.ps1`) was **removed**: it
 had produced no shipped artifact since the Inno wizard landed, and having two
 peer-looking packagers next to each other was a standing source of confusion.
+
+## Linux
+
+`Ladruno_scripts/build.sh` is the Linux counterpart of `build.bat`. It needs Podman (rootless is fine) and git, nothing
+else: the compiler, Conan, MKL, Intel MPI and MUMPS come from a container image that matches the Linux CI (Ubuntu 24.04, GCC 13), so the
+host's own compiler does not matter. The first run also builds that image.
+
+```bash
+Ladruno_scripts/build.sh             # the same 5 targets as on Windows -> dist/
+Ladruno_scripts/build.sh test        # the Zone-A suite on that build
+Ladruno_scripts/build.sh test-mpi    # the tests that launch MPI ranks
+Ladruno_scripts/build.sh install     # use it in $OPENSEES_VENV, and put OpenSees, OpenSeesSP, OpenSeesMP on PATH
+```
+
+`LADRUNO_FLAVOR` picks the solvers of `OpenSees` and `opensees.so`; each flavor has its own tree under `build/`:
+
+| Flavor | FEAST | `system Pardiso` | Use |
+|---|---|---|---|
+| `mkl` (default) | yes | one thread | what the `-mkl` Linux release ships |
+| `threaded` | no | `OMP_NUM_THREADS` threads | one big model at a time |
+| `free` | no | no | what Zone-A builds and tests |
+
+Measured on an 8-core laptop (2026-12-25, `free` and `mkl`): 6.5 min with an empty compiler cache, 13 s in a new worktree,
+40 s after a new commit; Zone-A 10 min. The cache is `~/.cache/ladruno-build`, shared by all worktrees.
+
+- The module takes Python's symbols from the interpreter and does not link `libpython`, so it loads in uv and conda
+  environments. It is built for Python 3.12.
+- `test` runs in a throwaway copy of the worktree and splits the files over processes. CI runs them in one process, so only
+  CI sees state that leaks from one file to another; `test -n 0 -m zone_a` does the same here.
+- `OpenSeesSP`, `OpenSeesMP` and `openseesmp` use the Windows set: Intel MPI, MUMPS 5.5.1 (double and single) and MKL's
+  ScaLAPACK. The MPI runtime is bundled in `dist/`, so the machine needs none. Start ranks with that launcher, which is set
+  for one machine; another MPI's `mpirun` does not work:
+
+  ```bash
+  ladruno-mpiexec -n 4 OpenSeesMP model.tcl
+  ladruno-mpiexec -n 4 python model.py        # import openseesmp
+  ```
+- This build is for workstations. For the cluster, see
+  [the esmeralda guide](Ladruno_internal/02_esmeralda_linux_build_guide.md).
 
 ## Troubleshooting
 

@@ -439,6 +439,14 @@ OPS_DomainModalProperties(void)
         ++loc;
     }
 
+    // Ladruno #1555: compute() ends the process when there are no eigenvalues,
+    // which is where a script that catches a failed eigen would arrive
+    if (theAnalysisModel->getDomainPtr() == nullptr ||
+        theAnalysisModel->getDomainPtr()->getNumEigenvalues() < 1) {
+        opserr << "modalProperties Error: no eigenvalues available, call eigen first.\n";
+        return -1;
+    }
+
     // create the modal properties, compute them,
     // and add them to the domain
     DomainModalProperties modal_props(unorm);

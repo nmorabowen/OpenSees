@@ -29,6 +29,7 @@
 //                   stress scale (Model C's strip has no zz or yz equation).
 #include "LadrunoRCKernel.h"
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -329,8 +330,9 @@ int main()
     }
     // ---------------- R7: a flat gamma_yz direction under -lateralNoRoot modelC ----------------
     {
-        static_assert(sizeof(RCHist) == 32 * sizeof(double), "R7 replays a 32-double RCHist");
-        RCHist h; std::memcpy(&h, R7_HIST, sizeof(RCHist));
+        // the dump has the 32 fields up to tsScale; fields added later (WP-321 on) belong to add-ons that are off here
+        static_assert(offsetof(RCHist, tsEmax) == 32 * sizeof(double), "R7 replays the first 32 doubles of RCHist");
+        RCHist h; histZero(h); std::memcpy(static_cast<void*>(&h), R7_HIST, 32 * sizeof(double));
         const double ep0[2] = {0.0, 0.0};
         int st[2]; double q[2] = {0, 0}, sc = 0.0, lat[3] = {0, 0, 0}; bool nr1 = false;
         for (int mode = 0; mode < 2; ++mode) {

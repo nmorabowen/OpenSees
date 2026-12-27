@@ -477,6 +477,10 @@ def test_elastic_tangent_vs_oracle():
 # plane-stress isotropic moduli (independent of the wrapper). NDTest can only feed a
 # 6-comp strain (3D), so reduced views are reached through the `quad` element
 # (PlaneStrain/PlaneStress) and `bbarQuad` (AxiSymmetric2D), exactly as #90 did.
+# bbarQuad requests the 4-component AxiSymmetric2D copy but runs plane-strain kinematics
+# (hoop strain 0), so the AxiSymmetric hoop path is NOT exercised here; the hoop-strain
+# host is LadrunoQuad -type AxiSymmetric (WP-294 G21, tests/test_wp294_g21_axisym_quad.py,
+# which does not run LadrunoConcrete3D).
 # AxiSym shares the PlaneStrain mapping machinery; PlateFiber shares the PlaneStress
 # condensation machinery (so the two gated archetypes cover all four views' code).
 # ===========================================================================

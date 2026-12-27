@@ -66,6 +66,7 @@ class ElasticIsotropicPlateFiber : public ElasticIsotropicMaterial
     NDMaterial *getCopy (void);
     const char *getType (void) const;
     int getOrder (void) const;
+    bool ladrunoResponseStored(void) const { return true; }   // Ladruno WP-308
     
   protected:
 

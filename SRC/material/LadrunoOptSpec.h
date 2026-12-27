@@ -186,12 +186,16 @@ static const OptSpec kLadrunoRCOptions[] = {
   {"-betaC", 1, "PR-877"}, {"-crackedNu", 1, "PR-877"},
   // Ladruno WP-241: spatial add-on plane (beam fibres) and the damage crack gate
   {"-addonPlane", 1, "WP-241"}, {"-crackGate", 1, "WP-241"},
+  // Ladruno WP-322: crack-shear law of the fixed cracks (LadrunoRCConcrete only)
+  {"-crackShearLaw", 1, "WP-322"},
   // Ladruno WP-243: smeared ties of the BeamFiber view (LadrunoRCConcrete only; RCF refuses them)
   {"-ties", 4, "WP-243"}, {"-tieHardening", 1, "WP-243"}, {"-crackCheck", 3, "WP-243"},
   // Ladruno WP-247: what the BeamFiber view does when the lateral balance has no root
   {"-lateralNoRoot", 1, "WP-247"},
   // Ladruno WP-263: the dual-number tangent (tangentMode 3, opt-in; default stays mode 0)
   {"-dualTangent", 0, "WP-263"},
+  // Ladruno WP-260r2: the IMPL-EX extrapolation ratio (step = a constant ratio)
+  {"-implexClock", 1, "WP-260r2"},
 };
 
 // ---------------------------------------------------------------------------

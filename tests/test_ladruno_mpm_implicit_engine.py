@@ -165,7 +165,7 @@ REFUSAL_RULE = {
     "refuse_ladrunogeneralizedalpha": "LadrunoGeneralizedAlpha (33014)",
     "refuse_variabletransient": "VariableTransient is refused",
     "refuse_arclength": "arc-length is out of scope",
-    "refuse_dispcontrol_gridnode": "DisplacementControl is refused",
+    "refuse_dispcontrol_gridnode": "is refused: never on a grid node",   # WP-232n: an FE node may be driven
 }
 
 
@@ -288,18 +288,30 @@ def test_particle_tangent_against_finite_differences():
     plane strain, on the self-weight column -- undeformed (consistent to 3e-6: the hypo
     kinematics) and after five quasi-static steps (about 1e-3: the tangent is LadrunoBrick's
     hypo assembly, not the exact linearisation of the Hughes-Winget increment). The FD has
-    converged when eps 1e-8 and 1e-9 agree."""
+    converged when eps 1e-8 and 1e-9 agree. Those rows are `mpm tangent reduced`; since WP-318 the
+    default, `full`, is the derivative of the force: <= 1e-6 at both states, at the steps of its
+    gate T1 (1e-6 h and 1e-7 h)."""
     ops = _ops()
     c = H.case_by_name("column_selfweight_small_qs")
     for name, args in H.model_commands(c):
         getattr(ops, name)(*H._py_args(args))
     for name, args in H.analysis_commands(c):
         getattr(ops, name)(*H._py_args(args))
+
+    def full():
+        ops.mpm("tangent", "full")
+        for eps in (1e-6 * c["h"], 1e-7 * c["h"]):
+            r = list(ops.mpm("debug", "tangentCheck", 1e-6, eps))
+            assert r[4] == 80 and r[0] <= 1e-6, (eps, r)
+        ops.mpm("tangent", "reduced")
+
+    full()
     a = list(ops.mpm("debug", "tangentCheck", 1e-6, 1e-8))
     b = list(ops.mpm("debug", "tangentCheck", 1e-6, 1e-9))
     assert a[4] == 80 and a[0] < 1e-5 and abs(a[0] - b[0]) < 0.1 * a[0] + 1e-9, (a, b)
     for _ in range(5):
         ops.mpm("analyze", 1, c["dt"])
+    full()
     a = list(ops.mpm("debug", "tangentCheck", 1e-6, 1e-8))
     b = list(ops.mpm("debug", "tangentCheck", 1e-6, 1e-9))
     assert a[0] < 5e-3 and abs(a[0] - b[0]) < 0.01 * a[0], (a, b)

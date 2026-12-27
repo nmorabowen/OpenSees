@@ -118,7 +118,7 @@ Q3 asks the owner.
 ### D4 — `-implexControl tol tmin`: the trial-time companion, opt-in, refusing at the trial
 
 For users who want error-controlled steps now, `-implexControl` keeps today's behaviour (the companion at every iterate) and
-adds ASDConcrete3D's error rule: refuse the trial when `e > tol` while `dt >= tmin dt_0`, and refuse when the companion fails.
+adds ASDConcrete3D's error rule: refuse the trial when `e > tol` while `dt >= tmin dt_0` (WP-315: `|dt| >= tmin |dt_0|`, because the signed test never refused on a falling load factor), and refuse when the companion fails.
 Every refusal is at the trial, so it is recoverable on forwarding hosts (`LadrunoBrick`, `LadrunoQuad`, `LadrunoSolidShell`,
 `LogStrainNDMaterial`, `TenNodeTetrahedron`). This is what `Domain.cpp`'s abort message already tells `-implex` users to use
 ("the recoverable alternative is -implexControl, which refuses at the trial"); today the parser rejects the flag

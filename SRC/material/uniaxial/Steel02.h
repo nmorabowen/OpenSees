@@ -63,6 +63,7 @@ class Steel02 : public UniaxialMaterial
     
 
     const char *getClassType(void) const {return "Steel02";};
+    bool ladrunoResponseStored(void) const { return true; }   // Ladruno WP-308
 
     double getInitialTangent(void);
     UniaxialMaterial *getCopy(void);

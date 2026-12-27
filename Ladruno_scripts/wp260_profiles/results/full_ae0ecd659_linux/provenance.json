@@ -1,0 +1,35 @@
+{
+  "what": "Runtime provenance of the WP-260w2 re-baseline (manifest.json in this folder): the WP-260 table re-timed on ladruno ae0ecd659 (260a, 260b, 260c2, 260f, 260f2, 260q merged), plus the d6a/d6b layered-shell decks.",
+  "decision": "https://github.com/nmorabowen/OpenSees/pull/1407",
+  "run": {
+    "slurm_job": 19300,
+    "exclusive_node": true,
+    "same_node_as": "the WP-260w1 re-baseline (job 17488, results/full_325bac210_linux)",
+    "start_utc": "2026-12-21T06:01:07Z",
+    "end_utc": "2026-12-21T06:21:25Z",
+    "harness_commit": "4860d39dd",
+    "command": "run_profiles.py --full --verify-d2-linear --max-load 10.0 --pyd <campaign>/bin/opensees.so --exe <campaign>/bin/OpenSees",
+    "summarize": "summarize.py --from-json results/full_ae0ecd659_linux --export-json results/full_ae0ecd659_linux --max-load 10.0 --in-baseline 260a,260b,260c2,260f,260f2,260q --loop-chunk 4 --out-results RESULTS_ae0ecd659.md"
+  },
+  "build": {
+    "commit": "ae0ecd65966da41ec84d48d28bf78d4d85948f34",
+    "compiler": "GCC 11.4 (Ubuntu 22.04 build host)",
+    "cmake": "-DLADRUNO_MKL_PARDISO_LINUX=ON -DLADRUNO_MKL_PARDISO_LINUX_THREADED=ON, MKL 2024.2.2 intel_lp64 + gnu_thread + core, libgomp; LADRUNO_OPENMP element loop ON",
+    "opensees.so": "OpenSeesPy target, renamed"
+  },
+  "checks": [
+    "ladrunoBuild of the executable and of the Python module both read ae0ecd65966da41ec84d48d28bf78d4d85948f34 before the run.",
+    "Every binary's shared libraries resolved (no 'not found').",
+    "Pre-check: a D2 smoke run carried cpu_load_during_ext_pct on every record.",
+    "All 155 records ok; host CPU load at most 0.12 % before, 0.25 % after and 0.27 % during the runs."
+  ],
+  "ladrunoBuild": "ae0ecd65966da41ec84d48d28bf78d4d85948f34",
+  "binaries_sha256": {
+    "OpenSees": "1482b9dd17e4eb8ddc543a36e8b1b3a060f24e2171324fcf75c8610f362d32fd",
+    "opensees.so": "96c979a146318dd9663b0101445644055d552888b0b7288fc87dc312798e6c77"
+  },
+  "cpu_model": "AMD Ryzen 9 9950X 16-Core Processor",
+  "logical_cpus": 32,
+  "os": "Debian GNU/Linux 13 (trixie), kernel 6.12.107",
+  "python": "3.10.22"
+}

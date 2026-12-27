@@ -17,6 +17,13 @@ and ZERO SRC/ edits:
   - d5_mcft_2cld12         : 2CLD12 RC column (LadrunoForceBeamColumn -monolithic +
                              LadrunoNDFiber + LadrunoMCFTStrip -cyclicDegradation) (S)
 
+Plus two decks outside D1, added by WP-260w2 (no D1 deck contains a shell):
+  - d6a_shell_asdq4        : layered RC wall, ASDShellQ4 + LayeredShell (ASDConcrete3D layers +
+                             PlateRebar), rigid top beam, Pardiso + KrylovNewton -reuseFactor 3,
+                             DisplacementControl (S, L >= 8x S). Threaded since WP-192.
+  - d6b_shell_nldkgq       : the same wall, mesh, section and loading with ShellNLDKGQ, which does
+                             not opt in to the threaded element loops (S, L)
+
 Note: This module NEVER imports `h5py` so child processes importing `opensees.pyd` avoid HDF5
 library conflicts. Parent processes generate `.h5drm` files and pass `h5drm_path` via args.
 """
@@ -64,6 +71,16 @@ SIZE_SPECS: Dict[str, Dict[str, Dict]] = {
     "d5_mcft_2cld12": {
         "smoke": {"n_strips": 24, "nsteps": 6},
         "S": {"n_strips": 40, "nsteps": 24},
+    },
+    "d6a_shell_asdq4": {
+        "smoke": {"nx": 6, "nz": 6, "nsteps": 4},
+        "S": {"nx": 20, "nz": 20, "nsteps": 6},               # 400 shells
+        "L": {"nx": 56, "nz": 60, "nsteps": 10},               # 3,360 shells (8.4x S)
+    },
+    "d6b_shell_nldkgq": {
+        "smoke": {"nx": 6, "nz": 6, "nsteps": 4},
+        "S": {"nx": 20, "nz": 20, "nsteps": 6},
+        "L": {"nx": 56, "nz": 60, "nsteps": 10},
     },
 }
 
@@ -643,6 +660,120 @@ def run_d5_mcft_2cld12(ops, *, size: str = "S", **_kw) -> Dict:
     }
 
 
+# --------------------------------------------------------------------------- #
+#  D6 (WP-260w2): layered RC-shell wall                                       #
+# --------------------------------------------------------------------------- #
+# Backbones of the Paper 1 building decks (the same numbers as the WP-192 shell tests).
+_D6_TE = [0.0, 0.00011553, 0.00019255, 0.00439755, 0.0216028, 0.216028]
+_D6_TS = [0.0, 3.276, 3.64, 0.728, 0.00364, 0.00364]
+_D6_TD = [0.0, 0.0, 0.259259, 0.992231, 0.999992, 0.999999]
+_D6_CE = [0.0, 0.000641834, 0.000903853, 0.00116587, 0.00142789, 0.00168991,
+          0.00195193, 0.00221394, 0.00247596, 0.00273798, 0.003, 0.28206, 0.28262]
+_D6_CS = [0.0, 18.2, 24.0932, 28.0248, 30.8124, 32.8264, 34.2723, 35.278, 35.9297,
+          36.2886, 36.4, 7.28, 7.28]
+_D6_CD = [0.0, 0.0, 0.0, 0.0, 0.0283541, 0.109709, 0.184949, 0.252924, 0.314092,
+          0.369252, 0.419201, 0.998847, 0.998849]
+_D6_HYST = [491.0, 0.002455, 492.18599, 0.02, 652.29469, 0.1,
+            -491.0, -0.002455, -492.18599, -0.02, -652.29469, -0.1, 0.5, 0.8, 0.0, 0.0]
+
+
+def _run_d6_shell_wall(ops, deck_key: str, *, size: str) -> Dict:
+    """3.0 x 3.0 m x 206 mm wall in the xz plane, fixed base, rigid top beam, 5 % axial load, then a
+    monotonic in-plane push past cracking (IMPL-EX concrete: the implicit law stalls at crack onset).
+    `d6a`/`d6b` differ in the element class only."""
+    sp = SIZE_SPECS[deck_key][size]
+    nx, nz, nsteps = sp["nx"], sp["nz"], sp["nsteps"]
+    L, H = 3000.0, 3000.0
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.nDMaterial("ASDConcrete3D", 1, 28356.2, 0.2, "-Te", *_D6_TE, "-Ts", *_D6_TS,
+                   "-Td", *_D6_TD, "-Ce", *_D6_CE, "-Cs", *_D6_CS, "-Cd", *_D6_CD,
+                   "-Kc", 2.0 / 3.0, "-implex", "-crackPlanes", 4, 4, 45.0,
+                   "-autoRegularization", 6.37755)
+    ops.uniaxialMaterial("Hysteretic", 2, *_D6_HYST)
+    ops.nDMaterial("PlateFromPlaneStress", 3, 1, 11910.0)
+    ops.nDMaterial("PlateRebar", 4, 2, 0.0)
+    ops.nDMaterial("PlateRebar", 5, 2, 90.0)
+    # cover | bars x, z | 3 core layers | bars z, x | cover
+    layers = [(3, 25.0), (4, 1.5), (5, 1.5), (3, 50.0), (3, 50.0), (3, 50.0),
+              (5, 1.5), (4, 1.5), (3, 25.0)]
+    ops.section("LayeredShell", 10, len(layers), *[v for ly in layers for v in ly])
+
+    def nid(i: int, k: int) -> int:
+        return 1 + i + (nx + 1) * k
+
+    for k in range(nz + 1):
+        for i in range(nx + 1):
+            ops.node(nid(i, k), L * i / nx, 0.0, H * k / nz)
+    etag = 1
+    for k in range(nz):
+        for i in range(nx):
+            conn = (nid(i, k), nid(i + 1, k), nid(i + 1, k + 1), nid(i, k + 1))
+            if deck_key == "d6a_shell_asdq4":
+                ops.element("ASDShellQ4", etag, *conn, 10, "-noeas", "-drillingNL",
+                            "-local", 1.0, 0.0, 0.0)
+            else:
+                ops.element("ShellNLDKGQ", etag, *conn, 10)
+            etag += 1
+
+    for i in range(nx + 1):
+        ops.fix(nid(i, 0), 1, 1, 1, 1, 1, 1)
+    master = nid(nx // 2, nz)
+    for i in range(nx + 1):
+        if nid(i, nz) != master:
+            ops.rigidLink("beam", master, nid(i, nz))
+
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(master, 0.0, 0.0, -0.05 * 36.4 * L * 200.0, 0.0, 0.0, 0.0)
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("Pardiso")
+    ops.test("NormDispIncr", 1e-7, 50)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    if ops.analyze(1) != 0:
+        raise RuntimeError(f"{deck_key} axial preload failed")
+    ops.loadConst("-time", 0.0)
+    ops.wipeAnalysis()
+
+    ops.timeSeries("Linear", 2)
+    ops.pattern("Plain", 2, 2)
+    ops.load(master, 1.0e5, 0.0, 0.0, 0.0, 0.0, 0.0)
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("Pardiso")
+    # The step counts stop before the cracking wall forks: threaded MKL PARDISO is not reproducible
+    # in the last digits, and from step 8 at S that noise picks between two crack patterns (3 of 24
+    # runs took 10 iterations instead of 8). The harness refuses a deck whose call counts differ
+    # between modes. With MKL on one thread every run is bit-identical at 1 and 8 element threads.
+    ops.test("NormDispIncr", 1e-5, 100)
+    ops.algorithm("KrylovNewton", "-maxDim", 20, "-reuseFactor", 3, "-reuseIter", 8)
+    ops.integrator("DisplacementControl", master, 1, 0.25)
+    ops.analysis("Static")
+
+    return {
+        "kind": "Static",
+        "dt": None,
+        "nsteps": nsteps,
+        "nelm": nx * nz,
+        "ndof_est": 6 * (nx + 1) * (nz - 1) + 6,
+        "size": size,
+        "family": "D6a-Shell-ASDShellQ4" if deck_key == "d6a_shell_asdq4" else "D6b-Shell-NLDKGQ",
+        "constraints": "Transformation",
+    }
+
+
+def run_d6a_shell_asdq4(ops, *, size: str = "S", **_kw) -> Dict:
+    return _run_d6_shell_wall(ops, "d6a_shell_asdq4", size=size)
+
+
+def run_d6b_shell_nldkgq(ops, *, size: str = "S", **_kw) -> Dict:
+    return _run_d6_shell_wall(ops, "d6b_shell_nldkgq", size=size)
+
+
 DECKS: Dict[str, Callable] = {
     "d1a_brick_sanisand": run_d1a_brick_sanisand,
     "d1b_brick_concrete3d": run_d1b_brick_concrete3d,
@@ -652,4 +783,6 @@ DECKS: Dict[str, Callable] = {
     "d3c_explicit_sms_cons": run_d3c_explicit_sms_cons,
     "d4_mpm_modeA": run_d4_mpm_modeA,
     "d5_mcft_2cld12": run_d5_mcft_2cld12,
+    "d6a_shell_asdq4": run_d6a_shell_asdq4,
+    "d6b_shell_nldkgq": run_d6b_shell_nldkgq,
 }

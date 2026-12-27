@@ -59,3 +59,19 @@ apex block (exit 7) pinned sigma = p_cut I. Quirks `WP-285-hs-floored-apex-tensi
 and `WP-285-hs-detached-tension-corner-tangent-is-singular`.
 The cap-on associated T5 wall (#1264) is a different mechanism (regime chattering, no jump); on
 WP-285 pin 14c6fa0cc it still walls, later (s/B 0.0028825, 45.25 kPa; comment on #1264).
+
+#### Follow-up (WP-317)
+
+One jump is left, with the hardening cap active. The cut is tested on the trial only. A trial just
+above it goes to the shear + cap corner (regime 4), whose plastic compaction can bring p below the
+cut; a trial just below it returns p = p_cut with q on the un-hardened cap. So sigma(eps) jumps at
+p_tr = p_cut: one LadrunoBrick from 2 kPa, c 10, phi 20, E50 30000: 0.55 kPa across a strain
+difference of 1e-15 (regime 4, p -0.146 kPa, to regime 6, p 0). With `-sigmat 1000` (cut at the cone
+apex) or `-tension rankine` there is no jump.
+- **Bites:** any static solve with c > 0 and a free surface. In a strength reduction of a slope the
+  points beside the crest flip between the two regimes with period 3, 0.1 to 0.4 kN stay out of
+  balance, and Newton gives up long before the slope fails (F 1.125 instead of 1.35 at 40 x 20).
+  A smaller step, `-cornerSens dual`, a line search or a modified Newton do not help.
+- **Do this:** find the factor with the transient march of the 210 plan, "Strength reduction". In a
+  static analysis use `-tension rankine`, or `-sigmat` above c cot(phi) if tension is acceptable.
+- Same cause as #1368 (the cut is not enforced after the cap regimes); the kernel is unchanged here.

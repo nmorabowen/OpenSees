@@ -77,7 +77,10 @@ class LadrunoAEMInterface2D : public Element
       bool corotational,
       bool includeKg,
       bool cutRebarOnMatrixSep,
-      const std::vector<RebarInput>& rebars);
+      const std::vector<RebarInput>& rebars,
+      bool gridShear = false,
+      double volI = 0.0,
+      double volJ = 0.0);
   LadrunoAEMInterface2D();
   ~LadrunoAEMInterface2D();
 
@@ -95,6 +98,8 @@ class LadrunoAEMInterface2D : public Element
   int revertToLastCommit(void);
   int revertToStart(void);
   int update(void);
+  int setRayleighDampingFactors(
+      double alphaM, double betaK, double betaK0, double betaKc) override;
   void onActivate(void) override {}
   void onDeactivate(void) override {}
 
@@ -130,6 +135,21 @@ class LadrunoAEMInterface2D : public Element
   double thickness(void) const { return thickness_; }
   int nSprings(void) const { return nSprings_; }
   bool corotational(void) const { return corotational_; }
+  bool gridShear(void) const { return gridShear_; }
+  bool principal(void) const { return mat_.principal; }
+  double volI(void) const { return volI_; }
+  double volJ(void) const { return volJ_; }
+  bool volumeSeenI(void) const { return volumeSeenI_; }
+  bool volumeSeenJ(void) const { return volumeSeenJ_; }
+  void markVolumeSeenI(void) { volumeSeenI_ = true; }
+  void markVolumeSeenJ(void) { volumeSeenJ_ = true; }
+  const LadrunoAEMKernel2D::MatrixMat2D& matParams(void) const { return mat_; }
+  double sigma2(void) const { return iface_.sigma2; }
+  void setSigma2(double s2) { iface_.sigma2 = s2; }
+  bool isWhole(void) const;
+  void addBlockStress(double Si[4], double Sj[4]) const;
+  bool faceVolumeGeometry(
+      double& area, double nOutI[2], double rI[2], double rJ[2]) const;
   const std::vector<RebarInput>& rebarInputs(void) const { return rebars_; }
   bool isValid(void) const { return valid_; }
   double committedDamage(void) const;
@@ -142,6 +162,8 @@ class LadrunoAEMInterface2D : public Element
  private:
   void buildInterfaceFromDomain(Domain* theDomain);
   double computeMaxCrackWidth(void) const;
+  bool allMatrixSpringsCut(void) const;
+  void syncActingRayleighFactors(void);
 
   ID connectedExternalNodes_;
   Node* theNodes_[2];
@@ -153,6 +175,11 @@ class LadrunoAEMInterface2D : public Element
   int nSprings_;
   LadrunoAEMKernel2D::MatrixMat2D mat_;
   bool shearLocking_;
+  bool gridShear_;
+  double volI_;
+  double volJ_;
+  bool volumeSeenI_ = false;
+  bool volumeSeenJ_ = false;
   bool corotational_;
   bool includeKg_;
   bool cutRebarOnMatrixSep_;
@@ -162,10 +189,20 @@ class LadrunoAEMInterface2D : public Element
   LadrunoAEMKernel2D::Interface2DData iface_;
   bool valid_;
 
+  // user-supplied Rayleigh factors (saved in sendSelf; restored on reset;
+  // base Element holds the currently acting factors per #1467/#1469/#1477)
+  double userAlphaM_ = 0.0;
+  double userBetaK_ = 0.0;
+  double userBetaK0_ = 0.0;
+  double userBetaKc_ = 0.0;
+
   // pending restored state when recvSelf runs before setDomain
   bool hasPendingState_;
   bool pendingSeparated_;
+  bool pendingApart_ = false;
+  double pendingSigma2_;
   std::vector<LadrunoAEMKernel2D::MatrixSpringState> pendingMatStates_;
+  std::vector<double> pendingSpringK_;
   std::vector<LadrunoAEMKernel2D::RebarSpringState> pendingRebarStates_;
 
   // per-instance matrices & force vectors (6 DOF, no shared statics)

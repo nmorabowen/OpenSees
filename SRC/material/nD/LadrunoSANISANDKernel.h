@@ -101,6 +101,15 @@ namespace ladruno_sanisand_kernel {
 
 using ladruno_dual::value;
 using ladruno_dual::is_dual;
+using ladruno_dual::addMul;
+
+// Ladruno WP-313 (note 09 sec. 9.12): the small V6 helpers are forced inline (MSVC left the Dual<6>
+// instances as calls returning 336-byte values); -DLADRUNO_SANISAND_NO_FORCEINLINE undoes it.
+#ifdef LADRUNO_SANISAND_NO_FORCEINLINE
+#define LSK_INLINE inline
+#else
+#define LSK_INLINE LADRUNO_DUAL_FORCEINLINE
+#endif
 
 // --------------------------------------------------------------- constants --
 // ManzariDafalias' static constants, same expressions (ManzariDafalias.cpp:105-108).
@@ -168,19 +177,19 @@ template <class T> inline V6<T> vI1()   { V6<T> r; for (int i = 0; i < 6; i++) r
 template <class S> inline M6<S> mzero() { M6<S> r; for (int i = 0; i < 36; i++) r.d[i] = S(0.0); return r; }
 
 // Vector::operator+= / -= / *= / /=
-template <class T> inline void vadd(V6<T>& a, const V6<T>& b) { for (int i = 0; i < 6; i++) a[i] += b[i]; }
-template <class T> inline void vsub(V6<T>& a, const V6<T>& b) { for (int i = 0; i < 6; i++) a[i] -= b[i]; }
-template <class T, class F> inline void vmul(V6<T>& a, const F& f) { for (int i = 0; i < 6; i++) a[i] *= f; }
-template <class T, class F> inline void vdiv(V6<T>& a, const F& f)
+template <class T> LSK_INLINE void vadd(V6<T>& a, const V6<T>& b) { for (int i = 0; i < 6; i++) a[i] += b[i]; }
+template <class T> LSK_INLINE void vsub(V6<T>& a, const V6<T>& b) { for (int i = 0; i < 6; i++) a[i] -= b[i]; }
+template <class T, class F> LSK_INLINE void vmul(V6<T>& a, const F& f) { for (int i = 0; i < 6; i++) a[i] *= f; }
+template <class T, class F> LSK_INLINE void vdiv(V6<T>& a, const F& f)
 {
     if (f == 0.0) { for (int i = 0; i < 6; i++) a[i] = T(1.0e200); }   // VECTOR_VERY_LARGE_VALUE
     else          { for (int i = 0; i < 6; i++) a[i] /= f; }
 }
 // Vector::operator+ / - (copy then +=), a*V == V*a (copy then *=), V/a
-template <class T> inline V6<T> vplus(const V6<T>& a, const V6<T>& b)  { V6<T> r = a; vadd(r, b); return r; }
-template <class T> inline V6<T> vminus(const V6<T>& a, const V6<T>& b) { V6<T> r = a; vsub(r, b); return r; }
-template <class T, class F> inline V6<T> vscaled(const F& f, const V6<T>& a) { V6<T> r = a; vmul(r, f); return r; }
-template <class T, class F> inline V6<T> vover(const V6<T>& a, const F& f)   { V6<T> r = a; vdiv(r, f); return r; }
+template <class T> LSK_INLINE V6<T> vplus(const V6<T>& a, const V6<T>& b)  { V6<T> r = a; vadd(r, b); return r; }
+template <class T> LSK_INLINE V6<T> vminus(const V6<T>& a, const V6<T>& b) { V6<T> r = a; vsub(r, b); return r; }
+template <class T, class F> LSK_INLINE V6<T> vscaled(const F& f, const V6<T>& a) { V6<T> r = a; vmul(r, f); return r; }
+template <class T, class F> LSK_INLINE V6<T> vover(const V6<T>& a, const F& f)   { V6<T> r = a; vdiv(r, f); return r; }
 // mI1 * f, as a Vector of the scalar type of f
 template <class T> inline V6<T> I1times(const T& f) { V6<T> r = vI1<T>(); vmul(r, f); return r; }
 
@@ -188,22 +197,22 @@ template <class T> inline V6<double> vvalue(const V6<T>& a) { V6<double> r; for 
 
 // Matrix * Vector (Matrix.cpp operator*(const Vector&)): column-major accumulate
 template <class S, class T>
-inline V6<T> mv(const M6<S>& M, const V6<T>& v)
+LSK_INLINE V6<T> mv(const M6<S>& M, const V6<T>& v)
 {
     V6<T> r = vzero<T>();
     for (int i = 0; i < 6; i++)
         for (int j = 0; j < 6; j++)
-            r[j] += M.d[i*6 + j] * v[i];
+            addMul(r[j], M.d[i*6 + j], v[i]);          // r[j] += M*v, no temporary
     return r;
 }
 // Matrix ^ Vector (transpose times), Matrix.cpp operator^(const Vector&)
 template <class S, class T>
-inline V6<T> mtv(const M6<S>& M, const V6<T>& v)
+LSK_INLINE V6<T> mtv(const M6<S>& M, const V6<T>& v)
 {
     V6<T> r = vzero<T>();
     for (int i = 0; i < 6; i++)
         for (int j = 0; j < 6; j++)
-            r[i] += M.d[i*6 + j] * v[j];
+            addMul(r[i], M.d[i*6 + j], v[j]);
     return r;
 }
 // Matrix * Matrix (addMatrixProduct(0.0, B, C, 1.0), dgemm j,k,i)
@@ -225,7 +234,7 @@ inline void mscale(M6<double>& A, double f) { if (f == 1.0) return; for (int i =
 // (contravariant = stress-like, covariant = strain-like; ManzariDafalias.cpp:5864ff)
 template <class T> inline T trace(const V6<T>& v) { return (v[0] + v[1] + v[2]); }
 
-template <class T> inline V6<T> devPart(const V6<T>& a)
+template <class T> LSK_INLINE V6<T> devPart(const V6<T>& a)
 {
     T p = trace(a);
     V6<T> r = a;
@@ -235,15 +244,18 @@ template <class T> inline V6<T> devPart(const V6<T>& a)
     return r;
 }
 
-template <class T> inline V6<T> singleDot(const V6<T>& a, const V6<T>& b)
+// The sums are the left-to-right chains of the original expressions, accumulated in
+// place with addMul (same products, same additions, same order), and the result is
+// built directly instead of zero-filled and then overwritten.
+template <class T> LSK_INLINE V6<T> singleDot(const V6<T>& a, const V6<T>& b)
 {
-    V6<T> r;
-    r[0] = a[0]*b[0] + a[3]*b[3] + a[5]*b[5];
-    r[1] = a[3]*b[3] + a[1]*b[1] + a[4]*b[4];
-    r[2] = a[5]*b[5] + a[4]*b[4] + a[2]*b[2];
-    r[3] = 0.5*(a[0]*b[3] + a[3]*b[0] + a[3]*b[1] + a[1]*b[3] + a[5]*b[4] + a[4]*b[5]);
-    r[4] = 0.5*(a[3]*b[5] + a[5]*b[3] + a[1]*b[4] + a[4]*b[1] + a[4]*b[2] + a[2]*b[4]);
-    r[5] = 0.5*(a[0]*b[5] + a[5]*b[0] + a[3]*b[4] + a[4]*b[3] + a[5]*b[2] + a[2]*b[5]);
+    T r0 = a[0]*b[0]; addMul(r0, a[3], b[3]); addMul(r0, a[5], b[5]);
+    T r1 = a[3]*b[3]; addMul(r1, a[1], b[1]); addMul(r1, a[4], b[4]);
+    T r2 = a[5]*b[5]; addMul(r2, a[4], b[4]); addMul(r2, a[2], b[2]);
+    T s3 = a[0]*b[3]; addMul(s3, a[3], b[0]); addMul(s3, a[3], b[1]); addMul(s3, a[1], b[3]); addMul(s3, a[5], b[4]); addMul(s3, a[4], b[5]);
+    T s4 = a[3]*b[5]; addMul(s4, a[5], b[3]); addMul(s4, a[1], b[4]); addMul(s4, a[4], b[1]); addMul(s4, a[4], b[2]); addMul(s4, a[2], b[4]);
+    T s5 = a[0]*b[5]; addMul(s5, a[5], b[0]); addMul(s5, a[3], b[4]); addMul(s5, a[4], b[3]); addMul(s5, a[5], b[2]); addMul(s5, a[2], b[5]);
+    V6<T> r = {{ r0, r1, r2, 0.5*s3, 0.5*s4, 0.5*s5 }};
     return r;
 }
 
@@ -265,11 +277,11 @@ inline bool dualFinite(const ladruno_dual::Dual<N>& x)
 }
 inline bool dualFinite(double x) { return std::isfinite(x); }
 
-template <class T> inline T ddContr(const V6<T>& a, const V6<T>& b)
+template <class T> LSK_INLINE T ddContr(const V6<T>& a, const V6<T>& b)
 {
     if constexpr (is_dual<T>::value) {
         T r = T(0.0);
-        for (int i = 0; i < 3; i++) r += a[i] * b[i];
+        for (int i = 0; i < 3; i++) addMul(r, a[i], b[i]);
         for (int i = 3; i < 6; i++) { const T ab = a[i] * b[i]; r += ab + ab; }
         if (dualFinite(r)) return r;
     }
@@ -278,11 +290,11 @@ template <class T> inline T ddContr(const V6<T>& a, const V6<T>& b)
         r += a[i] * b[i] + double(int(i > 2)) * a[i] * b[i];
     return r;
 }
-template <class T> inline T ddCov(const V6<T>& a, const V6<T>& b)
+template <class T> LSK_INLINE T ddCov(const V6<T>& a, const V6<T>& b)
 {
     if constexpr (is_dual<T>::value) {          // WP-273: see ddContr
         T r = T(0.0);
-        for (int i = 0; i < 3; i++) r += a[i] * b[i];
+        for (int i = 0; i < 3; i++) addMul(r, a[i], b[i]);
         for (int i = 3; i < 6; i++) r += a[i] * b[i] - 0.5 * a[i] * b[i];
         if (dualFinite(r)) return r;
     }
@@ -291,11 +303,11 @@ template <class T> inline T ddCov(const V6<T>& a, const V6<T>& b)
         r += a[i] * b[i] - double(int(i > 2)) * 0.5 * a[i] * b[i];
     return r;
 }
-template <class T> inline T ddMixed(const V6<T>& a, const V6<T>& b)
+template <class T> LSK_INLINE T ddMixed(const V6<T>& a, const V6<T>& b)
 {
     T r = T(0.0);
     for (int i = 0; i < 6; i++)
-        r += a[i] * b[i];
+        addMul(r, a[i], b[i]);
     return r;
 }
 // sqrt of a sum of squares; an exactly-zero sum returns a CONSTANT 0 (value unchanged)
@@ -307,8 +319,8 @@ template <class T> inline T sqrtSq(const T& s)
 template <class T> inline T normContr(const V6<T>& v) { return sqrtSq(ddContr(v, v)); }
 template <class T> inline T normCov(const V6<T>& v)   { return sqrtSq(ddCov(v, v)); }
 
-template <class T> inline V6<T> toContra(const V6<T>& a) { V6<T> r = a; r[3] *= 0.5; r[4] *= 0.5; r[5] *= 0.5; return r; }
-template <class T> inline V6<T> toCov(const V6<T>& a)    { V6<T> r = a; r[3] *= 2.0; r[4] *= 2.0; r[5] *= 2.0; return r; }
+template <class T> LSK_INLINE V6<T> toContra(const V6<T>& a) { V6<T> r = a; r[3] *= 0.5; r[4] *= 0.5; r[5] *= 0.5; return r; }
+template <class T> LSK_INLINE V6<T> toCov(const V6<T>& a)    { V6<T> r = a; r[3] *= 2.0; r[4] *= 2.0; r[5] *= 2.0; return r; }
 
 inline M6<double> dyadic(const V6<double>& a, const V6<double>& b)
 {

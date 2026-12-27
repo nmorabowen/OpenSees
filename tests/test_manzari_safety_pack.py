@@ -34,6 +34,10 @@ is at best highly nonlinear, at worst a Newton stall. Test 2 is a smoke test
 that the staged-gravity idiom still works after the fix. Test 3 is the
 fingerprint for item 3/4's warning text.
 """
+import os
+import subprocess
+import sys
+
 import pytest
 
 from _testbed import ops
@@ -60,18 +64,20 @@ def _md_args():
 
 # ---- Test 3 (kept first): the scheme 3/5 "no error control" warning ------
 #
-# The warning latch (a C++ static bool) fires only ONCE per process. This
-# must be the first test in the file/session to construct a scheme-3 or -5
-# ManzariDafalias so it is the one that observes the warning text. No other
-# test in this file (or, as of writing, anywhere else in tests/) constructs
-# IntScheme 3 or 5.
+# The warning latch (a C++ static bool) fires only ONCE per process, and other
+# files construct scheme 3 too, so whichever runs first in a session eats the
+# text. Construct it in a fresh interpreter instead.
 
-def test_scheme3_warns_no_error_control(capfd):
+
+def test_scheme3_warns_no_error_control():
     """IntScheme=3 (RungeKutta4) must emit the "no error control" warning."""
-    ops.wipe()
-    ops.model('basic', '-ndm', 3, '-ndf', 3)
-    ops.nDMaterial('ManzariDafalias', 1, *_md_args(), 3, 2, 1, 1e-7, 1e-7)
-    err = capfd.readouterr().err
+    code = ("from _testbed import ops\n"
+            "ops.model('basic', '-ndm', 3, '-ndf', 3)\n"
+            f"ops.nDMaterial('ManzariDafalias', 1, *{_md_args()!r}, 3, 2, 1, 1e-7, 1e-7)\n")
+    run = subprocess.run([sys.executable, '-c', code], cwd=os.path.dirname(os.path.abspath(__file__)),
+                         capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr
+    err = run.stderr
     assert 'IntScheme 3' in err and 'no error estimate' in err, (
         'expected the scheme-3/5 no-error-control warning on stderr', err)
     assert 'no yield-drift correction' in err

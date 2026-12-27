@@ -141,14 +141,14 @@ void* OPS_LayeredShellFiberSection()
 }
 
 //static vector and matrices
-thread_local Vector  LayeredShellFiberSection::stressResultant(8) ;   // Ladruno WP-192
-thread_local Matrix  LayeredShellFiberSection::tangent(8,8) ;   // Ladruno WP-192
+// Ladruno WP-308: stressResultant and tangent are per-instance (cached) now
 thread_local ID      LayeredShellFiberSection::array(8) ;   // Ladruno WP-192
 
 //null constructor
 LayeredShellFiberSection::LayeredShellFiberSection( ) : 
 SectionForceDeformation( 0, SEC_TAG_LayeredShellFiberSection ), 
-nLayers(0), sg(nullptr), wg(nullptr), h(0.0), theFibers(nullptr), strainResultant(8)
+nLayers(0), sg(nullptr), wg(nullptr), h(0.0), theFibers(nullptr), strainResultant(8),
+stressResultant(stressResultantData, 8), tangent(tangentData, 8, 8)   // Ladruno WP-308
 {
 
 }
@@ -160,7 +160,8 @@ LayeredShellFiberSection::LayeredShellFiberSection(
                                    double *thickness, 
                                    NDMaterial **fibers ) :
 SectionForceDeformation( tag, SEC_TAG_LayeredShellFiberSection ),
-strainResultant(8)
+strainResultant(8),
+stressResultant(stressResultantData, 8), tangent(tangentData, 8, 8)   // Ladruno WP-308
 {
   this->nLayers = iLayers;
   sg = new double[iLayers];
@@ -189,6 +190,18 @@ strainResultant(8)
     sg[i] = currLoc * h1 - 1.0;
     currLoc = currLoc + thickness[i];
   }
+
+  this->enableCacheIfStored( ) ;   // Ladruno WP-308
+}
+
+// Ladruno WP-308: keep the resultants of a trial state only if every layer
+// answers from stored values (see Material::ladrunoResponseStored)
+void LayeredShellFiberSection::enableCacheIfStored( )
+{
+  this->invalidateCache( ) ;
+  cacheEnabled = !parameterSeen && theFibers != 0 && nLayers > 0 ;
+  for (int i = 0; i < nLayers && cacheEnabled; i++ )
+    cacheEnabled = theFibers[i] != 0 && theFibers[i]->ladrunoResponseStored( ) ;
 }
 
 //destructor
@@ -262,6 +275,8 @@ int LayeredShellFiberSection::commitState( )
 {
   int success = 0 ;
 
+  this->invalidateCache( ) ;   // Ladruno WP-308
+
   for (int i = 0; i < nLayers; i++ )
     success += theFibers[i]->commitState( ) ;
 
@@ -273,6 +288,8 @@ int LayeredShellFiberSection::revertToLastCommit( )
 {
   int success = 0 ;
 
+  this->invalidateCache( ) ;   // Ladruno WP-308
+
   for (int i = 0; i < nLayers; i++ )
     success += theFibers[i]->revertToLastCommit( ) ;
 
@@ -283,6 +300,8 @@ int LayeredShellFiberSection::revertToLastCommit( )
 int LayeredShellFiberSection::revertToStart( )
 {
   int success = 0 ;
+
+  this->invalidateCache( ) ;   // Ladruno WP-308
 
   for (int i = 0; i < nLayers; i++ )
     success += theFibers[i]->revertToStart( ) ;
@@ -340,6 +359,9 @@ LayeredShellFiberSection::setResponse(const char **argv, int argc,
 	   (strcmp(argv[0],"hasFailed") == 0)) {
     theResponse = new MaterialResponse(this, 777, 0);
   }
+  else if (strcmp(argv[0],"answersStored") == 0) {   // Ladruno WP-308
+    theResponse = new MaterialResponse(this, 308, 0);
+  }
   
   if (theResponse == 0)
     return SectionForceDeformation::setResponse(argv, argc, output);
@@ -365,11 +387,19 @@ LayeredShellFiberSection::getResponse(int responseID, Information &secInfo)
     return secInfo.setInt(count);
   }
   
+  if (responseID == 308)   // Ladruno WP-308: may this section reuse its last answers?
+    return secInfo.setInt(cacheEnabled ? 1 : 0);
+  
   return SectionForceDeformation::getResponse(responseID, secInfo);
 }
 
 int LayeredShellFiberSection::setParameter(const char** argv, int argc, Parameter& param)
 {
+    // Ladruno WP-308: a parameter registered on a layer is updated on the layer
+    // itself, behind this section's back, so the cache can no longer be trusted
+    this->invalidateCache();
+    cacheEnabled = false;
+    parameterSeen = true;
     // if the user explicitly wants to update a material in this section...
     if (argc > 1) {
         // case 1: fiber value (all fibers)
@@ -410,6 +440,7 @@ int LayeredShellFiberSection::setParameter(const char** argv, int argc, Paramete
 
 int LayeredShellFiberSection::updateParameter(int parameterID, Information& info)
 {
+    this->invalidateCache();   // Ladruno WP-308
     // placeholder for future implementations: if we will have parameters for this class, update them here
     return SectionForceDeformation::updateParameter(parameterID, info);
 }
@@ -420,6 +451,8 @@ int LayeredShellFiberSection ::
 setTrialSectionDeformation( const Vector &strainResultant_from_element)
 {
   this->strainResultant = strainResultant_from_element ;
+
+  this->invalidateCache( ) ;   // Ladruno WP-308
 
   static thread_local Vector strain(5) ;   // Ladruno WP-192
 
@@ -462,6 +495,10 @@ const Vector& LayeredShellFiberSection::getSectionDeformation( )
 const Vector&  LayeredShellFiberSection::getStressResultant( )
 {
 
+  // Ladruno WP-308: same trial state -> same layer stresses; reuse them
+  if ( cacheEnabled && stressResultantValid )
+    return this->stressResultant ;
+
   static thread_local Vector stress(5) ;   // Ladruno WP-192
 
   int i ;
@@ -499,6 +536,8 @@ const Vector&  LayeredShellFiberSection::getStressResultant( )
   
   } //end for i
 
+   stressResultantValid = true ;   // Ladruno WP-308
+
    return this->stressResultant ;
 }
 
@@ -506,6 +545,10 @@ const Vector&  LayeredShellFiberSection::getStressResultant( )
 //send back the tangent 
 const Matrix&  LayeredShellFiberSection::getSectionTangent( )
 {
+  // Ladruno WP-308: same trial state -> same layer tangents; reuse them
+  if ( cacheEnabled && tangentValid )
+    return this->tangent ;
+
   static thread_local Matrix dd(5,5) ;   // Ladruno WP-192
 
 //  static Matrix Aeps(5,8) ;
@@ -665,6 +708,8 @@ const Matrix&  LayeredShellFiberSection::getSectionTangent( )
 
   } //end for i
 
+  tangentValid = true ;   // Ladruno WP-308
+
   return this->tangent ;
 }
 
@@ -773,6 +818,8 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
   static thread_local ID iData(3);   // Ladruno WP-192
   res += theChannel.recvID(dataTag, commitTag, iData);
 
+  this->invalidateCache();   // Ladruno WP-308
+
   if (res < 0) {
     opserr << "WARNING LayeredShellFiberSection::recvSelf() - " << this->getTag() << " failed to receive ID data" << endln;
    return res;
@@ -839,12 +886,14 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
       }
     }
   }
+
+  this->enableCacheIfStored();   // Ladruno WP-308: the layers may be others now
     
   return res;
 }
 
-// Ladruno WP-192 -- the section's own scratch (stressResultant, tangent,
-// array and the function-scope work vectors) is thread_local, so the answer is
+// Ladruno WP-192 -- the section's own scratch (array and the function-scope work
+// vectors) is thread_local, its resultants are its own (WP-308), so the answer is
 // the layers'.
 bool
 LayeredShellFiberSection::ladrunoThreadSafeUpdate(void) const

@@ -35,6 +35,7 @@
 #include <ElementalLoad.h>
 #include <FEM_ObjectBroker.h>
 #include <Information.h>
+#include <LadrunoThreads.h>
 #include <Node.h>
 #include <OPS_Globals.h>
 #include <classTags.h>
@@ -58,7 +59,10 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D(
     bool includeKg,
     bool symmetrizeK,
     bool cutRebarOnMatrixSep,
-    const std::vector<RebarInput3D>& rebars)
+    const std::vector<RebarInput3D>& rebars,
+    bool gridShear,
+    double volI,
+    double volJ)
   : Element(tag, ELE_TAG_LadrunoAEMInterface3D),
     connectedExternalNodes_(2),
     width1_(width1),
@@ -70,6 +74,9 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D(
     includeKg_(includeKg),
     symmetrizeK_(symmetrizeK),
     cutRebarOnMatrixSep_(cutRebarOnMatrixSep),
+    gridShear_(gridShear),
+    volI_(volI),
+    volJ_(volJ),
     rebars_(rebars),
     iface_(),
     valid_(false),
@@ -97,6 +104,7 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D(
     alphaTrial_[1][k] = 0.0;
     pendingAlphaCommit_[0][k] = 0.0;
     pendingAlphaCommit_[1][k] = 0.0;
+    pendingSigma2_[k] = 0.0;
   }
   qCommit_[0] = LadrunoAEMKernel3D::versorIdentity();
   qCommit_[1] = LadrunoAEMKernel3D::versorIdentity();
@@ -123,6 +131,9 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D()
     includeKg_(true),
     symmetrizeK_(false),
     cutRebarOnMatrixSep_(true),
+    gridShear_(false),
+    volI_(0.0),
+    volJ_(0.0),
     rebars_(),
     iface_(),
     valid_(false),
@@ -150,6 +161,7 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D()
     alphaTrial_[1][k] = 0.0;
     pendingAlphaCommit_[0][k] = 0.0;
     pendingAlphaCommit_[1][k] = 0.0;
+    pendingSigma2_[k] = 0.0;
   }
   qCommit_[0] = LadrunoAEMKernel3D::versorIdentity();
   qCommit_[1] = LadrunoAEMKernel3D::versorIdentity();
@@ -236,7 +248,7 @@ LadrunoAEMInterface3D::buildInterfaceFromDomain(Domain* theDomain)
   const double cj[3] = {crdsJ(0), crdsJ(1), crdsJ(2)};
 
   iface_ = LadrunoAEMKernel3D::makeRectFaceInterface3D(
-      ci, cj, faceCenter_, n0_, t1_, width1_, width2_, n1_, n2_, mat_, overrideLength_);
+      ci, cj, faceCenter_, n0_, t1_, width1_, width2_, n1_, n2_, mat_, overrideLength_, gridShear_);
   iface_.cut_rebar_on_matrix_sep = cutRebarOnMatrixSep_;
 
   if (iface_.springs.empty() || !(iface_.effectiveLength > 1.0e-12)) {
@@ -245,10 +257,19 @@ LadrunoAEMInterface3D::buildInterfaceFromDomain(Domain* theDomain)
     return;
   }
 
-  const bool needsGfGuard =
-      (mat_.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE) ||
-      (mat_.kind == LadrunoAEMKernel3D::MAT3D_CONCRETE && mat_.Gf > 0.0);
-  if (needsGfGuard) {
+  if (mat_.kind == LadrunoAEMKernel3D::MAT3D_CONCRETE && mat_.Gf > 0.0) {
+    const double shearCf = iface_.springs.empty() ? (gridShear_ ? 2.0 : 1.0) : iface_.springs[0].shear_cf;
+    const double Gs = mat_.G * shearCf;
+    double lMax = 0.0;
+    std::string guardReason;
+    if (!LadrunoAEM::checkP4aSnapBackGuard(
+            iface_.effectiveLength, mat_.E, Gs, mat_.ft, mat_.tau0, mat_.Gf, mat_.GfII,
+            &lMax, &guardReason, false, 1.0, mat_.principal, mat_.mu)) {
+      opserr << "WARNING LadrunoAEMInterface3D " << this->getTag()
+             << ": " << guardReason.c_str() << "\n";
+      return;
+    }
+  } else if (mat_.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE) {
     double lMax = 0.0;
     if (!LadrunoAEMKernel3D::checkSnapBackGuard(
             iface_.effectiveLength, mat_.E, mat_.ft, mat_.Gf, &lMax)) {
@@ -288,10 +309,24 @@ LadrunoAEMInterface3D::buildInterfaceFromDomain(Domain* theDomain)
   // Apply restored state if recvSelf ran before setDomain, else initialize from nodes.
   if (hasPendingState_) {
     iface_.separated = pendingSeparated_;
+    iface_.apart = pendingApart_;
+    iface_.sigma2[0] = pendingSigma2_[0];
+    iface_.sigma2[1] = pendingSigma2_[1];
+    iface_.sigma2[2] = pendingSigma2_[2];
     if (pendingSpringStates_.size() == iface_.springs.size()) {
       for (size_t s = 0; s < iface_.springs.size(); ++s) {
         iface_.springs[s].state = pendingSpringStates_[s];
         iface_.springs[s].trial = pendingSpringStates_[s];
+      }
+    }
+    if (iface_.apart) {
+      for (size_t s = 0; s < iface_.springs.size(); ++s) {
+        iface_.springs[s].state.sig_c = 0.0;
+        iface_.springs[s].state.tau1_c = 0.0;
+        iface_.springs[s].state.tau2_c = 0.0;
+        iface_.springs[s].trial.sig_c = 0.0;
+        iface_.springs[s].trial.tau1_c = 0.0;
+        iface_.springs[s].trial.tau2_c = 0.0;
       }
     }
     if (pendingRebarStates_.size() == iface_.rebars.size()) {
@@ -311,6 +346,7 @@ LadrunoAEMInterface3D::buildInterfaceFromDomain(Domain* theDomain)
       alphaTrial_[1][k] = alphaCommit_[1][k];
     }
     hasPendingState_ = false;
+    pendingApart_ = false;
     pendingSpringStates_.clear();
     pendingRebarStates_.clear();
   } else {
@@ -344,6 +380,7 @@ LadrunoAEMInterface3D::buildInterfaceFromDomain(Domain* theDomain)
 
   valid_ = true;
   this->update();
+  this->syncActingRayleighFactors();
 }
 
 void
@@ -369,6 +406,69 @@ LadrunoAEMInterface3D::setDomain(Domain* theDomain)
   this->buildInterfaceFromDomain(theDomain);
 }
 
+bool
+LadrunoAEMInterface3D::allMatrixSpringsCut(void) const
+{
+  if (iface_.apart || iface_.separated) {
+    return true;
+  }
+  if (!valid_ || iface_.springs.empty()) {
+    return false;
+  }
+  for (size_t s = 0; s < iface_.springs.size(); ++s) {
+    if (!iface_.springs[s].state.cut) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void
+LadrunoAEMInterface3D::syncActingRayleighFactors(void)
+{
+  double actAM = userAlphaM_;
+  double actBK = userBetaK_;
+  double actBK0 = userBetaK0_;
+  double actBKc = userBetaKc_;
+  if (iface_.apart) {
+    actAM = 0.0;
+    actBK = 0.0;
+    actBK0 = 0.0;
+    actBKc = 0.0;
+  } else if (this->allMatrixSpringsCut()) {
+    actBK0 = 0.0;
+  }
+  if (actAM == alphaM && actBK == betaK && actBK0 == betaK0 && actBKc == betaKc &&
+      ((actBKc != 0.0) == (Kc != nullptr))) {
+    return;
+  }
+  this->Element::setRayleighDampingFactors(actAM, actBK, actBK0, actBKc);
+}
+
+int
+LadrunoAEMInterface3D::setRayleighDampingFactors(
+    double am, double bk, double bk0, double bkc)
+{
+  userAlphaM_ = am;
+  userBetaK_ = bk;
+  userBetaK0_ = bk0;
+  userBetaKc_ = bkc;
+
+  double actAM = am;
+  double actBK = bk;
+  double actBK0 = bk0;
+  double actBKc = bkc;
+  if (iface_.apart) {
+    actAM = 0.0;
+    actBK = 0.0;
+    actBK0 = 0.0;
+    actBKc = 0.0;
+  } else if (this->allMatrixSpringsCut()) {
+    actBK0 = 0.0;
+  }
+  return this->Element::setRayleighDampingFactors(actAM, actBK, actBK0, actBKc);
+}
+
 int
 LadrunoAEMInterface3D::commitState(void)
 {
@@ -388,10 +488,35 @@ LadrunoAEMInterface3D::commitState(void)
     alphaCommit_[0][k] = alphaTrial_[0][k];
     alphaCommit_[1][k] = alphaTrial_[1][k];
   }
-  const bool justSeparated = LadrunoAEMKernel3D::commitInterface3D(iface_);
-  if (justSeparated) {
+  const Vector& dispI = theNodes_[0]->getDisp();
+  const Vector& dispJ = theNodes_[1]->getDisp();
+  const double ui[3] = {
+      (dispI.Size() >= 3) ? dispI(0) : 0.0,
+      (dispI.Size() >= 3) ? dispI(1) : 0.0,
+      (dispI.Size() >= 3) ? dispI(2) : 0.0};
+  const double uj[3] = {
+      (dispJ.Size() >= 3) ? dispJ(0) : 0.0,
+      (dispJ.Size() >= 3) ? dispJ(1) : 0.0,
+      (dispJ.Size() >= 3) ? dispJ(2) : 0.0};
+  const bool needUpdate = LadrunoAEMKernel3D::commitInterfaceModeA3D(
+      iface_, ui, qCommit_[0], uj, qCommit_[1]);
+  if (needUpdate) {
     this->update();
+    if (Kc != nullptr) {
+      bool anyMatrixForce = false;
+      for (size_t s = 0; s < iface_.springs.size(); ++s) {
+        const LadrunoAEMKernel3D::Spring3DState& tr = iface_.springs[s].trial;
+        if (tr.sig_c != 0.0 || tr.tau1_c != 0.0 || tr.tau2_c != 0.0) {
+          anyMatrixForce = true;
+          break;
+        }
+      }
+      if (!anyMatrixForce) {
+        *Kc = K_;
+      }
+    }
   }
+  this->syncActingRayleighFactors();
   return 0;
 }
 
@@ -426,7 +551,12 @@ LadrunoAEMInterface3D::revertToStart(void)
     alphaTrial_[1][k] = 0.0;
   }
   LadrunoAEMKernel3D::revertInterfaceToStart3D(iface_);
-  return this->update();
+  const int retUpdate = this->update();
+  this->syncActingRayleighFactors();
+  if (retUpdate == 0 && Kc != nullptr) {
+    *Kc = K_;
+  }
+  return retUpdate;
 }
 
 int
@@ -531,7 +661,7 @@ LadrunoAEMInterface3D::getMass(void)
 double
 LadrunoAEMInterface3D::getExplicitCriticalTimeStep(void)
 {
-  if (!valid_ || !this->isActive() || iface_.separated) {
+  if (!valid_ || !this->isActive() || iface_.apart) {
     return -1.0;
   }
   return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStep(
@@ -548,7 +678,7 @@ LadrunoAEMExplicitCFL::InterfaceCFLBounds
 LadrunoAEMInterface3D::computeExplicitCriticalTimeStepWithDegreeMap(
     const std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo>& infoByNode)
 {
-  if (!valid_ || !this->isActive() || iface_.separated) {
+  if (!valid_ || !this->isActive() || iface_.apart) {
     return LadrunoAEMExplicitCFL::InterfaceCFLBounds();
   }
   return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStepWithMap(
@@ -698,7 +828,7 @@ uint8_t
 LadrunoAEMInterface3D::committedStateCode(void) const
 {
   if (!valid_) return 0;
-  return LadrunoAEMKernel3D::computeInterfaceStateCode3D(iface_);
+  return LadrunoAEMKernel3D::computeInterfaceStateCode3D(iface_, true);
 }
 
 void
@@ -722,19 +852,79 @@ LadrunoAEMInterface3D::committedRebarStates(
       iface_, ui, qCommit_[0], uj, qCommit_[1], out);
 }
 
+bool
+LadrunoAEMInterface3D::isWhole(void) const
+{
+  if (!valid_ || iface_.separated) {
+    return false;
+  }
+  for (size_t s = 0; s < iface_.springs.size(); ++s) {
+    const LadrunoAEMKernel3D::Spring3DState& st = iface_.springs[s].state;
+    if (st.cracked || st.cut) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void
+LadrunoAEMInterface3D::addBlockStress(double Si[9], double Sj[9]) const
+{
+  if (!valid_) {
+    return;
+  }
+  LadrunoAEMKernel3D::addBlockStress3D<true>(
+      iface_, qCommit_[0], qCommit_[1], Si, Sj);
+}
+
+bool
+LadrunoAEMInterface3D::faceVolumeGeometry(
+    double& area, double nOutI[3], double rI[3], double rJ[3]) const
+{
+  if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr ||
+      iface_.springs.empty()) {
+    return false;
+  }
+  const Vector& crdsI = theNodes_[0]->getCrds();
+  const Vector& crdsJ = theNodes_[1]->getCrds();
+  if (crdsI.Size() < 3 || crdsJ.Size() < 3) {
+    return false;
+  }
+  area = width1_ * width2_;
+  const double nFace[3] = {iface_.R0[0], iface_.R0[3], iface_.R0[6]};
+  const double dCent[3] = {
+      crdsJ(0) - crdsI(0), crdsJ(1) - crdsI(1), crdsJ(2) - crdsI(2)};
+  const double sign =
+      (LadrunoAEMKernel3D::dot3(dCent, nFace) >= 0.0) ? 1.0 : -1.0;
+  nOutI[0] = sign * nFace[0];
+  nOutI[1] = sign * nFace[1];
+  nOutI[2] = sign * nFace[2];
+  rI[0] = faceCenter_[0] - crdsI(0);
+  rI[1] = faceCenter_[1] - crdsI(1);
+  rI[2] = faceCenter_[2] - crdsI(2);
+  rJ[0] = faceCenter_[0] - crdsJ(0);
+  rJ[1] = faceCenter_[1] - crdsJ(1);
+  rJ[2] = faceCenter_[2] - crdsJ(2);
+  return true;
+}
+
 int
 LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
 {
+  constexpr int kFormatVersion = 5;  // #1469/#1467/#1477: user Rayleigh factors + Kc + apart (stateFlag=3)
   const int dbTag = this->getDbTag();
   const int nSprings = n1_ * n2_;
   const int nRebars = static_cast<int>(rebars_.size());
-  const int stateFlag =
+  const int baseStateFlag =
       (valid_ && static_cast<int>(iface_.springs.size()) == nSprings &&
        static_cast<int>(iface_.rebars.size()) == nRebars)
-          ? (iface_.separated ? 2 : 1)
+          ? (iface_.apart ? 3 : (iface_.separated ? 2 : 1))
           : 0;
+  const bool hasKc = (!iface_.apart && userBetaKc_ != 0.0 && Kc != nullptr &&
+                      Kc->noRows() == 12 && Kc->noCols() == 12);
+  const int stateFlag = baseStateFlag | (hasKc ? 4 : 0);
 
-  ID idata(11);
+  ID idata(14);
   idata(0) = this->getTag();
   idata(1) = connectedExternalNodes_(0);
   idata(2) = connectedExternalNodes_(1);
@@ -746,6 +936,9 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   idata(8) = stateFlag;
   idata(9) = cutRebarOnMatrixSep_ ? 1 : 0;
   idata(10) = nRebars;
+  idata(11) = gridShear_ ? 1 : 0;
+  idata(12) = mat_.principal ? 1 : 0;
+  idata(13) = kFormatVersion;
 
   if (theChannel.sendID(dbTag, commitTag, idata) < 0) {
     opserr << "LadrunoAEMInterface3D::sendSelf - failed to send ID\n";
@@ -756,7 +949,9 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., when nSprings == nRebars or == 3).
   const int payloadSize =
-      27 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 10 + nRebars * 9) : 0);
+      34 + nRebars * 15 +
+      ((baseStateFlag > 0) ? (17 + nSprings * 17 + nRebars * 9) : 0) +
+      (hasKc ? 144 : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -776,6 +971,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   payload(idx++) = mat_.G;
   payload(idx++) = mat_.ft;
   payload(idx++) = mat_.Gf;
+  payload(idx++) = mat_.GfII;
   payload(idx++) = mat_.resShearMin;
   payload(idx++) = mat_.sepJump;
   payload(idx++) = mat_.fc;
@@ -787,6 +983,12 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   payload(idx++) = mat_.eps_sep;
   payload(idx++) = mat_.tension_softening_eps;
   payload(idx++) = mat_.w_sep;
+  payload(idx++) = volI_;
+  payload(idx++) = volJ_;
+  payload(idx++) = userAlphaM_;
+  payload(idx++) = userBetaK_;
+  payload(idx++) = userBetaK0_;
+  payload(idx++) = userBetaKc_;
 
   for (int r = 0; r < nRebars; ++r) {
     const RebarInput3D& rb = rebars_[static_cast<size_t>(r)];
@@ -807,7 +1009,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
     payload(idx++) = rb.mat.softening_factor;
   }
 
-  if (stateFlag > 0) {
+  if (baseStateFlag > 0) {
     payload(idx++) = qCommit_[0].w;
     payload(idx++) = qCommit_[0].x;
     payload(idx++) = qCommit_[0].y;
@@ -822,6 +1024,9 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
     payload(idx++) = alphaCommit_[1][0];
     payload(idx++) = alphaCommit_[1][1];
     payload(idx++) = alphaCommit_[1][2];
+    payload(idx++) = iface_.sigma2[0];
+    payload(idx++) = iface_.sigma2[1];
+    payload(idx++) = iface_.sigma2[2];
 
     for (int s = 0; s < nSprings; ++s) {
       const LadrunoAEMKernel3D::Spring3DState& st =
@@ -831,11 +1036,18 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.eps_max_c;
       payload(idx++) = st.eps_p_c;
       payload(idx++) = st.eps_cut_c;
+      payload(idx++) = st.gam_p1;
+      payload(idx++) = st.gam_p2;
       payload(idx++) = st.sig_c;
       payload(idx++) = st.tau1_c;
       payload(idx++) = st.tau2_c;
       payload(idx++) = st.cracked ? 1.0 : 0.0;
       payload(idx++) = st.cut ? 1.0 : 0.0;
+      payload(idx++) = st.z;
+      payload(idx++) = st.x;
+      payload(idx++) = st.k11;
+      payload(idx++) = st.k22;
+      payload(idx++) = st.k12;
     }
 
     for (int r = 0; r < nRebars; ++r) {
@@ -853,6 +1065,14 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
     }
   }
 
+  if (hasKc) {
+    for (int r = 0; r < 12; ++r) {
+      for (int c = 0; c < 12; ++c) {
+        payload(idx++) = (*Kc)(r, c);
+      }
+    }
+  }
+
   if (theChannel.sendVector(dbTag, commitTag, payload) < 0) {
     opserr << "LadrunoAEMInterface3D::sendSelf - failed to send payload\n";
     return -1;
@@ -865,11 +1085,20 @@ int
 LadrunoAEMInterface3D::recvSelf(
     int commitTag, Channel& theChannel, FEM_ObjectBroker& /*theBroker*/)
 {
+  constexpr int kFormatVersion = 5;
   const int dbTag = this->getDbTag();
 
-  ID idata(11);
+  ID idata(14);
   if (theChannel.recvID(dbTag, commitTag, idata) < 0) {
-    opserr << "LadrunoAEMInterface3D::recvSelf - failed to receive ID\n";
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - failed to receive ID (size 14); "
+              "database may have been saved by an incompatible earlier build\n";
+    return -1;
+  }
+
+  if (idata(13) != kFormatVersion) {
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - unsupported serialization version "
+           << idata(13) << " (expected " << kFormatVersion
+           << "); database saved by an earlier or incompatible build cannot be restored\n";
     return -1;
   }
 
@@ -881,22 +1110,40 @@ LadrunoAEMInterface3D::recvSelf(
   mat_.kind = idata(5);
   includeKg_ = (idata(6) != 0);
   symmetrizeK_ = (idata(7) != 0);
-  const int stateFlag = idata(8);
+  const int rawStateFlag = idata(8);
   cutRebarOnMatrixSep_ = (idata(9) != 0);
   const int nRebars = idata(10);
+  gridShear_ = (idata(11) != 0);
+  mat_.principal = (idata(12) != 0);
+
+  if (mat_.principal && ladruno_parallelBuild()) {
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - -principal is refused in "
+              "OpenSeesSP / OpenSeesMP: a block on a partition boundary would miss faces\n";
+    return -1;
+  }
 
   if (n1_ < 0 || n2_ < 0 || nRebars < 0) {
     opserr << "LadrunoAEMInterface3D::recvSelf - negative spring/rebar count\n";
     return -1;
   }
 
+  if ((rawStateFlag & ~7) != 0) {
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - invalid stateFlag (" << rawStateFlag << ")\n";
+    return -1;
+  }
+  const int baseStateFlag = rawStateFlag & 3;
+  const bool hasKc = ((rawStateFlag & 4) != 0);
+  const bool isApartFlag = (baseStateFlag == 3);
+
   const int nSprings = n1_ * n2_;
-  const bool hasState = (stateFlag > 0 && nSprings > 0);
+  const bool hasState = (baseStateFlag > 0 && nSprings > 0);
   const int payloadSize =
-      27 + nRebars * 15 + (hasState ? (14 + nSprings * 10 + nRebars * 9) : 0);
+      34 + nRebars * 15 + (hasState ? (17 + nSprings * 17 + nRebars * 9) : 0) +
+      (hasKc ? 144 : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
-    opserr << "LadrunoAEMInterface3D::recvSelf - failed to receive payload\n";
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - failed to receive payload (size "
+           << payloadSize << "); database may be from an incompatible earlier build\n";
     return -1;
   }
 
@@ -917,6 +1164,7 @@ LadrunoAEMInterface3D::recvSelf(
   mat_.G = payload(idx++);
   mat_.ft = payload(idx++);
   mat_.Gf = payload(idx++);
+  mat_.GfII = payload(idx++);
   mat_.resShearMin = payload(idx++);
   mat_.sepJump = payload(idx++);
   mat_.fc = payload(idx++);
@@ -928,6 +1176,34 @@ LadrunoAEMInterface3D::recvSelf(
   mat_.eps_sep = payload(idx++);
   mat_.tension_softening_eps = payload(idx++);
   mat_.w_sep = payload(idx++);
+  volI_ = payload(idx++);
+  volJ_ = payload(idx++);
+  const double rAlphaM = payload(idx++);
+  const double rBetaK = payload(idx++);
+  const double rBetaK0 = payload(idx++);
+  const double rBetaKc = payload(idx++);
+
+  if (!std::isfinite(mat_.GfII) || mat_.GfII < 0.0) {
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - invalid GfII value (" << mat_.GfII << ")\n";
+    return -1;
+  }
+  if (mat_.principal &&
+      (!std::isfinite(volI_) || !std::isfinite(volJ_) || !(volI_ > 0.0) || !(volJ_ > 0.0))) {
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - invalid -principal block volumes ("
+           << volI_ << ", " << volJ_ << ")\n";
+    return -1;
+  }
+  if (!std::isfinite(rAlphaM) || !std::isfinite(rBetaK) ||
+      !std::isfinite(rBetaK0) || !std::isfinite(rBetaKc)) {
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - non-finite Rayleigh damping factors\n";
+    return -1;
+  }
+  if ((!isApartFlag && rBetaKc != 0.0) != hasKc) {
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - inconsistent betaKc (" << rBetaKc
+           << "), apart (" << (isApartFlag ? 1 : 0) << ") and Kc presence flag ("
+           << (hasKc ? 1 : 0) << ")\n";
+    return -1;
+  }
 
   rebars_.clear();
   if (nRebars > 0) {
@@ -954,6 +1230,10 @@ LadrunoAEMInterface3D::recvSelf(
 
   hasPendingState_ = false;
   pendingSeparated_ = false;
+  pendingApart_ = false;
+  pendingSigma2_[0] = 0.0;
+  pendingSigma2_[1] = 0.0;
+  pendingSigma2_[2] = 0.0;
   pendingSpringStates_.clear();
   pendingRebarStates_.clear();
 
@@ -976,6 +1256,9 @@ LadrunoAEMInterface3D::recvSelf(
     pendingAlphaCommit_[1][0] = payload(idx++);
     pendingAlphaCommit_[1][1] = payload(idx++);
     pendingAlphaCommit_[1][2] = payload(idx++);
+    pendingSigma2_[0] = payload(idx++);
+    pendingSigma2_[1] = payload(idx++);
+    pendingSigma2_[2] = payload(idx++);
 
     pendingSpringStates_.resize(static_cast<size_t>(nSprings));
     for (int s = 0; s < nSprings; ++s) {
@@ -986,11 +1269,18 @@ LadrunoAEMInterface3D::recvSelf(
       st.eps_max_c = payload(idx++);
       st.eps_p_c = payload(idx++);
       st.eps_cut_c = payload(idx++);
+      st.gam_p1 = payload(idx++);
+      st.gam_p2 = payload(idx++);
       st.sig_c = payload(idx++);
       st.tau1_c = payload(idx++);
       st.tau2_c = payload(idx++);
       st.cracked = (payload(idx++) != 0.0);
       st.cut = (payload(idx++) != 0.0);
+      st.z = payload(idx++);
+      st.x = payload(idx++);
+      st.k11 = payload(idx++);
+      st.k22 = payload(idx++);
+      st.k12 = payload(idx++);
     }
 
     if (nRebars > 0) {
@@ -1011,7 +1301,62 @@ LadrunoAEMInterface3D::recvSelf(
     }
 
     hasPendingState_ = true;
-    pendingSeparated_ = (stateFlag == 2);
+    pendingSeparated_ = (baseStateFlag >= 2);
+    pendingApart_ = isApartFlag;
+  }
+
+  Matrix kcTmp(12, 12);
+  if (hasKc) {
+    for (int r = 0; r < 12; ++r) {
+      for (int c = 0; c < 12; ++c) {
+        const double v = payload(idx++);
+        if (!std::isfinite(v)) {
+          opserr << "ERROR LadrunoAEMInterface3D::recvSelf - non-finite Kc entry\n";
+          return -1;
+        }
+        kcTmp(r, c) = v;
+      }
+    }
+  }
+
+  // Restore user Rayleigh factors and compute acting factors directly without
+  // calling setRayleighDampingFactors (which would call getTangentStiff() before
+  // setDomain() on a cold restore). Element::setRayleighDampingFactors preserves
+  // an existing *Kc when index == -1 self-heals on the first damping evaluation.
+  userAlphaM_ = rAlphaM;
+  userBetaK_ = rBetaK;
+  userBetaK0_ = rBetaK0;
+  userBetaKc_ = rBetaKc;
+  bool allCut = isApartFlag || (baseStateFlag >= 2);
+  if (!allCut && hasState && !pendingSpringStates_.empty()) {
+    allCut = true;
+    for (size_t s = 0; s < pendingSpringStates_.size(); ++s) {
+      if (!pendingSpringStates_[s].cut) {
+        allCut = false;
+        break;
+      }
+    }
+  }
+  if (isApartFlag) {
+    alphaM = 0.0;
+    betaK = 0.0;
+    betaK0 = 0.0;
+    betaKc = 0.0;
+  } else {
+    alphaM = rAlphaM;
+    betaK = rBetaK;
+    betaK0 = allCut ? 0.0 : rBetaK0;
+    betaKc = rBetaKc;
+  }
+  if (hasKc) {
+    if (Kc == nullptr || Kc->noRows() != 12 || Kc->noCols() != 12) {
+      delete Kc;
+      Kc = new Matrix(12, 12);
+    }
+    *Kc = kcTmp;
+  } else if (Kc != nullptr) {
+    delete Kc;
+    Kc = nullptr;
   }
 
   if (this->getDomain() != nullptr) {
@@ -1038,7 +1383,13 @@ LadrunoAEMInterface3D::Print(OPS_Stream& s, int flag)
       << ", " << faceCenter_[2] << "), size=" << width1_ << " x " << width2_
       << ", grid=" << n1_ << " x " << n2_ << "\n";
     s << "  Separated: " << (iface_.separated ? 1 : 0)
+      << ", apart: " << (iface_.apart ? 1 : 0)
       << ", damage: " << LadrunoAEMKernel3D::interfaceDamageRatio3D(iface_) << "\n";
+    if (mat_.principal) {
+      s << "  Principal: on, volI=" << volI_ << ", volJ=" << volJ_
+        << ", sigma2=(" << iface_.sigma2[0] << ", " << iface_.sigma2[1]
+        << ", " << iface_.sigma2[2] << ")\n";
+    }
     s << "  Resisting Force: " << P_;
   }
 }
@@ -1092,6 +1443,11 @@ LadrunoAEMInterface3D::setResponse(const char** argv, int argc, OPS_Stream& outp
              std::strcmp(argv[0], "dtCritical") == 0) {
     output.tag("ResponseType", "dtCritical");
     theResponse = new ElementResponse(this, 6, Vector(1));
+  } else if (mat_.principal && std::strcmp(argv[0], "sigma2") == 0) {
+    output.tag("ResponseType", "S11");
+    output.tag("ResponseType", "S22");
+    output.tag("ResponseType", "S12");
+    theResponse = new ElementResponse(this, 7, Vector(3));
   }
 
   output.endTag();
@@ -1139,6 +1495,13 @@ LadrunoAEMInterface3D::getResponse(int responseID, Information& eleInformation)
     Vector v(1);
     const double dt = this->getExplicitCriticalTimeStep();
     v(0) = (dt > 0.0) ? dt : 0.0;
+    return eleInformation.setVector(v);
+  }
+  if (responseID == 7) {
+    Vector v(3);
+    v(0) = iface_.sigma2[0];
+    v(1) = iface_.sigma2[1];
+    v(2) = iface_.sigma2[2];
     return eleInformation.setVector(v);
   }
   return this->Element::getResponse(responseID, eleInformation);

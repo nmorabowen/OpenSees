@@ -2,7 +2,7 @@
 wp: WP-285
 title: "A history reset that zeroes the HSsmall history H but not the strain origin of the Masing rejoin lets the stage-0 strain back into H; every later per-direction reset then jumps G_sec 30-45 % and Newton 2-cycles"
 date: 2026-12-10
-status: "fixed-by WP-285 (G08); open (rule; the per-trial reset toggle #1262, the gap floor #1263)"
+status: "fixed-by WP-285 (G08); the reset toggle #1262 fixed-by WP-323; the gap floor #1263 reduced by WP-323, still open for nearly equal axes"
 ---
 ### A history reset that zeroes H but not the strain origin of the Masing rejoin lets the stage-0 strain back into H; every later per-direction reset then jumps `G_sec` 30-45 % and Newton 2-cycles
 - **Bites:** `LadrunoHSSmall` after the stage 0 -> 1 flip or `resetSmallStrain` (WP-282 G19),
@@ -56,3 +56,14 @@ status: "fixed-by WP-285 (G08); open (rule; the per-trial reset toggle #1262, th
   back-strain, bounding-surface projection centres, kinematic-hardening back-stress origins)
   that a staged analysis "resets": reset the reference with the memory, or the gravity state
   re-enters the first cycle.
+
+#### Follow-up (WP-323): the 2-cycle of #1262 is gone
+- The history is now read in the axes of the strain increment, and a reversed axis leaves the measure where its share
+  is zero. So the per-trial reset no longer makes `G_sec` jump, except for a small step with a volume change and at two
+  equal principal values (sizes and bound in the WP-323 quirk). The `-OCR 2` Newmark column runs its 400 steps with plain Newton. The strict xfail is now the plain gate `test_g08_ocr2_newmark_column_converges`. No latch was needed, and
+  the reset is still decided per trial.
+- The rejoin test compares the deviatoric strain since the last reset, read in the same axes, with the largest norm.
+  `e_dev_ref` and its two resets are unchanged.
+- #1263: its complaint, a floor that grows with |H|, is gone: `kResetGapFloor` is now relative to the largest principal
+  value of the increment alone. It stays open in a smaller form: the rotation term of two axes closer than 1 % of
+  that value is still dropped.

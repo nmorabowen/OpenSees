@@ -1427,7 +1427,9 @@ int
 Node::setNumEigenvectors(int numVectorsToStore)
 {
   // ensure a positive number of vectors
-  if (numVectorsToStore <= 0) {
+  // Ladruno #1555: 0 is allowed, it means "no mode is available" after an eigen
+  // that failed (getEigenvectors exits the process when nothing was ever set)
+  if (numVectorsToStore < 0) {
     opserr << "Node::setNumEigenvectors() - " << numVectorsToStore << " < 0\n";
     return -1;
   }    

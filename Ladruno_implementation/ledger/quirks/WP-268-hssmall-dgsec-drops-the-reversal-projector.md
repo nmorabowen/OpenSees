@@ -3,7 +3,7 @@ wp: WP-268
 title: "LadrunoHSSmall dG_sec/deps held the reset history fixed: after a PARTIAL Masing reversal the tangent was 6-13 % wrong at a Gauss point"
 pr: "#1190"
 date: 2026-11-29
-status: "fixed-by WP-268"
+status: "fixed-by WP-268; rule and derivative replaced by WP-323"
 ---
 ### LadrunoHSSmall: element K misses the FD by a few percent after non-proportional cyclic loading, while every kernel FD check passes
 
@@ -81,3 +81,13 @@ status: "fixed-by WP-268"
   (Masing / Brick-type small-strain models, per-direction damage). The tangent needs the
   derivative of the reset projector. Gate it with a FD of the whole map on a path where only
   some directions reverse, not only on proportional and fully reversed paths.
+
+#### Follow-up (WP-323): the hand form is gone
+- The history measure now depends on the axes of the increment in EVERY branch, not only after a partial reset. So the
+  hand form is no longer exact anywhere, and `hssmall_dgsec_deps` carries the derivative of the axes and principal
+  values in every branch. Against finite differences: 99 % of 4000 random states within 6.6e-8, worst 2.6e-6.
+- The gap floor stays at 1e-2, relative to the largest principal value of the increment only.
+- "The stress path is unchanged" was true for WP-268. WP-323 changes G_sec itself, so
+  `test_condensed_hssmall_paths_pinned` was written again for HSsmall. A plain HS set, written by the engine before
+  WP-323, was added beside it and did not move.
+- The oracle (`_hssmall_predictor`) has the same derivative now, checked against the kernel on 2000 states (6.1e-10).

@@ -106,7 +106,8 @@ void* OPS_NDSetStrain()
     new_strain(4) = strains[4];
     new_strain(5) = strains[5];
 
-    mat->setTrialStrain(new_strain);
+    { LadrunoStepScope ladrunoStep(LADRUNO_STEP_OPEN);   // Ladruno WP-260r: a strain step, although no Domain time passes
+      mat->setTrialStrain(new_strain); }
 
     return 0;
 }

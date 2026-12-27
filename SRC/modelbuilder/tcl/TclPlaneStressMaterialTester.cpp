@@ -37,6 +37,7 @@
 #include <ArrayOfTaggedObjects.h>
 #include <NDMaterial.h>
 #include <TclPlaneStressMaterialTester.h>
+#include <LadrunoMaterialStatus.h>   // Ladruno WP-260r: LadrunoStepScope
 #include <Matrix.h>
 
 //
@@ -196,6 +197,7 @@ TclPlaneStressMaterialTester_setStrainPlaneStressMaterial(ClientData clientData,
 
   // delete the old testing material
   if (theMaterial !=0) {
+    LadrunoStepScope ladrunoStep(LADRUNO_STEP_OPEN);   // Ladruno WP-260r: a strain step, although no Domain time passes
     theMaterial->setTrialStrain(strainV);
     if (count == countsTillCommit) {
       theMaterial->commitState();    

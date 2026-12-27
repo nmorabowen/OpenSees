@@ -68,9 +68,11 @@
 #include "LadrunoMPMCore.h"
 #include "LadrunoMPMIO.h"
 #include "../../../element/ladrunoMPMPoint/LadrunoMPMPoint.h"
+#include "../../../element/ladrunoMPMSeamTie/LadrunoMPMSeamTie.h"   // WP-232n: the FE-MPM seam
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -91,6 +93,9 @@ class ConstraintHandler;
 class LinearSOE;
 class SP_Constraint;
 class Node;
+
+// Ladruno WP-1483: a new direct solver for the matrix-free coarse matrix (LadrunoMPMCoarseSolver.cpp)
+std::unique_ptr<ladruno_mpm::MFCoarseSolver> ladruno_newMPMCoarseSolver();
 
 // The user's analysis, as each engine's bridge sees it (interface §4): classic
 // Tcl from its globals (commands.cpp), Python from the `cmds` singleton
@@ -215,6 +220,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err);
   bool   matrixFreeSolver(void) const { return useMatrixFree; }
   const ladruno_mpm::MFConfig &matrixFreeConfig(void) const { return mfCfg; }
+  double coarseCheck(void) const { return mfCoarseCheck; }              // Ladruno WP-1483
+  void   setCoarseCheck(bool on) { mfCfg.checkCoarse = on; mfCoarseCheck = -1.0; }
   // Ladruno WP-303 (#1299): who holds the particle materials across a save. Mode F and a
   // matrix-free mode-A host (which never creates particle elements) keep them in `mats`, so the
   // host's sendSelf sends them after its payload (WP-301 D1); an assembled mode-A host's
@@ -240,6 +247,11 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
                           const double *L, const double *ref, std::string &err);
   int    setGridVelAffine(const std::string &name, const double *L, std::string &err);
   void   setMassCutoffUser(double c) { eng.par.masscut = c; masscutUser = true; }
+  // WP-318: `mpm tangent full|reduced`. Mode A, assembled and matrix-free, under `kinematics
+  // hypo`; taken at the next step, kept by `mpm reset`, stored and unused in mode F
+  void   setTangentFull(bool full) { tangentFull = full; }
+  bool   tangentIsFull(void) const { return tangentFull; }
+  static constexpr bool TANGENT_FULL_DEFAULT = true;     // the default of `mpm tangent`: this line
   // emptyNodes: -1 exclude (held at zero increment), EMPTY_RENORMALIZE exclude with
   // the kept shape functions renormalised, >= 0 ghost spring factor gamma
   static constexpr double EMPTY_EXCLUDE = -1.0;
@@ -260,6 +272,20 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    debugAffineCheck(const double *A, const double *b, std::vector<double> &out, std::string &err);
   // WP-232j (K3): `mpm antiLocking off|fbar`, fixed for an epoch like the mode
   int    setAntiLocking(int on, std::string &err);
+  // WP-320 (320_mpm_opening_memory.md section 2): `mpm opening off|closed`, fixed for an epoch like
+  // antiLocking. closed: every DruckerPrager particle keeps its opening as a gap and closes it before it
+  // builds pressure. -1 with err, and nothing changed, when a particle material is refused.
+  int    setOpening(int on, std::string &err);
+  // "" or why `mpm analyze` is refused under `closed`: setParameter can move a material out of section 4, or put a
+  // DruckerPrager particle with a gap in an elastic stage
+  std::string openingGuard(void) const;
+  // "" or why `mpm stage matTag stage` is refused under `closed`: a stage below 2 has no cut-off, so a particle with
+  // a gap would build pressure there and lose it in one step when the stage goes back to 2
+  std::string openingStageRefusal(int matTag, int stage) const;
+  // the committed gap of particle p, 0 with the switch off or without a cut-off
+  double particleOpening(int p) const;
+  // `mpm info volume`: [sum V, sum V e^-g, particles with a gap, largest gap]
+  void   volumeInfo(double out[4]) const;
   // WP-232j (J13, L8): `mpm debug packVersion 2|3` -- the restart pack's layout for the next
   // database save (2 = the 232i layout, no anti-locking field: the v2-restores-as-off test)
   int    setPackVersion(int v);
@@ -326,6 +352,24 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   bool   anyPlate(void) const;
   bool   isTwoPhaseParticle(int p) const;
 
+  // ---- WP-232n: the FE-MPM seam, mode A (tests/mpm_seam_interface.md) -------------------
+  // `mpm seam <name> -nodes <tag..> [-dofs <d..>] [-k auto [-alpha <a>] | -k <K>]
+  //  [-enforce penalty|al]` (kind 0, a tie row) or `... -free` (kind 1). The command's
+  // checks (§1.3) are the caller's except the Domain ones done here. Returns the node count,
+  // or -1 with err (the text after `WARNING mpm `).
+  int    addSeamRow(const std::string &name, int kind, const std::vector<int> &nodes,
+                    unsigned tiedMask, bool kAuto, double alpha, double kUser, int enforce,
+                    std::string &err);
+  // `mpm seam <name> -remove` (§1.1, §10 item 5): 0, or -1 with err
+  int    removeSeamRow(const std::string &name, std::string &err);
+  bool   hasSeamRows(void) const { return !seamRows.empty(); }
+  // `mpm debug seam` (19 doubles, then one raw weight sum per tie row, §6.1 and Round 3),
+  // `mpm debug seam ties` (§6.2)
+  void   seamTally(std::vector<double> &out) const;
+  void   seamTies(std::vector<double> &out) const;
+  // `mpm debug seamCheck <scale>` (§6.3, the N0 hook): 0, or -1 with err
+  int    debugSeamCheck(double scale, std::vector<double> &out, std::string &err);
+
   // ---- LadrunoMPMPointHost --------------------------------------------------------
   bool   mpmSmallKinematics(void) { return eng.par.smallKin != 0; }
   double mpmPressureBlend(void) { return eng.par.pBlend; }
@@ -339,6 +383,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   bool   mpmInStep(void) { return armedWindow; }
   void   mpmParticleCommitted(int p);
   void   mpmElementGone(int p);
+  void   mpmSeamElementGone(int eleTag);                   // WP-232n (§2.10)
   double mpmGhostSpring(int p);
   // Particles back to the state at the first `mpm analyze` (materials
   // revertToStart). The Domain time is the user's (`reset` / `setTime`).
@@ -375,6 +420,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::vector<std::string> outGridVels;    // gridvelForce: these gridvels, in this order
   bool                    outContact = false;   // contactCounts / Impulse / Work
   bool                    outLateWarned = false;   // a row / gridvel added after the stage opened
+  bool                    heldFrictionSaid = false;   // WP-319 (A4.5): the friction warning of this epoch
 
   bool                    aborted;         // a commit refusal aborted the run (W17); `mpm reset` clears it
 
@@ -398,6 +444,9 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     // Its start is the absent sentinel -1e300, so displacementFactor is ~1e300 and the box
     // prescribes nothing: addGridVel refuses it, and `mpm analyze` refuses a restored one.
     bool   startless() const;
+    // WP-1435 (R4): was it given `start`, `track`, `translate` or `profile`? It may act later.
+    bool   timed() const;
+    bool   boxChecked = false;   // stepAdmission looked at it in this epoch (not packed)
     double displacementFactor(double t) const;      // Phi(t) (profile) or max(t - start, 0)
     double stepFactor(double t, double h) const;    // (Phi(t+h) - Phi(t)) / h, or 1
     void   boxAt(double t, double lo_[3], double hi_[3]) const;
@@ -407,10 +456,23 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   Mode                    theMode;
   bool                    useMatrixFree = false;   // Ladruno WP-298
   ladruno_mpm::MFConfig   mfCfg;
+  std::unique_ptr<ladruno_mpm::MFCoarseSolver> mfCoarseSolver;   // Ladruno WP-1483: made when a step first needs it
+  long                    mfCoarseBuildsTotal = 0, mfCoarseFallbackTotal = 0;
+  int                     mfCoarseDofs = 0;
+  long                    mfWallCoarseUs = 0;      // forming, factoring and solving; the products inside the cycle are in mfWallMatVecUs
+  double                  mfCoarseCheck = -1.0;    // `mpm debug coarseCheck`: largest relative error of an entry
+  void                    clearCoarseRecord(void)
+  {
+    eng.mfPrev.clear();
+    mfCoarseBuildsTotal = mfCoarseFallbackTotal = mfWallCoarseUs = 0;
+    mfCoarseDofs = 0;
+    mfCoarseCheck = -1.0;
+  }
   long                    mfNewtonTotal = 0, mfKrylovTotal = 0, mfResEvalsTotal = 0;
   long                    mfMatVecsTotal = 0, mfFdFallbackTotal = 0, mfNonMonotoneTotal = 0;
   long                    mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;
   int                     mfLastActiveNodes = 0;
+  bool                    tangentFull = TANGENT_FULL_DEFAULT;   // WP-318: `mpm tangent`
   bool                    masscutUser;     // `mpm massCutoff` given: wins in both modes
   double                  ghostGamma;      // < 0 exclude (phase 1), else ghost spring factor γ
   double                  cutFactor;
@@ -423,6 +485,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::vector<char>       matOwnedByEle;   // per particle: the element owns mats[p]
   std::unordered_map<long, int> liveTag;   // engine lattice index -> live grid node tag
   bool                    basesSet;
+  bool                    tagBaseUser = false;      // WP-1435: `mpm tagBase` given (basesSet is also automatic)
   int                     nodeBase, nextNodeTag, eleBase;
   std::vector<int>        hostSPTags;      // this step's grid-condition SPs, by tag (owned by the
                                            // pattern; `wipe` may delete them first, so never by pointer)
@@ -430,6 +493,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
                    bool operator==(const SpecRow &o) const
                    { return ext == o.ext && dof == o.dof && value == o.value && constant == o.constant; } };
   std::vector<SpecRow>    lastSpec;        // the SP set those tags realise, in lattice terms
+  // #1539: SPs in the pattern that lastSpec does not describe, one row per tag (a restore into the live host)
+  bool                    hostSPsStale(void) const { return hostSPTags.size() != lastSpec.size(); }
   int                     hostPayloadDbTag;
   bool                    elementsRestored; // restored with elements in the Domain: relink first
   double                  stepT0;          // Domain time at the start of the attempt
@@ -499,14 +564,120 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::string twoPhaseAdmission(const LadrunoMPMAnalysisRefs &A) const;
 
   double modeAMassCutoff(void) const;
+
+  // ---- WP-232n state (tests/mpm_seam_interface.md) ----------------------------------------
+  struct SeamTie {
+    int    fe = 0;                          // the FE node tag
+    int    eleTag = 0;                      // its element's tag (0: not born)
+    LadrunoMPMSeamTie *ele = 0;             // the element (0 under `wipe`, or not born)
+    LadrunoMPMSeamTieState st;              // the carried state (§2.4), K, s, lambda
+    // this step's support (prepareStep §3 step 2): kept lattice ids, N (M x ndm), g0, ndf
+    std::vector<long>   ext;
+    std::vector<double> N;
+    double g0[3] = {0.0, 0.0, 0.0};
+    int    ndf = 0;
+    double rawSum = 0.0;                    // Σ of §2.3 item 5: 1 = no weight on a dropped node
+    // a restored tie only, until its first re-point: the support its element came back with. Not
+    // `ext`, which the ties record reads together with N, and N is not restored
+    std::vector<long>   extSaved;
+    // the support seamSupports computed for the step being prepared; moved into the
+    // fields above by seamRepoint, so a refused step leaves them as they were
+    std::vector<long>   pExt;
+    std::vector<double> pN;
+    double pG0[3] = {0.0, 0.0, 0.0};
+    int    pNdf = 0;
+    double pRawSum = 0.0;
+  };
+  struct SeamRow {
+    std::string name;
+    int      kind = 0;                      // 0 tie, 1 free
+    unsigned tiedMask = 0u;                 // bit d: component d tied
+    bool     kAuto = true;
+    double   alpha = 1.0e3, kUser = 0.0;
+    int      enforce = 0;                   // 0 penalty, 1 al
+    bool     born = false;
+    bool     thinWarned = false;            // Round 3: a thin support, said once per epoch
+    std::vector<SeamTie> ties;              // fixed at creation: the elements hold &st
+  };
+  // unique_ptr: a row never moves, so the state pointers the elements hold stay valid
+  std::vector<std::unique_ptr<SeamRow>> seamRows;
+  int    seamEleNext = 0;                   // the monotone seam element tag counter (W5)
+  long   nSeamRefusals = 0;                 // N-K4 refusals in this epoch (§6.1 idx 5)
+  std::vector<double> seamTallyRec = std::vector<double>(19, 0.0);   // §6.1, the last accepted step
+  int    seamFreeInside = 0;                // this step: free-row FE nodes inside the particles
+  int    seamSupportChanged = 0;            // this step: ties whose kept node set changed
+  bool   seamRefusedFlag = false;           // the last prepareStep refused at an N-K4 check
+  // §3 steps 2-3 (before any grid node is retired): 0, or -1 with err (nothing changed)
+  int    seamSupports(const std::map<long, double> &mass, double mmax, std::string &err);
+  // §3 step 7 (after the particle elements are re-pointed): 0, -2 with err
+  int    seamRepoint(bool &connChanged, std::string &err);
+  void   seamTeardown(bool unbirth);        // elements out of the Domain and deleted
+  int    seamRelink(std::string &err);      // after a restore
+  void   seamRecord(void);                  // §3 step 12
+  void   seamClearRows(void);               // every restore, before its version branch
+  std::string seamAdmission(const LadrunoMPMAnalysisRefs &A) const;
+  int    seamNextTag(void);
   int    prepareStep(double h, std::string &err);
   int    createElements(std::string &err);
-  int    relinkElements(std::string &err);
+  int    relinkElements(std::string &err, bool say = true);   // say = false: the host goes away, no warning
   void   removeHostSPs(void);
   void   retireNode(long ext);
   void   teardownModeA(void);
+  // #1512: the analysis rebuilds its links when the Domain's stamp differs from the one it stored. Called between
+  // prepareStep and the analysis: a stamp that reads the same although the Domain changed is raised once more
+  void   freshDomainStamp(int analysisStamp);
+  bool   restoredSinceStep = false;         // #1512: recvSelf ran since the last call of freshDomainStamp
+  // #1510: the mode-A debug hooks make particle elements and grid nodes. An assembled host keeps them for its next
+  // step. A matrix-free host has none, and `save` refuses it with some: for the time of one hook this object
+  // lends it copies of its materials, and then puts back everything the hook touched
+  struct HookVisit {
+    explicit HookVisit(LadrunoMPMPattern &host);
+    ~HookVisit();
+    bool ready(std::string &err) const;     // false, with err: a material could not be copied
+    bool lent(void) const { return active; }
+    void analysisLooked(void) { putStampBack = false; }   // the user's analysis was linked to the hook's grid nodes
+   private:
+    HookVisit(const HookVisit &) = delete;
+    HookVisit &operator=(const HookVisit &) = delete;
+    LadrunoMPMPattern &h;
+    bool   active, copied = true, putStampBack = true;
+    int    stamp = 0;
+    std::vector<NDMaterial *> own;          // the host's materials, out of the hook's reach
+    // what prepareStep, prepareStepUP and teardownModeA write on the host besides its elements and nodes
+    std::vector<char>    matOwnedByEle;
+    std::vector<GridVel> gridVels;
+    std::vector<unsigned char> alPend;
+    std::vector<double>  piC, pendPiPerp, pendPiC, seamTallyRec;
+    std::vector<std::pair<int, std::vector<double>>> tractionLoads;
+    bool   basesSet = false, pendValid = false, pendFirst = false, seamRefusedFlag = false, diagnose = false;
+    int    nodeBase = 0, nextNodeTag = 0, eleBase = 0, seamEleNext = 0, seamFreeInside = 0, seamSupportChanged = 0;
+    long   nDomainChanges = 0, nConnChanges = 0, nSeamRefusals = 0;
+    double stepT0 = 0.0;
+  };
   void   updateCondForces(void);
-  int    admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &err);
+  // WP-1435 (LadrunoMPMAdmission.cpp): no setting is ignored in silence. One bit per step driver:
+  // explicit, explicit with contact rows, route S, assembled implicit / quasiStatic, matrix-free
+  // implicit / quasiStatic (the columns of the guide's "Settings by mode").
+  enum Driver : unsigned { DRV_F = 1u, DRV_FC = 2u, DRV_S = 4u, DRV_A = 8u, DRV_AQ = 16u,
+                           DRV_MF = 32u, DRV_MFQ = 64u };
+  unsigned driverNow(void) const;                  // the driver `mpm analyze` runs as the host stands
+  static std::string driverNames(unsigned mask);
+  // "" or the first setting drv refuses; `ignored` takes the controls it only warns about
+  std::string settingsAdmission(unsigned drv, std::vector<std::pair<std::string, std::string>> *ignored = 0);
+  static std::string boxText(const double *lo, const double *hi, int nd);   // "box (..) to (..)"
+  std::string emptyGridVel(const GridVel &g) const;   // R4: "" or why the box is void
+  int    stepAdmission(double t, double h, unsigned drv, std::string &err);   // R4, R7, R8, per step
+  double stepMassCutoff(unsigned drv) const;       // the node cutoff the driver's step uses
+  void   reportSeeding(int before, int shape, const double *geom, int ppc, int body) const;   // R6
+  void   warnSettings(unsigned drv);               // the controls drv ignores
+  void   warnOnce(const std::string &key, const std::string &text);
+  std::set<std::string> warnedOnce;                // the warnings given in this epoch
+ public:
+  std::string noSuchBody(int body) const;          // R5: "" or the message, the known bodies listed
+ private:
+  // Both mode-A drivers (WP-1435 R2): the analysis objects each one uses, then settingsAdmission,
+  // the soil stage, the two-phase values, the storage of the system and the FE seam.
+  int    admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, std::string &err);
   int    writeAfterStep(std::string &err);
   int    packState(Vector &v);
   int    unpackState(const Vector &v);
@@ -548,6 +719,14 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // WP-232k (D14): the first particle whose material refused the trial strain in this attempt
   int  firstTrialRefuserA = -1;
   int  admitMaterial(int matTag, NDMaterial *&copy, bool &isElastic, std::string &err);
+  // WP-320: "" or why `mpm opening closed` does not take this material; a DruckerPrager particle material
+  // exists; the restored materials get the switch, their gaps and their committed strains
+  static bool  isDruckerPragerTag(int classTag);
+  static std::string openingRefusal(NDMaterial *m);
+  bool         anyDruckerPrager(void) const;
+  int          restoreOpenings(std::string &err);
+  void         warnOldBackStress(void) const;   // #1457: a pack below 11 with kinematic hardening
+  std::vector<double> restoredGap;     // the pack's gaps until restoreOpenings() hands them over (else empty)
   bool domainHasFreeDOF(std::string &which);
   bool isGridNode(int tag) const;
   void nameBody(int body);

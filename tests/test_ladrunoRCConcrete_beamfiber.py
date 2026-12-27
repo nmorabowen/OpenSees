@@ -200,7 +200,7 @@ def test_unconfined_compression_uses_the_damage_gate():
 
 def test_interlock_is_switched_off_with_a_warning(capfd):
     capfd.readouterr()
-    out, ok = _run(MCFT + ["-interlock"], _ramp(10, gy=2.0e-3))
+    out, ok = _run(MCFT + ["-interlock", "-crackSpacing", 200.0], _ramp(10, gy=2.0e-3))
     err = capfd.readouterr().err
     assert ok
     assert "switched off in the BeamFiber view" in err, err

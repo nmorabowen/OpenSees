@@ -187,6 +187,9 @@ public:
 	ASDConcrete1DMaterial();
 	~ASDConcrete1DMaterial();
 
+	// Ladruno WP-260r: -implexClock step
+	void setImplexClockStep(bool on) { implex_clock_step = on; }
+
 	// info
 	const char* getClassType(void) const { return "ASDConcrete1DMaterial"; }
 
@@ -273,6 +276,7 @@ private:
 	 double dtime_n_commit = 0.0;
 	 double dtime_0 = 0.0;
 	 bool dtime_is_user_defined = false;
+	 bool implex_clock_step = false;   // Ladruno WP-260r: IMPL-EX ratio 1 instead of dtime_n / dtime_n_commit
 	 bool commit_done = false;
 	 double implex_error = 0.0;
 	 double PT_commit = 0.5;

@@ -492,6 +492,173 @@ inline void pushTangentPlaneStrain(const double R[4], const double Dmat[9], doub
     }
 }
 
+// --------------------------------------------------------------------------- //
+//  The exact spatial modulus of the incremental entry (WP-318)                //
+// --------------------------------------------------------------------------- //
+//
+// hypoIncrementFromF gives the stress sigma = R_1 (s0 + s(eps_n + deps)) R_1^T as a
+// function of F_1 at a fixed F_n. For a change dF_1 = L F_1 this function returns the
+// linear map dsigma_ij = S_ijkl L_kl, exact at a finite step
+// (Ladruno_implementation/318_mpm_modea_tangent.md, section 2.2):
+//
+//   F_m = (F_n + F_1)/2 = V_m R_m     G = (F_1 - F_n) F_m^-1     e = sym G     F_1 = V_1 R_1
+//   dG    = (I - G/2) L (I + G/2)
+//   W_m   : skew, V_m W_m + W_m V_m = ( L F_1 R_m^T - R_m F_1^T L^T )/2    (dR_m = W_m R_m)
+//   W_1   : skew, V_1 W_1 + W_1 V_1 = L V_1 - V_1 L^T                      (dR_1 = W_1 R_1)
+//   deps  = R_m^T ( sym dG + e W_m - W_m e ) R_m
+//   S : L = R_1 ( D : deps ) R_1^T + W_1 sigma - sigma W_1
+//
+// V W + W V = Z with W, Z skew is (tr V I - V) axial(W) = axial(Z), axial(Z) = (Z_32,
+// Z_13, Z_21). A 2D point (plane strain) runs the 3D form with F_zz = 1: only the third
+// axial component is then nonzero and tr V - V_zz = V_xx + V_yy.
+//
+//   nd    2 or 3
+//   Fn,F1 nd x nd by rows
+//   Dmat  the material's own tangent, nv x nv by rows, engineering shear, unrotated frame,
+//         in the ELEMENT's order: 2D {xx, yy, xy}; 3D {xx, yy, zz, xy, yz, zx}. It need
+//         not be symmetric
+//   sig   the stress in the spatial frame, nd x nd by rows
+//   S     S[(i*nd+j)*nd*nd + k*nd+l] = S_ijkl. It has the minor symmetry in ij only
+//
+// Returns 0, or -1 when det F_m <= 0, det F_1 <= 0 or a polar iteration fails (the
+// refusals of hypoIncrementFromF); on -1 S is untouched.
+inline int hypoSpatialModulus(int nd, const double *Fn, const double *F1,
+                              const double *Dmat, const double *sig, double *S)
+{
+  double A0[9] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+  double A1[9] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+  double sg[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  for (int i = 0; i < nd; i++)
+    for (int j = 0; j < nd; j++) {
+      A0[3*i+j] = Fn[nd*i+j];
+      A1[3*i+j] = F1[nd*i+j];
+      sg[3*i+j] = sig[nd*i+j];
+    }
+
+  double Fm[9], FmInv[9], Rm[9], R1[9];
+  for (int i = 0; i < 9; i++) Fm[i] = 0.5 * (A0[i] + A1[i]);
+  if (!(inv3(Fm, FmInv) > 0.0)) return -1;
+  if (!(det3(A1) > 0.0)) return -1;
+  if (!polar3(Fm, Rm) || !polar3(A1, R1)) return -1;
+
+  // Gl = I - G/2, Gr = I + G/2, e = sym G; Pm = F_1 R_m^T, V1 = F_1 R_1^T, Vm = F_m R_m^T
+  double Gl[9], Gr[9], e[9], Pm[9], V1[9], Vm[9];
+  {
+    double G[9];
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 3; j++) {
+        double g = 0.0, pm = 0.0, v1 = 0.0, vm = 0.0;
+        for (int k = 0; k < 3; k++) {
+          g  += (A1[3*i+k] - A0[3*i+k]) * FmInv[3*k+j];
+          pm += A1[3*i+k] * Rm[3*j+k];
+          v1 += A1[3*i+k] * R1[3*j+k];
+          vm += Fm[3*i+k] * Rm[3*j+k];
+        }
+        G[3*i+j] = g;
+        Pm[3*i+j] = pm;
+        V1[3*i+j] = v1;
+        Vm[3*i+j] = vm;
+      }
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 3; j++) {
+        const double I = (i == j) ? 1.0 : 0.0;
+        Gl[3*i+j] = I - 0.5 * G[3*i+j];
+        Gr[3*i+j] = I + 0.5 * G[3*i+j];
+        e[3*i+j]  = 0.5 * (G[3*i+j] + G[3*j+i]);
+      }
+  }
+
+  // The axial solves (tr V I - V)^-1. Both matrices are positive definite, since V is.
+  double Am[9], Bm[9], Ai1[9], B1[9];
+  const double tm = Vm[0] + Vm[4] + Vm[8], t1 = V1[0] + V1[4] + V1[8];
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) {
+      const double I = (i == j) ? 1.0 : 0.0;
+      Bm[3*i+j] = tm * I - Vm[3*i+j];
+      B1[3*i+j] = t1 * I - V1[3*i+j];
+    }
+  if (!(inv3(Bm, Am) > 0.0) || !(inv3(B1, Ai1) > 0.0)) return -1;
+
+  // Voigt slots of the element's order, as tensor indices
+  const int nv = (nd == 2) ? 3 : 6;
+  static const int vi2[3] = {0, 1, 0}, vj2[3] = {0, 1, 1};
+  static const int vi3[6] = {0, 1, 2, 0, 1, 2}, vj3[6] = {0, 1, 2, 1, 2, 0};
+  const int *vi = (nd == 2) ? vi2 : vi3, *vj = (nd == 2) ? vj2 : vj3;
+
+  const int nn = nd * nd;
+  for (int k = 0; k < nd; k++)
+    for (int l = 0; l < nd; l++) {
+      // L = e_k (x) e_l: (L P)_ij = delta_ik P_lj, so Z = c (L P - (L P)^T) has
+      // axial(Z)_r = c (delta_pk P_lq - delta_qk P_lp) with (p, q) = (3,2), (1,3), (2,1)
+      double wm[3] = {0.0, 0.0, 0.0}, w1[3] = {0.0, 0.0, 0.0};
+      {
+        static const int p[3] = {2, 0, 1}, q[3] = {1, 2, 0};
+        double zm[3], z1[3];
+        for (int r = 0; r < 3; r++) {
+          zm[r] = 0.5 * ((p[r] == k ? Pm[3*l+q[r]] : 0.0) - (q[r] == k ? Pm[3*l+p[r]] : 0.0));
+          z1[r] = (p[r] == k ? V1[3*l+q[r]] : 0.0) - (q[r] == k ? V1[3*l+p[r]] : 0.0);
+        }
+        for (int r = 0; r < 3; r++)
+          for (int s = 0; s < 3; s++) {
+            wm[r] += Am[3*r+s] * zm[s];
+            w1[r] += Ai1[3*r+s] * z1[s];
+          }
+      }
+      const double Wm[9] = {0.0, -wm[2], wm[1],  wm[2], 0.0, -wm[0],  -wm[1], wm[0], 0.0};
+      const double W1[9] = {0.0, -w1[2], w1[1],  w1[2], 0.0, -w1[0],  -w1[1], w1[0], 0.0};
+
+      // E = sym dG + e W_m - W_m e (symmetric), then deps = R_m^T E R_m
+      double E[9], ER[9], de[9];
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+          double s = 0.5 * (Gl[3*i+k] * Gr[3*l+j] + Gl[3*j+k] * Gr[3*l+i]);
+          for (int m = 0; m < 3; m++) s += e[3*i+m] * Wm[3*m+j] - Wm[3*i+m] * e[3*m+j];
+          E[3*i+j] = s;
+        }
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+          double s = 0.0;
+          for (int m = 0; m < 3; m++) s += E[3*i+m] * Rm[3*m+j];
+          ER[3*i+j] = s;
+        }
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+          double s = 0.0;
+          for (int m = 0; m < 3; m++) s += Rm[3*m+i] * ER[3*m+j];
+          de[3*i+j] = s;
+        }
+
+      // D : deps (engineering shear), as an nd x nd tensor in the unrotated frame
+      double ds[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      for (int r = 0; r < nv; r++) {
+        double s = 0.0;
+        for (int c = 0; c < nv; c++) {
+          const int a = vi[c], b = vj[c];
+          s += Dmat[nv*r+c] * ((a == b) ? de[3*a+a] : de[3*a+b] + de[3*b+a]);
+        }
+        ds[3*vi[r]+vj[r]] = s;
+        ds[3*vj[r]+vi[r]] = s;
+      }
+
+      // R_1 ds R_1^T + W_1 sigma - sigma W_1
+      double Rd[9];
+      for (int i = 0; i < nd; i++)
+        for (int j = 0; j < nd; j++) {
+          double s = 0.0;
+          for (int m = 0; m < nd; m++) s += R1[3*i+m] * ds[3*m+j];
+          Rd[3*i+j] = s;
+        }
+      for (int i = 0; i < nd; i++)
+        for (int j = 0; j < nd; j++) {
+          double s = 0.0;
+          for (int m = 0; m < nd; m++)
+            s += Rd[3*i+m] * R1[3*j+m] + W1[3*i+m] * sg[3*m+j] - sg[3*i+m] * W1[3*m+j];
+          S[(i*nd+j)*nn + k*nd+l] = s;
+        }
+    }
+  return 0;
+}
+
 } // namespace ladruno_hypo
 
 #endif
