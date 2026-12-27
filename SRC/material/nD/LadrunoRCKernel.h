@@ -774,6 +774,11 @@ struct Params {
     // | 1 vc: the shear the material carries on two orthogonal frozen crack planes is capped at Vecchio & Collins (1986)
     // Eq. 28, with the live width and the live compression across each crack. No slip state, no wear. MPa and mm only.
     int    crackShearLaw = 0;              // -crackShearLaw {legacy|vc}
+    // Ladruno WP-326: beta after the peak of the crushing curve. 0 follow: beta keeps reading the live e1 | 1 hold: once the
+    // compressive threshold has passed the peak abscissa of the backbone, beta does not fall below the value it had there. The
+    // MCFT formula gives the largest stress of a strut in uniformly cracked concrete; the loss after it is the falling branch
+    // of the backbone, which is scaled to the element size, while the raw e1 of one row of elements is not.
+    int    betaPastPeak = 0;               // -betaPastPeak {follow|hold}
 };
 
 // Strain abscissa of the tension backbone's maximum stress (the crack-onset threshold used by
@@ -939,6 +944,8 @@ struct RCHist {
     // --- Ladruno WP-322 (crackShearLaw = vc): largest opening strain across crack 1 and across crack 2, and the part of
     // each that was there beyond the peak of the tension curve before the cracks formed ---
     double eOpen1, eOpen2, eCap1, eCap2;
+    // --- Ladruno WP-326 (betaPastPeak = hold): beta where the threshold passed the peak of the crushing curve; 0 = not yet ---
+    double betaHold;
 };
 
 inline void histZero(RCHist& h)
@@ -953,6 +960,7 @@ inline void histZero(RCHist& h)
     h.tsScale = -1.0;
     h.tsEmax = 0.0;
     h.eOpen1 = h.eOpen2 = h.eCap1 = h.eCap2 = 0.0;
+    h.betaHold = 0.0;
 }
 
 // Ladruno WP-322 (crackShearLaw = vc). Shear that one crack can pass [MPa]: Vecchio & Collins (1986) Eq. 28, f = compression
@@ -1201,6 +1209,22 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     } else {
         if (xt_trial > pt.x) { T xn = rc1 * pt.x + rc2 * xt_trial; pt = evaluateAt(P.ht, xn); new_xt = pt.x; }
         if (xc_trial > pc.x) { T xn = rc1 * pc.x + rc2 * xc_trial; pc = evaluateAt(P.hc, xn); new_xc = pc.x; }
+    }
+
+    // Ladruno WP-326: hold beta from the peak of the crushing curve on. The value belongs to the point of the step where the
+    // threshold passes the peak (threshold and e1 taken as linear within the step), so it does not depend on the step size.
+    double betaHold = in.betaHold; bool betaHeld = false;
+    if (P.betaOn && P.betaPastPeak == 1) {
+        T hold = in.betaHold;
+        if (!(in.betaHold > 0.0)) {
+            const double xcPeak = backbonePeakAbscissa(P.hc);
+            if (new_xc > xcPeak) {
+                const T a = (in.xc < xcPeak) ? T((xcPeak - in.xc) / (new_xc - in.xc)) : T(0.0);
+                hold = betaCompr(T(in.eps1 + a * (e1_beta - in.eps1)), P.betaFloor, P.betaC);
+                betaHold = value(hold);
+            }
+        }
+        if (hold > beta) { beta = hold; betaHeld = true; }
     }
 
     T seff_eq_t = (pt.x - xt_pl) * E;
@@ -1574,6 +1598,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     out.tsScale = value(tsScale);  // Ladruno WP-241 (damage-gated TS onset scale)
     out.tsEmax = value(tsEmax);    // Ladruno WP-321 (start of the closing branch)
     out.eOpen1 = eOpen1; out.eOpen2 = eOpen2; out.eCap1 = eCap1; out.eCap2 = eCap2;   // Ladruno WP-322
+    out.betaHold = betaHold;       // Ladruno WP-326
 
     // tangent. WP-263: built on the double path only. A Dual run (tangentMode 3, via
     // returnMap3DDual) reads the tangent off the derivative part of sig6 instead.
@@ -1611,7 +1636,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             // beta cross-term (algorithmic only, tangentMode 0):
             //   d sigma/d eps += (1-dc_bar) SC (x) [dBeta/deps1 * deps1/deps]
             //   deps1/deps (engineering dual) = [p1x^2, p1y^2, 0, p1x p1y, 0, 0]
-            if (tmode == 0 && P.betaOn && !implexExplicit) {
+            if (tmode == 0 && P.betaOn && !implexExplicit && !betaHeld) {   // WP-326: a held beta is a constant
                 double dbeta = dBetaCompr(e1, P.betaFloor, P.betaC);
                 if (dbeta != 0.0) {
                     double P1[6] = { 0,0,0,0,0,0 };

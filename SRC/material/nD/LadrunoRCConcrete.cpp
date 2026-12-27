@@ -73,6 +73,7 @@ static std::shared_ptr<std::atomic<unsigned> > regSizeWarnFlag(int tag)
 //             <-addonPlane {membrane|spatial}> <-crackGate {strain|damage}>  (Ladruno WP-241)
 //             <-implex <-implexAlpha $a> <-implexControl $errTol $timeRedLim> <-implexClock step>>   (-implexClock: Ladruno WP-260r2)
 //             <-crackShearLaw {legacy|vc}>   (Ladruno WP-322; vc wants -crackSpacing and -agg in mm, stresses in MPa)
+//             <-betaPastPeak {follow|hold}>  (Ladruno WP-326; hold: beta does not fall once the crushing curve has passed its peak)
 //             <-ties $rhoY $rhoZ $fyt $Es> <-tieHardening $b>  (BeamFiber view, Ladruno WP-243)
 //             <-crackCheck sum $smx $smt>                          (BeamFiber view, Ladruno WP-243)
 //             <-lateralNoRoot {refuse|modelC}>                     (BeamFiber view, Ladruno WP-247)
@@ -126,6 +127,7 @@ void* OPS_LadrunoRCConcrete(void)
   int addonPlane = 0, crackGate = -1;
   // Ladruno WP-322: the crack-shear law, and the legacy interlock options it refuses to be mixed with
   int crackShearLaw = 0; bool legacyInterlock = false, aggGiven = false;
+  int betaPastPeak = 0;   // Ladruno WP-326
   // Ladruno WP-243: BeamFiber-view ties (default none: a free-lateral fibre)
   double tieRhoY = 0.0, tieRhoZ = 0.0, tieFy = 0.0, tieEs = 0.0, tieB = 0.0;
   bool   tiesGiven = false;
@@ -245,6 +247,13 @@ void* OPS_LadrunoRCConcrete(void)
       else if (m && strcmp(m, "vc")     == 0) crackShearLaw = 1;
       else { opserr << "LadrunoRCConcrete: -crackShearLaw needs {legacy|vc}.\n"; return 0; }
     }
+    // Ladruno WP-326: -betaPastPeak {follow|hold}
+    else if (strcmp(opt, "-betaPastPeak") == 0) {
+      const char* m = (OPS_GetNumRemainingInputArgs() > 0) ? OPS_GetString() : 0;
+      if      (m && strcmp(m, "follow") == 0) betaPastPeak = 0;
+      else if (m && strcmp(m, "hold")   == 0) betaPastPeak = 1;
+      else { opserr << "LadrunoRCConcrete: -betaPastPeak needs {follow|hold}.\n"; return 0; }
+    }
     else if (strcmp(opt, "-tensStiffAlpha") == 0) { int nd = 1; if (OPS_GetDoubleInput(&nd, &tensStiffAlpha) < 0) { opserr << "LadrunoRCConcrete: -tensStiffAlpha needs a value.\n"; return 0; } }
     // Phase 3b: -autoRegularization $lch_ref  (crack-band Bazant-Oh regularization).
     else if (strcmp(opt, "-autoRegularization") == 0) {
@@ -327,6 +336,10 @@ void* OPS_LadrunoRCConcrete(void)
               "(cm uses the fixed Collins-Mitchell 500); use -tensStiff vc for a tunable c.\n";
   if (betaC <= 0.0) {   // Ladruno (C2)
     opserr << "nDMaterial LadrunoRCConcrete error: -betaC must be > 0.\n";
+    return 0;
+  }
+  if (betaPastPeak == 1 && !betaOn) {   // Ladruno WP-326
+    opserr << "nDMaterial LadrunoRCConcrete error (tag " << tag << "): -betaPastPeak hold needs -beta.\n";
     return 0;
   }
   if (crackedNu >= 0.5) {   // Ladruno (C2); a negative value means off
@@ -413,6 +426,7 @@ void* OPS_LadrunoRCConcrete(void)
   P.crackCheck = crackCheck; P.ccSmx = ccSmx; P.ccSmt = ccSmt;                                 // WP-243
   P.lateralNoRoot = lateralNoRoot;                                                            // WP-247
   P.crackShearLaw = crackShearLaw;                                                            // WP-322
+  P.betaPastPeak = betaPastPeak;                                                              // WP-326
 
   // build backbones via the faithful ASDConcrete3D HardeningLaw c-tor + adjust()
   // (elastic-consistent q). -Cd/-Td are optional -> pad with zeros to match length.
@@ -830,7 +844,7 @@ NDMaterial* LadrunoRCConcrete::getCopy(const char* type)
 // ===========================================================================
 //  parallel  (serialize params + backbones + committed history)
 // ===========================================================================
-static const int RC_SCHEMA_VERSION = 12;   // bump when the wire layout changes (hard-checked in recvSelf); v2 = +IMPL-EX; v3 = +shearRetFactor; v4 = +tension stiffening; v5 = +crack-band regularization; v6 = +betaC,crackedNu,nuCracked (C2); v7 = +addonPlane,crackGate,tsScale (WP-241); v8 = +ties, tie plastic strains, crackCheck (WP-243); v9 = +lateralNoRoot (WP-247); v10 = +tanModeRobust (WP-274); v11 = +tsEmax (WP-321); v12 = +crackShearLaw,eOpen1,eOpen2,eCap1,eCap2 (WP-322)
+static const int RC_SCHEMA_VERSION = 13;   // bump when the wire layout changes (hard-checked in recvSelf); v2 = +IMPL-EX; v3 = +shearRetFactor; v4 = +tension stiffening; v5 = +crack-band regularization; v6 = +betaC,crackedNu,nuCracked (C2); v7 = +addonPlane,crackGate,tsScale (WP-241); v8 = +ties, tie plastic strains, crackCheck (WP-243); v9 = +lateralNoRoot (WP-247); v10 = +tanModeRobust (WP-274); v11 = +tsEmax (WP-321); v12 = +crackShearLaw,eOpen1,eOpen2,eCap1,eCap2 (WP-322); v13 = +betaPastPeak,betaHold (WP-326)
 static const int RC_NSCALAR = 1 /*schemaVersion*/ + 3 /*tag,dim,rho*/
                             + 10 /*E,nu,Kc,fcft,betaFloor,cdf,eta,betaOn,lubRed,tanMode*/
                             + 9 /*interlockOn,shearRetMode,shearRetFactor,aggSize,crackStrain,crackSpacing,lch,betaSrMin,sqrtFc*/
@@ -846,7 +860,8 @@ static const int RC_NSCALAR = 1 /*schemaVersion*/ + 3 /*tag,dim,rho*/
                             + 3 /*crackCheck,ccSmx,ccSmt (WP-243)*/
                             + 1 /*lateralNoRoot (WP-247)*/
                             + 1 /*tanModeRobust (WP-274)*/
-                            + 1 /*crackShearLaw (WP-322)*/;
+                            + 1 /*crackShearLaw (WP-322)*/
+                            + 1 /*betaPastPeak (WP-326)*/;
 static const int RC_BACK = 1 + 3*MAXPTS;   // n + x[]+y[]+q[]
 static const int RC_HIST = 6 + 6 + 6        // stress_eff, strain, (xt,xc,dt_bar,dc_bar,beta,eps1)
                          + 5                // + (cracked,crackC,crackS,wmax,betaSr)
@@ -856,7 +871,8 @@ static const int RC_HIST = 6 + 6 + 6        // stress_eff, strain, (xt,xc,dt_bar
                          + 1                // + C2 cracked-nu latch (nuCracked)
                          + 1                // + WP-241 damage-gated TS onset scale (tsScale)
                          + 1                // + WP-321 start of the TS closing branch (tsEmax)
-                         + 4;               // + WP-322 crack openings (eOpen1,eOpen2,eCap1,eCap2)
+                         + 4                // + WP-322 crack openings (eOpen1,eOpen2,eCap1,eCap2)
+                         + 1;               // + WP-326 held beta (betaHold)
 static const int RC_DATA = RC_NSCALAR + 2*RC_BACK + RC_HIST + 1 /*cEps33*/ + 2 /*tieEpN (WP-243)*/;
 
 int LadrunoRCConcrete::sendSelf(int commitTag, Channel& theChannel)
@@ -896,6 +912,7 @@ int LadrunoRCConcrete::sendSelf(int commitTag, Channel& theChannel)
   data(c++) = P.lateralNoRoot;                                          // v9 (WP-247)
   data(c++) = tanModeRobust;                                            // v10 (WP-274)
   data(c++) = P.crackShearLaw;                                          // v12 (WP-322)
+  data(c++) = P.betaPastPeak;                                           // v13 (WP-326)
   data(c++) = P.ht.n;
   for (int i = 0; i < MAXPTS; i++) data(c++) = P.ht.x[i];
   for (int i = 0; i < MAXPTS; i++) data(c++) = P.ht.y[i];
@@ -918,6 +935,7 @@ int LadrunoRCConcrete::sendSelf(int commitTag, Channel& theChannel)
   data(c++) = histN.tsScale;     // v7 (WP-241)
   data(c++) = histN.tsEmax;      // v11 (WP-321)
   data(c++) = histN.eOpen1; data(c++) = histN.eOpen2; data(c++) = histN.eCap1; data(c++) = histN.eCap2;   // v12 (WP-322)
+  data(c++) = histN.betaHold;    // v13 (WP-326)
   data(c++) = cEps33;
   data(c++) = tieEpN[0]; data(c++) = tieEpN[1];   // v8 (WP-243)
 
@@ -974,6 +992,7 @@ int LadrunoRCConcrete::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBr
   P.lateralNoRoot = (int)data(c++);                                          // v9 (WP-247)
   tanModeRobust = (int)data(c++);                                            // v10 (WP-274)
   P.crackShearLaw = (int)data(c++);                                          // v12 (WP-322)
+  P.betaPastPeak = (int)data(c++);                                           // v13 (WP-326)
   if (tanModeRobust < 0 || tanModeRobust > 2 || P.tangentMode < 0 || P.tangentMode > 3) {
     opserr << "LadrunoRCConcrete::recvSelf - corrupt wire: tangentMode " << P.tangentMode
            << ", robust mode " << tanModeRobust << "\n";
@@ -1001,6 +1020,7 @@ int LadrunoRCConcrete::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBr
   histN.tsScale = data(c++);     // v7 (WP-241)
   histN.tsEmax = data(c++);      // v11 (WP-321)
   histN.eOpen1 = data(c++); histN.eOpen2 = data(c++); histN.eCap1 = data(c++); histN.eCap2 = data(c++);   // v12 (WP-322)
+  histN.betaHold = data(c++);    // v13 (WP-326)
   cEps33 = data(c++);
   tieEpN[0] = data(c++); tieEpN[1] = data(c++);   // v8 (WP-243)
 
@@ -1025,7 +1045,7 @@ void LadrunoRCConcrete::Print(OPS_Stream& s, int)
   s << endln;
   s << "  Kc    : " << P.Kc << "   fc/ft ratio: " << P.fcft_ratio << endln;
   s << "  beta  : " << (P.betaOn ? "ON" : "off") << "  floor=" << P.betaFloor << "  C=" << P.betaC
-    << "  lublinerReduced=" << (P.lublinerTCReduced ? 1 : 0) << endln;
+    << "  lublinerReduced=" << (P.lublinerTCReduced ? 1 : 0) << (P.betaPastPeak == 1 ? "  pastPeak=hold" : "") << endln;
   s << "  interlock: " << (P.interlockOn ? "ON" : "off")
     << (P.interlockCyclic ? " (cyclic)" : "") << (P.xcrackOn ? " (xcrack)" : "")
     << "  a_g=" << P.aggSize
