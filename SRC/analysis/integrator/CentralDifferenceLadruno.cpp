@@ -160,7 +160,7 @@ void *OPS_CentralDifferenceLadruno(void)
 // Default constructor (broker)
 CentralDifferenceLadruno::CentralDifferenceLadruno()
     : TransientIntegrator(INTEGRATOR_TAGS_CentralDifferenceLadruno),
-      deltaT(0.0), dtOld(0.0), hasLastCommitted(false),
+      deltaT(0.0), dtOld(0.0), eqnByNode(), eqnTableCoversAll(false), hasLastCommitted(false),
       Ut(0), Vhalf(0), Aprev(0), Vfull(0), Azero(0),
       updateCount(0), firstStep(true),
       compute_critical_timestep(0),
@@ -199,7 +199,7 @@ CentralDifferenceLadruno::CentralDifferenceLadruno(
     double divergenceFactor_, bool cflUseTangent_, int cflRecomputeEvery_,
     CTSLumping lumping_)
     : TransientIntegrator(classTag),
-      deltaT(0.0), dtOld(0.0), hasLastCommitted(false),
+      deltaT(0.0), dtOld(0.0), eqnByNode(), eqnTableCoversAll(false), hasLastCommitted(false),
       Ut(0), Vhalf(0), Aprev(0), Vfull(0), Azero(0),
       updateCount(0), firstStep(true),
       compute_critical_timestep(compute_critical_timestep_),
@@ -326,6 +326,21 @@ int CentralDifferenceLadruno::domainChanged()
         return -1;
     }
 
+    // Ladruno (WP-1528 R1): snapshot the previous equation-ordered vectors BEFORE
+    // resizing/reseeding so we can compare every free direction's committed (u, v)
+    // against the last committed state using eqnByNode (which still holds the old
+    // equation numbering). Only runs on an actual domainChanged() — zero cost in commit().
+    const bool tryPreserve =
+        (hasLastCommitted && dtOld > 0.0 && eqnTableCoversAll &&
+         Ut != 0 && Vfull != 0 && Vhalf != 0 && Aprev != 0);
+    Vector oldUt, oldVfull, oldVhalf, oldAprev;
+    if (tryPreserve) {
+        oldUt    = *Ut;
+        oldVfull = *Vfull;
+        oldVhalf = *Vhalf;
+        oldAprev = *Aprev;
+    }
+
     // (Re)allocate state if the size changed.
     if (Ut == 0 || Ut->Size() != size) {
         if (Ut    != 0) delete Ut;
@@ -392,12 +407,13 @@ int CentralDifferenceLadruno::domainChanged()
     // step) starts the whole model anew via the first-step starter.
     bool canPreserve = false;
     Domain *theDomain = theModel->getDomainPtr();
-    if (hasLastCommitted && dtOld > 0.0 && theDomain != 0) {
+    if (tryPreserve && theDomain != 0) {
         Vector nextVhalf(size);
         Vector nextAprev(size);
         std::vector<char> covered((size_t)size, 0);
         int nCovered = 0;
         bool allMatch = true;
+        const int oldSize = oldUt.Size();
 
         NodeIter &theNodes = theDomain->getNodes();
         Node *nodePtr = 0;
@@ -417,13 +433,14 @@ int CentralDifferenceLadruno::domainChanged()
             if (!hasFree)
                 continue;
 
-            auto it = lastCommittedByNode.find(nodePtr->getTag());
-            if (it == lastCommittedByNode.end()) {
+            auto it = eqnByNode.find(nodePtr->getTag());
+            if (it == eqnByNode.end()) {
                 allMatch = false;
                 break;
             }
-            const CommittedNodeState &st = it->second;
-            if ((int)st.isFree.size() != idSize) {
+            const NodeEqnMap &oldMap = it->second;
+            if (oldMap.serial != nodePtr->getLadrunoSerial() ||
+                (int)oldMap.eqns.size() != idSize) {
                 allMatch = false;
                 break;
             }
@@ -437,7 +454,8 @@ int CentralDifferenceLadruno::domainChanged()
                 const int loc = id(i);
                 if (loc < 0)
                     continue;
-                if (loc >= size || !st.isFree[(size_t)i]) {
+                const int oldLoc = oldMap.eqns[(size_t)i];
+                if (loc >= size || oldLoc < 0 || oldLoc >= oldSize) {
                     allMatch = false;
                     break;
                 }
@@ -445,15 +463,17 @@ int CentralDifferenceLadruno::domainChanged()
                 const double vNow = (*Vhalf)(loc);
                 const double uDoc = cDisp(i);
                 const double vDoc = cVel(i);
-                if (std::memcmp(&uNow, &st.u[(size_t)i], sizeof(double)) != 0 ||
-                    std::memcmp(&vNow, &st.vFull[(size_t)i], sizeof(double)) != 0 ||
-                    std::memcmp(&uDoc, &st.u[(size_t)i], sizeof(double)) != 0 ||
-                    std::memcmp(&vDoc, &st.vFull[(size_t)i], sizeof(double)) != 0) {
+                const double uOld = oldUt(oldLoc);
+                const double vOld = oldVfull(oldLoc);
+                if (std::memcmp(&uNow, &uOld, sizeof(double)) != 0 ||
+                    std::memcmp(&vNow, &vOld, sizeof(double)) != 0 ||
+                    std::memcmp(&uDoc, &uOld, sizeof(double)) != 0 ||
+                    std::memcmp(&vDoc, &vOld, sizeof(double)) != 0) {
                     allMatch = false;
                     break;
                 }
-                nextVhalf(loc) = st.vHalf[(size_t)i];
-                nextAprev(loc) = st.aPrev[(size_t)i];
+                nextVhalf(loc) = oldVhalf(oldLoc);
+                nextAprev(loc) = oldAprev(oldLoc);
                 if (!covered[(size_t)loc]) {
                     covered[(size_t)loc] = 1;
                     ++nCovered;
@@ -464,6 +484,7 @@ int CentralDifferenceLadruno::domainChanged()
         }
 
         if (allMatch && nCovered == size) {
+            *Vfull = *Vhalf;       // keep Vfull in new eqn order across back-to-back changes
             *Vhalf = nextVhalf;
             *Aprev = nextAprev;
             firstStep = false;
@@ -482,7 +503,39 @@ int CentralDifferenceLadruno::domainChanged()
         prevKE = 0.0;
         committedPrevKE = 0.0;
         hasLastCommitted = false;
-        lastCommittedByNode.clear();
+    }
+
+    // Ladruno (WP-1528 R1): rebuild the (nodeTag, dof) -> eqn table ONCE here when
+    // equation numbers are made, so normal steps with no model change pay zero cost.
+    eqnByNode.clear();
+    eqnTableCoversAll = false;
+    if (theDomain != 0) {
+        std::vector<char> covered((size_t)size, 0);
+        int nCovered = 0;
+        NodeIter &theNodes = theDomain->getNodes();
+        Node *nodePtr = 0;
+        while ((nodePtr = theNodes()) != 0) {
+            DOF_Group *dg = nodePtr->getDOF_GroupPtr();
+            if (dg == 0)
+                continue;
+            const ID &id = dg->getID();
+            const int idSize = id.Size();
+            NodeEqnMap entry;
+            entry.serial = nodePtr->getLadrunoSerial();
+            entry.eqns.assign((size_t)idSize, -1);
+            for (int i = 0; i < idSize; ++i) {
+                const int loc = id(i);
+                if (loc >= 0 && loc < size) {
+                    entry.eqns[(size_t)i] = loc;
+                    if (!covered[(size_t)loc]) {
+                        covered[(size_t)loc] = 1;
+                        ++nCovered;
+                    }
+                }
+            }
+            eqnByNode[nodePtr->getTag()] = std::move(entry);
+        }
+        eqnTableCoversAll = (nCovered == size);
     }
 
     // dt_cr is computed here unconditionally (ADR C4): CriticalTimeStep runs its
@@ -624,7 +677,6 @@ int CentralDifferenceLadruno::revertToLastStep(void)
     firstStep = true;
     dtOld = 0.0;
     hasLastCommitted = false;
-    lastCommittedByNode.clear();
     updateCount = 0;
     prevKE = committedPrevKE;                     // keep the -divergence breaker armed
     cflStepCount = committedCflStepCount;         // keep the -recompute cadence
@@ -638,7 +690,8 @@ int CentralDifferenceLadruno::revertToStart(void)
     firstStep = true;
     dtOld = 0.0;
     hasLastCommitted = false;
-    lastCommittedByNode.clear();
+    eqnByNode.clear();
+    eqnTableCoversAll = false;
     updateCount = 0;
     prevKE = 0.0;
     committedPrevKE = 0.0;
@@ -1014,53 +1067,11 @@ int CentralDifferenceLadruno::commit(void)
     if (rc < 0)
         return rc;
 
-    // Ladruno (WP-1528 R1 & R5): record the committed step size and a per-node
-    // snapshot of committed (u, v_full) together with (v_half, a_prev) for every
-    // free direction, dropping any removed nodes.
+    // Ladruno (WP-1528 R1 & R5): record the committed step size and mark that
+    // Ut, Vfull, Vhalf, Aprev hold the last committed state (zero per-step
+    // table work; eqnByNode is built only in domainChanged()).
     dtOld = deltaT;
-    lastCommittedByNode.clear();
-    hasLastCommitted = false;
-    Domain *theDomain = theModel->getDomainPtr();
-    if (theDomain != 0 && Ut != 0 && Vhalf != 0 && Aprev != 0 && Vfull != 0) {
-        const int size = Ut->Size();
-        std::vector<char> covered((size_t)size, 0);
-        int nCovered = 0;
-        NodeIter &theNodes = theDomain->getNodes();
-        Node *nodePtr = 0;
-        while ((nodePtr = theNodes()) != 0) {
-            DOF_Group *dg = nodePtr->getDOF_GroupPtr();
-            if (dg == 0)
-                continue;
-            const ID &id = dg->getID();
-            const int idSize = id.Size();
-            const Vector &cDisp = dg->getCommittedDisp();
-            const Vector &cVel  = dg->getCommittedVel();
-            if (cDisp.Size() < idSize || cVel.Size() < idSize)
-                continue;
-            CommittedNodeState st;
-            st.isFree.assign((size_t)idSize, 0);
-            st.u.assign((size_t)idSize, 0.0);
-            st.vFull.assign((size_t)idSize, 0.0);
-            st.vHalf.assign((size_t)idSize, 0.0);
-            st.aPrev.assign((size_t)idSize, 0.0);
-            for (int i = 0; i < idSize; ++i) {
-                const int loc = id(i);
-                if (loc >= 0 && loc < size) {
-                    st.isFree[(size_t)i] = 1;
-                    st.u[(size_t)i]      = cDisp(i);
-                    st.vFull[(size_t)i]  = cVel(i);
-                    st.vHalf[(size_t)i]  = (*Vhalf)(loc);
-                    st.aPrev[(size_t)i]  = (*Aprev)(loc);
-                    if (!covered[(size_t)loc]) {
-                        covered[(size_t)loc] = 1;
-                        ++nCovered;
-                    }
-                }
-            }
-            lastCommittedByNode[nodePtr->getTag()] = std::move(st);
-        }
-        hasLastCommitted = (nCovered == size && size > 0);
-    }
+    hasLastCommitted = true;
     return rc;
 }
 

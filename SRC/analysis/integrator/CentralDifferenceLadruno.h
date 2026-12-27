@@ -254,18 +254,17 @@ private:
     double deltaT;
     double dtOld;      // Ladruno (WP-1528 R5, #1528): step size of the last COMMITTED step (0 = none)
 
-    // Ladruno (WP-1528 R1): committed free-DOF state keyed by (nodeTag, dofIndex)
-    // so domainChanged() can keep Vhalf, Aprev, dtOld, prevKE and cflStepCount across
-    // equation renumbering whenever every free direction's committed (u, v) is
-    // unchanged bit for bit. Transient — NOT serialized.
-    struct CommittedNodeState {
-        std::vector<int>    isFree;
-        std::vector<double> u;
-        std::vector<double> vFull;
-        std::vector<double> vHalf;
-        std::vector<double> aPrev;
+    // Ladruno (WP-1528 R1): map nodeTag -> {serial, oldEqn[dof]} built ONLY in
+    // domainChanged() when equation numbers are made (zero work in commit()),
+    // so domainChanged() can keep Vhalf, Aprev, dtOld, prevKE and cflStepCount
+    // across equation renumbering whenever every free direction's committed
+    // (u, v) is unchanged bit for bit. Transient — NOT serialized.
+    struct NodeEqnMap {
+        unsigned long long serial = 0ULL;
+        std::vector<int>   eqns;
     };
-    std::unordered_map<int, CommittedNodeState> lastCommittedByNode;
+    std::unordered_map<int, NodeEqnMap> eqnByNode;
+    bool eqnTableCoversAll;
     bool hasLastCommitted;
 
     // Primary leap-frog state
