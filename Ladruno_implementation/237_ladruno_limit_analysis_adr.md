@@ -869,11 +869,12 @@ Self-weight references for frictional soils enter only after their primary sourc
 | Lane | Runs | Solver |
 |---|---|---|
 | Zone-A or `static-gates` | contract, operators, checker and negative fixtures; no OpenSees build is needed for the P0 Python tests | none |
-| **`limit-open-solver` (new, proposed required check)** | L2 and the reduced L3 set on exported programs | a pinned open solver, Clarabel first, launched as a **child process** that reads the exported program and writes a solution file |
+| **`limit-open-solver` (to be a required check, O17)** | L2 and the reduced L3 set on exported programs | a pinned open solver, Clarabel first, launched as a **child process** that reads the exported program and writes a solution file |
 | Testbed studies | 237d's size and scale runs | open solvers; long runs launched by the orchestrator |
 
 In `limit-open-solver` a missing or failing solver **fails the job**. It is never a skip, and `pytest.importorskip` is not used. The job is pure Python, like the
-MPM contract step in `static-gates`. Making it a required check is a branch-protection change for the owner.
+MPM contract step in `static-gates`. It reports on every pull request: a `changes` job skips it when no file of the lane changes, and a skipped job counts as
+passed. Making it a required check is a branch-protection change for the owner, who decided it on 2026-12-25 (O17).
 
 ### 16.3 Warrant for the C++ family
 
@@ -1103,8 +1104,9 @@ meshes that were 27 % and 3 % above the Upper and passed one still about 5 % too
 - **A bracket may take its two bounds from two meshes**, in principle. Each bound holds for the body and not for its mesh. It needs a contract amendment
   with a hash of the problem without its mesh, a new checker version and its review. Until then a bracket has one mesh, for K5 too. This was decided
   after results: the best pairs known give 0.201 (roller) and 0.231 (fixed) at `phi = 20`.
-- **O17: `limit-open-solver` becomes a required check** once the five WP-237 pull requests are merged and the job reports on every pull request. Today a
-  path filter leaves it out of most of them, and a required check that never reports would block them.
+- **O17: `limit-open-solver` becomes a required check** once the five WP-237 pull requests are merged and the job reports on every pull request. A
+  path filter used to leave it out of most of them, and a required check that never reports would block them. The workflow no longer has that filter
+  (§16.2). The branch-protection setting comes last.
 
 **Working defaults, proposed, not decided one by one.** They are the design to build to since the acceptance, and each is still confirmed
 before the step it names. The acceptance does not start P1: the owner decided on 2026-12-23 that the C++ engine (237f) waits for P0 exit and
@@ -1131,7 +1133,7 @@ a provisional K1 table for the four angles, and on 2026-12-25 that it waits for 
 | O13 | ADR 236 §6 questions | decide in D0; coordinate S1 with MPM | D1 |
 | O14 | ADR 0136 questions: Level A first, driver location, Bezier gate | ADR 0136 was accepted on 2026-12-04 and merged on 2026-12-14; confirm that it settles all three | C0 |
 | O15 | How run-time solver adapters are distributed | separate from the default fork build; decide before release | 237f release |
-| O17 | Make `limit-open-solver` a required check | decided yes on 2026-12-25 (above); needs a change of its workflow first | I1 |
+| O17 | Make `limit-open-solver` a required check | decided yes on 2026-12-25 (above); the workflow is ready, the branch-protection setting is the last step | I1 |
 | O18 | Confirm the FEniCS reading rules of §15. (MKL PARDISO for the solve was ruled on by the owner on 2026-12-15; the toolchain reading came with the acceptance, §14.1) | as written | 237e |
 
 ### 19.3 Unverified or partly verified

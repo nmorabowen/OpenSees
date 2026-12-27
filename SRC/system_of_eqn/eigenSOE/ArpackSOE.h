@@ -67,6 +67,9 @@ class ArpackSOE : public EigenSOE
 
     double getShift(void);
 
+    // Ladruno #1557: `eigen -noSkipCheck` turns off the search for skipped modes
+    void setSkipCheck(bool on) { skipCheck = on; }
+
     // Ladruno WP-221: ARPACK's path here is symmetric Lanczos (dsaupd), so an
     // unsymmetric K gives wrong modes under ANY `system` storage -- full CSR
     // is no remedy. Every element K of every eigen is checked; the record
@@ -101,6 +104,8 @@ class ArpackSOE : public EigenSOE
     int symPass;                     // eigen K assemblies seen by this SOE
     bool inAddM;                     // addM reuses addA for -shift*M
     bool symWarned;                  // warning printed once per SOE
+
+    bool skipCheck;                  // Ladruno #1557
 };
 
 

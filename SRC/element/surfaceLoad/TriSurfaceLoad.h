@@ -109,6 +109,7 @@ class TriSurfaceLoad : public Element
   
     double my_pressure;       // pressure applied to surface of element
     double rhoH;              // A density per unit area to compute a mass matrix (lumped)
+    Vector load;   // Ladruno (#1563): -M*R*a_g of UniformExcitation
 
     Node *theNodes[SL_NUM_NODE];
     

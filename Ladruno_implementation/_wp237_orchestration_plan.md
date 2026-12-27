@@ -182,8 +182,8 @@ also checks that both shipped engines match the table.
 ### 6.3 Required open-solver lane
 
 `limit-open-solver` is a proposed new CI job owned by 237d. It installs a pinned open solver, Clarabel first, and runs L2 and the reduced
-L3 set on exported programs, with the solver in a child process. **A missing or failing solver fails the job; it never skips.** Making it a
-required check is the owner's branch-protection decision (O17).
+L3 set on exported programs, with the solver in a child process. **A missing or failing solver fails the job; it never skips.** The owner
+decided on 2026-12-25 to make it a required check (O17). It reports on every pull request, and a `changes` job skips it when no file of the lane changes.
 
 ### 6.4 Ready-flip for a family PR
 
@@ -249,10 +249,12 @@ exit and a provisional K1 table for the four angles. All came after results; the
 contract's §19.4 (amendment 4).
 Decided on 2026-12-24, after results: rulings R15 and R16 of contract amendment 6 are accepted as written (OD8, ADR §19.2).
 
+Decided on 2026-12-25 (ADR §19.2): 237f waits for the first target, two-mesh brackets are approved in principle, and `limit-open-solver` becomes a required
+check (O17).
+
 Still open:
 
 1. Accept this plan, or reassign.
 2. Confirm working defaults O1 to O5 before each dependent step.
 3. Decide O8 and O12.
-4. Decide O17, the required `limit-open-solver` check.
-5. Confirm O18: the FEniCS reading rules.
+4. Confirm O18: the FEniCS reading rules.

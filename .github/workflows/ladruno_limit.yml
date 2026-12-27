@@ -13,11 +13,13 @@
 #
 # A missing or failing solver FAILS this job, and so does a skipped test, whatever skipped it (tests/limit_lane_guard.py).
 # tests/limit_lane_replay.py reads this file and allows only what it knows: the run command with exactly the lane's files
-# and no selection (-k, -m, --deselect), no `continue-on-error` and no `if` on a step. Change both together.
+# and no selection (-k, -m, --deselect), no `continue-on-error` and no `if` on a step. It also checks the `changes` job.
+# Change both together.
 #
-# NOT a required check. Making it one is owner decision O17, and `paths:` below would have to go first: GitHub reports
-# nothing for a workflow its path filter leaves out, so a required check would stay pending for ever on every other PR.
-# (Then: no `paths:`, a `changes` job like the one in ladruno.yml, and an `if:` on the job; a skipped job passes.)
+# The owner decided on 2026-12-25 to make this a REQUIRED check (O17), so it has to report on every pull request. GitHub
+# reports nothing for a workflow that a path filter leaves out, and a required check would then stay pending for ever.
+# So `pull_request` has no `paths:`. The `changes` job looks at the changed files instead, and a skipped job counts as
+# passed. Keep the job's name: branch protection knows the check by it.
 name: Ladruno limit analysis
 
 on:
@@ -33,19 +35,11 @@ on:
       - "tests/test_limit_reference.py"
       - "tests/data/limit/**"
       - "Ladruno_files/testbed/limit_analysis/*.py"
-  # Drafts too: it costs a few minutes on one runner, and only for a PR that touches the files above.
+  # Every PR, drafts too. The lane costs a few minutes on one runner, and only for a PR that touches the files above.
+  # ready_for_review: a PR older than this trigger then reports when it leaves draft, without a new commit.
   pull_request:
     branches: [ladruno]
-    paths:                  # the same list as above
-      - ".github/workflows/ladruno_limit.yml"
-      - "ci/limit_open_solver_requirements.txt"
-      - "tests/conftest.py"
-      - "tests/pytest.ini"
-      - "tests/limit_*"
-      - "tests/test_limit_contract.py"
-      - "tests/test_limit_reference.py"
-      - "tests/data/limit/**"
-      - "Ladruno_files/testbed/limit_analysis/*.py"
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
@@ -56,9 +50,47 @@ permissions:
   contents: read
 
 jobs:
+  # Does the PR change a file of the lane? `lane=false` only when git says that it does not. Anything else, an error or a
+  # failed job included, leaves the lane running. The list is the one of `push` above.
+  changes:
+    name: change scope (limit-analysis lane)
+    if: github.repository == 'nmorabowen/OpenSees' && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      lane: ${{ steps.scope.outputs.lane }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: change scope
+        id: scope
+        env:
+          BASE_REV: ${{ github.event.pull_request.base.sha }}
+          HEAD_REV: ${{ github.event.pull_request.head.sha }}
+        run: |
+          code=0
+          git diff --quiet --no-renames "${BASE_REV:?}...${HEAD_REV:?}" -- \
+            ".github/workflows/ladruno_limit.yml" \
+            "ci/limit_open_solver_requirements.txt" \
+            "tests/conftest.py" \
+            "tests/pytest.ini" \
+            "tests/limit_*" \
+            "tests/test_limit_contract.py" \
+            "tests/test_limit_reference.py" \
+            "tests/data/limit/**" \
+            "Ladruno_files/testbed/limit_analysis/*.py" \
+            || code=$?
+          if [ "$code" = 0 ]; then echo "lane=false"; else echo "lane=true"; fi >> "$GITHUB_OUTPUT"
+
   limit-open-solver:
     name: limit-open-solver
-    if: github.repository == 'nmorabowen/OpenSees'
+    # `!cancelled()` because `changes` is skipped on other events, and a skipped need would skip this job too.
+    needs: changes
+    if: >-
+      !cancelled() &&
+      github.repository == 'nmorabowen/OpenSees' &&
+      (github.event_name != 'pull_request' || needs.changes.outputs.lane != 'false')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:

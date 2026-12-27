@@ -184,6 +184,7 @@ class ForceBeamColumnWarping2d: public Element
   enum {NEBD = 5};         // number of element dof's in the basic system
 
   int numEleLoads; // Number of element load objects
+  Vector load = Vector(8);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
   int sizeEleLoads;
   ElementalLoad **eleLoads;
   double *eleLoadFactors;

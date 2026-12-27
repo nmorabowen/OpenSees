@@ -46,7 +46,8 @@ ArpackSOE::ArpackSOE(double s)
 :EigenSOE(EigenSOE_TAGS_ArpackSOE),
  M(0), Msize(0), mDiagonal(false), shift(s), theModel(0), theSOE(0),
  processID(-1), numChannels(0), theChannels(0), localCol(0), sizeLocal(0),
- symPass(0), inAddM(false), symWarned(false)
+ symPass(0), inAddM(false), symWarned(false),
+ skipCheck(true)
 {
   ArpackSolver *theSolvr = new ArpackSolver();
   this->setSolver(*theSolvr);

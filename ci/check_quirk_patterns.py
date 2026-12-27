@@ -75,6 +75,14 @@ bodies are seen whole).
                 skipped, never guessed. Waive the accumulation statement:
                     // ladruno-lint: sign-ok <reason>
 
+  ground-index  An element's `addInertiaLoadToUnbalance()` that reads the node's
+                R*a_g vector with the NODE index (`theNodes[i]->getRV(accel)`, then
+                `Raccel(i)` where the direction `j` is meant), or that multiplies the
+                mass by a `static Vector` it declares and never fills. Seven shells and
+                quads did one or both, so UniformExcitation drove them with the wrong
+                acceleration, or with none, and `analyze` returned 0 (#1562). Scans
+                every element file, vanilla included. No waiver.
+
   sequence  L7 Arithmetic (+ - *) combining TWO or more calls to element accessors
                 that return references into element storage -- getResistingForce*,
                 getRayleighDampingForces, get*Force*, getTangentStiff,
@@ -883,6 +891,39 @@ def check_ground_sign(root, rel, used_waivers=None, stamped_only=False):
 
 
 # --------------------------------------------------------------------------
+# ground-index (#1562)
+# --------------------------------------------------------------------------
+# No interpreter command builds these, so nothing can run them; reported in #1562.
+GROUND_INDEX_UNREACHABLE = {"SRC/element/feap/fElement.cpp"}
+RV_BIND = re.compile(r"\bVector\s*&?\s*(\w+)\s*=\s*[^;]*?\[\s*([A-Za-z_]\w*)\s*\]\s*(?:->|\.)\s*getRV\s*\(")
+
+
+def check_ground_index(root, rel):
+    findings = []
+    element_dir = (root / "SRC" / "element").resolve()
+    for path, _, cl in _sources(root, stamped_only=False, needles=("addInertiaLoadToUnbalance",)):
+        if element_dir not in path.resolve().parents or rel(path) in GROUND_INDEX_UNREACHABLE:
+            continue
+        for f in functions(cl):
+            if not f.name.endswith("::addInertiaLoadToUnbalance"):
+                continue
+            stmts = statements(cl, f)
+            body = ";\n".join(s for s, _, _ in stmts)
+            where = f"ground-index {rel(path)}:{stmts[0][1] + 1 if stmts else 1}: {f.name}"
+            for vec, node in sorted(set(RV_BIND.findall(body))):
+                if re.search(r"\b" + vec + r"\s*\(\s*" + node + r"\s*\)", body):
+                    findings.append(
+                        f"{where} reads '{vec}({node})', and '{node}' is the node index: the argument of "
+                        "the node's R*a_g vector is the direction")
+            for vec in re.findall(r"\bstatic\s+Vector\s+(\w+)\s*\(", body):
+                uses = len(re.findall(r"\b" + vec + r"\b", body))
+                in_product = len(re.findall(r"addMatrixVector\s*\([^,]+,[^,]+,\s*" + vec + r"\s*,", body))
+                if in_product and uses == in_product + 1:
+                    findings.append(f"{where} multiplies by the static Vector '{vec}', which it never fills")
+    return findings
+
+
+# --------------------------------------------------------------------------
 # L7
 # --------------------------------------------------------------------------
 ACCESSOR = re.compile(
@@ -1070,6 +1111,171 @@ def _class_headers(root):
         for m in CLASS_BASE.finditer(text):
             out.setdefault(m.group(1), h)
     return out
+
+
+# --------------------------------------------------------------------------
+# ground-load (#1563)
+# --------------------------------------------------------------------------
+# Element classes that apply no ground load on their own mass, by reason (checked
+# 2026-12-26). A NEW element goes here only if one of these really holds; otherwise it
+# must apply -M*R*a_g.
+_NO_MASS = "no element mass: getMass() is zero (its own or Element's)"
+_PML = "absorbing layer: has mass, ground motion is deliberately left to the soil domain"
+_FLUID = "fluid / pore-pressure / acoustic formulation"
+_PENALTY = "tie: mass only as -bipenalty penalty mass"
+_HOST = "container or plug-in host, not an element with its own mass"
+_GAP = "OPEN GAP (#1563): has mass and ignores ground motion"
+GROUND_LOAD_EXEMPT = {
+    "PML2D": _PML,
+    "PML2DVISCOUS": _PML,
+    "PML2D_12": _PML,
+    "PML2D_3": _PML,
+    "PML2D_5": _PML,
+    "PML3D": _PML,
+    "PML3DVISCOUS": _PML,
+    "ASDAbsorbingBoundary2D": _PML,
+    "ASDAbsorbingBoundary3D": _PML,
+    "AC3D8HexWithSensitivity": _FLUID,
+    "ASI3D8QuadWithSensitivity": _FLUID,
+    "AV3D4QuadWithSensitivity": _FLUID,
+    "VS3D4QuadWithSensitivity": _FLUID,
+    "MINI": _FLUID,
+    "TaylorHood2D": _FLUID,
+    "PFEMContact2D": _FLUID,
+    "PFEMContact3D": _FLUID,
+    "PFEMElement2D": _FLUID,
+    "PFEMElement2DCompressible": _FLUID,
+    "PFEMElement2DFIC": _FLUID,
+    "PFEMElement2DQuasi": _FLUID,
+    "PFEMElement2Dmini": _FLUID,
+    "PFEMElement3D": _FLUID,
+    "PFEMElement3Dmini": _FLUID,
+    "LadrunoDistributingCoupling": _PENALTY,
+    "LadrunoEmbeddedNode": _PENALTY,
+    "LadrunoEmbeddedRebar": _PENALTY,
+    "ActorSubdomain": _HOST,
+    "IGASurfacePatch": _HOST,
+    "WrapperElement": _HOST,
+    "LadrunoMPMPoint": _GAP,
+    "ASDEmbeddedNodeElement": _NO_MASS,
+    "BeamColumnJoint2d": _NO_MASS,
+    "BeamColumnJoint3d": _NO_MASS,
+    "BeamContact2D": _NO_MASS,
+    "BeamContact2Dp": _NO_MASS,
+    "BeamContact3D": _NO_MASS,
+    "BeamContact3Dp": _NO_MASS,
+    "BeamEndContact3D": _NO_MASS,
+    "BeamEndContact3Dp": _NO_MASS,
+    "BeamGT": _NO_MASS,
+    "Brick8FiberOverlay": _NO_MASS,
+    "CoupledZeroLength": _NO_MASS,
+    "Elastic2dGNL": _NO_MASS,
+    "ElasticTubularJoint": _NO_MASS,
+    "EmbeddedBeamInterfaceL": _NO_MASS,
+    "EmbeddedBeamInterfaceP": _NO_MASS,
+    "EmbeddedEPBeamInterface": _NO_MASS,
+    "GradientInelasticBeamColumn2d": _NO_MASS,
+    "GradientInelasticBeamColumn3d": _NO_MASS,
+    "IGAKLShell_BendingStrip": _NO_MASS,
+    "Inelastic2DYS01": _NO_MASS,
+    "Inelastic2DYS02": _NO_MASS,
+    "Inelastic2DYS03": _NO_MASS,
+    "Inno3DPnPJoint": _NO_MASS,
+    "Joint2D": _NO_MASS,
+    "Joint3D": _NO_MASS,
+    "LadrunoAEMInterface2D": _NO_MASS,
+    "LadrunoAEMInterface3D": _NO_MASS,
+    "LadrunoKinematicCoupling": _NO_MASS,
+    "LadrunoMPMSeamTie": _NO_MASS,
+    "LadrunoRigidBody": _NO_MASS,
+    "LehighJoint2d": _NO_MASS,
+    "LinearElasticSpring": _NO_MASS,
+    "LysmerTriangle": _NO_MASS,
+    "MasonPan12": _NO_MASS,
+    "MasonPan3D": _NO_MASS,
+    "MultiFP2d": _NO_MASS,
+    "NewElement": _NO_MASS,
+    "PY_Macro2D": _NO_MASS,
+    "PileToe3D": _NO_MASS,
+    "PlanarTruss": _NO_MASS,
+    "Quad4FiberOverlay": _NO_MASS,
+    "QuadBeamEmbedContact": _NO_MASS,
+    "RockingBC": _NO_MASS,
+    "SimpleContact2D": _NO_MASS,
+    "SimpleContact3D": _NO_MASS,
+    "SurfaceLoad": _NO_MASS,
+    "TFP_Bearing": _NO_MASS,
+    "TFP_Bearing2d": _NO_MASS,
+    "TPB1D": _NO_MASS,
+    "TripleFrictionPendulum": _NO_MASS,
+    "TripleFrictionPendulumX": _NO_MASS,
+    "WheelRail": _NO_MASS,
+    "ZeroLength": _NO_MASS,
+    "ZeroLengthContact2D": _NO_MASS,
+    "ZeroLengthContact3D": _NO_MASS,
+    "ZeroLengthContactASDimplex": _NO_MASS,
+    "ZeroLengthContactNTS2D": _NO_MASS,
+    "ZeroLengthImpact3D": _NO_MASS,
+    "ZeroLengthInterface2D": _NO_MASS,
+    "ZeroLengthND": _NO_MASS,
+    "ZeroLengthRocking": _NO_MASS,
+    "ZeroLengthSection": _NO_MASS,
+    "ZeroLengthVG_HG": _NO_MASS,
+    "beam2d03": _NO_MASS,
+    "beam2d04": _NO_MASS,
+    "beam3d01": _NO_MASS,
+    "beam3d02": _NO_MASS,
+}
+
+INERTIA_DEF = re.compile(r"\b(\w+)\s*::\s*addInertiaLoadToUnbalance\s*\(([^)]*)\)\s*(?:const\s*)?\{")
+
+
+def _inertia_bodies(root):
+    """{class: uses its acceleration argument} for every out-of-line addInertiaLoadToUnbalance under SRC."""
+    out = {}
+    for f in (root / "SRC").rglob("*.cpp"):
+        try:
+            raw = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "addInertiaLoadToUnbalance" not in raw:
+            continue
+        text = "\n".join(clean(raw))
+        for m in INERTIA_DEF.finditer(text):
+            depth, k = 0, m.end() - 1
+            for k in range(m.end() - 1, len(text)):
+                depth += {"{": 1, "}": -1}.get(text[k], 0)
+                if depth == 0:
+                    break
+            param = re.search(r"(\w+)\s*$", m.group(2))
+            out[m.group(1)] = bool(param and param.group(1) != "Vector"
+                                   and re.search(r"\b%s\b" % param.group(1), text[m.end():k]))
+    return out
+
+
+def check_ground_load(root, rel):
+    """Every element class must apply the ground motion of UniformExcitation to its own
+    mass: an addInertiaLoadToUnbalance, its own or a parent's, that uses the
+    acceleration it is given. `Element`'s returns -1 and the pattern drops the code, so a missing or
+    stubbed method only shows as a wrong answer."""
+    findings = []
+    bases = _class_bases(root)
+    headers = _class_headers(root)
+    bodies = _inertia_bodies(root)
+    parents = set(bases.values())
+    for cls, header in sorted(headers.items()):
+        if not _is_element(cls, bases) or cls in parents or cls in GROUND_LOAD_EXEMPT:
+            continue
+        c, uses = cls, None
+        while c != "Element" and uses is None:
+            uses, c = bodies.get(c), bases.get(c, "Element")
+        if not uses:
+            what = "has no" if uses is None else "ignores the acceleration in its"
+            findings.append(
+                f"ground-load {rel(header)}: element {cls} {what} addInertiaLoadToUnbalance, so "
+                "UniformExcitation ignores its mass; apply -M*R*a_g (subtracted once in the residual) "
+                "or list it in GROUND_LOAD_EXEMPT with the reason")
+    return findings
 
 
 REACTION_OVERRIDE = re.compile(r"\baddResistingForceToNodalReaction\s*\(")
@@ -1912,9 +2118,15 @@ _RULE_LIST = [
     Rule("reaction-scatter", None, check_reaction_scatter, None, "element headers",
          "an element that overrides `addResistingForceToNodalReaction` without "
          "`ladrunoThreadSafeReaction() == false`: the threaded reaction loop would skip its override"),
+    Rule("ground-load", None, check_ground_load, None, "element headers",
+         "an element class without an `addInertiaLoadToUnbalance` that uses the acceleration and not listed in "
+         "`GROUND_LOAD_EXEMPT`: `UniformExcitation` silently ignores its mass"),
     Rule("tcl-integrator-install", None, check_tcl_integrator_install, None, "classic-Tcl integrator",
          "a classic-Tcl `integrator` branch that builds an integrator without `ladrunoSetIntegratorIfAny`: "
          "switching to it on a live analysis was a silent no-op (WP-171 follow-up)"),
+    Rule("ground-index", None, check_ground_index, None, "all element files",
+         "a ground-motion load that reads the node's R*a_g vector with the node index instead of the "
+         "direction, or multiplies the mass by a vector it never fills (#1562)"),
 ]
 RULES = {r.slug: r for r in _RULE_LIST}
 ALIASES = {r.alias: r.slug for r in _RULE_LIST if r.alias}
