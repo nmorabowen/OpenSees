@@ -121,6 +121,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   ~LadrunoMPMPattern();
 
   // ---- LoadPattern overrides -----------------------------------------------
+  void         setDomain(Domain *theDomain);      // #1578: a restored host links its particle elements here
   void         applyLoad(double pseudoTime = 0.0);
   void         setTimeSeries(TimeSeries *theSeries);
   double       getLoadFactor(void);
@@ -619,7 +620,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    seamNextTag(void);
   int    prepareStep(double h, std::string &err);
   int    createElements(std::string &err);
-  int    relinkElements(std::string &err, bool say = true);   // say = false: the host goes away, no warning
+  int    relinkElements(std::string &err);
   void   removeHostSPs(void);
   void   retireNode(long ext);
   void   teardownModeA(void);
@@ -696,6 +697,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int  restoreCount = 0;                // WP-301 (round 4): restoreProbe
   int  restoreReleased = -1;            // WP-301 (round 4): restoreProbe
   bool restoreRefusedFlag = false;      // WP-301 round 5: a restore failed after it began to write
+  void linkRestored(void);                  // #1578
+  bool stressNotBack(const NDMaterial *m) const;                    // #1578
   int  recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker, bool &began);
   // WP-232k (D9, D10, D13)
   struct StageReg { int matTag; bool intPath; };

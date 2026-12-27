@@ -337,6 +337,15 @@ LadrunoMPMPattern::unsymmetricSoil(void) const
   return "";
 }
 
+// #1578: the records of DruckerPrager and LadrunoJ2 carry no stress (tests/mpm_interface.md, section 6.9). In
+// assembled mode A such a particle has none between a restore and the next step, and its material answers 0.
+bool
+LadrunoMPMPattern::stressNotBack(const NDMaterial *m) const
+{
+  return restoredSinceStep && stepped && !hostSendsMaterials() && m != 0 &&
+         (isDruckerPragerTag(m->getClassTag()) || m->getClassTag() == ND_TAG_LadrunoJ2);
+}
+
 // D16: sigma_zz. 3D: the particle's sig[2]. Plane strain: the material's getStressZZ()
 // (an in-plane rotation leaves it invariant); the Q2 offset has no zz component.
 int
@@ -353,7 +362,7 @@ LadrunoMPMPattern::particleSigZZ(std::vector<double> &out, std::string &err)
     return -1;
   }
   for (int p = 0; p < N; p++)
-    if (mats[p] != 0) out[p] = mats[p]->getStressZZ();
+    if (mats[p] != 0 && !stressNotBack(mats[p])) out[p] = mats[p]->getStressZZ();
   return 0;
 }
 
@@ -389,6 +398,10 @@ LadrunoMPMPattern::particleResponse(const std::vector<std::string> &args, bool s
     else for (int k = 0; k < d.Size(); k++) out.push_back(d(k));
     delete r;
   }
+  if (answered && !sizeOnly && std::any_of(mats.begin(), mats.end(), [this](NDMaterial *m) { return stressNotBack(m); }))
+    opserr << "WARNING mpm particleResponse -- no step since the restore: DruckerPrager and LadrunoJ2 do not save"
+              " their stress, strain and tangent, which read as 0 or elastic until the next step (`mpm particleData"
+              " sig` has the stress)\n";
   if (!answered && !sizeOnly) {          // WP-1435 (R1): an empty list looked like an answer
     std::string ask, types;
     for (const std::string &a : args) ask += (ask.empty() ? "" : " ") + a;

@@ -1324,6 +1324,11 @@ LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err)
   for (int p = 0; p < N; p++) {
     NDMaterial *m = (p < (int)mats.size()) ? mats[p] : 0;
     if (m == 0) { err = "particle " + std::to_string(p) + " has no material"; return -1.0; }
+    if (stressNotBack(m)) {                         // #1578
+      err = "no step since the restore, and DruckerPrager and LadrunoJ2 do not save their tangent:"
+            " ask again after the next step";
+      return -1.0;
+    }
     double gap = 0.0;
     bool opened = false;
     if (eng.par.opening) {
@@ -1454,6 +1459,7 @@ LadrunoMPMPattern::debugAssemble(const std::string &path, double dt, const Ladru
     if (prc == -2 && !visit.lent()) aborted = true;
     return -1;
   }
+  if (restoredSinceStep && !hostSendsMaterials()) warnOldBackStress();   // the next line clears the first
   freshDomainStamp(A.ta->ladrunoDomainStamp());            // #1512
   stepT0 = dom->getCurrentTime();
   inStep = true;

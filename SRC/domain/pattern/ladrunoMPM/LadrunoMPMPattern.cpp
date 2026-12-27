@@ -375,7 +375,7 @@ LadrunoMPMPattern::~LadrunoMPMPattern()
   // host relinks first, so its elements leave the Domain before their nodes do.
   if (elementsRestored) {
     std::string err;
-    relinkElements(err, false);
+    relinkElements(err);
   }
   teardownModeA();
   link->host = 0;        // an element that outlives us is an orphan, never a dangling caller
@@ -532,12 +532,21 @@ LadrunoMPMPattern::sendSelf(int commitTag, Channel &theChannel)
               " holds particle elements; database save refused\n";
     return -1;
   }
+  if (elementsRestored) {                           // #1578: linkRestored could not link them
+    std::string err;
+    if (relinkElements(err) < 0) {
+      opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- " << err.c_str() << ": save " << commitTag
+             << " refused\n";
+      return -1;
+    }
+  }
   if (!modeF && eles.empty() && eng.P.size() > 0) {
     opserr << "ERROR LadrunoMPMPattern " << this->getTag()
            << " -- database save in mode A needs the particle elements: save after the first"
               " `mpm analyze` step (interface §6). Mode F saves before its first step too.\n";
     return -1;
   }
+  if (restoredSinceStep && !modeF) warnOldBackStress();   // the new pack has version 11: no later restore says it
   const int N = modeF ? eng.P.size() : 0;
   if (modeF && (int)mats.size() != N) {
     opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- internal: " << (int)mats.size()
@@ -638,11 +647,31 @@ LadrunoMPMPattern::releaseOwnMaterials(void)
 bool
 LadrunoMPMPattern::materialsComplete(void) const
 {
-  if (!hostSendsMaterials()) return true;           // WP-303: a matrix-free host holds them too
   if ((int)mats.size() != eng.P.size()) return false;
   for (size_t p = 0; p < mats.size(); p++)
     if (mats[p] == 0) return false;
   return true;
+}
+
+// #1578. A restored mode-A host has its particle elements in the Domain and the materials with them. They are
+// linked as soon as both sides are there, so no command between the restore and the next step sees a host without
+// materials. Domain::recvSelf makes the elements before the load patterns: a Domain made anew hands itself over in
+// addLoadPattern (setDomain), a live one is there when recvSelfBody ends. A failure leaves elementsRestored set, so
+// every command that needs the elements refuses with the same reason.
+void
+LadrunoMPMPattern::linkRestored(void)
+{
+  if (!elementsRestored || this->getDomain() == 0) return;
+  std::string err;
+  if (relinkElements(err) < 0)
+    opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- " << err.c_str() << "\n";
+}
+
+void
+LadrunoMPMPattern::setDomain(Domain *theDomain)
+{
+  this->LoadPattern::setDomain(theDomain);
+  linkRestored();
 }
 
 // WP-301 round 5: a restore that fails BEFORE it writes anything leaves the host as it was; one
@@ -782,6 +811,7 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
     this->setTimeSeries(0);            // #1539: the saved host had none; a live one got it after the save
   }
   closeOutput();          // the writer is not restored: re-issue `mpm output` (D4, both modes)
+  linkRestored();         // #1578: a live Domain; one made anew comes with setDomain
   return 0;
 }
 
@@ -840,7 +870,7 @@ LadrunoMPMPattern::setParameter(const char **argv, int argc, Parameter &param)
   }
   int res = -1;
   for (NDMaterial *m : mats)
-    if (m->setParameter(argv, argc, param) >= 0) res = 0;
+    if (m != 0 && m->setParameter(argv, argc, param) >= 0) res = 0;
   if (res >= 0) {
     std::vector<std::string> args;                 // WP-301 round 5: kept for rebindParameters
     for (int i = 0; i < argc; i++) args.push_back(argv[i] != 0 ? argv[i] : "");
