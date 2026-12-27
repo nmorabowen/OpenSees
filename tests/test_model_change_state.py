@@ -10,10 +10,12 @@ coverage where specified):
         is independent of numberer; starts anew on setNodeVel, new node, removed fix,
         reset, restore, or failed step.
   - R2: `reset` and `InitialStateAnalysis off` (Python and Tcl) split transient
-        integrators into three groups when no static analysis is active: no-op for
-        Newmark, LadrunoHHT, LadrunoGeneralizedAlpha, and KRAlphaExplicit; a
-        one-line command-named warning without domainChange for the ten multistep /
-        TP integrators (TRBDF2, TRBDF3, BackwardEuler, Houbolt, ParkLMS3, HHT_TP,
+        integrators into three groups when no static analysis is active: no-op
+        after `reset` (and `domainChange` after `InitialStateAnalysis off`, which
+        does not call `integrator->revertToStart()`) for Newmark, LadrunoHHT,
+        LadrunoGeneralizedAlpha, and KRAlphaExplicit; a one-line command-named
+        warning without domainChange for the ten multistep / TP integrators
+        (TRBDF2, TRBDF3, BackwardEuler, Houbolt, ParkLMS3, HHT_TP,
         HHTGeneralized_TP, AlphaOS_TP, AlphaOSGeneralized_TP,
         HHTGeneralizedExplicit_TP); domainChange for all others. `restore` with a
         kept analysis prints the same warning for the ten integrators.
@@ -1153,6 +1155,133 @@ def test_r2_b4_modified_and_express_newton_factor_once_after_reset_and_restore(
         assert ops.nodeDisp(2, 1) == pytest.approx(u_ref, rel=1e-12, abs=1e-15)
     finally:
         ops.wipe()
+
+
+@pytest.mark.parametrize("name,args,algo", [
+    ("Newmark", (0.5, 0.25), "Newton"),
+    ("LadrunoHHT", (0.9,), "Newton"),
+    ("LadrunoGeneralizedAlpha", (1.0, 0.9), "Newton"),
+    ("KRAlphaExplicit", (0.9,), "Linear"),
+])
+def test_r2_e2_initial_state_analysis_off_group1_python(name, args, algo):
+    """R2 (E1/E2): InitialStateAnalysis off does not call integrator->revertToStart(),
+    so the four Group-1 integrators (Newmark, LadrunoHHT, LadrunoGeneralizedAlpha,
+    KRAlphaExplicit) must receive domainChange() and repeat the exact digits."""
+    try:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 1.0, 0.0)
+        ops.node(3, 2.0, 0.0)
+        ops.fix(1, 1, 1)
+        ops.fix(2, 0, 1)
+        ops.fix(3, 0, 1)
+        ops.mass(2, 1.0, 1.0)
+        ops.mass(3, 1.0, 1.0)
+        ops.uniaxialMaterial("Elastic", 1, 1.0e5)
+        ops.element("truss", 1, 1, 2, 1.0, 1)
+        ops.element("truss", 2, 2, 3, 1.0, 1)
+        ops.rayleigh(5.0, 0.0, 0.0, 0.0)
+        ops.timeSeries("Linear", 1, "-factor", 1.0e4)
+        ops.pattern("Plain", 1, 1)
+        ops.load(3, 1.0, 0.0)
+        ops.constraints("Plain")
+        ops.numberer("Plain")
+        ops.system("FullGeneral")
+        ops.test("NormUnbalance", 1.0e-10, 25)
+        ops.algorithm(algo)
+        ops.integrator(name, *args)
+        ops.analysis("Transient", "-noWarnings")
+        ops.InitialStateAnalysis("on")
+        assert ops.analyze(25, 1.0e-3) == 0
+        u1 = (ops.nodeDisp(2, 1), ops.nodeDisp(3, 1))
+        assert abs(u1[1]) > 1.0e-6
+        ops.InitialStateAnalysis("off")
+        ops.setTime(0.0)
+        assert ops.analyze(25, 1.0e-3) == 0
+        u2 = (ops.nodeDisp(2, 1), ops.nodeDisp(3, 1))
+        assert u2[0] == pytest.approx(u1[0], rel=1e-12, abs=1e-15), f"{name}: node 2 {u2[0]} != {u1[0]}"
+        assert u2[1] == pytest.approx(u1[1], rel=1e-12, abs=1e-15), f"{name}: node 3 {u2[1]} != {u1[1]}"
+    finally:
+        ops.wipe()
+
+
+@pytest.mark.skipif(
+    TCL_EXE is None,
+    reason="classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)",
+)
+def test_r2_e2_initial_state_analysis_off_group1_tcl(tmp_path):
+    """R2 (E1/E2, Tcl): InitialStateAnalysis off reproduces exact digits for all
+    four Group-1 integrators (Newmark, LadrunoHHT, LadrunoGeneralizedAlpha,
+    KRAlphaExplicit) in classic Tcl."""
+    tcl_script = """
+proc run_isa_case {label integ_cmd algo_cmd} {
+    wipe
+    model basic -ndm 2 -ndf 2
+    node 1 0.0 0.0
+    node 2 1.0 0.0
+    node 3 2.0 0.0
+    fix 1 1 1
+    fix 2 0 1
+    fix 3 0 1
+    mass 2 1.0 1.0
+    mass 3 1.0 1.0
+    uniaxialMaterial Elastic 1 1.0e5
+    element truss 1 1 2 1.0 1
+    element truss 2 2 3 1.0 1
+    rayleigh 5.0 0.0 0.0 0.0
+    timeSeries Linear 1 -factor 1.0e4
+    pattern Plain 1 1 { load 3 1.0 0.0 }
+    constraints Plain
+    numberer Plain
+    system FullGeneral
+    test NormUnbalance 1.0e-10 25
+    eval $algo_cmd
+    eval $integ_cmd
+    analysis Transient -noWarnings
+    InitialStateAnalysis on
+    analyze 25 1.0e-3
+    set u1 [nodeDisp 3 1]
+    InitialStateAnalysis off
+    setTime 0.0
+    analyze 25 1.0e-3
+    set u2 [nodeDisp 3 1]
+    puts "E2_TCL $label [format %.17g $u1] [format %.17g $u2]"
+}
+
+run_isa_case Newmark {integrator Newmark 0.5 0.25} {algorithm Newton}
+run_isa_case LadrunoHHT {integrator LadrunoHHT 0.9} {algorithm Newton}
+run_isa_case LadrunoGeneralizedAlpha {integrator LadrunoGeneralizedAlpha 1.0 0.9} {algorithm Newton}
+run_isa_case KRAlphaExplicit {integrator KRAlphaExplicit 0.9} {algorithm Linear}
+wipe
+exit
+"""
+    tcl_file = tmp_path / "r2_e2_group1_isa.tcl"
+    tcl_file.write_text(tcl_script, encoding="utf-8")
+    proc = subprocess.run(
+        [str(TCL_EXE), str(tcl_file)],
+        capture_output=True,
+        text=True,
+        env=_tcl_env(TCL_EXE),
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+    )
+    out = proc.stdout + "\n" + proc.stderr
+    assert proc.returncode == 0, f"Tcl E2 failed:\n{out}"
+    seen = {}
+    for ln in out.splitlines():
+        if ln.strip().startswith("E2_TCL "):
+            _, lbl, s1, s2 = ln.strip().split()
+            seen[lbl] = (float(s1), float(s2))
+    assert set(seen.keys()) == {
+        "Newmark",
+        "LadrunoHHT",
+        "LadrunoGeneralizedAlpha",
+        "KRAlphaExplicit",
+    }, f"Missing E2 Tcl results:\n{out}"
+    for lbl, (u1, u2) in seen.items():
+        assert abs(u1) > 1.0e-6
+        assert u2 == pytest.approx(u1, rel=1e-12, abs=1e-15), f"Tcl {lbl}: u2={u2} != u1={u1}"
 
 
 def test_r2_initial_state_analysis_off_python():
