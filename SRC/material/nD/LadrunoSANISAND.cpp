@@ -38,6 +38,7 @@
 #include "LadrunoSANISAND.h"
 #include "LadrunoSANISAND3D.h"            // Ladruno: written by stage S2
 #include "LadrunoSANISANDPlaneStrain.h"   // Ladruno: written by stage S2
+#include "LadrunoSANISANDAxiSymmetric.h"  // Ladruno (#1506)
 #include "LadrunoSANISANDKernelGlue.h"    // Ladruno WP-272: the extracted IntScheme-1 kernel
 #include "LadrunoSANISANDSasMEKernel.h"    // Ladruno WP-286: the SAS-ME dual replay
 
@@ -2739,7 +2740,8 @@ NDMaterial *
 LadrunoSANISAND::getCopy(void)
 {
     // Mirrors ManzariDafalias::getCopy(void): the dimension-specific subclass is
-    // responsible. LadrunoSANISAND3D / LadrunoSANISANDPlaneStrain override this.
+    // responsible. LadrunoSANISAND3D / LadrunoSANISANDPlaneStrain /
+    // LadrunoSANISANDAxiSymmetric override this.
     opserr << "LadrunoSANISAND::getCopy -- subclass responsibility\n";
     exit(-1);
     return 0;
@@ -2833,6 +2835,44 @@ LadrunoSANISAND::getCopy(const char *type)
         // request has been copied, or every Gauss point would silently run with
         // the floor OFF while the deck-level prototype echoed it ON. That is the
         // ADR-86 section 3 defect, in a new variable.
+        clone->mPreElasticInput = mPreElasticInput;                                 // Ladruno (ADR-93 II.1)
+        clone->mCPPMOnFail      = mCPPMOnFail;                                      // Ladruno WP-130
+        clone->mCPPMHalvings    = mCPPMHalvings;                                    // Ladruno WP-130
+        clone->mCPPMLineSearch  = mCPPMLineSearch;                                  // Ladruno WP-130
+        clone->mMEFallback      = mMEFallback;                                      // Ladruno WP-130
+        clone->mCPPMStart       = mCPPMStart;                                       // Ladruno WP-130
+        clone->mCPPMTangentFix  = mCPPMTangentFix;                                  // Ladruno WP-130
+        clone->setLadrunoDualTangent(mLadrunoDualTangent, false);                   // Ladruno WP-272
+        clone->mLadrunoDualArmed = mLadrunoDualArmed;                               // Ladruno WP-278
+        clone->mLadrunoDualStrategy = mLadrunoDualStrategy;                         // Ladruno WP-279
+        clone->mLadrunoDualFreezeStep = mLadrunoDualFreezeStep;                     // Ladruno WP-311
+        clone->applyLadrunoConstants();                                             // Ladruno (ADR-93 II.1)
+        clone->refreshInitialElasticOperator();                                     // Ladruno (ADR-93 II.1)
+        for (int i = 0; i < LMS_COUNT; i++)                                         // Ladruno WP-127
+            clone->mLadrunoMEStats[i] = mLadrunoMEStats[i];                         // Ladruno WP-127
+        clone->mLadrunoSas.opt = mLadrunoSas.opt;                                   // Ladruno WP-129
+        for (int i = 0; i < LSAS_COUNT; i++)                                        // Ladruno WP-129
+            clone->mLadrunoSas.stats[i] = mLadrunoSas.stats[i];                     // Ladruno WP-129
+        clone->mLadrunoCommits        = mLadrunoCommits;                            // Ladruno WP-153
+        clone->mLadrunoCommitReseats  = mLadrunoCommitReseats;                      // Ladruno WP-153
+        clone->mLadrunoCommitDAlphaIn = mLadrunoCommitDAlphaIn;                     // Ladruno WP-153
+        return clone;
+    } else if (strcmp(type, "AxiSymmetric") == 0 || strcmp(type, "AxiSymmetric2D") == 0) {
+        // Ladruno (#1506): the [rr, zz, tt, rz] view. Same transfer list as the two
+        // branches above, line for line; tests/test_wp1506_sanisand_axisymmetric.py
+        // compares the three lists, so an option added to one must be added to all.
+        LadrunoSANISANDAxiSymmetric *clone;
+        clone = new LadrunoSANISANDAxiSymmetric(this->getTag(), m_G0, m_nu, m_e_init, m_Mc, m_c, m_lambda_c,
+                       m_e0, m_ksi, m_P_atm, m_m, m_h0, m_ch, m_nb, m_A0, m_nd, m_z_max, m_cz,
+                       massDen, mScheme, mTangType, mJacoType, mTolF, mTolR,
+                       mPresidualInput, mPminInput, mHonorTolR, mMaxSubsteps);        // Ladruno
+        clone->setLadrunoImplexOptions(mImplexOpt, false);                            // Ladruno (ADR-92 P1)
+        clone->mReversalTol = mReversalTol;                                           // Ladruno ADR-92 P2-5
+        clone->mReversalRel     = mReversalRel;                                      // Ladruno ADR-92 P2-5b
+        clone->mDEpsNormCommit  = mDEpsNormCommit;                                   // Ladruno ADR-92 P2-5b
+        clone->mFlipAlphaInMode = mFlipAlphaInMode;                                  // Ladruno ADR-92 P2-7
+        clone->mFlipSeen        = mFlipSeen;                                        // Ladruno ADR-92 P2-7c
+        // -pRe: copied, then re-asserted by applyLadrunoConstants() below (see the twin note above)
         clone->mPreElasticInput = mPreElasticInput;                                 // Ladruno (ADR-93 II.1)
         clone->mCPPMOnFail      = mCPPMOnFail;                                      // Ladruno WP-130
         clone->mCPPMHalvings    = mCPPMHalvings;                                    // Ladruno WP-130
@@ -7047,7 +7087,7 @@ LadrunoSANISAND::Print(OPS_Stream &s, int flag)
     // so only ask for it on a dimension-specific instance. The object the material
     // registry holds carries the base tag and has no type.
     if (this->getClassTag() == ND_TAG_LadrunoSANISAND)
-        s << "  Type: (dimensionless prototype; getCopy(\"3D\"|\"PlaneStrain\") makes the working copy)" << endln;
+        s << "  Type: (dimensionless prototype; getCopy(\"3D\"|\"PlaneStrain\"|\"AxiSymmetric\") makes the working copy)" << endln;
     else
         s << "  Type: " << this->getType() << endln;
 
@@ -7387,6 +7427,11 @@ LadrunoSANISAND::ladrunoReplayRun(const LadrunoReplayRequest &q,
         e3(1) = -epsTot(1);
         e3(2) = -epsTot(3);
         rc = this->setTrialStrain(e3);
+    } else if (q.axiSymmetric) {                             // Ladruno (#1506)
+        Vector e4(4);
+        for (int i = 0; i < 4; i++)
+            e4(i) = -epsTot(i);
+        rc = this->setTrialStrain(e4);
     } else {
         Vector e6(6);
         e6 = epsTot;
@@ -7458,7 +7503,7 @@ LadrunoSANISAND::ladrunoReplayRun(const LadrunoReplayRequest &q,
 //    ladrunoSANISANDReplay $matTag -convention compressionPositive|tensionPositive
 //        -sigma s1..s6 -alpha a1..a6 -alphaIn ai1..ai6 -fabric z1..z6
 //        -voidRatio $e -dStrain d1..d6
-//        <-type 3D|PlaneStrain> <-trace $maxRecords> <-dt $dt>
+//        <-type 3D|PlaneStrain|AxiSymmetric> <-trace $maxRecords> <-dt $dt>
 //        <-primed 0|1> <-prevIncrNorm $norm>
 //
 //  Operates on a PRIVATE getCopy($type) of the nDMaterial prototype $matTag,
@@ -7485,7 +7530,7 @@ OPS_LadrunoSANISANDReplay(void)   // Ladruno WP-127
     if (OPS_GetNumRemainingInputArgs() < 1) {
         opserr << "WARNING want: ladrunoSANISANDReplay matTag -convention"
                   " compressionPositive|tensionPositive -sigma 6 -alpha 6 -alphaIn 6"
-                  " -fabric 6 -voidRatio e -dStrain 6 <-type 3D|PlaneStrain>"
+                  " -fabric 6 -voidRatio e -dStrain 6 <-type 3D|PlaneStrain|AxiSymmetric>"
                   " <-trace maxRecords> <-dt dt> <-primed 0|1> <-prevIncrNorm norm>" << endln;
         return -1;
     }
@@ -7523,11 +7568,15 @@ OPS_LadrunoSANISANDReplay(void)   // Ladruno WP-127
             if (OPS_GetNumRemainingInputArgs() < 1) { opserr << "WARNING ladrunoSANISANDReplay: -type needs a value" << endln; return -1; }
             const char *t = OPS_GetString();
             if (strcmp(t, "3D") == 0 || strcmp(t, "ThreeDimensional") == 0)
-                q.planeStrain = false;
-            else if (strcmp(t, "PlaneStrain") == 0 || strcmp(t, "PlaneStrain2D") == 0)
+                q.planeStrain = q.axiSymmetric = false;
+            else if (strcmp(t, "PlaneStrain") == 0 || strcmp(t, "PlaneStrain2D") == 0) {
                 q.planeStrain = true;
-            else {
-                opserr << "WARNING ladrunoSANISANDReplay: -type " << t << " unknown (3D|PlaneStrain)" << endln;
+                q.axiSymmetric = false;
+            } else if (strcmp(t, "AxiSymmetric") == 0 || strcmp(t, "AxiSymmetric2D") == 0) {   // Ladruno (#1506)
+                q.axiSymmetric = true;
+                q.planeStrain = false;
+            } else {
+                opserr << "WARNING ladrunoSANISANDReplay: -type " << t << " unknown (3D|PlaneStrain|AxiSymmetric)" << endln;
                 return -1;
             }
             continue;
@@ -7587,6 +7636,11 @@ OPS_LadrunoSANISANDReplay(void)   // Ladruno WP-127
                   " zx == 0 (the wrapper pins them)" << endln;
         return -1;
     }
+    if (q.axiSymmetric && (q.dStrain[4] != 0.0 || q.dStrain[5] != 0.0)) {              // Ladruno (#1506)
+        opserr << "WARNING ladrunoSANISANDReplay: -type AxiSymmetric needs dStrain yz,"
+                  " zx == 0 (no torsion: the wrapper pins them)" << endln;
+        return -1;
+    }
 
     NDMaterial *proto = OPS_getNDMaterial(tag);
     if (proto == 0 || dynamic_cast<LadrunoSANISAND *>(proto) == 0) {
@@ -7594,7 +7648,8 @@ OPS_LadrunoSANISANDReplay(void)   // Ladruno WP-127
                << " does not exist or is not a LadrunoSANISAND" << endln;
         return -1;
     }
-    NDMaterial *copy = proto->getCopy(q.planeStrain ? "PlaneStrain" : "ThreeDimensional");
+    NDMaterial *copy = proto->getCopy(q.planeStrain ? "PlaneStrain"
+                                      : q.axiSymmetric ? "AxiSymmetric" : "ThreeDimensional");
     LadrunoSANISAND *work = dynamic_cast<LadrunoSANISAND *>(copy);
     if (work == 0) {
         opserr << "WARNING ladrunoSANISANDReplay: getCopy failed" << endln;

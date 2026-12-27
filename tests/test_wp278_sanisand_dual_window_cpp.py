@@ -27,6 +27,7 @@ _SRC = os.path.join(os.path.dirname(_HERE), "SRC")
 _MAT = os.path.join(_SRC, "material", "nD", "LadrunoSANISAND.cpp")
 _HDR = os.path.join(_SRC, "material", "LadrunoMaterialStatus.h")
 _FILES = ["material/nD/LadrunoSANISAND3D.cpp", "material/nD/LadrunoSANISANDPlaneStrain.cpp",
+          "material/nD/LadrunoSANISANDAxiSymmetric.cpp",
           "material/nD/LadrunoSANISANDSasME.cpp", "material/nD/UWmaterials/ManzariDafalias.cpp",
           "material/nD/UWmaterials/ManzariDafalias3D.cpp",
           "material/nD/UWmaterials/ManzariDafaliasPlaneStrain.cpp", "material/nD/NDMaterial.cpp",
@@ -119,7 +120,7 @@ def _source(name=None):
 def _mutate(name):
     s = _source(name)
     for old, new in MUTANTS[name][0]:
-        want = 2 if name == "flag_not_in_getCopy" else 1
+        want = 3 if name == "flag_not_in_getCopy" else 1     # one per view (#1506 added the third)
         assert s.count(old) == want, f"mutant {name}: its anchor is gone (found {s.count(old)}): {old!r}"
         s = s.replace(old, new)
     return s

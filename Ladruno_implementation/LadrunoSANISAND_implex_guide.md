@@ -453,7 +453,7 @@ then both restored).
 ladrunoSANISANDReplay $matTag -convention compressionPositive|tensionPositive
     -sigma s11 s22 s33 s12 s23 s31   -alpha a..6   -alphaIn ai..6   -fabric z..6
     -voidRatio $e   -dStrain d11 d22 d33 g12 g23 g31
-    <-type 3D|PlaneStrain> <-trace $maxRecords (10000)> <-dt $dt (1.0)>
+    <-type 3D|PlaneStrain|AxiSymmetric> <-trace $maxRecords (10000)> <-dt $dt (1.0)>
     <-primed 0|1 (1)> <-prevIncrNorm $norm (0)>
 ```
 
@@ -469,7 +469,8 @@ ladrunoSANISANDReplay $matTag -convention compressionPositive|tensionPositive
   reproduces the analysis' stress (pinned to 1e-9, `test_replay_reproduces_an_analysis_step`).
 - `-primed`/`-prevIncrNorm` feed the ADR-92 P2-5 reversal-noise guard; the defaults (armed, 0) are
   a plastic point with no history. `-dt 0` makes the call a hold.
-- `-type PlaneStrain` requires `d33 = g23 = g31 = 0`.
+- `-type PlaneStrain` requires `d33 = g23 = g31 = 0`; `-type AxiSymmetric` (#1506: 11 = rr, 22 = zz,
+  33 = hoop, 12 = rz) requires `g23 = g31 = 0`.
 
 Returns one flat list (format 1): `[1, rc, nStats, nRec, 5, dropped]` (`nStats` = 28 since WP-130), the `substepStats` columns of
 this one update, 34 state values (`sigma` in the request convention, `alpha`, `alpha_in`, `z`, `e`,

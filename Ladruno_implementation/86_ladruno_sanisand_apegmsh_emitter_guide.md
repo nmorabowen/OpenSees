@@ -354,6 +354,11 @@ nb 3.5      A0 0.05     nd 5.75         z_max 12.5   cz 1100.0 Rho 2.0
 - No new ndf handling. `LadrunoSANISAND3D` (33020) and `LadrunoSANISANDPlaneStrain` (33021) are
   requested through the ordinary `getCopy("ThreeDimensional")` / `"PlaneStrain"` type strings, the
   same as vanilla Manzari.
+- **Axisymmetric view (#1506):** `element LadrunoQuad ... -type AxiSymmetric` over the same
+  `nDMaterial LadrunoSANISAND` line gets `LadrunoSANISANDAxiSymmetric` (33032), order 4,
+  `[rr, zz, tt, rz]` with engineering shear and tension positive, x = r and y = z. No new material
+  argument: every option of the line reaches the points. The tangent is unsymmetric, as in the
+  other views.
 - No parallel-specific wiring. The class is registered in the object broker, so MP and database
   restore work through the normal path.
 

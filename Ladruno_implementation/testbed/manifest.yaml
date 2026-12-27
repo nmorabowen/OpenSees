@@ -1026,6 +1026,26 @@ features:
       comment stands in for that gap instead of a test).
       Plan/ADR: Ladruno_implementation/86_ladruno_sanisand_adr.md.
 
+  - feature: LadrunoSANISANDAxiSymmetric
+    classtag: 33032          # ND_TAG family; axisymmetric [rr, zz, tt, rz] wrapper for LadrunoSANISAND; after ND_TAG_LadrunoMCFTStrip=33031
+    tag_symbol: ND_TAG_LadrunoSANISANDAxiSymmetric
+    pr: 1506
+    feature_class: material
+    required_tiers: [T0m, T1]
+    pytest: tests/test_wp1506_sanisand_axisymmetric.py
+    tcl: WAIVED(no command of its own; test_tcl_parity in the pytest file runs the deck through OpenSees.exe when it is built)
+    core_files:
+      - SRC/classTags.h
+      - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
+      - SRC/runtime/runtime/TclPackageClassBroker.cpp
+      - SRC/material/nD/CMakeLists.txt
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      Issue 1506. Reached through getCopy("AxiSymmetric" | "AxiSymmetric2D"); vanilla
+      ManzariDafalias has no such view. The reference is the 3D wrapper on the same strain
+      path, bit for bit (tests/ladruno_sanisand_axisymmetric_check.cpp).
+
   - feature: LadrunoConcrete3D
     classtag: 33017          # ND_TAG family; CDPM2-grade solid-concrete plastic-damage (Menétrey-Willam 3-invariant + non-associated flow + confinement-aware hardening + dual scalar omega_t/omega_c damage with crack-band Gf/Gc + auto unilateral); after LogStrain2D=33016 reserved, before LadrunoRCFiniteStrain=33018
     tag_symbol: ND_TAG_LadrunoConcrete3D
