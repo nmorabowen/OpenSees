@@ -16,7 +16,7 @@ status: "fixed-by WP-1576"
   good run proves nothing.
 - **Why:** `SuperLU::setSize()` called `sp_preorder()` while `options.Fact` still said SamePattern, and `sp_preorder()`
   makes the elimination tree only for DOFACT.
-- **`-symm` was worse:** it ended the process at the second factorization of any model, without a change. `dgstrf()`
+- **`-symm` was worse:** it ended the process at the second factorization of every deck tried, without a change. `dgstrf()`
   read the sizes of the kept factors from a `GlobalLU_t` that nobody had set. (Classic Tcl reads no `-symm`: its loop
   over the options starts at the end of the list.)
 - **On a build without the fix:** `UmfPack`, or `wipeAnalysis` and a new analysis after every change of the model.
