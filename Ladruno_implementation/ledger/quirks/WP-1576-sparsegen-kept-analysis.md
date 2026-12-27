@@ -11,8 +11,9 @@ status: "fixed-by WP-1576"
   that comes or goes is enough, and so is `domainChange` with nothing changed. In MPM mode A the active grid changes as
   the body moves, so a plain run is enough.
 - **Seen:** with `algorithm Linear`, return code 0, no message and displacements 40 to 50 % off; with `Newton` a step
-  that does not converge (-3); a mesh that grew ended the process (0xC0000005); the MPM decks never came back. Some
-  decks are right by luck (a small time step, another `-permSpec`), so one good run proves nothing.
+  that does not converge (-3); a mesh that grew ended the process (0xC0000005); the MPM decks failed, crashed or
+  never came back, not always the same way. Some decks are right by luck (a small time step, another `-permSpec`), so one
+  good run proves nothing.
 - **Why:** `SuperLU::setSize()` called `sp_preorder()` while `options.Fact` still said SamePattern, and `sp_preorder()`
   makes the elimination tree only for DOFACT.
 - **`-symm` was worse:** it ended the process at the second factorization of any model, without a change. `dgstrf()`
@@ -22,6 +23,8 @@ status: "fixed-by WP-1576"
 - **Lesson:** a solver object that outlives one matrix needs a test with a second matrix: larger, smaller, and the same
   size with another graph. Reading that the pattern is rebuilt is not enough; WP-197 said so of SparseGEN, and the
   fault was one layer below, in the solver.
-- **The other SuperLU users** do not have this order mistake. `DistributedSuperLU` (`system SparseGEN` in OpenSeesSP)
-  puts all its options back in `setSize()`. `ThreadedSuperLU` is not built; it sets `refact = NO` in `setSize()` and
-  makes the tree in `pdgstrf_init()`, at the factorization.
+- **The other SuperLU users** do not have this order mistake (read, not run). `DistributedSuperLU` (`system SparseGEN` in
+  OpenSeesSP) puts all its options back in `setSize()`. `ThreadedSuperLU` is not built; it sets `refact = NO` in
+  `setSize()` and makes the tree in `pdgstrf_init()`, at the factorization.
+- **OpenSeesSP, another fault, open:** on Windows with two processes `system SparseGEN` ends with 0xC0000005 at the first
+  solve of a 4 x 4 mesh, with this repair and without it. `system Mumps` solves the same deck.
