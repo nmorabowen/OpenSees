@@ -85,9 +85,12 @@ exactly zero the mean of both: the law has the Heaviside value 1/2 there. In a c
 takes one of the two at random. In a point cracked by uniaxial tension the stiffness across the load is then 0.0001 E or 1.04 E, and
 it changes from one to the other as the axes turn by 10 degrees. A material law may not depend on the axes.
 
-The native law counts a principal stress below 1e-6 of the tensile strength as zero in that split, and so gets the 1/2 back at every
-angle. The stresses and the equivalent strains keep the true value, because very small steps add up. The next step is also closer to the solution. One coarse
-step from such a state, against the same strain path in 2,000 substeps, 72 directions each, error in ft (worst / rms):
+The native law counts a principal stress below 1e-6 of the tensile strength as zero in what the next step holds, that is the split and
+the choice of the crack planes it follows, and so gets the 1/2 back at every angle. Everything that is committed keeps the true value:
+the stresses, because very small steps add up, and the equivalent strains with the planes they belong to. A round-off put on another
+plane would count there as a crack strain that has just begun, and the next step would extrapolate it.
+
+The next step is also closer to the solution. One coarse step from such a state, against the same strain path in 2,000 substeps, 72 directions each, error in ft (worst / rms):
 
 | State | sign + | sign - | zero (1/2) |
 |---|---|---|---|
@@ -137,5 +140,5 @@ To repeat it: `WP260_D6_CONCRETE="-nativePlaneStress"` adds the flag to the two 
 | `SRC/material/nD/LadrunoASDConcretePSKernel.h` | the law of one point, without OpenSees |
 | `SRC/material/nD/LadrunoASDConcretePS.{h,cpp}` | the material |
 | `SRC/material/nD/ASDConcrete3DMaterial.{h,cpp}` | the option, and `getCopy("PlaneStress")` |
-| `tests/ladruno_asd_ps_kernel_check.cpp`, `tests/test_wp260s_asd_ps_kernel_cpp.py` | point check with g++, ten mutants, timing with `--time` |
+| `tests/ladruno_asd_ps_kernel_check.cpp`, `tests/test_wp260s_asd_ps_kernel_cpp.py` | point check with g++, mutants of the kernel, timing with `--time` |
 | `tests/test_wp260s_asd_native_plane_stress.py` | in OpenSees: panel, wall, threads, database, parameters, parser, Tcl |

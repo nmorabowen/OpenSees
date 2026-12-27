@@ -34,7 +34,7 @@ _FILES = ["material/nD/ASDConcrete3DMaterial.cpp", "material/nD/PlaneStressMater
 # The material is built once per kernel: its object holds the kernel's inline functions, so one object for all the mutants
 # would let the linker put the real kernel into them.
 _MATERIAL = os.path.join(_SRC, "material", "nD", "LadrunoASDConcretePS.cpp")
-GATED = 9 + 16   # families of histories, checks of the material
+GATED = 9 + 17   # families of histories, checks of the material
 
 # name -> (text in the kernel, its replacement)
 MUTANTS = {
@@ -42,7 +42,7 @@ MUTANTS = {
     "shear_all_compressive": ("const double d0 = 1.0 - D.c - 0.5 * dif;", "const double d0 = 1.0 - D.c;"),
     # the extrapolation reads the plane's own value one commit earlier
     "no_extrapolation": ("P.ht.at(st.xt + factor * (st.xt - st.xtOld))", "P.ht.at(st.xt)"),
-    "old_value_after_update": ("  st.xt = planesT[o.locT];\n", "  st.xt = planesT[o.locT];\n  st.xtOld = st.xt;\n"),
+    "old_value_after_update": ("  st.xt = planesT[o.nextT];\n", "  st.xt = planesT[o.nextT];\n  st.xtOld = st.xt;\n"),
     "no_smoothing": ("    if (v > planes[i + 1])", "    if (false && v > planes[i + 1])"),
     "no_viscosity": ("if (dtime > 0.0 && P.eta > 0.0)", "if (false)"),
     "no_cross_damage": ("if (R != 0.0) {", "if (false) {"),
@@ -51,6 +51,8 @@ MUTANTS = {
     "zero_has_a_sign": ("std::fabs(da) < P.tiny ? 0.0 : da", "da"),
     # and without one in the equivalent strains too
     "zero_in_the_strains": ("double si[3] = { da, db, 0.0 }", "double si[3] = { za, zb, 0.0 }"),
+    # the equivalent strain on the plane that the next step follows
+    "zero_moves_the_plane": ("o.tn[0] = V[ax[0]][0];", "ax[0] = az[0]; ax[2] = az[2]; o.tn[0] = V[ax[0]][0];"),
     "nominal_for_effective": ("o.seff[i] = (1.0 - D.tp) * ST[i]", "o.seff[i] = (1.0 - D.t) * ST[i]"),
 }
 

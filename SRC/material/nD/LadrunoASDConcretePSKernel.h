@@ -207,6 +207,7 @@ struct Implicit {
   double dt = 0.0, dc = 0.0;
   double a0, a1, ha, hb, R;
   int locT, locC;                     // closest crack planes
+  int nextT, nextC;                   // the ones the next step follows: others only for a stress next to zero
   double tn[2], cn[2];                // in-plane part of their normals: a principal axis, or 0 for z
   bool growT, growC;
   double xt, xc;                      // new strain at locT, locC
@@ -328,13 +329,13 @@ inline double lubliner(const Params& P, double s1, double s2, double s3)
 }
 
 // Largest first, with the three exchanges of the 3D law, so that equal values keep the same order.
-inline void sort3(double s[3], int* ax = nullptr)
+inline void sort3(double s[3], int ax[3])
 {
   for (int k = 0; k < 3; ++k) {
     const int i = k == 1 ? 1 : 0;
     if (s[i] < s[i + 1]) {
       std::swap(s[i], s[i + 1]);
-      if (ax) std::swap(ax[i], ax[i + 1]);
+      std::swap(ax[i], ax[i + 1]);
     }
   }
 }
@@ -372,16 +373,16 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
     db += t * S[2];
   }
 
-  // Below tiny the sign is round-off. Without it: the directions, and the split that the next step holds. With it: the
-  // stresses (ta, tb, ca, cb below), which add up over the steps, and the equivalent strains.
+  // Below tiny the sign is round-off, and what the next step holds leaves it out: the split, and the crack planes it
+  // follows (order az). All that is committed keeps it: stresses, equivalent strains and the planes they belong to (ax).
   const double za = std::fabs(da) < P.tiny ? 0.0 : da;
   const double zb = std::fabs(db) < P.tiny ? 0.0 : db;
 
   // principal stresses and directions, largest first; axis 2 is z, with a stress of exactly 0
   double si[3] = { da, db, 0.0 }, sz[3] = { za, zb, 0.0 };
-  int ax[3] = { 0, 1, 2 };
-  sort3(si);
-  sort3(sz, ax);
+  int ax[3] = { 0, 1, 2 }, az[3] = { 0, 1, 2 };
+  sort3(si, ax);
+  sort3(sz, az);
 
   // split
   o.ha = heaviside(za);
@@ -407,6 +408,8 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
   o.cn[1] = V[ax[2]][1];
   o.locT = ax[0] == 2 ? 0 : P.nt.closest(o.tn[0], o.tn[1]);
   o.locC = ax[2] == 2 ? 0 : P.nc.closest(o.cn[0], o.cn[1]);
+  o.nextT = az[0] == ax[0] ? o.locT : az[0] == 2 ? 0 : P.nt.closest(V[az[0]][0], V[az[0]][1]);
+  o.nextC = az[2] == ax[2] ? o.locC : az[2] == 2 ? 0 : P.nc.closest(V[az[2]][0], V[az[2]][1]);
 
   Law::Value pt = P.ht.at(planesT[o.locT]);
   Law::Value pc = P.hc.at(planesC[o.locC]);
@@ -471,8 +474,8 @@ inline void updatePlanes(const Params& P, const Normals& N, double* planes, int 
 // Accept an implicit evaluation as the committed state.
 inline void commit(const Params& P, State& st, double* planesT, double* planesC, const double eps[3], const Implicit& o)
 {
-  st.xtOld = planesT[o.locT];
-  st.xcOld = planesC[o.locC];
+  st.xtOld = planesT[o.nextT];
+  st.xcOld = planesC[o.nextC];
   if (o.growT) {
     updatePlanes(P, P.nt, planesT, o.locT, o.tn, o.xt);
     if (o.xtTrial > st.xtMax) {
@@ -489,8 +492,8 @@ inline void commit(const Params& P, State& st, double* planesT, double* planesC,
       st.crn[1] = o.cn[1];
     }
   }
-  st.xt = planesT[o.locT];
-  st.xc = planesC[o.locC];
+  st.xt = planesT[o.nextT];
+  st.xc = planesC[o.nextC];
   for (int i = 0; i < 3; ++i) {
     st.eps[i] = eps[i];
     st.seff[i] = o.seff[i];

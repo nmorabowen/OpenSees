@@ -946,6 +946,30 @@ static int materialChecks()
   }
   bad += verdict("stress and strains of a commit with a principal stress next to zero, against the wrapper", worst < 1.0e-11, worst);
 
+  // The same over whole paths, because a crack strain on the wrong plane shows only steps later.
+  worst = 0.0;
+  {
+    std::mt19937 g(5);
+    auto U = [&](double lo, double hi) { return lo + (hi - lo) * std::uniform_real_distribution<double>(0.0, 1.0)(g); };
+    const double nu = Cfg().nu;
+    for (int r = 0; r < 240; ++r) {
+      Mat a = native(Cfg()), b = wrapper(Cfg());
+      const double th = r % 3 ? U(0.0, 1.5) : 0.0, c = std::cos(th), s = std::sin(th), top = r % 2 ? U(0.1, 0.9) : -U(1.0, 4.0);
+      for (int k = 1; k <= 12; ++k) {
+        const double s1 = (r % 4 < 2 ? top * k / 12.0 : top * (6 - k) / 6.0) * FT + 1.0e-6 * FT * U(-1.5, 1.5), s2 = 1.0e-6 * FT * U(-1.5, 1.5);
+        const double e1 = (s1 - nu * s2) / E0, e2 = (s2 - nu * s1) / E0;
+        for (Mat* q : { &a, &b }) {
+          push(**q, { e1 * c * c + e2 * s * s, e1 * s * s + e2 * c * c, 2.0 * (e1 - e2) * s * c });
+          (*q)->commitState();
+        }
+        Vector x, y;
+        ask(*a, { "equivalentTotalStrain" }, x); ask(*b, { "equivalentTotalStrain" }, y);
+        worst = std::max(worst, std::max(std::fabs(x(0) - y(0)), std::fabs(x(1) - y(1))) * E0 / FT);
+      }
+    }
+  }
+  bad += verdict("equivalent strains along paths next to zero, against the wrapper", worst < 1.0e-8, worst);
+
   // A uniaxial stress, in axes turned by an angle: the stiffness across it and in shear is the same at every angle. Across,
   // it is the mean of the ones for a small tension and a small compression. Third state: compression along a crack.
   worst = 0.0;
