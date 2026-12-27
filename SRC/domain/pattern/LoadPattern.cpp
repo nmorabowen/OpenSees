@@ -46,6 +46,7 @@
 #include <NodalLoadIter.h>
 #include <SingleDomSP_Iter.h>
 #include <Channel.h>
+#include <FE_Datastore.h>   // Ladruno #1541: sameAsStored
 #include <FEM_ObjectBroker.h>
 #include <GroundMotion.h>
 
@@ -465,7 +466,11 @@ LoadPattern::sendSelf(int cTag, Channel &theChannel)
   numSPs = theSPs->getNumComponents();
 
   lpData(10) = this->getTag();
-  lpData(0) = currentGeoTag;
+  // Ladruno #1541: in a database the lists go under the number of the save, as those of the Domain do (Domain::sendSelf)
+  const bool toDatabase = (theChannel.isDatastore() == 1);
+  const int listTag = toDatabase ? cTag : currentGeoTag;
+  const int listKey = toDatabase ? -1 : 1;
+  lpData(0) = toDatabase ? -1 - currentGeoTag : currentGeoTag;
   lpData(1) = numNodLd;
   lpData(2) = numEleLd;
   lpData(3) = numSPs;
@@ -534,7 +539,7 @@ LoadPattern::sendSelf(int cTag, Channel &theChannel)
   }
   */
 
-  if (lastChannel != theChannel.getTag() || lastGeoSendTag != currentGeoTag || theChannel.isDatastore() == 0) {
+  if (toDatabase || lastChannel != theChannel.getTag() || lastGeoSendTag != currentGeoTag || theChannel.isDatastore() == 0) {
 
     lastChannel = theChannel.getTag();
 
@@ -568,7 +573,7 @@ LoadPattern::sendSelf(int cTag, Channel &theChannel)
       }    
 
       // now send the ID
-      if (theChannel.sendID(dbNod, currentGeoTag, nodeData) < 0) {
+      if (theChannel.sendID(listKey*dbNod, listTag, nodeData) < 0) {
 	opserr << "LoadPattern::sendSelf - channel failed to send the NodalLoads ID\n";
 	return -4;
       }
@@ -597,7 +602,7 @@ LoadPattern::sendSelf(int cTag, Channel &theChannel)
       }
 
       // now send the ID
-      if (theChannel.sendID(dbEle, currentGeoTag, elementData) < 0) {
+      if (theChannel.sendID(listKey*dbEle, listTag, elementData) < 0) {
 	opserr << "Domain::send - channel failed to send the element ID\n";
 	return -5;
       }
@@ -625,7 +630,7 @@ LoadPattern::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(dbSPs, currentGeoTag, spData) < 0) {
+      if (theChannel.sendID(listKey*dbSPs, listTag, spData) < 0) {
 	opserr << "LoadPAttern::sendSelf - channel failed sending SP_Constraint ID\n";
 	return -6;
       }
@@ -633,11 +638,6 @@ LoadPattern::sendSelf(int cTag, Channel &theChannel)
 
     // set the lst send db tag so we don't have to do all that again
     lastGeoSendTag = currentGeoTag;
-    if (theChannel.isDatastore() == 1) {
-      static ID theLastSendTag(1);
-      theLastSendTag(0) = lastGeoSendTag;
-      theChannel.sendID(myDbTag,0, theLastSendTag);
-    }
   }
 
   // now we invoke sendSelf on all the NodalLoads, ElementalLoads and SP_Constraints
@@ -693,6 +693,14 @@ LoadPattern::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker
     return -1;
   }
 
+  int listTag = lpData(0);      // Ladruno #1541: see sendSelf
+  int listKey = 1;
+  if (lpData(0) < 0) {
+    listTag = cTag;
+    listKey = -1;
+    lpData(0) = -1 - lpData(0);
+  }
+
   isConstant = lpData(7);
 
   this->setTag(lpData(10));
@@ -736,7 +744,10 @@ LoadPattern::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker
   }
   */
 
-  if (lastChannel != theChannel.getTag() || currentGeoTag != lpData(0) || theChannel.isDatastore() == 0) {
+  if (lastChannel != theChannel.getTag() || currentGeoTag != lpData(0) || theChannel.isDatastore() == 0 ||
+      !sameAsStored(this->getNodalLoads(), lpData(1), listKey*lpData(4), listTag, theChannel) ||
+      !sameAsStored(this->getElementalLoads(), lpData(2), listKey*lpData(5), listTag, theChannel) ||
+      !sameAsStored(this->getSPs(), lpData(3), listKey*lpData(6), listTag, theChannel)) {
 
     // clear out the all the components in the current load pattern
     this->clearAll();
@@ -759,7 +770,7 @@ LoadPattern::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker
       ID nodeData(2*numNod);
 
       // now receive the ID about the nodes, class tag and dbTags
-      if (theChannel.recvID(dbNod, currentGeoTag, nodeData) < 0) {
+      if (theChannel.recvID(listKey*dbNod, listTag, nodeData) < 0) {
 	opserr << "LoadPAttern::recvSelf - channel failed to recv the NodalLoad ID\n";
 	return -2;
       }
@@ -804,7 +815,7 @@ LoadPattern::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker
     if (numEle != 0) {
       ID eleData(2*numEle);
       
-      if (theChannel.recvID(dbEle, currentGeoTag, eleData) < 0) {
+      if (theChannel.recvID(listKey*dbEle, listTag, eleData) < 0) {
 	opserr << "LoadPattern::recvSelf - channel failed to recv the EleLoad ID\n";
 	return -2;
       }
@@ -843,7 +854,7 @@ LoadPattern::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker
     if (numSPs != 0) {
       ID spData(2*numSPs);
 
-      if (theChannel.recvID(dbSPs, currentGeoTag, spData) < 0) {
+      if (theChannel.recvID(listKey*dbSPs, listTag, spData) < 0) {
 	opserr << "LoadPattern::recvSelf - channel failed to recv the SP_Constraints ID\n";
 	return -2;
       }

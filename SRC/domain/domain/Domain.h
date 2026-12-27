@@ -277,6 +277,9 @@ class Domain
     virtual void domainChange(void);    
     virtual void setDomainChangeStamp(int newStamp);
 
+    // Ladruno #1541: the datastore met an error that no component reported. The model is a part of a save
+    void ladrunoRestoreFailed(void) {ladrunoPartOfSave = true;}
+
 
     // methods for output
     virtual int  addRecorder(Recorder &theRecorder);    	
@@ -407,6 +410,8 @@ class Domain
     double dmpAlphaM = 0.0, dmpBetaK = 0.0, dmpBetaK0 = 0.0, dmpBetaKc = 0.0;
 
     int lastChannel;
+
+    bool ladrunoPartOfSave = false;   // Ladruno #1541: a restore began and did not end well; such a model cannot be saved
 
     // Integer array: index[i] = tag of component i
     // Should put these in another class eventually -- MHS

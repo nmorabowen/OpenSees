@@ -194,8 +194,10 @@ FileDatastore::restoreState(int commitTag)
   this->resetFilePointers();
   // Ladruno #1577: the last tag given is stored once for all the saves, by the process that saved last. It can be below the tags of this one
   this->tagInUse(maxTagSeen);
-  if (fileError && result >= 0)
+  if (fileError && result >= 0) {       // an object did not look at what the channel returned
     result = -1;
+    this->getDomain()->ladrunoRestoreFailed();
+  }
   if (result < 0)
     opserr << "ERROR FileDatastore::restoreState - save " << commitTag << " of database " << dataBase << " could not be restored\n";
   return result;
