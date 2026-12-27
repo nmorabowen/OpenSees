@@ -39,7 +39,7 @@ Under `-implex` the damage, the split of the stress and the crack planes are fix
    `-crackPlanes 4 4 45` that is 9 planes per law instead of 57.
 
 At a commit the law is evaluated once, implicitly, as in the 3D law. The hardening laws, the parameters and the crack normals
-are shared by all points with equal options and equal characteristic length; a point takes 632 bytes.
+are shared by all points with equal options and equal characteristic length; a point takes 640 bytes.
 
 ## What a user can see
 
