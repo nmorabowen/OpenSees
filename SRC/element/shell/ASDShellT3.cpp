@@ -159,6 +159,10 @@ namespace
     constexpr int OPT_RHS = (1 << 2);
     constexpr int OPT_LHS_IS_INITIAL = (1 << 3);
 
+    // Ladruno WP-1499 (#1415): -drillingNL reads a damage only from the strain components
+    // that carry more than this share of the elastic energy of the increment
+    constexpr double NLDRILL_MIN_SHARE = 1.0e-6;
+
     // gauss quadrature data (mid-edge)
     const static std::vector<double> XI = { 0.5, 0.0, 0.5 };
     const static std::vector<double> ETA = { 0.5, 0.5, 0.0 };
@@ -1857,11 +1861,15 @@ int ASDShellT3::calculateAll(Matrix& LHS, Vector& RHS, int options)
                         const Matrix& C0 = m_sections[igauss]->getInitialTangent();
                         drill_dstress_el.addMatrixVector(0.0, C0, drill_dstrain, 1.0);
                         double drill_damage = m_nldrill->damage_comm;
+                        // Ladruno WP-1499 (#1415): not from the ratio of two round-off errors
+                        double energy = 0.0;
+                        for (int j = 0; j < 8; ++j)
+                            energy += std::abs(drill_dstress_el(j) * drill_dstrain(j));
                         for (int j = 0; j < 8; ++j) {
                             double dx = drill_dstrain(j);
-                            if (dx > 0.0) {
+                            double dy0 = drill_dstress_el(j);
+                            if (dx > 0.0 && dy0 * dx > NLDRILL_MIN_SHARE * energy) {
                                 double dy = drill_dstress(j);
-                                double dy0 = drill_dstress_el(j);
                                 drill_damage = std::max(drill_damage, 1.0 - dy / dy0);
                             }
                         }
