@@ -79,8 +79,8 @@ as the wrapper differs from itself when all strains change by 1e-13.
 
 ## A principal stress of zero
 
-This is the one place where the native law departs from the wrapper on purpose (owner decision, 2026-12-27: whichever is better in
-theory). The split that a step holds gives each principal direction the tensile damage, the compressive damage, or for a stress of
+This is the one place where the native law departs from the wrapper on purpose ([owner decision][owner], 2026-12-27:
+whichever is better in theory). The split that a step holds gives each principal direction the tensile damage, the compressive damage, or for a stress of
 exactly zero the mean of both: the law has the Heaviside value 1/2 there. In a computation the zero is a round-off, so the wrapper
 takes one of the two at random. In a point cracked by uniaxial tension the stiffness across the load is then 0.0001 E or 1.04 E, and
 it changes from one to the other as the axes turn by 10 degrees. A material law may not depend on the axes.
@@ -90,7 +90,8 @@ the choice of the crack planes it follows, and so gets the 1/2 back at every ang
 the stresses, because very small steps add up, and the equivalent strains with the planes they belong to. A round-off put on another
 plane would count there as a crack strain that has just begun, and the next step would extrapolate it.
 
-The next step is also closer to the solution. One coarse step from such a state, against the same strain path in 2,000 substeps, 72 directions each, error in ft (worst / rms):
+The next step is also closer to the solution. One coarse step from such a state, against the same strain path in 2,000 substeps,
+72 directions each, error in ft (worst / rms):
 
 | State | sign + | sign - | zero (1/2) |
 |---|---|---|---|
@@ -113,6 +114,31 @@ largest relative difference of the base shear over the steps:
 
 To compare two runs digit by digit, leave `-drillingNL` out.
 
+## On a building
+
+A wall building with 21,234 shells and 36,305 nodes: gravity, then 24 push steps, static or as a slow transient ramp, `66dae4561`,
+1 thread. Largest difference of any displacement of any node at the worst step, over the largest movement in that step. The
+limits are the owner's: 1e-6 with linear drilling, and with `-drillingNL` twice what the wrapper shows against itself.
+
+| Drilling | Push | wrapper against itself, load x (1 + 1e-10) | native against wrapper | Limit | |
+|---|---|---|---|---|---|
+| linear | static | 2.9e-10 | 8.0e-9 | 1e-6 | met |
+| linear | ramp | 3.6e-6 | 2.6e-6 | 1e-6 | **missed** in 5 steps of 24 |
+| `-drillingNL` | static | 7.1e-10 | 2.0e-7 | 1.4e-9 | **missed** in 8 steps of 24 |
+| `-drillingNL` | ramp | 4.8e-9 | 1.00e-8 | 9.6e-9 | **missed** at step 1 |
+
+The owner [accepted the three misses][owner] on 2026-12-27. The largest difference is 0.002 mm in a
+movement of about 1 m. Their causes:
+
+- *Linear, ramp:* the wrapper. From step 18 on, three wrapper runs with loads that differ by 1e-8 or less are 2.6e-6 to 3.6e-6
+  apart. The native law is 1.3e-6 to 3.6e-6 from them, and repeats itself within 2.3e-10.
+- *`-drillingNL`, static:* the rule for a principal stress of zero. Without it the difference is 8.3e-10. It comes in at step 21 and
+  fades after it.
+- *`-drillingNL`, ramp:* not the rule, the value is the same without it. The tolerance of the wrapper's inner loop, 1e-8, has this
+  size.
+
+With 16 threads one of two wrapper runs of the ramp was 5.7e-7 from the other. The two native runs were within 1.8e-9.
+
 ## Speed
 
 **At a point** the law is about 13 times cheaper. Stand-alone, one thread, MSVC with the fork's Release flags, 67,200 points,
@@ -133,6 +159,16 @@ Iterations are equal in all three columns.
 
 To repeat it: `WP260_D6_CONCRETE="-nativePlaneStress"` adds the flag to the two decks of `Ladruno_scripts/wp260_profiles/`.
 
+**On the building** the gain is smaller than on the wall, because the solver takes a larger part of the step. One build, one
+exclusive node, steps 2 to 24, with `-drillingNL`; 16 threads: mean of two pairs in alternating order, 1 thread: one pair.
+
+| Push | threads | wrapper | native | native against wrapper | memory |
+|---|---|---|---|---|---|
+| ramp | 1 | 6.60 s/step | 4.19 | -37 % | 3.8 -> 2.2 GB |
+| | 16 | 1.44 | 1.12 | -22 % | 3.9 -> 2.3 GB |
+| static | 1 | 8.13 | 5.01 | -38 % | 3.6 -> 2.1 GB |
+| | 16 | 1.80 | 1.34 | -25 % | 3.8 -> 2.2 GB |
+
 ## Files
 
 | File | |
@@ -142,3 +178,5 @@ To repeat it: `WP260_D6_CONCRETE="-nativePlaneStress"` adds the flag to the two 
 | `SRC/material/nD/ASDConcrete3DMaterial.{h,cpp}` | the option, and `getCopy("PlaneStress")` |
 | `tests/ladruno_asd_ps_kernel_check.cpp`, `tests/test_wp260s_asd_ps_kernel_cpp.py` | point check with g++, mutants of the kernel, timing with `--time` |
 | `tests/test_wp260s_asd_native_plane_stress.py` | in OpenSees: panel, wall, threads, database, parameters, parser, Tcl |
+
+[owner]: https://github.com/nmorabowen/OpenSees/pull/1538#issuecomment-8124854425
