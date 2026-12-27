@@ -65,6 +65,7 @@ byte:
   gain replaces that cell's projection and is what the gate judges.
 - `--loop-chunk 4`: the chunk `ladruno_parallelFor` hands out. A deck with `n` elements can use at most
   `ceil(n / chunk)` threads in its element loop, so a 4-element deck reads "threading cannot help it".
+  For a binary with WP-260f4 (#1356) pass 1: the chunk now shrinks to `max(1, min(chunk, n / (4 T)))`.
 
 Profile with plain `profiler start` (no `-cpu`): since WP-260w1 a coarse scope reads only the wall
 clock, so the table describes the solver and not the profiler (d1a: +346 % → +2.6 % at 1 thread).
