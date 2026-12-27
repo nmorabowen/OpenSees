@@ -147,6 +147,17 @@ struct Params {
   double sr0 = 0.0, sreps0 = 1.0;                   // -shearRetention
   Law ht, hc;
   Normals nt, nc;
+  double tiny = 0.0;                                // see setTiny
+
+  // A principal stress below 1e-6 of the tensile strength counts as 0 in the split that the next step holds. The law
+  // then gives it the Heaviside value 1/2. Round-off would make that 0 or 1, and the stiffness across a uniaxial stress
+  // would depend on it: next to nothing or all of E in a cracked point, and one or the other as the axes turn.
+  void setTiny()
+  {
+    tiny = 0.0;
+    for (int i = 0; i < ht.n; ++i)
+      tiny = std::max(tiny, 1.0e-6 * ht.p[i].y);
+  }
 
   void set(double E_, double v, double Kc, double fcft_, double cdf_, double eta_, double smoothing_rad)
   {
@@ -349,8 +360,12 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
     db += t * S[2];
   }
 
+  // Below tiny the sign is round-off. The stresses themselves (ta, tb, ca, cb below) keep it: they add up over the steps.
+  const double za = std::fabs(da) < P.tiny ? 0.0 : da;
+  const double zb = std::fabs(db) < P.tiny ? 0.0 : db;
+
   // sort with the 3D law's three exchanges; axis 2 is z, with a stress of exactly 0
-  double si[3] = { da, db, 0.0 };
+  double si[3] = { za, zb, 0.0 };
   int ax[3] = { 0, 1, 2 };
   for (int k = 0; k < 3; ++k) {
     const int i = k == 1 ? 1 : 0;
@@ -361,8 +376,8 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
   }
 
   // split
-  o.ha = heaviside(da);
-  o.hb = heaviside(db);
+  o.ha = heaviside(za);
+  o.hb = heaviside(zb);
   const double aa = o.a0 * o.a0, bb = o.a1 * o.a1, ab = o.a0 * o.a1;
   const double ta = da > 0.0 ? da : 0.0, tb = db > 0.0 ? db : 0.0;
   const double ST[3] = { ta * aa + tb * bb, ta * bb + tb * aa, (ta - tb) * ab };

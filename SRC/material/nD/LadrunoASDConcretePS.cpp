@@ -161,14 +161,15 @@ LadrunoASDConcretePS::Model::make(const std::shared_ptr<const Options>& o, doubl
   m->lch = lch;
   m->ht = o->ht;
   m->hc = o->hc;
-  if (lch > 0.0) {
-    m->ht.regularize(lch, o->d[Options::LCHREF]);
-    m->hc.regularize(lch, o->d[Options::LCHREF]);
+  if (lch > 0.0) {   // the options hold the original laws: after a restore the storage may hold another concrete's
+    m->ht.regularize(lch, o->d[Options::LCHREF], false);
+    m->hc.regularize(lch, o->d[Options::LCHREF], false);
   }
   PS::Params& P = m->P;
   P.set(E, v, o->d[Options::KC], o->d[Options::FCFT], o->d[Options::CDF], o->d[Options::ETA], o->d[Options::SMOOTH]);
   P.ht = view(m->ht, m->lawT);
   P.hc = view(m->hc, m->lawC);
+  P.setTiny();
   P.sr0 = o->d[Options::SR0];
   P.sreps0 = o->d[Options::SREPS0];
   normals(o->nct, m->normal[0], m->normal[1], P.nt);

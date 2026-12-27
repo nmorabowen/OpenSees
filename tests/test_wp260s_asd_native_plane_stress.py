@@ -88,7 +88,7 @@ def _gap(a, b):
     return max(abs(x - y) / unit.get(k[1], 1.0) for k in a for x, y in zip(a[k], b[k]))
 
 
-def _run_panel(view, extra, clock, sched, *, db=None, save_at=None, reset=False):
+def _run_panel(view, extra, clock, sched, *, db=None, save_at=None, reset=False, tag_taken=False):
     _panel(view, extra, clock)
     if reset:
         assert ops.analyze(6) == 0
@@ -103,6 +103,10 @@ def _run_panel(view, extra, clock, sched, *, db=None, save_at=None, reset=False)
             ops.save(1)
             ops.wipe()
             ops.model("basic", "-ndm", 2, "-ndf", 2)
+            if tag_taken:                # by a concrete with another law
+                ops.nDMaterial("ASDConcrete3D", 1, decks.E_C, 0.2, "-Te", *decks.TE, "-Ts", *decks.TS[:3],
+                               *(1.5 * t for t in decks.TS[3:]), "-Td", *decks.TD, "-Ce", *decks.CE, "-Cs", *decks.CS,
+                               "-Cd", *decks.CD, "-implex", *extra)
             ops.database("File", db)
             ops.restore(1)
             _analysis()
@@ -132,6 +136,15 @@ def test_database_round_trip(clock, save_at, tmp_path):
     a = _run_panel("native", OPTIONS["deck"], clock, SCHED)
     b = _run_panel("native", OPTIONS["deck"], clock, SCHED, db=str(tmp_path / "db"), save_at=save_at)
     # the restored domain is assembled in another order, so round-off, not bits
+    assert max(_gap(x, y) for x, y in zip(a, b)) < 1.0e-9
+
+
+@pytest.mark.parametrize("view", ["wrapper", "native"])
+def test_restore_keeps_the_law_of_the_file(view, tmp_path):
+    """The model that reads the database already has another concrete under the same tag. With `-autoRegularization` the
+    3D law finds its original by tag in a table of the process, and the native point did so too."""
+    a = _run_panel(view, OPTIONS["deck"], "step", SCHED)
+    b = _run_panel(view, OPTIONS["deck"], "step", SCHED, db=str(tmp_path / "db"), save_at=14, tag_taken=True)
     assert max(_gap(x, y) for x, y in zip(a, b)) < 1.0e-9
 
 
@@ -189,6 +202,18 @@ def test_parser():
     ops.wipe()
 
 
+def test_a_point_with_a_history_is_refused():
+    """A plane-stress copy starts from zero. Of a 3D material that `NDTest` has loaded it is refused, and
+    `PlateFromPlaneStress` passes that on: it used to keep a null pointer, and the first section crashed."""
+    _make(*NATIVE)
+    ops.nDMaterial("PlateFromPlaneStress", 2, 1, 11910.0)
+    ops.NDTest("SetStrain", 1, 1.0e-6, 0.0, 0.0, 0.0, 0.0, 0.0)
+    ops.NDTest("CommitState", 1)
+    with pytest.raises(Exception):
+        ops.nDMaterial("PlateFromPlaneStress", 3, 1, 11910.0)
+    ops.wipe()
+
+
 # ------------------------------------------------------------------------------------------------ Tcl point driver
 def _tcl_exe():
     exe = os.environ.get("LADRUNO_TCL_EXE") or os.path.join(_DIST_BIN, "OpenSees.exe" if os.name == "nt" else "OpenSees")
@@ -206,7 +231,7 @@ def _tcl(tmp_path, text):
 @pytest.mark.skipif(_tcl_exe() is None, reason="classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)")
 def test_point_driver_and_views(tmp_path):
     """Random strain paths through `ndTest`, the wrapper beside the native material; and the other views of a flagged
-    material: the generic ones, with a warning, and none at all from the plane-stress copy."""
+    material: the generic ones, with one warning, and none at all from the plane-stress copy."""
     rnd = random.Random(260)
     law = f"{decks.E_C} 0.2 " + " ".join(map(str, decks.LAWS)) + " -implex -implexClock step -crackPlanes 4 4 45.0"
     text = ["model testNDMaterial", f"nDMaterial ASDConcrete3D 1 {law} -nativePlaneStress", "nDMaterial PlaneStress 2 1",
@@ -237,7 +262,19 @@ def test_point_driver_and_views(tmp_path):
             worst = max(worst, *(abs(p - q) / (FT if i < n else decks.E_C) for i, (p, q) in enumerate(zip(x, y))))
         assert worst < 1.0e-6, (a, b, worst)
     assert max(abs(r[0]) for r in rows[1]) > 1.0, "the paths do not load the point"
-    assert out.count("'-nativePlaneStress' acts on the plane-stress view only") == 1, out[-2000:]
+    assert out.count("'-nativePlaneStress' has no effect here") == 1, out[-2000:]
+
+
+@pytest.mark.skipif(_tcl_exe() is None, reason="classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)")
+@pytest.mark.parametrize("use, warns", [
+    ("ndTest material 1 PlaneStress", 0), ("nDMaterial PlateFromPlaneStress 2 1 11910.0", 0),
+    ("ndTest material 1 BeamFiber2dPS", 0),                                       # made from a plane-stress copy
+    ("ndTest material 1 BeamFiber", 1), ("nDMaterial InitStrain 2 1 0.0", 1), ("nDMaterial PlateFiber 2 1", 1),
+    ("ndTest material 1 ThreeDimensional", 1)])
+def test_warning_where_the_flag_does_nothing(tmp_path, use, warns):
+    law = f"{decks.E_C} 0.2 " + " ".join(map(str, decks.LAWS)) + " -implex"
+    out = _tcl(tmp_path, f"model basic -ndm 3 -ndf 6\nnDMaterial ASDConcrete3D 1 {law} -nativePlaneStress\n{use}\n{use.replace(' 2 1', ' 3 1')}\nputs DONE\n")
+    assert "DONE" in out and out.count("'-nativePlaneStress' has no effect here") == warns, out[-2000:]
 
 
 # ------------------------------------------------------------------------------------------------ wall

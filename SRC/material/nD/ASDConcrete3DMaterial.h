@@ -130,7 +130,8 @@ public:
 		// regularizes the hardening curve according to the 'lch'
 		// characteristic length of the parent element, and the 'lch_ref'
 		// characteristic length of the input hardening curve
-		void regularize(double lch, double lch_ref);
+		// Ladruno WP-260s: from_storage = false if this instance still is the original law
+		void regularize(double lch, double lch_ref, bool from_storage = true);
 		// nullify previous regularization
 		void deRegularize();
 		// evaluate the hardening law at a certain strain

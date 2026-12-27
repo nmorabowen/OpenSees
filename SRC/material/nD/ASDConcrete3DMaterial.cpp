@@ -1032,7 +1032,7 @@ ASDConcrete3DMaterial::HardeningLaw::HardeningLaw(
 	HardeningLawStorage::instance().store(*this);
 }
 
-void ASDConcrete3DMaterial::HardeningLaw::regularize(double lch, double lch_ref)
+void ASDConcrete3DMaterial::HardeningLaw::regularize(double lch, double lch_ref, bool from_storage)
 {
 	// quick return if not valid
 	if (!m_valid)
@@ -1042,7 +1042,8 @@ void ASDConcrete3DMaterial::HardeningLaw::regularize(double lch, double lch_ref)
 	if (!m_fracture_energy_is_bounded || lch_scale <= 0.0 || lch_scale == 1.0)
 		return;
 	// back to original
-	deRegularize();
+	if (from_storage)   // Ladruno WP-260s
+		deRegularize();
 	// the initial fracture energy has been computed in the full constructor, and we
 	// are back to it after deRegularize...
 	// compute the required specific fracture energy
@@ -2039,18 +2040,20 @@ NDMaterial * ASDConcrete3DMaterial::getCopy(void)
 
 NDMaterial* ASDConcrete3DMaterial::getCopy(const char* code)
 {
-	if (strcmp(code, "ThreeDimensional") == 0)
-		return getCopy();
-	// Ladruno WP-260s: -nativePlaneStress
+	// Ladruno WP-260s: -nativePlaneStress. The generic views (PlateFiber, BeamFiber...) and wrappers such as InitStrain
+	// ask for the 3D law, so they are warned about here too. BeamFiber2dPS asks for "PlaneStress".
 	if (native_ps) {
 		if (strcmp(code, "PlaneStress") == 0 || strcmp(code, "PlaneStress2D") == 0)
 			return LadrunoASDConcretePS::create(*this);
-		if (!native_ps_warned) {
-			opserr << "WARNING ASDConcrete3D " << getTag() << ": '-nativePlaneStress' acts on the plane-stress view only; the '"
-				<< code << "' view asked for here uses the generic wrapper, as without the flag.\n";
+		if (strcmp(code, "ThreeDimensional") == 0 && !native_ps_warned) {
+			opserr << "WARNING ASDConcrete3D " << getTag() << ": '-nativePlaneStress' has no effect here. It acts on direct "
+				"plane-stress copies only, and this one is of the 3D law (for a 3D element, PlateFiber, BeamFiber, "
+				"nDMaterial PlaneStress, or a wrapper such as InitStrain).\n";
 			native_ps_warned = true;
 		}
 	}
+	if (strcmp(code, "ThreeDimensional") == 0)
+		return getCopy();
 	return NDMaterial::getCopy(code);
 }
 

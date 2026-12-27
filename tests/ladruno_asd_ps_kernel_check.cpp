@@ -76,6 +76,7 @@ void ladruno_outputUnlock(void) {}
 void ladrunoSanisandResetImplexGlobals(void) {}
 void ladrunoConcrete3dResetWarningBudget(void) {}
 void ladrunoManzariDafaliasResetStage(void) {}
+void ladrunoAsdConcrete3DResetStorage(void);   // in ASDConcrete3DMaterial.cpp
 
 extern "C" {
 int OPS_GetNumRemainingInputArgs(void) { return 0; }
@@ -150,9 +151,11 @@ struct Cfg {
 
 using ASD = ASDConcrete3DMaterial;
 
-static ASD* makeASD(const Cfg& c, bool native = false, bool control = false)
+static ASD* makeASD(const Cfg& c, bool native = false, bool control = false, double softer = 1.0)
 {
-  ASD::HardeningLaw ht(1, ASD::HardeningLawType::Tension, E0, TE, TS, TD);
+  std::vector<double> ts(TS);
+  for (std::size_t i = 3; i < ts.size(); ++i) ts[i] *= softer;   // another concrete: other stresses after the peak
+  ASD::HardeningLaw ht(1, ASD::HardeningLawType::Tension, E0, TE, ts, TD);
   ASD::HardeningLaw hc(1, ASD::HardeningLawType::Compression, E0, CE, CS, CD);
   ASD* m = new ASD(1, E0, c.nu, 0.0, c.eta, c.Kc, true, control, 0.05, 0.01, c.alpha, false, true, c.lchRef, ht, hc, c.cdf,
                    c.nct, c.ncc, c.smooth);
@@ -261,6 +264,7 @@ struct Shared {   // one per hardening law and crack-plane count: shared by all 
     P.set(E0, c.nu, c.Kc, fcft, c.cdf, c.eta, c.smooth * 3.14159265358979323846 / 180.0);
     P.ht = view(ht, t);
     P.hc = view(hc, this->c);
+    P.setTiny();
     P.sr0 = c.sr0;
     P.sreps0 = c.sreps0;
     const int n90[2] = { c.nct, c.ncc };
@@ -567,7 +571,16 @@ static Cfg randomCfg(std::mt19937_64& g)
   return c;
 }
 
-static bool within(const Family& F) { return F.native == 0.0 && F.low.over == 0 && F.low.s <= LIM_S && F.low.C <= LIM_C; }
+// Against the wrapper the limits are LIM_S and LIM_C; its own tolerance is 1e-8. Against the 3D law iterated to round-off
+// they are 1e-10. Evaluations at the retention switch are not judged.
+static bool within(const Family& F)
+{
+  bool ok = F.native == 0.0;
+  for (const Worst* w : { &F.low, &F.high }) ok = ok && w->over == 0 && w->s <= LIM_S && w->C <= LIM_C;
+  for (const Worst* w : { &F.tlow, &F.thigh })
+    ok = ok && w->over == 0 && w->s <= 1.0e-10 && w->sc <= 1.0e-10 && w->C <= 1.0e-10 && w->d <= 1.0e-10;
+  return ok;
+}
 
 // ---------------------------------------------------------------------------------------------
 // The material: copies, transfer, reverts, parameters, outputs, options, threads
@@ -796,6 +809,79 @@ static int materialChecks()
   bad += verdict("outputs against the wrapper", worst < 1.0e-6, worst);
   bad += verdict("outputs that need unreachable planes are refused", refused, 0.0);
 
+  // A restored point keeps its own laws, also where another concrete has taken its tag in the meantime. The original is
+  // gone by then: a live point would lend its model.
+  {
+    const Path p = randomPath(g, 30, 6, 6.0e-5);
+    const auto rest = [&p](NDMaterial& m) {
+      std::vector<double> out;
+      for (std::size_t k = 15; k < p.size(); ++k) {
+        push(m, p[k]);
+        m.commitState();
+        for (int j = 0; j < 3; ++j) out.push_back(m.getStress()(j) / FT);
+      }
+      return out;
+    };
+    Pipe pipe;
+    std::vector<double> want, got;
+    {
+      Mat m = native(Cfg());
+      for (std::size_t k = 0; k < 15; ++k) { push(*m, p[k]); m->commitState(); }
+      m->sendSelf(0, pipe);
+      want = rest(*m);
+    }
+    ladrunoAsdConcrete3DResetStorage();   // wipe
+    {
+      std::unique_ptr<ASD> other(makeASD(Cfg(), true, false, 0.5));
+      LadrunoASDConcretePS r;
+      const bool ok = r.recvSelf(0, pipe, broker) == 0;
+      got = rest(r);
+      Mat o(other->getCopy("PlaneStress"));
+      for (std::size_t k = 0; k < 15; ++k) { push(*o, p[k]); o->commitState(); }
+      const std::vector<double> differs = rest(*o);
+      worst = ok ? maxdiff(want.data(), got.data(), static_cast<int>(want.size())) : 1.0e300;
+      const double apart = maxdiff(want.data(), differs.data(), static_cast<int>(want.size()));
+      bad += verdict("a restored point where another law holds its tag", worst == 0.0 && apart > 1.0e-3, worst);
+    }
+    ladrunoAsdConcrete3DResetStorage();
+  }
+
+  // A uniaxial stress, in axes turned by an angle: the stiffness across it is the same at every angle. It is the mean of
+  // the ones for a small tension and a small compression.
+  worst = 0.0;
+  for (int sg = 0; sg < 2; ++sg) {
+    double first = 0.0, dt = 0.0, dc = 0.0;
+    for (int deg = 0; deg <= 90; deg += 5) {
+      Shared sh((Cfg()));
+      Kernel k(sh);
+      ops_Dt = 1.0;
+      const double t = deg * 3.14159265358979323846 / 180.0, c = std::cos(t), s = std::sin(t);
+      double across = 0.0;
+      const auto at = [&](double along, double y) {   // strains along and across; returns the stress across
+        const double e[3] = { along * c * c + y * s * s, along * s * s + y * c * c, 2.0 * (along - y) * s * c };
+        k.trial(e);
+        return k.sig[0] * s * s + k.sig[1] * c * c - 2.0 * k.sig[2] * s * c;
+      };
+      double E2 = 0.0;
+      const int steps = 12;
+      for (int i = 1; i <= steps + 1; ++i) {
+        const double along = (sg ? -2.5e-4 : 2.0e-5) * std::min(i, steps);
+        const double h = 1.0e-5, r = at(along, across);
+        E2 = (at(along, across + h) - r) / h;
+        for (int it = 0; it < 3; ++it) across -= at(along, across) / E2;
+        at(along, across);
+        if (i <= steps) k.commit();
+      }
+      if (deg == 0) { first = E2; dt = k.K.dt; dc = k.K.dc; }
+      worst = std::max(worst, std::fabs(E2 - first) / E0);
+    }
+    const double mean = 1.0 - 0.5 * (dt + dc);
+    std::printf("   across a uniaxial %s, damage %.3f / %.3f: %.4f E' at every angle, mean of the two signs %.4f\n",
+                sg ? "compression" : "tension", dt, dc, first / (E0 / (1.0 - 0.04)), mean);
+    worst = std::max(worst, std::fabs(first / (E0 / (1.0 - 0.04)) - mean));
+  }
+  bad += verdict("stiffness across a uniaxial stress, axes turned by 0 to 90 degrees", worst < 1.0e-9, worst);
+
   // The options outlive nothing: with the last point gone the registry holds no live model.
   {
     Mat keep = native(Cfg());
@@ -927,12 +1013,15 @@ static int compareAll()
     std::printf("%s %s\n\n", ok ? "ok" : "FAIL", F.name.c_str());
     if (!ok) ++bad;
   }
-  std::printf("States with no unique answer. S1 to S3: the stress is unique and gated, the tangent is not.\n\n");
+  // S1 to S3 have a principal stress of 0. The kernel gives it the Heaviside value 1/2, the 3D law the one of its
+  // round-off, so the tangents differ. The committed stress is unique, and so is the trial stress while the strains stay
+  // on the uniaxial line (S1, S2). In S3 they leave it.
+  std::printf("States with no unique answer. S1 to S3: the committed stress is gated, in S1 and S2 the trial stress too.\n\n");
   for (std::size_t i = 0; i < special.size(); ++i) {
     const Family& F = special[i];
     print(F);
     if (i > 2) continue;
-    const bool ok = F.native == 0.0 && F.low.s <= LIM_S && F.low.sc <= LIM_S && F.special == F.cases;
+    const bool ok = F.native == 0.0 && (i == 2 || F.low.s <= LIM_S) && F.low.sc <= LIM_S && F.special == F.cases;
     std::printf("%s %s\n\n", ok ? "ok" : "FAIL", F.name.c_str());
     if (!ok) ++bad;
   }
