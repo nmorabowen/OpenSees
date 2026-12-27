@@ -279,6 +279,10 @@ the correct advance is `((Δt_old+Δt_new)/2)·a_n`. A bare `newStep(dt_new)` in
 hysteresis but systematic during ramps. `revertToLastStep()` re-arms the starter and
 rebuilds `v_{−1/2}` at the new Δt from committed state, which makes the loop exact.
 (The shrink-on-failure path was already correct for this reason.)
+**Update (WP-1528 R5, #1528):** `CentralDifferenceLadruno` now remembers the last committed
+step `dt_old` and advances `Vhalf` over `((dt_old + dt_new) / 2) * a_n` directly in
+`newStep(dt_new)` (including across preserved model changes under R1), so a standalone
+`revertToLastStep()` is no longer mandatory when changing Δt.
 
 Deliverable: `Ladruno_scripts/adaptive_explicit_driver.py` (+ thin Tcl proc), tests in
 the Zone-B battery on the oracle's named case. While in there, fix the stale pointer

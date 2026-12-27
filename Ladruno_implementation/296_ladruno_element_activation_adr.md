@@ -103,10 +103,16 @@ untouched. What *does* still trigger a domain change between stages is the
 user's: `fix`/`sp`/`equalDOF`, `eleLoad` (Domain::addElementalLoad calls
 `domainChange()`), a load pattern carrying SPs, `wipeAnalysis`, new nodes or
 elements. A plain pattern of nodal loads, `remove loadPattern` without SPs,
-and `loadConst` do not (verified in `Domain.cpp`). Under WP-1528 (R2), `reset`
-(and `InitialStateAnalysis off`) now announces a domain change when a transient
-integrator is in use (except `TRBDF2`, `BackwardEuler`, and `Houbolt`, which
-warn to rebuild the analysis); static analyses remain unaffected. Recorded as a quirk.
+and `loadConst` do not (verified in `Domain.cpp`). Under WP-1528 (R2, `#1592`), `reset`
+(and `InitialStateAnalysis off`) now dispatches in three groups when no static
+analysis is active: nothing for integrators already right today (`Newmark`,
+`LadrunoHHT`, `LadrunoGeneralizedAlpha`, `KRAlphaExplicit`), a one-line rebuild
+warning with no domain change for the ten multi-step/TP integrators (`TRBDF2`,
+`TRBDF3`, `BackwardEuler`, `Houbolt`, `ParkLMS3`, `HHT_TP`, `HHTGeneralized_TP`,
+`AlphaOS_TP`, `AlphaOSGeneralized_TP`, `HHTGeneralizedExplicit_TP`), and
+`domainChange()` for all other transient integrators (which opens a new MPCO
+stage per `reset`, while `.ladruno` keeps one stage). Static analyses remain
+unaffected. Recorded as a quirk.
 
 **D3 — Orphan DOFs get a diagonal-only stamp.** A node whose every attached
 element is inactive has an all-zero row: the system is singular (PARDISO

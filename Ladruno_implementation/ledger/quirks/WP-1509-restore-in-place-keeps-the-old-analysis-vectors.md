@@ -3,6 +3,7 @@ wp: WP-1509
 pr: "#1579"
 title: "A restore into a live finite element model: an analysis that was not rebuilt keeps its old vectors"
 date: 2026-12-25
+status: "fixed-by WP-1528"
 ---
 ### `restore` without `wipe` and with the same transient analysis: a wrong answer, or a crash
 
@@ -26,3 +27,6 @@ date: 2026-12-25
   each step (`LadrunoMPMPattern::freshDomainStamp`). Plain `analyze` still does; that is #1540.
 - **For code that restores a Domain:** a stamp that goes backwards does not mean "changed". Compare it with what the
   analysis holds (`ladrunoDomainStamp()`), or raise it past that.
+
+#### Follow-up (WP-1528)
+The first two bullets (in-place restore leaving `currentGeoTag` unchanged, and rebuilding restore setting `currentGeoTag` back to the saved number) were repaired in WP-1528 (R3, #1589): `Domain::recvSelf` on a datastore now advances `currentGeoTag` to `max(old, restored) + 1` while keeping `dbGeoTag` at the restored list key, so a kept analysis in plain `analyze` always sees a domain change after every `restore` (with a one-line warning for the ten multi-step/TP integrators that `domainChanged()` does not repair; see `WP-1528-restore-and-reset.md`). The third bullet — calling `integrator` alone after a rebuilding restore or `mpm reset` (#1540, second part) — remains open.

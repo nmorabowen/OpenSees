@@ -414,18 +414,32 @@ int CentralDifferenceLadruno::formEleTangent(FE_Element *theEle) {
 `dt_cr` eigensolve unconditionally** so `criticalTimeStep()` is valid before any
 `analyze`. It does **not** solve for $\mathbf a_0$ (no `dt`, no factored SOE).
 If every current free direction existed at the last committed step and its
-committed $(\mathbf u_n, \mathbf v_n)$ matches bit for bit (keyed by node tag
-and DOF, independent of equation numbering — WP-1528 R1), `Vhalf`, `Aprev`,
-`dtOld`, `-divergence` `prevKE`, and `-recompute` `cflStepCount` are restored
-and `firstStep` stays `false` (so mid-run model changes do not restart the
-leap-frog scheme; `CentralDifferenceSMS` and `CentralDifferenceSMSConsistent`
-inherit this). Otherwise (`reset`, `restore`, `setNodeVel`, new node, removed
-`fix`, or a prior failed step), `firstStep = true` starts the whole model anew.
+committed $(\mathbf u_n, \mathbf v_n)$ matches bit for bit (keyed by node tag,
+serial, and DOF, independent of equation numbering — WP-1528 R1), `Vhalf`,
+`Aprev`, `dtOld`, `-divergence` `prevKE`, and `-recompute` `cflStepCount` are
+restored and `firstStep` stays `false` (so mid-run model changes do not restart
+the leap-frog scheme; `CentralDifferenceSMS` and
+`CentralDifferenceSMSConsistent` inherit this). A fresh start is the default
+(cleared before `seedFromCommitted()`/`enforceIC()` so any early error exit
+leaves a fresh start). Otherwise (`reset`, `restore`, `setNodeVel`, new node,
+removed `fix`, or a prior failed step), `firstStep = true` starts the whole
+model anew. **Limits:** parallel systems of equations always start anew (to
+prevent collective-solve hangs); `-projectICs` with `rigidLink beam` and
+adding/removing a partial tie under `Transformation` start anew; a mid-run
+change in forces or masses takes effect half a step late because the kept
+acceleration belongs to the old model (first-order `O(dt)` on that single step
+— re-issue `integrator` if sharper accuracy is required); with `modalDamping`,
+a silent element that reorders equations (e.g. under `RCM`) still changes
+digits because `IncrementalIntegrator::setupModal()` caches modal vectors in
+the old equation order (`#1594`). (R1 addresses `#1591`; R5 addresses `#1528`
+for `CentralDifferenceLadruno` only — legacy CD integrators are tracked in `#1593`.)
 
 **`newStep(dt)`** — on a fresh start (`firstStep == true`), runs the starter
-(§2.5); after a preserved model change under `LadrunoProjection`, forms the mass
-tangent and calls `buildMass()` before the first solve. Then does the leap-frog
-advance `Vhalf += dtHalf·Aprev; Ut += dt·Vhalf`, where `dtHalf = 0.5·(dtOld + dt)`
+(§2.5); after a preserved model change, compares `dt` against the new `dt_cr`
+(printing the `-verbose` stability warning without touching `-recompute`'s step
+counter) and, under `LadrunoProjection`, forms the mass tangent and calls
+`buildMass()` before the first solve. Then does the leap-frog advance
+`Vhalf += dtHalf·Aprev; Ut += dt·Vhalf`, where `dtHalf = 0.5·(dtOld + dt)`
 when `dt` changes from the last committed step `dtOld` (WP-1528 R5, `#1528`, or
 `dt` on a fresh start / constant step), sets the trial response with zero accel,
 and advances the clock. Optionally refreshes/aborts on `dt_cr`.

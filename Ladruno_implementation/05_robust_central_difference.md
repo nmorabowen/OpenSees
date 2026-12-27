@@ -154,18 +154,27 @@ disp/vel/accel, and runs `CriticalTimeStep::computeCriticalTimeStep(model, useTa
 lumping)` (cache `dt_cr` so `getCriticalTimeStep()` is valid before the first `analyze`).
 It does **not** solve for `a₀` — Δt is unset and the SOE is unfactored there.
 
-- **Preserving leap-frog state over mid-run model changes (WP-1528 R1):** `domainChanged()`
-  builds a `(nodeTag, dof) -> oldEqn` table (with the node's `Domain` serial number) once
-  when equation numbers are made, so runs without a model change pay zero cost in `commit()`
-  (which only records `dt_old = deltaT` and marks `hasLastCommitted = true`). On a subsequent
-  `domainChanged()`, if every current free direction existed at the last commit and its
-  committed `(u, v)` matches the integrator's committed `(Ut, Vfull)` bit for bit (independent
-  of equation numbering), `(Vhalf, Aprev, dt_old, prevKE, cflStepCount)` are restored and
-  `firstStep` stays `false` (under `LadrunoProjection`, `newStep()` forms the mass tangent
-  and calls `buildMass()` before the first solve). Any mismatch (`reset`, `restore`,
-  `setNodeVel`, new node, removed `fix`, `-projectICs` snap, or a failed step) starts the
-  whole model anew via the first-step starter.
-- **Variable time step (WP-1528 R5, `#1528`):** when Δt changes between committed steps
+- **Preserving leap-frog state over mid-run model changes (WP-1528 R1, `#1591`):** `domainChanged()`
+  builds a `(nodeTag, dof) -> (serial, oldEqn)` table once when equation numbers are made, so
+  runs without a model change pay zero cost in `commit()` (which only records `dt_old = deltaT`
+  and `hasLastCommitted = true`). A fresh start is the default: `firstStep`, `dt_old`, and
+  `hasLastCommitted` are cleared before `seedFromCommitted()`/`enforceIC()`, and restored only
+  when every current free direction existed at the last commit and its committed `(u, v)`
+  matches the integrator's committed `(Ut, Vfull)` bit for bit (independent of equation
+  numbering). On a kept change, `(Vhalf, Aprev, dt_old, prevKE, cflStepCount)` survive,
+  `LadrunoProjection` forms the mass tangent and calls `buildMass()` before the first solve,
+  and the next `newStep()` compares `dt` against the new `dt_cr` and warns under `-verbose`
+  without touching `-recompute`'s step counter. Any mismatch (`reset`, `restore`, `setNodeVel`,
+  new node, removed `fix`, or a prior failed step) starts anew via the starter.
+  **Limits:** (a) parallel systems of equations (`MumpsParallel`, `MPIDiagonal`, `Distributed*`,
+  `Petsc`) always start anew so ranks never diverge on the collective starter solve; (b)
+  `-projectICs` with `rigidLink beam` and adding/removing a partial tie under `Transformation`
+  still start anew; (c) because the kept acceleration belongs to the old model, a mid-run jump
+  in forces or masses acts half a step late (first-order `O(dt)` on that one step vs `O(dt²)`
+  — re-issue `integrator` if sharper accuracy is needed); (d) with `modalDamping`, a silent
+  element that reorders equations (e.g. under `RCM`) still changes digits because
+  `IncrementalIntegrator::setupModal()` caches modal vectors in the old equation order (`#1594`).
+- **Variable time step (WP-1528 R5, `#1528` for `CentralDifferenceLadruno` only; `#1593` tracks legacy explicit integrators):** when Δt changes between committed steps
   (including across a preserved model change), `Vhalf` advances over `0.5 * (dt_old + Δt)`
   using the last committed step `dt_old` (a failed step clears `dt_old` and re-arms the
   starter).

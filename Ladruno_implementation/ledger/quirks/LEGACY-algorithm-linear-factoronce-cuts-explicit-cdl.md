@@ -1,6 +1,7 @@
 ---
 wp: LEGACY
 title: "algorithm Linear -factorOnce cuts explicit CDL wall ~18% bit-identically — but a mid-run domainChanged leaves the skipped tangent STALE (never combine with re-…"
+status: "fixed-by WP-1528"
 legacy_seq: 4
 ---
 ### `algorithm Linear -factorOnce` cuts explicit CDL wall ~18% bit-identically — but a mid-run `domainChanged` leaves the skipped tangent STALE (never combine with re-emission / element removal / anything that resizes the SOE)
@@ -8,3 +9,6 @@ legacy_seq: 4
 - **Bites (the trap):** `factorOnce` has **no domainChanged reset** — nothing in `Linear` or the analysis re-arms it. After a mid-run `domainChanged` (ADR-60 contact re-emission fires one from `Domain::commit()`; ADR-51 removal; SMS mass injection re-handles) the SOE is re-sized/zeroed but the tangent re-form is skipped → solve against a stale/empty matrix. The invalidators are exactly the events that change **M** or resize the SOE: `domainChanged`, lumped-SMS injection, `updateParameter` on density. **Material/geometric nonlinearity is NOT an invalidator** — CDL's assembled matrix is pure mass (`formEleTangent` = `zeroTangent()+addMtoTang()`, `CentralDifferenceLadruno.cpp:227-232`); all nonlinearity lives in the residual, which `-factorOnce` never touches (the −17.9% A/B was a *yielding* J2 run, bit-identical). Δt changes do NOT invalidate the matrix either (no dt in pure M) — but they independently require `revertToLastStep` for the leap-frog reseed (separate quirk above).
 - **Why:** `factorOnce` was designed for static linear re-analysis; the flag latches 1→2 on first form and only a convergence *failure* path (ModifiedNewton's, not Linear's) ever resets it.
 - **Workaround/status (2026-07-06, 40b lane-D drill-down — SUPERSEDED same day):** the win is now **built into CentralDifferenceLadruno as a default-ON constant-mass tangent cache** (ADR-67 P-NEW-1, adversarially gated): invalidated in `domainChanged`/`setConstraintProjector`/`revertToLastStep`, so re-emission / removal / staged / SMS models get it safely too; opt out with `integrator CentralDifferenceLadruno ... -noMassCache`. `-factorOnce` on CDL decks is therefore obsolete (and still carries this trap — prefer the integrator cache). The ONE event the cache cannot see: `updateParameter` on a DENSITY (no domainChanged fires) — use `-noMassCache` there; a one-time runtime note fires when the deck declares parameters. See [[40b_phase0_dominance_report]] §lane-D addendum (which also records the 2nd-constitutive-pass finding, ~22% of explicit wall).
+
+#### Follow-up (WP-1528)
+`Linear::domainChanged()` re-arms `-factorOnce` since WP-215, and WP-1528 (#1589) adds the same `domainChanged()` reset (`factorOnce 2 -> 1`) to `ModifiedNewton` and `ExpressNewton` (R3) and removes the `revertToLastStep()` requirement for `CentralDifferenceLadruno` Δt changes via R5 (`Vhalf` now advances over `0.5 * (dtOld + dtNew)`).

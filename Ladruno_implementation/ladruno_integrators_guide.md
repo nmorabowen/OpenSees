@@ -237,15 +237,20 @@ Files: `SRC/analysis/integrator/CentralDifferenceLadruno.{h,cpp}` + shared
 suppress inertia in the residual).
 
 - `domainChanged()` — allocate/seed state, preserve `(Vhalf, Aprev, dtOld, prevKE, cflStepCount)`
-  across mid-run model changes when every free direction's committed `(u, v)` matches the last
-  committed step bit for bit (keyed by node tag/DOF, starting anew on `reset`, `restore`,
-  `setNodeVel`, new free DOFs, or a failed step — WP-1528 R1), and run the $\Delta t_{cr}$
-  eigensolve unconditionally (so the query is valid pre-analyze).
-- `newStep(dt)` — fresh starts run the starter (under `LadrunoProjection`, preserved model
-  changes also form the mass tangent and call `buildMass()` before the first solve); then
-  advance `Vhalf += dtHalf*Aprev; Ut += dt*Vhalf` with `dtHalf = 0.5*(dtOld + dt)` when the
-  step changes from the last committed step `dtOld` (WP-1528 R5, `#1528`), set trial response
-  with zero accel, optional $\Delta t_{cr}$ refresh/abort.
+  across mid-run model changes on serial systems of equations when every free direction's
+  committed `(u, v)` matches the last committed step bit for bit (defaulting to fresh start
+  before `seedFromCommitted()`/`enforceIC()`, starting anew on parallel SOEs, `reset`,
+  `restore`, `setNodeVel`, new free DOFs, `-projectICs` with `rigidLink beam`, partial-tie
+  add/remove under `Transformation`, or a failed step — WP-1528 R1, `#1591`; note that a mid-run jump
+  in forces or masses acts half a step late because the kept acceleration belongs to the old
+  model, and `modalDamping` with equation reordering still drifts in `setupModal()`, `#1594`), and run
+  the $\Delta t_{cr}$ eigensolve unconditionally (so the query is valid pre-analyze).
+- `newStep(dt)` — fresh starts run the starter; preserved model changes compare `dt` against
+  the new $\Delta t_{cr}$ (warning under `-verbose` without touching `-recompute`'s count) and,
+  under `LadrunoProjection`, form the mass tangent and call `buildMass()` before the first
+  solve; then advance `Vhalf += dtHalf*Aprev; Ut += dt*Vhalf` with `dtHalf = 0.5*(dtOld + dt)`
+  when the step changes from the last committed step `dtOld` (WP-1528 R5, `#1528`), set trial
+  response with zero accel, optional $\Delta t_{cr}$ refresh/abort.
 - `update(U)` — `U` is the solved $\mathbf{a}_{n+1}$; form `Vfull`, push
   $(\mathbf u,\mathbf v,\mathbf a)$ to nodes, run NaN/Inf + KE circuit breakers,
   carry `Aprev = U`. Guarded at `updateCount > 1`.
