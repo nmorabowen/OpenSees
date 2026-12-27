@@ -85,10 +85,19 @@ exactly zero the mean of both: the law has the Heaviside value 1/2 there. In a c
 takes one of the two at random. In a point cracked by uniaxial tension the stiffness across the load is then 0.0001 E or 1.04 E, and
 it changes from one to the other as the axes turn by 10 degrees. A material law may not depend on the axes.
 
-The native law counts a principal stress below 1e-6 of the tensile strength as zero in what the next step holds, that is the split and
-the choice of the crack planes it follows, and so gets the 1/2 back at every angle. Everything that is committed keeps the true value:
-the stresses, because very small steps add up, and the equivalent strains with the planes they belong to. A round-off put on another
-plane would count there as a crack strain that has just begun, and the next step would extrapolate it.
+The native law counts a principal stress below 1e-6 of the tensile strength as zero in what the next step holds, and so gets the
+1/2 back at every angle:
+
+- *Split:* 1/2 for that direction.
+- *Crack planes the step follows:* the axis with stress takes its own damage, and the axis without stress takes the other one. So a
+  crushing across a tension counts as a crack across a compression does. A point without any stress has no axis, and both damages
+  follow the plane normal to z, which gives the elastic stiffness.
+- *Error of the step and `-shearRetention`:* judged on those same planes. At rest, with the same strain again, the step then adds no
+  stress and has no more error than the wrapper.
+
+Everything else that is committed keeps the true value: the stresses, because very small steps add up, and the equivalent strains with
+the planes they belong to. A round-off put on another plane would count there as a crack strain that has just begun, and the next
+step would extrapolate it.
 
 The next step is also closer to the solution. One coarse step from such a state, against the same strain path in 2,000 substeps,
 72 directions each, error in ft (worst / rms):
@@ -99,7 +108,8 @@ The next step is also closer to the solution. One coarse step from such a state,
 | crushed in uniaxial compression | 2.03 / 1.00 | 1.04 / 0.81 | 1.44 / 0.86 |
 | cracked, then crushed along the crack | 1.06 / 0.85 | 1.06 / 0.83 | 1.06 / 0.82 |
 
-The committed stress is the same with all three.
+The committed stress is the same with all three, except with `-shearRetention`: there the 3D law lets the sign decide whether the
+retained shear acts (#1543).
 
 ## On a wall
 

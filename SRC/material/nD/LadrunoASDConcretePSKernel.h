@@ -208,6 +208,7 @@ struct Implicit {
   double a0, a1, ha, hb, R;
   int locT, locC;                     // closest crack planes
   int nextT, nextC;                   // the ones the next step follows: others only for a stress next to zero
+  double dtNext, dcNext;              // and the total damage there
   double tn[2], cn[2];                // in-plane part of their normals: a principal axis, or 0 for z
   bool growT, growC;
   double xt, xc;                      // new strain at locT, locC
@@ -328,18 +329,6 @@ inline double lubliner(const Params& P, double s1, double s2, double s3)
   return 1.0 / (1.0 - P.lubA) * (P.lubA * I1 + std::sqrt(3.0 * J2) + P.lubB * t - P.lubG * c);
 }
 
-// Largest first, with the three exchanges of the 3D law, so that equal values keep the same order.
-inline void sort3(double s[3], int ax[3])
-{
-  for (int k = 0; k < 3; ++k) {
-    const int i = k == 1 ? 1 : 0;
-    if (s[i] < s[i + 1]) {
-      std::swap(s[i], s[i + 1]);
-      std::swap(ax[i], ax[i + 1]);
-    }
-  }
-}
-
 // The implicit law at strain eps. dtime is the time increment, used by the viscosity only.
 // pt, pc: the committed crack-plane strains (Normals::planes values each). Nothing is written to the state.
 inline void implicitLaw(const Params& P, const State& st, const double* planesT, const double* planesC,
@@ -374,15 +363,20 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
   }
 
   // Below tiny the sign is round-off, and what the next step holds leaves it out: the split, and the crack planes it
-  // follows (order az). All that is committed keeps it: stresses, equivalent strains and the planes they belong to (ax).
+  // follows. All that is committed keeps it: stresses, equivalent strains and the planes they belong to.
   const double za = std::fabs(da) < P.tiny ? 0.0 : da;
   const double zb = std::fabs(db) < P.tiny ? 0.0 : db;
 
-  // principal stresses and directions, largest first; axis 2 is z, with a stress of exactly 0
-  double si[3] = { da, db, 0.0 }, sz[3] = { za, zb, 0.0 };
-  int ax[3] = { 0, 1, 2 }, az[3] = { 0, 1, 2 };
-  sort3(si, ax);
-  sort3(sz, az);
+  // sort with the 3D law's three exchanges; axis 2 is z, with a stress of exactly 0
+  double si[3] = { da, db, 0.0 };
+  int ax[3] = { 0, 1, 2 };
+  for (int k = 0; k < 3; ++k) {
+    const int i = k == 1 ? 1 : 0;
+    if (si[i] < si[i + 1]) {
+      std::swap(si[i], si[i + 1]);
+      std::swap(ax[i], ax[i + 1]);
+    }
+  }
 
   // split
   o.ha = heaviside(za);
@@ -408,8 +402,20 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
   o.cn[1] = V[ax[2]][1];
   o.locT = ax[0] == 2 ? 0 : P.nt.closest(o.tn[0], o.tn[1]);
   o.locC = ax[2] == 2 ? 0 : P.nc.closest(o.cn[0], o.cn[1]);
-  o.nextT = az[0] == ax[0] ? o.locT : az[0] == 2 ? 0 : P.nt.closest(V[az[0]][0], V[az[0]][1]);
-  o.nextC = az[2] == ax[2] ? o.locC : az[2] == 2 ? 0 : P.nc.closest(V[az[2]][0], V[az[2]][1]);
+
+  // The planes that the next step follows. With one stress of 0 in the plane, its axis is the one for the other damage: the
+  // compressive one across a tension, the tensile one across a compression. Without stress there is no axis: z for both.
+  o.nextT = o.locT;
+  o.nextC = o.locC;
+  if (za == 0.0 && zb == 0.0)
+    o.nextT = o.nextC = 0;
+  else if (za == 0.0 || zb == 0.0) {
+    const double* free = V[za == 0.0 ? 0 : 1];
+    if (za + zb > 0.0)
+      o.nextC = P.nc.closest(free[0], free[1]);
+    else
+      o.nextT = P.nt.closest(free[0], free[1]);
+  }
 
   Law::Value pt = P.ht.at(planesT[o.locT]);
   Law::Value pc = P.hc.at(planesC[o.locC]);
@@ -437,11 +443,27 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
   const Damage D = damage(P, pt, xtPl, pc, xcPl, o.R);
   o.dt = D.t;
   o.dc = D.c;
+  o.dtNext = D.t;
+  o.dcNext = D.c;
+  if (o.nextT != o.locT || o.nextC != o.locC) {   // a plane that is followed but not loaded keeps its strain
+    double tPl = xtPl, cPl = xcPl;
+    if (o.nextT != o.locT) {
+      pt = P.ht.at(planesT[o.nextT]);
+      tPl = pt.x - pt.q / P.E;
+    }
+    if (o.nextC != o.locC) {
+      pc = P.hc.at(planesC[o.nextC]);
+      cPl = pc.x - pc.q / P.E;
+    }
+    const Damage N = damage(P, pt, tPl, pc, cPl, o.R);
+    o.dtNext = N.t;
+    o.dcNext = N.c;
+  }
   for (int i = 0; i < 3; ++i) {
     o.seff[i] = (1.0 - D.tp) * ST[i] + (1.0 - D.cp) * SC[i];
     o.stress[i] = (1.0 - D.t) * ST[i] + (1.0 - D.c) * SC[i];
   }
-  if (P.sr0 > 0.0 && D.t > 0.0) {
+  if (P.sr0 > 0.0 && o.dtNext > 0.0) {   // as the next step will
     const double n0 = st.srn[0], n1 = st.srn[1];
     const double l0 = ST[0] + SC[0] - o.stress[0];
     const double l1 = ST[1] + SC[1] - o.stress[1];

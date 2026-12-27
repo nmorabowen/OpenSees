@@ -22,6 +22,7 @@
 // Compiled by tests/test_wp260s_asd_ps_kernel_cpp.py.
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -970,46 +971,110 @@ static int materialChecks()
   }
   bad += verdict("equivalent strains along paths next to zero, against the wrapper", worst < 1.0e-8, worst);
 
-  // A uniaxial stress, in axes turned by an angle: the stiffness across it and in shear is the same at every angle. Across,
-  // it is the mean of the ones for a small tension and a small compression. Third state: compression along a crack.
-  worst = 0.0;
-  for (int state = 0; state < 3; ++state) {
-    double first[2] = { 0.0, 0.0 }, dt = 0.0, dc = 0.0;
-    for (int deg = 0; deg <= 90; deg += 5) {
-      Shared sh((Cfg()));
-      Kernel k(sh);
-      ops_Dt = 1.0;
-      const double t = deg * 3.14159265358979323846 / 180.0, c = std::cos(t), s = std::sin(t);
-      double along = 0.0, across = 0.0;
-      // strains in the axes of the load; returns the stress across it, or the shear stress
-      const auto at = [&](double x, double y, double g, bool shear = false) {
-        const double e[3] = { x * c * c + y * s * s - g * s * c, x * s * s + y * c * c + g * s * c, 2.0 * (x - y) * s * c + g * (c * c - s * s) };
-        k.trial(e);
-        return shear ? (k.sig[1] - k.sig[0]) * s * c + k.sig[2] * (c * c - s * s)
-                     : k.sig[0] * s * s + k.sig[1] * c * c - 2.0 * k.sig[2] * s * c;
-      };
-      const double h = 1.0e-5;
-      double E2 = 0.0;
-      const auto uniaxial = [&](double x) {   // no stress across
-        along = x;
-        const double r = at(along, across, 0.0);
-        E2 = (at(along, across + h, 0.0) - r) / h;
-        for (int it = 0; it < 3; ++it) across -= at(along, across, 0.0) / E2;
-        at(along, across, 0.0);
-      };
-      if (state == 2) for (int i = 1; i <= 10; ++i) { across = 3.0e-5 * i; at(0.0, across, 0.0); k.commit(); }
-      for (int i = 1; i <= 12; ++i) { uniaxial((state == 0 ? 2.0e-5 : -2.5e-4) * i); k.commit(); }
-      uniaxial(along);
-      const double now[2] = { E2, (at(along, across, h, true) - at(along, across, 0.0, true)) / h };
-      if (deg == 0) { first[0] = now[0]; first[1] = now[1]; dt = k.K.dt; dc = k.K.dc; }
-      for (int q = 0; q < 2; ++q) worst = std::max(worst, std::fabs(now[q] - first[q]) / E0);
+  // States with a principal stress of zero, in axes turned by deg. off: the stress [ft] left there instead of 0. The path is
+  // kept as strains. "expected" is the stiffness across at rest, from the damage stored for the crack planes of the two axes.
+  static const char* const STATE[6] = { "tension", "compression", "compression along a crack", "compression, crack at 45 degrees",
+                                        "tension along a crushed direction", "none, cracked" };
+  typedef std::vector<std::array<double, 3>> Strains;
+  struct Stiff { double across, along, shear, rest, expected; };
+  const auto zeroState = [](const Cfg& cfg, int state, double deg, double off, Strains& path) {
+    Shared sh(cfg);
+    Kernel k(sh);
+    ops_Dt = 1.0;
+    path.clear();
+    const double h = 1.0e-5, scale[3] = { (1.0 - cfg.nu * cfg.nu) / E0, (1.0 - cfg.nu * cfg.nu) / E0, 2.0 * (1.0 + cfg.nu) / E0 };
+    double e[3] = { 0.0, 0.0, 0.0 }, c = 1.0, s = 0.0;
+    const auto turn = [&](double d) { c = std::cos(d * 3.14159265358979323846 / 180.0); s = std::sin(d * 3.14159265358979323846 / 180.0); };
+    // 0 along, 1 across, 2 shear: adds a strain of that kind, gives a stress of that kind
+    const auto add = [&](int q, double x) {
+      const double u[3][3] = { { c * c, s * s, 2.0 * s * c }, { s * s, c * c, -2.0 * s * c }, { -s * c, s * c, c * c - s * s } };
+      for (int i = 0; i < 3; ++i) e[i] += x * u[q][i];
+    };
+    const auto stress = [&](int q) {
+      k.trial(e);
+      return q == 0 ? k.sig[0] * c * c + k.sig[1] * s * s + 2.0 * k.sig[2] * s * c
+           : q == 1 ? k.sig[0] * s * s + k.sig[1] * c * c - 2.0 * k.sig[2] * s * c
+                    : (k.sig[1] - k.sig[0]) * s * c + k.sig[2] * (c * c - s * s);
+    };
+    const auto slope = [&](int q) { const double r = stress(q); add(q, h); const double y = stress(q); add(q, -h); return (y - r) / h; };
+    const auto release = [&](bool all) {   // no shear, no stress across, and none along either
+      for (int n = 0; n < 25; ++n)
+        for (int q = all ? 0 : 1; q < 3; ++q) { const double E = slope(q); add(q, ((q == 1 || all) && q != 2 ? off * FT : 0.0) / E - stress(q) / E); }
+      stress(0);
+    };
+    const auto commit = [&]() { path.push_back({ e[0], e[1], e[2] }); k.commit(); };
+    if (state >= 2) {             // first a crack across, or at 45 degrees, or a crushing across
+      turn(deg + (state == 3 ? 45.0 : 90.0));
+      for (int n = 1; n <= 12; ++n) { add(0, state == 4 ? -2.5e-4 : 3.0e-5); release(false); commit(); }
     }
-    const double mean = 1.0 - 0.5 * (dt + dc), E2 = first[0] / (E0 / (1.0 - 0.04)), G = first[1] / (E0 / 2.4);
-    std::printf("   uniaxial %s, damage %.3f / %.3f: across %.4f E', shear %.4f G at every angle; mean of the two signs %.4f\n",
-                state == 0 ? "tension" : state == 1 ? "compression" : "compression along a crack", dt, dc, E2, G, mean);
-    worst = std::max(worst, std::fabs(E2 - mean));
+    turn(deg);
+    for (int n = 1; n <= 12; ++n) { if (state != 5) add(0, state == 0 || state == 4 ? 2.0e-5 : -2.5e-4); release(state == 5); commit(); }
+    release(state == 5);
+    Stiff r;
+    r.across = slope(1) * scale[1]; r.along = slope(0) * scale[0]; r.shear = slope(2) * scale[2];
+    for (int n = 0; n < 2; ++n) { release(state == 5); k.commit(); }
+    release(state == 5);
+    r.rest = slope(1) * scale[1];
+    const int along = 1, across = 1 + sh.P.nt.n / 2;   // slots of the planes at deg = 0
+    const bool pull = state == 0 || state == 4;
+    r.expected = 1.0 - 0.5 * (sh.P.ht.at(k.planes[0][pull ? along : across]).d + sh.P.hc.at(k.planes[1][pull ? across : along]).d);
+    return r;
+  };
+  Strains path;
+
+  // The stiffness is the same at every angle of the axes and with a round-off of either sign.
+  double turned = 0.0, half = 0.0;
+  for (int state = 0; state < 6; ++state) {
+    const Stiff a = zeroState(Cfg(), state, 0.0, 0.0, path);
+    double w = 0.0;
+    for (int deg = 0; deg <= 90; deg += 5) for (double off : { 0.0, 1.0e-10, -1.0e-10 }) {
+      const Stiff b = zeroState(Cfg(), state, deg, off, path);
+      w = std::max(w, std::max(std::fabs(a.shear - b.shear), std::max(std::fabs(a.across - b.across), std::fabs(a.along - b.along))));
+    }
+    std::printf("   stress: %-34s across %.4f E', along %.4f E', shear %.4f G; at rest across %.4f, expected %.4f; turned %.1e\n",
+                STATE[state], a.across, a.along, a.shear, a.rest, a.expected, w);
+    turned = std::max(turned, w);
+    if (state < 5) half = std::max(half, std::fabs(a.rest - a.expected));
   }
-  bad += verdict("stiffness across a uniaxial stress and in shear, axes turned by 0 to 90 degrees", worst < 1.0e-9, worst);
+  bad += verdict("stiffness with a stress of zero, axes turned by 0 to 90 degrees", turned < 1.0e-7, turned);
+  bad += verdict("stiffness across a uniaxial stress, half of it from each damage", half < 1.0e-9, half);
+
+  // At rest, that is with the same strain again and again, the extrapolation has nothing to add: the stress of the step is the
+  // committed one, up to the stress next to zero itself, and the step has no more error than the wrapper. That is not always 0:
+  // with a small tension across a compression the 3D law adds tensile strain at every commit, also at the same strain.
+  double jump = 0.0, error = 0.0, most = 0.0;
+  for (double keep : { 0.0, 0.25 }) for (int state = 0; state < 6; ++state) {
+    double w[2] = { 0.0, 0.0 };
+    for (int r = 0; r < 50; ++r) {
+      static const double OFF[5] = { 0.0, 1.0e-10, -1.0e-10, 3.0e-7, -3.0e-7 };
+      Cfg c;
+      c.sr0 = keep;
+      zeroState(c, state, 10.0 * (r / 5), OFF[r % 5], path);
+      Mat m[2] = { native(c), wrapper(c) };
+      double dif[2] = { 0.0, 0.0 }, err[2];
+      for (int k = 0; k < 2; ++k) {
+        for (const auto& e : path) { push(*m[k], { e[0], e[1], e[2] }); m[k]->commitState(); }
+        const std::vector<double> e = { path.back()[0], path.back()[1], path.back()[2] };
+        for (int n = 0; n < 5; ++n) { push(*m[k], e); m[k]->commitState(); }
+        const Vector was(m[k]->getStress());
+        push(*m[k], e);
+        for (int q = 0; q < 3; ++q) dif[k] = std::max(dif[k], std::fabs(m[k]->getStress()(q) - was(q)) / FT);
+        m[k]->commitState();
+        Vector x;
+        ask(*m[k], { "implexError" }, x);
+        err[k] = x(0);
+      }
+      w[0] = std::max(w[0], dif[0]);
+      w[1] = std::max(w[1], err[0] - err[1]);
+      most = std::max(most, err[1]);
+    }
+    if (w[0] > 1.0e-6 || w[1] > 1.0e-9) std::printf("   at rest: %s, -shearRetention %.2f, stress %.1e ft, error %.1e\n", STATE[state], keep, w[0], w[1]);
+    jump = std::max(jump, w[0]);
+    error = std::max(error, w[1]);
+  }
+  bad += verdict("at rest the step adds no stress", jump < 1.0e-6, jump);
+  std::printf("   at rest: largest error of the wrapper %.1e\n", most);
+  bad += verdict("at rest the step has no more error than the wrapper", error < 1.0e-9, error);
 
   // The options outlive nothing: with the last point gone the registry holds no live model.
   {

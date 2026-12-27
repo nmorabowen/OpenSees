@@ -379,7 +379,7 @@ int LadrunoASDConcretePS::setTrialStrain(const Vector& v)
   if (o.control) {
     PS::Implicit im;
     PS::implicitLaw(model->P, st, planes(true), planes(false), eps, dtime, im);
-    implexError = std::max(std::fabs(dtBar - im.dt), std::fabs(dcBar - im.dc));
+    implexError = std::max(std::fabs(dtBar - im.dtNext), std::fabs(dcBar - im.dcNext));
     if (implexError > o.d[Options::TOL] && dtime >= o.d[Options::TLIM] * dtime0)
       return EC_IMPLEX_ERROR_CONTROL;
   }
@@ -438,7 +438,7 @@ int LadrunoASDConcretePS::commitState(void)
 {
   PS::Implicit im;
   PS::implicitLaw(model->P, st, planes(true), planes(false), eps, dtime, im);
-  implexError = std::max(std::fabs(dtBar - im.dt), std::fabs(dcBar - im.dc));
+  implexError = std::max(std::fabs(dtBar - im.dtNext), std::fabs(dcBar - im.dcNext));
   ASD::ladrunoAddImplexError(implexError);
   PS::commit(model->P, st, planes(true), planes(false), eps, im);
   for (int i = 0; i < 3; ++i)

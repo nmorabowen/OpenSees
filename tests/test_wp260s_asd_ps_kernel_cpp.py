@@ -34,7 +34,7 @@ _FILES = ["material/nD/ASDConcrete3DMaterial.cpp", "material/nD/PlaneStressMater
 # The material is built once per kernel: its object holds the kernel's inline functions, so one object for all the mutants
 # would let the linker put the real kernel into them.
 _MATERIAL = os.path.join(_SRC, "material", "nD", "LadrunoASDConcretePS.cpp")
-GATED = 9 + 17   # families of histories, checks of the material
+GATED = 9 + 20   # families of histories, checks of the material
 
 # name -> (text in the kernel, its replacement)
 MUTANTS = {
@@ -52,7 +52,12 @@ MUTANTS = {
     # and without one in the equivalent strains too
     "zero_in_the_strains": ("double si[3] = { da, db, 0.0 }", "double si[3] = { za, zb, 0.0 }"),
     # the equivalent strain on the plane that the next step follows
-    "zero_moves_the_plane": ("o.tn[0] = V[ax[0]][0];", "ax[0] = az[0]; ax[2] = az[2]; o.tn[0] = V[ax[0]][0];"),
+    "zero_moves_the_plane": ("  Law::Value pt = P.ht.at(planesT[o.locT]);", "  o.locT = o.nextT;\n  o.locC = o.nextC;\n  Law::Value pt = P.ht.at(planesT[o.locT]);"),
+    # the damage of the step against that of another plane
+    "error_of_another_plane": ("    o.dtNext = N.t;\n    o.dcNext = N.c;\n", ""),
+    # a tension along a crushed direction, and no stress at all
+    "crushing_across_ignored": ("      o.nextC = P.nc.closest(free[0], free[1]);", "      o.nextC = 0;"),
+    "an_axis_without_stress": ("    o.nextT = o.nextC = 0;", "    o.nextT = P.nt.closest(1.0, 0.0);"),
     "nominal_for_effective": ("o.seff[i] = (1.0 - D.tp) * ST[i]", "o.seff[i] = (1.0 - D.t) * ST[i]"),
 }
 
