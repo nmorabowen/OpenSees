@@ -41,11 +41,13 @@
 
 #include <fstream>
 #include <map>
+#include <string>
+#include <unordered_map>
 using std::fstream;
 using std::map;
 
 
-#define STREAM_POSITION_TYPE int
+#define STREAM_POSITION_TYPE long long    // Ladruno #1505: int ends at 2 GB
 
 class FEM_ObjectBroker;
 
@@ -53,6 +55,11 @@ typedef struct fileDatastoreOutputFile {
   fstream *theFile;
   STREAM_POSITION_TYPE fileEnd;
   int      maxDbTag;
+  // Ladruno #1505, #1577
+  std::string fileName;                                      // for the messages
+  bool     toWrite;                                          // false: opened by a restore, never written
+  STREAM_POSITION_TYPE next;                                 // where the stream stands; -1: not known
+  std::unordered_map<int, STREAM_POSITION_TYPE> where;       // dbTag -> its record
 } FileDatastoreOutputFile;
 
 typedef map<int, FileDatastoreOutputFile *>      MAP_FILES;
@@ -119,6 +126,7 @@ class FileDatastore: public FE_Datastore
 
     // the commitState method
     int commitState(int commitTag);        
+    int restoreState(int commitTag);        // Ladruno #1505, #1577
     
   protected:
 
@@ -126,8 +134,15 @@ class FileDatastore: public FE_Datastore
     // Private methods
     int resizeInt(int newSize);
     int resizeDouble(int newSize);
-    void resetFilePointers(void);
-    int openFile(char *fileName, FileDatastoreOutputFile *, int dataSize);
+    int resetFilePointers(void);
+    int closeFiles(MAP_FILES &theFiles);
+    int openFile(char *fileName, FileDatastoreOutputFile *, int dataSize, bool toWrite);
+    int readRecord(FileDatastoreOutputFile *, int dataTag, int stepSize);
+    int writeRecord(FileDatastoreOutputFile *, int dataTag, int stepSize);
+    int fileFailed(const char *what, const std::string &fileName);
+    std::string markName(int number) const;
+    int readMark(int number) const;
+    int writeMark(bool finished);
 
     // private attributes
     char *dataBase;
@@ -145,6 +160,12 @@ class FileDatastore: public FE_Datastore
     
     IntData    theIntData;
     DoubleData theDoubleData;
+
+    int stateTag;           // Ladruno #1577: the number commitState or restoreState is at
+    enum {NO_SAVE, SAVE_ASKED, SAVE_BEGUN} saveStage;
+    bool fileError;         // Ladruno #1505: a file failed since commitState or restoreState began
+    bool saidTwice, saidNoMark;     // one warning in a restore
+    int maxTagSeen;         // the largest database tag in the files this restore opened
 
     int currentMaxInt;
     int currentMaxDouble;

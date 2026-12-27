@@ -42,6 +42,8 @@
 #include <bool.h>
 #include <iostream>
 #include <iomanip>
+#include <errno.h>
+#include <filesystem>
 using std::ios;
 using std::setiosflags;
 
@@ -57,7 +59,9 @@ FileDatastore::FileDatastore(const char *dataBaseName,
 			     Domain &theDomain, 
 			     FEM_ObjectBroker &theObjBroker) 
   :FE_Datastore(theDomain, theObjBroker), 
-   data(0), sizeData(0), currentMaxInt(0), currentMaxDouble(0), currentCommitTag(-1)
+   currentCommitTag(-1), data(0), sizeData(0),
+   stateTag(0), saveStage(NO_SAVE), fileError(false), saidTwice(false), saidNoMark(false), maxTagSeen(0),
+   currentMaxInt(0), currentMaxDouble(0)
 {
   dataBase = new char [strlen(dataBaseName)+1];
   strcpy(dataBase, dataBaseName);
@@ -67,105 +71,173 @@ FileDatastore::FileDatastore(const char *dataBaseName,
 
 FileDatastore::~FileDatastore() 
 {
+  this->resetFilePointers();      // before `data`: it writes the headers
+
   if (dataBase != 0)
     delete [] dataBase;
   
   if (data != 0)
     delete [] data;
 
+  for (theIDFilesIter = theIDFiles.begin(); theIDFilesIter != theIDFiles.end(); theIDFilesIter++)
+    delete theIDFilesIter->second;
+  for (theMatFilesIter = theMatFiles.begin(); theMatFilesIter != theMatFiles.end(); theMatFilesIter++)
+    delete theMatFilesIter->second;
+  for (theVectFilesIter = theVectFiles.begin(); theVectFilesIter != theVectFiles.end(); theVectFilesIter++)
+    delete theVectFilesIter->second;
+}
 
-  //  while (theIDFilesIter != theIDFiles.end()) {
-  //    theIDFilesIter++;
-  // }
 
-  for (theIDFilesIter = theIDFiles.begin(); theIDFilesIter != theIDFiles.end(); theIDFilesIter++) {
-    FileDatastoreOutputFile *theFileStruct = theIDFilesIter->second;
-    fstream *theFile = theFileStruct->theFile;
-    if (theFile != 0) {
-      theFile->close();
-      delete theFile;
-    }
-    delete theFileStruct;
-  }
+// Ladruno #1505, #1577. A save is good when every file of it was written and closed without an error. So that a restore can tell, a small
+// file <database>.save.<number> says "unfinished" from the first record of the save on and "finished" at its end. A full disk, a refusal
+// half way or the end of the process leave the first word, and restoreState refuses the number. A number without the file is a save of an
+// older build and is read as before.
+static const char SAVE_UNFINISHED[] = "unfinished\n";
+static const char SAVE_FINISHED[]   = "finished  \n";     // as long as the other: the word is changed in place
 
-  theIDFiles.clear();
+// the size of a file; -1: there is none; -2: it cannot be opened. By a stream and not by std::filesystem, which throws for a name that the
+// code page of the system does not have
+static STREAM_POSITION_TYPE
+sizeOfFile(const std::string &name)
+{
+  errno = 0;
+  std::ifstream file(name.c_str(), ios::in | ios::binary | ios::ate);
+  if (file.is_open() == false)
+    return errno == ENOENT ? -1 : -2;
+  return file.tellg();
+}
 
-  for (theMatFilesIter = theMatFiles.begin(); theMatFilesIter != theMatFiles.end(); theMatFilesIter++) {
-    FileDatastoreOutputFile *theFileStruct = theMatFilesIter->second;
-    fstream *theFile = theFileStruct->theFile;
-    if (theFile != 0) {
-      theFile->close();
-      delete theFile;
-    }
-    delete theFileStruct;
-  }
-  theMatFiles.clear();
-  for (theVectFilesIter = theVectFiles.begin(); theVectFilesIter != theVectFiles.end(); theVectFilesIter++) {
-    FileDatastoreOutputFile *theFileStruct = theVectFilesIter->second;
-    fstream *theFile = theFileStruct->theFile;
-    if (theFile != 0) {
-      theFile->close();
-      delete theFile;
-    }
-    delete theFileStruct;
-  }
-  theVectFiles.clear();
+std::string
+FileDatastore::markName(int number) const
+{
+  return std::string(dataBase) + ".save." + std::to_string(number);
+}
+
+// -1: there is no mark; 0: the save was not finished; 1: it was
+int
+FileDatastore::readMark(int number) const
+{
+  const std::string name = this->markName(number);
+  if (sizeOfFile(name) == -1)
+    return -1;
+  std::ifstream mark(name.c_str(), ios::in | ios::binary);
+  char word[sizeof(SAVE_FINISHED)] = "";
+  mark.read(word, sizeof(SAVE_FINISHED) - 1);
+  return strcmp(word, SAVE_FINISHED) == 0;
+}
+
+int
+FileDatastore::writeMark(bool finished)
+{
+  const std::string name = this->markName(stateTag);
+  const bool isNew = (sizeOfFile(name) == -1);
+  fstream mark(name.c_str(), isNew ? (ios::out | ios::binary) : (ios::in | ios::out | ios::binary));
+  mark.write(finished ? SAVE_FINISHED : SAVE_UNFINISHED, sizeof(SAVE_FINISHED) - 1);
+  mark.flush();
+  mark.close();
+  if (!mark.fail())
+    return 0;
+  if (isNew)
+    remove(name.c_str());                  // half a word would refuse the save of an older build that is still whole
+  return this->fileFailed("could not write", name);
+}
+
+int
+FileDatastore::fileFailed(const char *what, const std::string &fileName)
+{
+  if (fileError == false)          // the first one is the one to know
+    opserr << "ERROR FileDatastore - " << what << " file " << fileName.c_str() << endln;
+  fileError = true;
+  return -1;
 }
 
 
 int 
 FileDatastore::commitState(int commitTag)
 {
+  fileError = false;
+  stateTag = commitTag;
+  saveStage = SAVE_ASKED;
   int result = FE_Datastore::commitState(commitTag);
-  if (result == commitTag) 
-    resetFilePointers();
-    
+
+  // the last bytes reach the files here. Not every object looks at what the channel returns: fileError does
+  if ((this->resetFilePointers() < 0 || fileError) && result >= 0)
+    result = -1;
+  if (result >= 0 && this->writeMark(true) < 0)
+    result = -1;
+  if (result < 0) {
+    if (saveStage == SAVE_BEGUN)
+      opserr << "ERROR FileDatastore::commitState - save " << commitTag << " of database " << dataBase
+             << " is not complete: restore refuses it until that number is saved again\n";
+    else
+      opserr << "ERROR FileDatastore::commitState - nothing was written for save " << commitTag << " of database " << dataBase << endln;
+  }
+  saveStage = NO_SAVE;
   return result;
 }
 
 
-void
+int
+FileDatastore::restoreState(int commitTag)
+{
+  this->resetFilePointers();
+  if (this->readMark(commitTag) == 0) {
+    opserr << "ERROR FileDatastore::restoreState - save " << commitTag << " of database " << dataBase << " was not finished (file "
+           << this->markName(commitTag).c_str() << "): it holds a part of a state. Restore another number\n";
+    return -1;
+  }
+
+  fileError = saidTwice = saidNoMark = false;
+  maxTagSeen = 0;
+  stateTag = commitTag;
+  int result = FE_Datastore::restoreState(commitTag);
+  this->resetFilePointers();
+  // Ladruno #1577: the last tag given is stored once for all the saves, by the process that saved last. It can be below the tags of this one
+  this->tagInUse(maxTagSeen);
+  if (fileError && result >= 0)
+    result = -1;
+  if (result < 0)
+    opserr << "ERROR FileDatastore::restoreState - save " << commitTag << " of database " << dataBase << " could not be restored\n";
+  return result;
+}
+
+
+int
+FileDatastore::closeFiles(MAP_FILES &theFiles)
+{
+  int result = 0;
+  for (MAP_FILES_ITERATOR iter = theFiles.begin(); iter != theFiles.end(); iter++) {
+    FileDatastoreOutputFile *theFileStruct = iter->second;
+    fstream *theFile = theFileStruct->theFile;
+    if (theFile != 0) {
+      if (theFileStruct->toWrite) {
+        theFile->flush();                 // see writeRecord
+        theFile->seekp(0, ios::beg);
+        *(theIntData.dbTag) = theFileStruct->maxDbTag;
+        theFile->write(data, sizeof(int));
+        theFile->flush();
+      }
+      theFile->close();
+      if (theFileStruct->toWrite && theFile->fail())
+        result = this->fileFailed("could not write", theFileStruct->fileName);
+      delete theFile;
+      theFileStruct->theFile = 0;
+      theFileStruct->where.clear();
+    }
+  }
+  return result;
+}
+
+
+int
 FileDatastore::resetFilePointers(void) {
 
-  for (theIDFilesIter = theIDFiles.begin(); theIDFilesIter != theIDFiles.end(); theIDFilesIter++) {
-    FileDatastoreOutputFile *theFileStruct = theIDFilesIter->second;
-    fstream *theFile = theFileStruct->theFile;
-    if (theFile != 0) {
-      theFile->seekp(0, ios::beg);
-      *(theIntData.dbTag) = theFileStruct->maxDbTag;
-      theFile->write(data, sizeof(int));    
-      theFile->close();
-      delete theFile;
-      theFileStruct->theFile = 0;
-    }
-  }
-
-  for (theMatFilesIter = theMatFiles.begin(); theMatFilesIter != theMatFiles.end(); theMatFilesIter++) {
-    FileDatastoreOutputFile *theFileStruct = theMatFilesIter->second;
-    fstream *theFile = theFileStruct->theFile;
-    if (theFile != 0) {
-      theFile->seekp(0, ios::beg);
-      *(theIntData.dbTag) = theFileStruct->maxDbTag;
-      theFile->write(data, sizeof(int));    
-      theFile->close();
-      delete theFile;
-      theFileStruct->theFile = 0;
-    }
-  }
-
-  for (theVectFilesIter = theVectFiles.begin(); theVectFilesIter != theVectFiles.end(); theVectFilesIter++) {
-    FileDatastoreOutputFile *theFileStruct = theVectFilesIter->second;
-    fstream *theFile = theFileStruct->theFile;
-    if (theFile != 0) {
-      theFile->seekp(0, ios::beg);
-      *(theIntData.dbTag) = theFileStruct->maxDbTag;
-      theFile->write(data, sizeof(int));    
-      theFile->close();
-      delete theFile;
-      theFileStruct->theFile = 0;
-    }
-  }
+  int result = 0;
+  if (this->closeFiles(theIDFiles) < 0) result = -1;
+  if (this->closeFiles(theMatFiles) < 0) result = -1;
+  if (this->closeFiles(theVectFiles) < 0) result = -1;
   currentCommitTag = -1;
+  return result;
 }
 
 
@@ -229,7 +301,7 @@ FileDatastore::sendID(int dataTag, int commitTag,
       }
     }
 
-    char *fileName = new char[strlen(dataBase)+21];
+    char *fileName = new char[strlen(dataBase)+28];
     theFileStruct = new FileDatastoreOutputFile;
 
     if (fileName == 0 || theFileStruct == 0) {
@@ -237,15 +309,16 @@ FileDatastore::sendID(int dataTag, int commitTag,
       return -1;
     }
 
-    static char intName[20];
+    static char intName[23];
     strcpy(fileName, dataBase);
     sprintf(intName,"%d.%d",idSize,commitTag);
     strcat(fileName,".IDs.");
     strcat(fileName,intName);
     
-    if (this->openFile(fileName, theFileStruct, stepSize) < 0) {
+    if (this->openFile(fileName, theFileStruct, stepSize, true) < 0) {
       opserr << "FileDatastore::sendID() - could not open file\n";
       delete [] fileName;
+      delete theFileStruct;
       return -1;
     } else
       theIDFiles.insert(MAP_FILES_TYPE(idSize, theFileStruct));
@@ -265,14 +338,14 @@ FileDatastore::sendID(int dataTag, int commitTag,
 	  return -1;
 	}
       }
-      char *fileName = new char[strlen(dataBase)+21];
-      static char intName[20];
+      char *fileName = new char[strlen(dataBase)+28];
+      static char intName[23];
       strcpy(fileName, dataBase);
       sprintf(intName,"%d.%d",idSize,commitTag);
       strcat(fileName,".IDs.");
       strcat(fileName,intName);
       
-      if (this->openFile(fileName, theFileStruct, stepSize) < 0) {
+      if (this->openFile(fileName, theFileStruct, stepSize, true) < 0) {
 	opserr << "FileDatastore::sendID() - could not open file\n";
 	delete [] fileName;
 	return -1;
@@ -283,81 +356,14 @@ FileDatastore::sendID(int dataTag, int commitTag,
   }
 
   //
-  // find location in file to place the data
-  //
-
-  fstream *theStream = theFileStruct->theFile;
-  bool found = false;  
-  STREAM_POSITION_TYPE pos = theStream->tellg();  
-  STREAM_POSITION_TYPE fileEnd = theFileStruct->fileEnd;
-  
-  // we first check if the data can go at the end of the file
-  // true if commitTag larger than any we have encountered so far
-
-  if (theFileStruct->maxDbTag < dataTag)  {
-    pos = fileEnd;
-    found = true;
-    theFileStruct->maxDbTag = dataTag;
-  } 
-  
-  // try current location    
-  if (pos < fileEnd && found == false) {
-// #ifdef _WIN32
-    // must be a bug in the vc compiler! .. we are here already tellg() above!!
-    theStream->seekg(pos, ios::beg);
-// #endif
-    theStream->read(data, stepSize);
-    if (*(theIntData.dbTag) == dataTag ) { 
-      found = true;
-    }
-  }
-  
-  // we have to search from the beginning of the file  
-  if (found == false) {
-    *(theIntData.dbTag) = -1;
-    pos = sizeof(int);
-    theStream->seekg(pos, ios::beg);
-    while (pos < fileEnd && found == false) {
-      theStream->read(data, stepSize);
-      
-      if (*(theIntData.dbTag) == dataTag) 
-	found = true;
-      else 
-	pos += stepSize;
-    }
-    
-    if (found == false) {
-      pos = fileEnd;
-    }
-  }
-  
-  //
   // we now place the data to be sent into our buffer
   //
   
   *(theIntData.dbTag) = dataTag;
   for (int i=0; i<idSize; i++)
     theIntData.data[i] = theID(i);
-  
-  //
-  // we now write the data
-  //
-  
-  theStream->seekp(pos, ios::beg); // reset so can go write at the end
-  
-  theStream->write(data, stepSize);
-  if (theStream->bad()) {
-    opserr << "FileDatastore::sendID() - error writing to file\n";
-    return -1;
-  }
-  
-  // update the size of file if we have added to eof
-  if (fileEnd <= pos) 
-    theFileStruct->fileEnd = pos + stepSize; 
-  
-  //opserr << "WROTE: " << dataTag << " " << pos << endln;
-  
-  return 0;
+
+  return this->writeRecord(theFileStruct, dataTag, stepSize);
 }		       
 
 int 
@@ -392,7 +398,7 @@ FileDatastore::recvID(int dataTag, int commitTag,
       }
     }
 
-    char *fileName = new char[strlen(dataBase)+21];
+    char *fileName = new char[strlen(dataBase)+28];
     theFileStruct = new FileDatastoreOutputFile;
 
     if (fileName == 0 || theFileStruct == 0) {
@@ -400,15 +406,16 @@ FileDatastore::recvID(int dataTag, int commitTag,
       return -1;
     }
 
-    static char intName[20];
+    static char intName[23];
     strcpy(fileName, dataBase);
     sprintf(intName,"%d.%d",idSize,commitTag);
     strcat(fileName,".IDs.");
     strcat(fileName,intName);
     
-    if (this->openFile(fileName, theFileStruct, stepSize) < 0) {
-      opserr << "FileDatastore::recvID() - could not open file\n";
+    if (this->openFile(fileName, theFileStruct, stepSize, false) < 0) {
+      opserr << "FileDatastore::recvID() - failed: file " << fileName << " is missing or damaged\n";
       delete [] fileName;
+      delete theFileStruct;
       return -1;
     } else
       theIDFiles.insert(MAP_FILES_TYPE(idSize, theFileStruct));
@@ -427,15 +434,15 @@ FileDatastore::recvID(int dataTag, int commitTag,
 	  return -1;
 	}
       }
-      char *fileName = new char[strlen(dataBase)+21];
-      static char intName[20];
+      char *fileName = new char[strlen(dataBase)+28];
+      static char intName[23];
       strcpy(fileName, dataBase);
       sprintf(intName,"%d.%d",idSize,commitTag);
       strcat(fileName,".IDs.");
       strcat(fileName,intName);
       
-      if (this->openFile(fileName, theFileStruct, stepSize) < 0) {
-	opserr << "FileDatastore::recvID() - could not open file\n";
+      if (this->openFile(fileName, theFileStruct, stepSize, false) < 0) {
+	opserr << "FileDatastore::recvID() - failed: file " << fileName << " is missing or damaged\n";
 	delete [] fileName;
 	return -1;
       }
@@ -443,41 +450,8 @@ FileDatastore::recvID(int dataTag, int commitTag,
     } 
   }
 
-  fstream *theStream = theFileStruct->theFile;
-  STREAM_POSITION_TYPE fileEnd = theFileStruct->fileEnd;
-  STREAM_POSITION_TYPE pos = theStream->tellg();
-  
-  //
-  // find location in file to place the data
-  //
-  
-  bool found = false;  
-
-  // we try the current file position first
-
-  if (pos < fileEnd) {
-    theStream->read(data, stepSize);
-    if (*(theIntData.dbTag) == dataTag) {
-      found = true;
-      pos += stepSize;
-    } 
-  }
-
-  // we must search from the beginning of the file
-  if (found == false) {
-    pos = sizeof(int);
-    theStream->seekg(pos, ios::beg); 
-    while ((pos < fileEnd) && (found == false)) {
-      theStream->read(data, stepSize);
-      if (*(theIntData.dbTag) == dataTag) 
-	found = true;
-      else 
-	pos += stepSize;
-    }
-  }
-
-  if (found == false) {
-    opserr << "FileDatastore::recvID() - failed\n";
+  if (this->readRecord(theFileStruct, dataTag, stepSize) < 0) {
+    opserr << "FileDatastore::recvID() - failed: record " << dataTag << " of file " << theFileStruct->fileName.c_str() << endln;
     return -1;
   }
 
@@ -529,7 +503,7 @@ FileDatastore::sendMatrix(int dataTag, int commitTag,
       }
     }
 
-    char *fileName = new char[strlen(dataBase)+21];
+    char *fileName = new char[strlen(dataBase)+28];
     theFileStruct = new FileDatastoreOutputFile;
 
     if (fileName == 0 || theFileStruct == 0) {
@@ -537,15 +511,16 @@ FileDatastore::sendMatrix(int dataTag, int commitTag,
       return -1;
     }
 
-    static char intName[20];
+    static char intName[23];
     strcpy(fileName, dataBase);
     sprintf(intName,"%d.%d",matSize,commitTag);
     strcat(fileName,".MATs.");
     strcat(fileName,intName);
     
-    if (this->openFile(fileName, theFileStruct, stepSize) < 0) {
+    if (this->openFile(fileName, theFileStruct, stepSize, true) < 0) {
       opserr << "FileDatastore::sendMatrix() - could not open file\n";
       delete [] fileName;
+      delete theFileStruct;
       return -1;
     } else
       theMatFiles.insert(MAP_FILES_TYPE(matSize, theFileStruct));
@@ -565,69 +540,20 @@ FileDatastore::sendMatrix(int dataTag, int commitTag,
 	  return -1;
 	}
       }
-      char *fileName = new char[strlen(dataBase)+21];
-      static char intName[20];
+      char *fileName = new char[strlen(dataBase)+28];
+      static char intName[23];
       strcpy(fileName, dataBase);
       sprintf(intName,"%d.%d",matSize,commitTag);
       strcat(fileName,".MATs.");
       strcat(fileName,intName);
       
-      if (this->openFile(fileName, theFileStruct, stepSize) < 0) {
+      if (this->openFile(fileName, theFileStruct, stepSize, true) < 0) {
 	opserr << "FileDatastore::sendMatrix() - could not open file\n";
 	delete [] fileName;
 	return -1;
       }
 
       delete [] fileName;
-    }
-  }
-
-  //
-  // find location in file to place the data
-  //
-  
-  fstream *theStream = theFileStruct->theFile;
-  bool found = false;  
-  STREAM_POSITION_TYPE pos = theStream->tellg();  
-  STREAM_POSITION_TYPE fileEnd = theFileStruct->fileEnd;
-  
-  // we first check if the data can go at the end of the file
-  // true if commitTag larger than any we have encountered so far
-  
-  if (theFileStruct->maxDbTag < dataTag)  {
-    pos = fileEnd;
-    found = true;
-    theFileStruct->maxDbTag = dataTag;
-  } 
-  
-  // try current location    
-  if (pos < fileEnd && found == false) {
-// #ifdef _WIN32
-    // must be a bug in the vc compiler! .. we are here already tellg() above!!
-    theStream->seekg(pos, ios::beg);
-// #endif
-    theStream->read(data, stepSize);
-    if (*(theIntData.dbTag) == dataTag ) { 
-      found = true;
-    }
-  }
-  
-  // we have to search from the beginning of the file  
-  if (found == false) {
-    *(theIntData.dbTag) = -1;
-    pos = sizeof(int);
-    theStream->seekg(pos, ios::beg);
-    while (pos < fileEnd && found == false) {
-      theStream->read(data, stepSize);
-      
-      if (*(theIntData.dbTag) == dataTag) 
-	found = true;
-      else 
-	pos += stepSize;
-    }
-    
-    if (found == false) {
-      pos = fileEnd;
     }
   }
 
@@ -641,20 +567,9 @@ FileDatastore::sendMatrix(int dataTag, int commitTag,
     for (int k=0; k < noMatRows; k++) {
       theDoubleData.data[loc] = theMatrix(k,j);
       loc++;
-    }  
+    }
 
-  //
-  // we now write the data
-  //
-
-  theStream->seekp(pos, ios::beg); // reset so can go write at the end
-  theStream->write(data, stepSize);
-  
-  // update the size of file if we have added to eof
-  if (theFileStruct->fileEnd <= pos)
-    theFileStruct->fileEnd += stepSize;  
-
-  return 0;
+  return this->writeRecord(theFileStruct, dataTag, stepSize);
 }		       
 
 
@@ -696,7 +611,7 @@ FileDatastore::recvMatrix(int dataTag, int commitTag,
       }
     }
 
-    char *fileName = new char[strlen(dataBase)+21];
+    char *fileName = new char[strlen(dataBase)+28];
     theFileStruct = new FileDatastoreOutputFile;
 
     if (fileName == 0 || theFileStruct == 0) {
@@ -704,15 +619,16 @@ FileDatastore::recvMatrix(int dataTag, int commitTag,
       return -1;
     }
 
-    static char intName[20];
+    static char intName[23];
     strcpy(fileName, dataBase);
     sprintf(intName,"%d.%d",matSize,commitTag);
     strcat(fileName,".MATs.");
     strcat(fileName,intName);
     
-    if (this->openFile(fileName, theFileStruct, stepSize) < 0) {
-      opserr << "FileDatastore::recvMatrix() - could not open file\n";
+    if (this->openFile(fileName, theFileStruct, stepSize, false) < 0) {
+      opserr << "FileDatastore::recvMatrix() - failed: file " << fileName << " is missing or damaged\n";
       delete [] fileName;
+      delete theFileStruct;
       return -1;
     } else
       theMatFiles.insert(MAP_FILES_TYPE(matSize, theFileStruct));
@@ -732,15 +648,15 @@ FileDatastore::recvMatrix(int dataTag, int commitTag,
 	  return -1;
 	}
       }
-      char *fileName = new char[strlen(dataBase)+21];
-      static char intName[20];
+      char *fileName = new char[strlen(dataBase)+28];
+      static char intName[23];
       strcpy(fileName, dataBase);
       sprintf(intName,"%d.%d",matSize,commitTag);
       strcat(fileName,".MATs.");
       strcat(fileName,intName);
       
-      if (this->openFile(fileName, theFileStruct, stepSize) < 0) {
-	opserr << "FileDatastore::recvMatrix() - could not open file\n";
+      if (this->openFile(fileName, theFileStruct, stepSize, false) < 0) {
+	opserr << "FileDatastore::recvMatrix() - failed: file " << fileName << " is missing or damaged\n";
 	delete [] fileName;
 	return -1;
       }
@@ -750,41 +666,8 @@ FileDatastore::recvMatrix(int dataTag, int commitTag,
   }
 
 
-  fstream *theStream = theFileStruct->theFile;
-  STREAM_POSITION_TYPE fileEnd = theFileStruct->fileEnd;
-  STREAM_POSITION_TYPE pos = theStream->tellg();
-  
-  //
-  // find location in file to place the data
-  //
-  
-  bool found = false;  
-
-  // we try the current file position first
-
-  if (pos < fileEnd) {
-    theStream->read(data, stepSize);
-    if (*(theIntData.dbTag) == dataTag) {
-      found = true;
-      pos += stepSize;
-    } 
-  }
-
-  // we must search from the beginning of the file
-  if (found == false) {
-    pos = sizeof(int);
-    theStream->seekg(pos, ios::beg); 
-    while ((pos < fileEnd) && (found == false)) {
-      theStream->read(data, stepSize);
-      if (*(theIntData.dbTag) == dataTag) 
-	found = true;
-      else 
-	pos += stepSize;
-    }
-  }
-
-  if (found == false) {
-    opserr << "FileDatastore::recvMatrix() - failed\n";
+  if (this->readRecord(theFileStruct, dataTag, stepSize) < 0) {
+    opserr << "FileDatastore::recvMatrix() - failed: record " << dataTag << " of file " << theFileStruct->fileName.c_str() << endln;
     return -1;
   }
 
@@ -834,7 +717,7 @@ FileDatastore::sendVector(int dataTag, int commitTag,
       }
     }
 
-    char *fileName = new char[strlen(dataBase)+21];
+    char *fileName = new char[strlen(dataBase)+28];
     theFileStruct = new FileDatastoreOutputFile;
 
     if (fileName == 0 || theFileStruct == 0) {
@@ -842,15 +725,16 @@ FileDatastore::sendVector(int dataTag, int commitTag,
       return -1;
     }
 
-    static char intName[20];
+    static char intName[23];
     strcpy(fileName, dataBase);
     sprintf(intName,"%d.%d",vectSize,commitTag);
     strcat(fileName,".VECs.");
     strcat(fileName,intName);
     
-    if (this->openFile(fileName, theFileStruct, stepSize) < 0) {
+    if (this->openFile(fileName, theFileStruct, stepSize, true) < 0) {
       opserr << "FileDatastore::sendVector() - could not open file\n";
       delete [] fileName;
+      delete theFileStruct;
       return -1;
     } else
       theVectFiles.insert(MAP_FILES_TYPE(vectSize, theFileStruct));
@@ -870,72 +754,20 @@ FileDatastore::sendVector(int dataTag, int commitTag,
 	  return -1;
 	}
       }
-      char *fileName = new char[strlen(dataBase)+21];
-      static char intName[20];
+      char *fileName = new char[strlen(dataBase)+28];
+      static char intName[23];
       strcpy(fileName, dataBase);
       sprintf(intName,"%d.%d",vectSize,commitTag);
       strcat(fileName,".VECs.");
       strcat(fileName,intName);
       
-      if (this->openFile(fileName, theFileStruct, stepSize) < 0) {
+      if (this->openFile(fileName, theFileStruct, stepSize, true) < 0) {
 	opserr << "FileDatastore::sendVector() - could not open file\n";
 	delete [] fileName;
 	return -1;
       }
 
       delete [] fileName;
-    }
-  }
-
-  //
-  // find location in file to place the data
-  //
-  
-  fstream *theStream = theFileStruct->theFile;
-  bool found = false;  
-  STREAM_POSITION_TYPE pos = theStream->tellg();  
-  STREAM_POSITION_TYPE fileEnd = theFileStruct->fileEnd;
-  
-  // we first check if the data can go at the end of the file
-  // true if commitTag larger than any we have encountered so far
-  found = false;
-  
-  
-  if (theFileStruct->maxDbTag < dataTag)  {
-    pos = fileEnd;
-    found = true;
-    theFileStruct->maxDbTag = dataTag;
-  } 
-
-  
-  // try current location    
-  if (pos < fileEnd && found == false) {
-// #ifdef _WIN32
-    // must be a bug in the vc compiler! .. we are here already tellg() above!!
-    theStream->seekg(pos, ios::beg);
-// #endif
-    theStream->read(data, stepSize);
-    if (*(theIntData.dbTag) == dataTag ) { 
-      found = true;
-    }
-  }
-  
-  // we have to search from the beginning of the file  
-  if (found == false) {
-    *(theIntData.dbTag) = -1;
-    pos = sizeof(int);
-    theStream->seekg(pos, ios::beg);
-    while (pos < fileEnd && found == false) {
-      theStream->read(data, stepSize);
-      
-      if (*(theIntData.dbTag) == dataTag) 
-	found = true;
-      else 
-	pos += stepSize;
-    }
-    
-    if (found == false) {
-      pos = fileEnd;
     }
   }
 
@@ -947,18 +779,7 @@ FileDatastore::sendVector(int dataTag, int commitTag,
   for (int i=0; i<vectSize; i++)
     theDoubleData.data[i] = theVector(i);
 
-  //
-  // we now write the data
-  //
-
-  theStream->seekp(pos, ios::beg); // reset so can go write at the end
-  theStream->write(data, stepSize);
-  
-  // update the size of file if we have added to eof
-  if (theFileStruct->fileEnd <= pos)
-    theFileStruct->fileEnd += stepSize;  
-
-  return 0;
+  return this->writeRecord(theFileStruct, dataTag, stepSize);
 }		       
 
 int 
@@ -995,7 +816,7 @@ FileDatastore::recvVector(int dataTag, int commitTag,
       }
     }
 
-    char *fileName = new char[strlen(dataBase)+21];
+    char *fileName = new char[strlen(dataBase)+28];
     theFileStruct = new FileDatastoreOutputFile;
 
     if (fileName == 0 || theFileStruct == 0) {
@@ -1003,15 +824,16 @@ FileDatastore::recvVector(int dataTag, int commitTag,
       return -1;
     }
 
-    static char intName[20];
+    static char intName[23];
     strcpy(fileName, dataBase);
     sprintf(intName,"%d.%d",vectSize,commitTag);
     strcat(fileName,".VECs.");
     strcat(fileName,intName);
     
-    if (this->openFile(fileName, theFileStruct, stepSize) < 0) {
-      opserr << "FileDatastore::recvVectrix() - could not open file\n";
+    if (this->openFile(fileName, theFileStruct, stepSize, false) < 0) {
+      opserr << "FileDatastore::recvVector() - failed: file " << fileName << " is missing or damaged\n";
       delete [] fileName;
+      delete theFileStruct;
       return -1;
     } else
       theVectFiles.insert(MAP_FILES_TYPE(vectSize, theFileStruct));
@@ -1031,15 +853,15 @@ FileDatastore::recvVector(int dataTag, int commitTag,
 	  return -1;
 	}
       }
-      char *fileName = new char[strlen(dataBase)+21];
-      static char intName[20];
+      char *fileName = new char[strlen(dataBase)+28];
+      static char intName[23];
       strcpy(fileName, dataBase);
       sprintf(intName,"%d.%d",vectSize,commitTag);
       strcat(fileName,".VECs.");
       strcat(fileName,intName);
       
-      if (this->openFile(fileName, theFileStruct, stepSize) < 0) {
-	opserr << "FileDatastore::recvVectrix() - could not open file\n";
+      if (this->openFile(fileName, theFileStruct, stepSize, false) < 0) {
+	opserr << "FileDatastore::recvVector() - failed: file " << fileName << " is missing or damaged\n";
 	delete [] fileName;
 	return -1;
       }
@@ -1048,41 +870,8 @@ FileDatastore::recvVector(int dataTag, int commitTag,
     } 
   }
 
-  fstream *theStream = theFileStruct->theFile;
-  STREAM_POSITION_TYPE fileEnd = theFileStruct->fileEnd;
-  STREAM_POSITION_TYPE pos = theStream->tellg();
-  
-  //
-  // find location in file to place the data
-  //
-  
-  bool found = false;  
-
-  // we try the current file position first
-
-  if (pos < fileEnd) {
-    theStream->read(data, stepSize);
-    if ((*(theIntData.dbTag) == dataTag)) {
-      found = true;
-      pos += stepSize;
-    } 
-  }
-
-  // we must search from the beginning of the file
-  if (found == false) {
-    pos = sizeof(int);
-    theStream->seekg(pos, ios::beg); 
-    while ((pos < fileEnd) && (found == false)) {
-      theStream->read(data, stepSize);
-      if (*(theIntData.dbTag) == dataTag) 
-	found = true;
-      else 
-	pos += stepSize;
-    }
-  }
-
-  if (found == false) {
-    opserr << "FileDatastore::recvVector() - failed\n";
+  if (this->readRecord(theFileStruct, dataTag, stepSize) < 0) {
+    opserr << "FileDatastore::recvVector() - failed: record " << dataTag << " of file " << theFileStruct->fileName.c_str() << endln;
     return -1;
   }
 
@@ -1187,62 +976,152 @@ FileDatastore::getData(const char *tableName, char *columns[], int commitTag, Ve
  *******************************************************************/
 
 int
-FileDatastore::openFile(char *fileName, FileDatastoreOutputFile *theFileStruct, int dataSize)
+FileDatastore::openFile(char *fileName, FileDatastoreOutputFile *theFileStruct, int dataSize, bool toWrite)
 {
-  fstream *res = new fstream();
-  if (res == 0) {
-    opserr << "FileDatastore::openFile - out of memory; failed to open file: " << fileName << endln;
-    return 0;
-  }
+  theFileStruct->theFile = 0;
+  theFileStruct->fileName = fileName;
+  theFileStruct->toWrite = toWrite;
+  theFileStruct->where.clear();
 
-  res->open(fileName, ios::in | ios::out | ios::binary); 
+  const STREAM_POSITION_TYPE size = sizeOfFile(fileName);
+  const bool isThere = (size != -1);
+  if (isThere == false && toWrite == false)
+    return -1;                                // no such record; the caller says so. No error of the save: an object may ask for a record
+                                              // that an older build did not write (LadrunoSANISAND::recvSelf)
+  if (size == -2)
+    return this->fileFailed("could not open", fileName);
 
-  // if file did not exist, need to pass trunc flag to open it
-  if (res->bad() == true || res->is_open() == false) {
-    // delete & new again for unix gcc compiler to work!
-    delete res;
-    res = new fstream();
-    if (res == 0) {
-      opserr << "FileDatastore::openFile - out of memory; failed to open file: " << fileName << endln;
-      theFileStruct->theFile = res;
-      return -1;
+  // a save that did not finish can end in the middle of a record: the next save of that number drops the piece
+  if (isThere && toWrite) {
+    const STREAM_POSITION_TYPE piece = size < (int)sizeof(int) ? size : (size - (int)sizeof(int)) % dataSize;
+    try {
+      if (piece != 0)
+	std::filesystem::resize_file(fileName, size - piece);
+    } catch (const std::exception &) {
+      return this->fileFailed("could not write", fileName);
     }
-    res->open(fileName, ios::in | ios::out | ios::trunc | ios::binary);   
   }
 
-  if (res->bad() == true || res->is_open() == false) {
-    opserr << "FATAL - FileDatastore::openFile() - could not open file " << fileName << endln;
+  fstream *res = new fstream();
+  if (toWrite == false)
+    res->open(fileName, ios::in | ios::binary);
+  else if (isThere)
+    res->open(fileName, ios::in | ios::out | ios::binary);
+  else
+    res->open(fileName, ios::in | ios::out | ios::trunc | ios::binary);
+
+  if (res->is_open() == false) {
     delete res;
-    theFileStruct->theFile = 0;
-    return -1;
+    return this->fileFailed("could not open", fileName);
   }
 
-  // set the position for writing to eof
-  res->seekp(0,ios::end);  
-  STREAM_POSITION_TYPE fileEnd = res->tellp();
-  int maxDataTag = 0;
-  
-  if (fileEnd == 0 || fileEnd == -1) {
-    *(theIntData.dbTag) = maxDataTag;
-    res->write(data, sizeof(int));    
+  res->seekg(0, ios::end);
+  STREAM_POSITION_TYPE fileEnd = res->tellg();
+  int maxDataTag = -1;
+
+  if (fileEnd == 0 && toWrite) {
+    *(theIntData.dbTag) = 0;
+    res->write(data, sizeof(int));
     fileEnd = sizeof(int);
-    maxDataTag = -1;
   } else {
-    res->seekg(0, ios::beg);  
-    res->read(data, sizeof(int));
-    maxDataTag = *(theIntData.dbTag);
+    int header = 0;
+    bool twice = false, newList = false;
+    res->seekg(0, ios::beg);
+    if (fileEnd >= (int)sizeof(int))
+      res->read((char *)&header, sizeof(int));
+    STREAM_POSITION_TYPE pos = sizeof(int);
+    for ( ; pos + dataSize <= fileEnd && res->read(data, dataSize); pos += dataSize) {
+      const int dataTag = *(theIntData.dbTag);
+      // Ladruno #1577: a build before it left a wrong header behind a save that did not finish, and the next save wrote its records behind
+      // the old ones. Of a record that is there twice the first one counts, as it did in that build, for reading and for writing
+      if (theFileStruct->where.insert(std::make_pair(dataTag, pos)).second == false)
+	twice = true;
+      if (dataTag > maxDataTag)
+	maxDataTag = dataTag;
+      if (dataTag < 0)
+	newList = true;
+      if (abs(dataTag) > maxTagSeen)
+	maxTagSeen = abs(dataTag);
+    }
+    if (!*res) {
+      delete res;
+      return this->fileFailed("could not read", fileName);
+    }
+
+    if (toWrite == false) {
+      const int fileTag = currentCommitTag;     // the number in the name of the file
+      const int mark = this->readMark(fileTag);
+
+      // Ladruno #1505: a file is the header and whole records, and no record is above the header. In a database of an older build a save has
+      // lists in the files of another number, and there a later save that did not finish leaves a piece behind them. It does no harm: a list
+      // that is missing is refused by the one that asks for it. (File 0 without a save 0 has the last tag given: it belongs to every save.)
+      const bool ofOther = (fileTag != stateTag && (mark == 0 || (mark < 0 && fileTag != 0)));
+      if (ofOther == false && (pos != fileEnd || header > (maxDataTag > 0 ? maxDataTag : 0))) {
+	delete res;
+	return this->fileFailed("a piece is missing at the end of", fileName);
+      }
+
+      if (twice && mark < 0 && saidTwice == false) {
+	saidTwice = true;
+	opserr << "WARNING FileDatastore::restoreState - file " << fileName << " has a record twice: an older build saved over a save " << fileTag
+	       << " that was not finished. If save " << fileTag << " was written only once after that, the state restored now can be wrong\n";
+      }
+      if (newList && mark < 0 && fileTag == stateTag && saidNoMark == false) {
+	saidNoMark = true;
+	opserr << "WARNING FileDatastore::restoreState - file " << this->markName(fileTag).c_str() << " is missing: it says whether save " << fileTag
+	       << " was finished, so the state restored now can be a part of one\n";
+      }
+    }
   }
 
-  // move to start of data part
-  res->seekp(sizeof(int), ios::beg);
-  res->seekg(sizeof(int), ios::beg);
-
-  // fill in the structure data
   theFileStruct->theFile = res;
   theFileStruct->fileEnd = fileEnd;
+  theFileStruct->maxDbTag = maxDataTag;
+  theFileStruct->next = -1;
 
-  theFileStruct->maxDbTag = maxDataTag; 	      
+  return 0;
+}
 
+
+// the record of dataTag into data
+int
+FileDatastore::readRecord(FileDatastoreOutputFile *theFileStruct, int dataTag, int stepSize)
+{
+  std::unordered_map<int, STREAM_POSITION_TYPE>::const_iterator it = theFileStruct->where.find(dataTag);
+  if (it == theFileStruct->where.end())
+    return -1;
+  fstream *theStream = theFileStruct->theFile;
+  if (theFileStruct->toWrite || it->second != theFileStruct->next)     // a seek has to stand between a write and a read
+    theStream->seekg(it->second, ios::beg);
+  if (!theStream->read(data, stepSize))
+    return this->fileFailed("could not read", theFileStruct->fileName);
+  theFileStruct->next = theFileStruct->toWrite ? -1 : it->second + stepSize;
+  return 0;
+}
+
+
+// data to the record of dataTag, at the end of the file if it is new
+int
+FileDatastore::writeRecord(FileDatastoreOutputFile *theFileStruct, int dataTag, int stepSize)
+{
+  if (saveStage == SAVE_ASKED) {
+    if (this->writeMark(false) < 0)
+      return -1;
+    saveStage = SAVE_BEGUN;
+  }
+  const STREAM_POSITION_TYPE pos = theFileStruct->where.insert(std::make_pair(dataTag, theFileStruct->fileEnd)).first->second;
+  fstream *theStream = theFileStruct->theFile;
+  if (pos != theFileStruct->next) {
+    theStream->flush();             // seekp and close of the MSVC library lose the error of a write that fails in them; flush keeps it
+    theStream->seekp(pos, ios::beg);
+  }
+  if (!theStream->write(data, stepSize))
+    return this->fileFailed("could not write", theFileStruct->fileName);
+  theFileStruct->next = pos + stepSize;
+  if (pos == theFileStruct->fileEnd)
+    theFileStruct->fileEnd += stepSize;
+  if (theFileStruct->maxDbTag < dataTag)
+    theFileStruct->maxDbTag = dataTag;
   return 0;
 }
 

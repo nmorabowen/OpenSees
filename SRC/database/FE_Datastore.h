@@ -82,6 +82,7 @@ class FE_Datastore: public Channel
 			
   protected:
     FEM_ObjectBroker *getObjectBroker(void);
+    void tagInUse(int dbTag) {if (dbTag > lastDbTag) lastDbTag = dbTag;}   // Ladruno #1577: or getDbTag gives it a second time
     
   private:
     FEM_ObjectBroker *theObjectBroker;
@@ -89,7 +90,6 @@ class FE_Datastore: public Channel
     static int lastDbTag;
 
 };
-
 
 #endif
 
