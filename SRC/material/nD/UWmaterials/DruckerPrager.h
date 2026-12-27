@@ -108,6 +108,10 @@ class DruckerPrager : public NDMaterial
   // Ladruno #1457: the kinematic hardening modulus (1 - theta) H, 0 when there is no back stress. Read only: the MPM
   // host names the particles of a database older than the repair of its sign.
   double ladrunoKinematicModulus(void) const { return mHprime; }
+  // Ladruno #1509: rho and rhoBar as they are now (`frictionalStrength` and `nonassociativeTerm` change them at run time).
+  // Read only: the tangent of a non-associated material is unsymmetric, and the MPM host refuses a symmetric solver.
+  double ladrunoRho(void) const { return mrho; }
+  double ladrunoRhoBar(void) const { return mrho_bar; }
 
  protected:
   

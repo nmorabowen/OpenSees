@@ -683,6 +683,7 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
     return -1;
   }
   began = true;
+  restoredSinceStep = true;                  // #1512: the Domain's stamp went back to the saved number
   restoreReleased = releaseOwnMaterials();   // WP-301 (Q1): a restore without `wipe`
   restoreCount++;                            // WP-301 (round 4): restoreProbe
   this->setTag(hdr(0));
@@ -777,6 +778,8 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
       return -1;
     }
     this->setTimeSeries(ts);
+  } else if (series != 0) {
+    this->setTimeSeries(0);            // #1539: the saved host had none; a live one got it after the save
   }
   closeOutput();          // the writer is not restored: re-issue `mpm output` (D4, both modes)
   return 0;
@@ -1686,6 +1689,12 @@ LadrunoMPMPattern::setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg
   if (cfg.twoLevel && !cfg.useExactTangent) {        // WP-1483
     err = "-precond twoLevel forms its coarse matrix from the tangent: it cannot go with -jvp fd";
     return -1;
+  }
+  // #1510: a debug hook before the first step leaves an assembled host its particle elements, which a matrix-free
+  // one must not have. No step ran on them: the materials go back to the host
+  if (on && !stepped && theMode != MODE_EXPLICIT && (elementsRestored || !eles.empty())) {
+    if (elementsRestored && relinkElements(err) < 0) return -1;
+    teardownModeA();
   }
   useMatrixFree = on;
   mfCfg = cfg;

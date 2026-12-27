@@ -828,7 +828,7 @@ LadrunoMPMPattern::prepareStepUP(double hStep, std::string &err)
   }
   bool plateMissing = false;
   for (int f = 0; f < 2 * nd; f++) if (eng.fc.plateOn[f] && plateTag[f] == 0) plateMissing = true;
-  const bool specChanged = nodeSetChanged || plateMissing || !(newSpec == lastSpec);
+  const bool specChanged = nodeSetChanged || plateMissing || hostSPsStale() || !(newSpec == lastSpec);
   if (specChanged) removeHostSPs();
   auto ensureBases = [&]() {
     if (basesSet) return;
@@ -1409,11 +1409,13 @@ LadrunoMPMPattern::debugParticleBlocks(int p, const std::string &path, const dou
   if (theMode == MODE_EXPLICIT) { err = "particleBlocks needs mode implicit (mode A)"; return -1; }
   if (p < 0 || p >= eng.P.size()) { err = "particle index out of range"; return -1; }
   if (elementsRestored && relinkElements(err) < 0) return -1;
+  HookVisit visit(*this);                                  // #1510
+  if (!visit.ready(err)) return -1;
   armedWindow = true;
   const int prc = prepareStep(0.0, err);
   if (prc < 0) {
     armedWindow = false;
-    if (prc == -2) aborted = true;
+    if (prc == -2 && !visit.lent()) aborted = true;
     return -1;
   }
   inStep = true;
@@ -1439,16 +1441,20 @@ LadrunoMPMPattern::debugAssemble(const std::string &path, double dt, const Ladru
     return -1;
   }
   if (!(dt > 0.0)) { err = "dt must be > 0"; return -1; }
+  if (elementsRestored && relinkElements(err) < 0) return -1;   // first: admitAnalysis reads the materials (#1509)
   if (admitAnalysis(driverNow(), A, err) < 0) return -1;
-  if (elementsRestored && relinkElements(err) < 0) return -1;
   Domain *dom = this->getDomain();
+  HookVisit visit(*this);                                  // #1510
+  if (!visit.ready(err)) return -1;
+  visit.analysisLooked();
   armedWindow = true;
   const int prc = prepareStep(dt, err);
   if (prc < 0) {
     armedWindow = false;
-    if (prc == -2) aborted = true;
+    if (prc == -2 && !visit.lent()) aborted = true;
     return -1;
   }
+  freshDomainStamp(A.ta->ladrunoDomainStamp());            // #1512
   stepT0 = dom->getCurrentTime();
   inStep = true;
   TransientIntegrator *ti = A.ta->getIntegrator();

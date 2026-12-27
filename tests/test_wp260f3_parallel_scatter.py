@@ -202,8 +202,27 @@ ops.model("basic", "-ndm", 3, "-ndf", 3)
 E, nu = 1.0e7, 0.3
 K = E / (3.0 * (1.0 - 2.0 * nu))
 G = E / (2.0 * (1.0 + nu))
-# Non-associated DruckerPrager (phi > 0, psi = 0) yields unsymmetric tangent -> triggers symGuard.
-ops.nDMaterial("DruckerPrager", 1, K, G, 2.0e4, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1900.0)
+ops.nDMaterial("DruckerPrager", 1, K, G, 2.0e4, 0.25, 0.25 if mat_type != 0 else 0.0,
+               0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1900.0)
+
+def yielding_brick():
+    # #1509: `mpm analyze` refuses a non-associated particle material on a symmetric storage. The unsymmetric
+    # matrix that must reach symGuard comes from one finite element beside the grid, loaded past its yield; the
+    # particles are associated there.
+    ops.nDMaterial("DruckerPrager", 2, K, G, 2.0e4, 0.25, 0.1, 0.0, 0.0, 0.0, 0.0, 1.0e7, 1.0, 0.0)
+    for i in range(8):
+        x, y = ((0, 0), (1, 0), (1, 1), (0, 1))[i % 4]
+        ops.node(i + 1, 10.0 + x, float(y), float(i // 4))
+        if i < 4:
+            ops.fix(i + 1, 1, 1, 1)
+    ops.element("LadrunoBrick", 1, *range(1, 9), 2)
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 2, 1)
+    for i in range(5, 9):
+        ops.load(i, 5.0e3, 0.0, -2.0e3)
+
+if mat_type != 0:
+    yielding_brick()
 
 nx, ny, nz = 5, 5, 3
 h = 0.5
@@ -431,8 +450,8 @@ print("JSON " + json.dumps({
 @pytest.mark.skipif(not HAS_PARDISO, reason="PARDISO not compiled in")
 def test_r18_4_mpm_symguard_and_strict_symmetry():
     """R18-4: Mode-A MPM 4T parallel scatter matches 1T stock on unsymmetric
-    DruckerPrager (-matrixType 0), half-stored symGuard (-matrixType 2),
-    and -strictSymmetry refusal."""
+    DruckerPrager (-matrixType 0); half-stored symGuard (-matrixType 2) with an
+    unsymmetric finite element beside associated particles; -strictSymmetry refusal."""
     # Unsymmetric (matType=0): bit-identical 4T == 1T stock
     r0_s = _run_child(_MPM_SYMGUARD_SCRIPT, {"TEST_NT": "1", "TEST_MAT_TYPE": "0", "LADRUNO_FAST_SCATTER": "0"})
     r0_4 = _run_child(_MPM_SYMGUARD_SCRIPT, {"TEST_NT": "4", "TEST_MAT_TYPE": "0", "LADRUNO_FAST_SCATTER_STATS": "1"})

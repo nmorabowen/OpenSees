@@ -1419,13 +1419,19 @@ ADR-88).
     second row is a miss too (#1107), and still open. Plan §0e, `tests/mpm_seam_verification_plan.md`.
   - WP-320: O5 at a = 3 (1.0522 against 1.05) and O6 (falls of 9.2 % and 8.3 % against 80 %, cause #1462) are
     recorded misses. An open particle still cannot go back to an elastic stage. The scope
-    is `DruckerPrager` only for now (#1470, #1471). Form M is still open. `320_mpm_opening_memory.md` §13.
+    is `DruckerPrager` only for now (#1470, #1471). Form M (the material holds the gap) is accepted, the same
+    day. `320_mpm_opening_memory.md` §13.
   - WP-318: the default of `mpm tangent` is `full`. A like-with-like reference for T8 is still open.
     `318_mpm_modea_tangent.md`.
   - WP-319: C5's force at a/16 (0.964, band 2 %) is a recorded miss. From the next round on K-C5s must hold for
     0.2 s before a reading. C5's convergence clause misses too, and its wording is still open.
     `319_mpm_contact_normal.md` §5.
   - WP-1435: the four refusals beyond its first list stay. `1435_mpm_refuse_or_honour.md`.
+- **2026-12-25** — WP-1509 (not a §9 phase), after #1503. Decided by the owner: the assembled solver refuses a
+  symmetric-storage system when a particle's `DruckerPrager` has rhoBar different from rho, under every `mpm tangent` and
+  `mpm kinematics` (#1509). Repaired: the crash of an analysis kept across a restore without `wipe` (#1512), and the
+  debug hooks that left elements on a matrix-free host (#1510). Gates: `tests/test_ladruno_mpm_nonassociated_symmetric.py`,
+  `test_ladruno_mpm_restore_kept_analysis.py`, `test_ladruno_mpm_debug_hooks_matrixfree.py`. No band changed.
 
 ---
 
