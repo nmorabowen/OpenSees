@@ -327,6 +327,18 @@ inline double lubliner(const Params& P, double s1, double s2, double s3)
   return 1.0 / (1.0 - P.lubA) * (P.lubA * I1 + std::sqrt(3.0 * J2) + P.lubB * t - P.lubG * c);
 }
 
+// Largest first, with the three exchanges of the 3D law, so that equal values keep the same order.
+inline void sort3(double s[3], int* ax = nullptr)
+{
+  for (int k = 0; k < 3; ++k) {
+    const int i = k == 1 ? 1 : 0;
+    if (s[i] < s[i + 1]) {
+      std::swap(s[i], s[i + 1]);
+      if (ax) std::swap(ax[i], ax[i + 1]);
+    }
+  }
+}
+
 // The implicit law at strain eps. dtime is the time increment, used by the viscosity only.
 // pt, pc: the committed crack-plane strains (Normals::planes values each). Nothing is written to the state.
 inline void implicitLaw(const Params& P, const State& st, const double* planesT, const double* planesC,
@@ -360,20 +372,16 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
     db += t * S[2];
   }
 
-  // Below tiny the sign is round-off. The stresses themselves (ta, tb, ca, cb below) keep it: they add up over the steps.
+  // Below tiny the sign is round-off. Without it: the directions, and the split that the next step holds. With it: the
+  // stresses (ta, tb, ca, cb below), which add up over the steps, and the equivalent strains.
   const double za = std::fabs(da) < P.tiny ? 0.0 : da;
   const double zb = std::fabs(db) < P.tiny ? 0.0 : db;
 
-  // sort with the 3D law's three exchanges; axis 2 is z, with a stress of exactly 0
-  double si[3] = { za, zb, 0.0 };
+  // principal stresses and directions, largest first; axis 2 is z, with a stress of exactly 0
+  double si[3] = { da, db, 0.0 }, sz[3] = { za, zb, 0.0 };
   int ax[3] = { 0, 1, 2 };
-  for (int k = 0; k < 3; ++k) {
-    const int i = k == 1 ? 1 : 0;
-    if (si[i] < si[i + 1]) {
-      std::swap(si[i], si[i + 1]);
-      std::swap(ax[i], ax[i + 1]);
-    }
-  }
+  sort3(si);
+  sort3(sz, ax);
 
   // split
   o.ha = heaviside(za);

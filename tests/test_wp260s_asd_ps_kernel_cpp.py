@@ -34,7 +34,7 @@ _FILES = ["material/nD/ASDConcrete3DMaterial.cpp", "material/nD/PlaneStressMater
 # The material is built once per kernel: its object holds the kernel's inline functions, so one object for all the mutants
 # would let the linker put the real kernel into them.
 _MATERIAL = os.path.join(_SRC, "material", "nD", "LadrunoASDConcretePS.cpp")
-GATED = 9 + 15   # families of histories, checks of the material
+GATED = 9 + 16   # families of histories, checks of the material
 
 # name -> (text in the kernel, its replacement)
 MUTANTS = {
@@ -49,6 +49,8 @@ MUTANTS = {
     "retention_off": ("if (P.sr0 > 0.0 && D.t > 0.0) {\n    // W", "if (false) {\n    // W"),
     # the sign of a stress that is only round-off
     "zero_has_a_sign": ("std::fabs(da) < P.tiny ? 0.0 : da", "da"),
+    # and without one in the equivalent strains too
+    "zero_in_the_strains": ("double si[3] = { da, db, 0.0 }", "double si[3] = { za, zb, 0.0 }"),
     "nominal_for_effective": ("o.seff[i] = (1.0 - D.tp) * ST[i]", "o.seff[i] = (1.0 - D.t) * ST[i]"),
 }
 

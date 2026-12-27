@@ -50,7 +50,8 @@ are shared by all points with equal options and equal characteristic length; a p
 | `crackPattern` / `crushPattern` | three directions | the first one and its width are equal; the 2nd and 3rd may differ, because the 3D law can report an inclined plane that holds smoothed values only |
 | `-implexControl` | also asks at the unconverged iterates of its own loop | asks at the solution only, so it refuses a step a little less often |
 | `getStrain` after `revertToLastCommit` | the discarded strain | the committed strain |
-| damage, crack widths and patterns asked for inside a step, before its commit | the extrapolated ones | the committed ones; recorders and `eleResponse` after a step see no difference |
+| damage, crack widths and patterns between a trial and its commit | extrapolated | the committed ones |
+| the same after a step, if an element force was asked for first (`eleForce`, or a force recorder defined before the damage recorder); shells such as `ShellMITC4` and `ShellNLDKGQ`, default clock | extrapolated to the next step | the committed ones. With `-implexClock step` both laws give these |
 | stiffness across a uniaxial stress | nearly 0 or nearly all of it, by the sign of a round-off | the mean of the two, see "A principal stress of zero" |
 
 All other outputs, parameters and options have the same names and meaning, `sendSelf` / `recvSelf` and databases included.
@@ -85,7 +86,7 @@ takes one of the two at random. In a point cracked by uniaxial tension the stiff
 it changes from one to the other as the axes turn by 10 degrees. A material law may not depend on the axes.
 
 The native law counts a principal stress below 1e-6 of the tensile strength as zero in that split, and so gets the 1/2 back at every
-angle. The stress itself is not touched, because very small steps add up. The next step is also closer to the solution. One coarse
+angle. The stresses and the equivalent strains keep the true value, because very small steps add up. The next step is also closer to the solution. One coarse
 step from such a state, against the same strain path in 2,000 substeps, 72 directions each, error in ft (worst / rms):
 
 | State | sign + | sign - | zero (1/2) |
@@ -136,5 +137,5 @@ To repeat it: `WP260_D6_CONCRETE="-nativePlaneStress"` adds the flag to the two 
 | `SRC/material/nD/LadrunoASDConcretePSKernel.h` | the law of one point, without OpenSees |
 | `SRC/material/nD/LadrunoASDConcretePS.{h,cpp}` | the material |
 | `SRC/material/nD/ASDConcrete3DMaterial.{h,cpp}` | the option, and `getCopy("PlaneStress")` |
-| `tests/ladruno_asd_ps_kernel_check.cpp`, `tests/test_wp260s_asd_ps_kernel_cpp.py` | point check with g++, nine mutants, timing with `--time` |
+| `tests/ladruno_asd_ps_kernel_check.cpp`, `tests/test_wp260s_asd_ps_kernel_cpp.py` | point check with g++, ten mutants, timing with `--time` |
 | `tests/test_wp260s_asd_native_plane_stress.py` | in OpenSees: panel, wall, threads, database, parameters, parser, Tcl |

@@ -913,6 +913,7 @@ static int materialChecks()
     int apart = 0, at = -1;
     for (int i = 0; i < x.Size() && x.Size() == y.Size(); ++i) if (x(i) != y(i)) { ++apart; at = i; }
     bad += verdict("laws that differ in the stress tolerance only are kept apart", apart == 1 && std::fabs(y(at) / 1.0e-7 - 1.0) < 1.0e-6, apart);
+    ladrunoAsdConcrete3DResetStorage();   // or the wrappers below get the steep law: same tag (#1575)
   }
 
   // A value that is no number does not reach the law; a 3D point that has been strained gives no plane-stress copy.
@@ -928,6 +929,22 @@ static int materialChecks()
     bad += verdict("E or v that is no number, and a copy of a strained 3D point, are refused", gap(*a, *b) == 0.0 && virgin
                    && Mat(m->getCopy("PlaneStress")) == nullptr, gap(*a, *b));
   }
+
+  // A second principal stress around the limit below which its sign does not count: the committed stress and the
+  // equivalent strains are still those of the wrapper.
+  worst = 0.0;
+  for (double s1 : { 0.0, 0.5 * FT, 1.4 * FT, -20.0, -60.0 }) for (double r : { 0.0, 0.05, 0.5, 0.95, 1.05, 20.0 }) for (int sg = -1; sg < 2; sg += 2) {
+    const double s2 = sg * r * 1.0e-6 * FT, nu = Cfg().nu;
+    Mat a = native(Cfg()), b = wrapper(Cfg());
+    for (Mat* q : { &a, &b }) {
+      push(**q, { (s1 - nu * s2) / E0, (s2 - nu * s1) / E0, 0.0 });
+      (*q)->commitState();
+    }
+    Vector x, y;
+    ask(*a, { "equivalentTotalStrain" }, x); ask(*b, { "equivalentTotalStrain" }, y);
+    worst = std::max(worst, std::max(gap(*a, *b, false), std::max(std::fabs(x(0) - y(0)), std::fabs(x(1) - y(1))) * E0 / FT));
+  }
+  bad += verdict("stress and strains of a commit with a principal stress next to zero, against the wrapper", worst < 1.0e-11, worst);
 
   // A uniaxial stress, in axes turned by an angle: the stiffness across it and in shear is the same at every angle. Across,
   // it is the mean of the ones for a small tension and a small compression. Third state: compression along a crack.

@@ -861,7 +861,7 @@ features:
     notes: >
       WP-260s. No parser of its own: ASDConcrete3D::getCopy("PlaneStress") makes it. The law is
       LadrunoASDConcretePSKernel.h, compared with the production 3D law under the production wrapper, and with
-      8 mutants, by tests/test_wp260s_asd_ps_kernel_cpp.py (stand-alone C++, no OpenSees build).
+      mutants, by tests/test_wp260s_asd_ps_kernel_cpp.py (stand-alone C++, no OpenSees build).
 
   - feature: LadrunoRCConcrete
     classtag: 33015          # ND_TAG family; RC plastic-damage (ASDConcrete3D spine + MCFT compression softening); multi-dim 3D/PlaneStress/PlateFiber (33013 InitDefGrad, 33014 StagedStrain)
