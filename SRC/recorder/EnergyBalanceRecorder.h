@@ -230,16 +230,13 @@ private:
     // Ladruno ADR-69 P2: hourglass "energy" pull (mechanism C) - Response*
     // objects resolved by probing every element for a "hourglassEnergy"
     // response; rebuilt (and the old ones deleted) with the cache.
-    // P2.1 removal safety: each entry keeps the element TAG so record() can
-    // verify getElement(tag) still returns the cached pointer before the
-    // virtual getResponse() call - `remove element` deletes the Element the
-    // cached ElementResponse wraps, and nothing routes domainChanged() to
-    // recorders (Domain::hasDomainChanged() is stateful/consumed by the
-    // Analysis, so the recorder cannot poll it; re-validate by tag instead,
-    // the LadrunoMonitorRecorder pattern).
+    // P2.1 / WP-1528 (R4) removal safety: each entry keeps the element TAG and
+    // monotonic Domain serial number so record() can verify getElement(tag) still
+    // refers to the same Element instance (not a new object at a reused heap address)
+    // before the virtual getResponse() call.
     struct HgEntry {
         int tag;
-        Element *ele;
+        unsigned long long serial;
         Response *res;
     };
     std::vector<HgEntry> hgCache;

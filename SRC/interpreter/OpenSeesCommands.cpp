@@ -2604,6 +2604,15 @@ int OPS_eigenAnalysis()
     return 0;
 }
 
+// Ladruno (WP-1528 R2): expose active transient integrator classTag to
+// OpenSeesMiscCommands.cpp (OPS_InitialStateAnalysis) without widening headers.
+int OPS_LadrunoGetTransientIntegratorClassTag()
+{
+    if (cmds == 0) return -1;
+    TransientIntegrator* ti = cmds->getTransientIntegrator();
+    return (ti != 0) ? ti->getClassTag() : -1;
+}
+
 int OPS_resetModel()
 {
     if (cmds == 0) return 0;
@@ -2614,6 +2623,12 @@ int OPS_resetModel()
     TransientIntegrator* theTransientIntegrator = cmds->getTransientIntegrator();
     if (theTransientIntegrator != 0) {
 	theTransientIntegrator->revertToStart();
+    }
+    // Ladruno (WP-1528 R2): announce domain change after revertToStart when a
+    // transient integrator is active (except TRBDF2/BackwardEuler/Houbolt).
+    if (theDomain != 0) {
+	theDomain->ladrunoAfterRevertToStart(
+	    theTransientIntegrator != 0 ? theTransientIntegrator->getClassTag() : -1);
     }
 
     return 0;

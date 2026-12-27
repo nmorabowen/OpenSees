@@ -2152,6 +2152,10 @@ resetModel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
 	if (theTransientIntegrator != 0) {
 		theTransientIntegrator->revertToStart();
 	}
+	// Ladruno (WP-1528 R2): announce domain change after revertToStart when a
+	// transient integrator is active (except TRBDF2/BackwardEuler/Houbolt).
+	theDomain.ladrunoAfterRevertToStart(
+	    theTransientIntegrator != 0 ? theTransientIntegrator->getClassTag() : -1);
 	
 	return TCL_OK;
 }
@@ -10408,6 +10412,10 @@ InitialStateAnalysis(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Ch
     // Ladruno: backport upstream 191c67c2d (see "on" branch above)
     InitialStateParameter theP(false);
     theP.setDomain(&theDomain);
+
+    // Ladruno (WP-1528 R2): announce domain change when a transient integrator is active.
+    theDomain.ladrunoAfterRevertToStart(
+        theTransientIntegrator != 0 ? theTransientIntegrator->getClassTag() : -1);
 
     return TCL_OK;
     

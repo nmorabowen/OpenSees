@@ -1386,6 +1386,8 @@ int OPS_convertTextToBinary()
     return textToBinary(inputFile, outputFile);
 }
 
+extern int OPS_LadrunoGetTransientIntegratorClassTag();   // Ladruno (WP-1528 R2)
+
 int OPS_InitialStateAnalysis()
 {
     if (OPS_GetNumRemainingInputArgs() < 1) {
@@ -1424,6 +1426,9 @@ int OPS_InitialStateAnalysis()
 	// Ladruno: backport upstream 191c67c2d (see "on" branch above)
 	InitialStateParameter theP(false);
 	theP.setDomain(theDomain);
+
+	// Ladruno (WP-1528 R2): announce domain change when a transient integrator is active.
+	theDomain->ladrunoAfterRevertToStart(OPS_LadrunoGetTransientIntegratorClassTag());
 
 	return 0;
 

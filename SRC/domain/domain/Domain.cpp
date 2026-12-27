@@ -524,6 +524,7 @@ Domain::addElement(Element *element)
   // add the element to the container object for the elements
   bool result = theElements->addComponent(element);
   if (result == true) {
+    element->setLadrunoSerial(ladrunoNextSerial++);   // Ladruno (WP-1528 R4): monotonic identity
     element->setDomain(this);
     element->update();
     // finally check the ele has correct number of dof
@@ -562,6 +563,7 @@ Domain::addNode(Node * node)
   
   bool result = theNodes->addComponent(node);
   if (result == true) {
+      node->setLadrunoSerial(ladrunoNextSerial++);   // Ladruno (WP-1528 R4): monotonic identity
       node->setDomain(this);
       this->domainChange();
 
@@ -717,6 +719,7 @@ Domain::addPressure_Constraint(Pressure_Constraint *pConstraint)
         return false;
     } 
 
+    pConstraint->setLadrunoSerial(ladrunoNextSerial++);   // Ladruno (WP-1528 R4): monotonic identity
     pConstraint->setDomain(this);
     this->domainChange();  
 
@@ -1216,6 +1219,7 @@ Domain::clearAll(void) {
   dbContact = 0;   // Ladruno: ADR-78 P2
 
   currentGeoTag = 0;
+  dbGeoTag = 0;   // Ladruno (WP-1528 R3); ladrunoNextSerial is deliberately NOT reset (R4)
   lastGeoSendTag = -1;
   lastChannel = 0;
 
@@ -3119,6 +3123,28 @@ void
 Domain::setDomainChangeStamp(int newStamp)
 {
     currentGeoTag = newStamp;
+    dbGeoTag = newStamp;   // Ladruno (WP-1528 R3)
+}
+
+
+void
+Domain::ladrunoAfterRevertToStart(int transientIntegratorClassTag)
+{
+    // Ladruno (WP-1528 R2): shared helper for `reset` and `InitialStateAnalysis off`
+    // (Tcl and Python). Announces a domain change when a transient integrator is in
+    // use so cached vectors/starters re-seed on the next analyze(). TRBDF2,
+    // BackwardEuler, and Houbolt retain multi-step history that domainChanged()
+    // cannot repair (and makes Houbolt far worse): leave them untouched and warn.
+    if (transientIntegratorClassTag < 0)
+        return;
+    if (transientIntegratorClassTag == INTEGRATOR_TAGS_TRBDF2 ||
+        transientIntegratorClassTag == INTEGRATOR_TAGS_BackwardEuler ||
+        transientIntegratorClassTag == INTEGRATOR_TAGS_Houbolt) {
+        opserr << "WARNING reset: integrator remembers older steps; build the "
+                  "analysis again after reset\n";
+        return;
+    }
+    this->domainChange();
 }
 
 
@@ -3148,6 +3174,7 @@ Domain::hasDomainChanged(void)
     hasDomainChangedFlag = false;
     if (result == true) {
 	currentGeoTag++;
+	dbGeoTag = currentGeoTag;   // Ladruno (WP-1528 R3): counter moved -> new db list key
 	nodeGraphBuiltFlag = false;
 	eleGraphBuiltFlag = false;
     }
@@ -3663,8 +3690,14 @@ Domain::sendSelf(int cTag, Channel &theChannel)
   if (contactSize > 0 && dbContact == 0)
     dbContact = theChannel.getDbTag();
 
+  // Ladruno (WP-1528 R3): databases key their model lists on dbGeoTag (which
+  // equals currentGeoTag except right after a restore, where it stays at the
+  // restored key until currentGeoTag moves again). Parallel channels stay on
+  // currentGeoTag untouched.
+  const int sendGeoTag = (theChannel.isDatastore() == 1) ? dbGeoTag : currentGeoTag;
+
   ID domainData(19);
-  domainData(0) = currentGeoTag;
+  domainData(0) = sendGeoTag;
   domainData(1) = numNod;
   domainData(2) = numEle;
   domainData(3) = numSPs;
@@ -3733,7 +3766,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
   }
   */
 
-  if (lastChannel != theChannel.getTag() || lastGeoSendTag != currentGeoTag) {
+  if (lastChannel != theChannel.getTag() || lastGeoSendTag != sendGeoTag) {   // Ladruno (WP-1528 R3)
 
     lastChannel = theChannel.getTag();
     
@@ -3767,7 +3800,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
       }    
 
       // now send the ID
-      if (theChannel.sendID(dbNod, currentGeoTag, nodeData) < 0) {
+      if (theChannel.sendID(dbNod, sendGeoTag, nodeData) < 0) {
 	opserr << "Domain::send - channel failed to send the node ID\n";
 	return -2;
       }
@@ -3797,7 +3830,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
       }
 
       // now send the ID
-      if (theChannel.sendID(dbEle, currentGeoTag, elementData) < 0) {
+      if (theChannel.sendID(dbEle, sendGeoTag, elementData) < 0) {
 	opserr << "Domain::send - channel failed to send the element ID\n";
 	return -3;
       }
@@ -3826,7 +3859,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(dbSPs, currentGeoTag, spData) < 0) {
+      if (theChannel.sendID(dbSPs, sendGeoTag, spData) < 0) {
 	opserr << "Domain::send - channel failed to send the SP_Constraint ID\n";
 	return -4;
       }
@@ -3855,7 +3888,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
             loc+=2;
         }    
         
-        if (theChannel.sendID(dbPCs, currentGeoTag, pData) < 0) {
+        if (theChannel.sendID(dbPCs, sendGeoTag, pData) < 0) {
             opserr << "Domain::send - channel failed to send the Pressure_Constraint ID\n";
             return -4;
         }
@@ -3884,7 +3917,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(dbMPs, currentGeoTag, mpData) < 0) {
+      if (theChannel.sendID(dbMPs, sendGeoTag, mpData) < 0) {
 	opserr << "Domain::send - channel failed to send the MP_Constraint ID\n";
 	return -5;
       }
@@ -3913,7 +3946,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(dbEQs, currentGeoTag, eqData) < 0) {
+      if (theChannel.sendID(dbEQs, sendGeoTag, eqData) < 0) {
 	opserr << "Domain::send - channel failed to send the EQ_Constraint ID\n";
 	return -5;
       }
@@ -3943,7 +3976,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(dbLPs, currentGeoTag, lpData) < 0) {
+      if (theChannel.sendID(dbLPs, sendGeoTag, lpData) < 0) {
 	opserr << "Domain::send - channel failed to send the LoadPattern ID\n";
 	return -6;
       }    
@@ -3969,13 +4002,13 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(dbParam, currentGeoTag, paramData) < 0) {
+      if (theChannel.sendID(dbParam, sendGeoTag, paramData) < 0) {
 	opserr << "Domain::send - channel failed to send the Parameter ID\n";
 	return -7;
       }    
   }
     // now so that we don't do this next time if nothing in the domain has changed
-    lastGeoSendTag = currentGeoTag;
+    lastGeoSendTag = sendGeoTag;   // Ladruno (WP-1528 R3)
     /*
     if (theChannel.isDatastore() == 1) {
       static ID theLastSendTag(1);
@@ -4128,7 +4161,14 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
   }
   */
 
-  if (currentGeoTag == 0 || lastChannel != theChannel.getTag() || domainData(0) != currentGeoTag) {
+  // Ladruno (WP-1528 R3): read old currentGeoTag BEFORE clearAll() zeroes it,
+  // and compare databases against dbGeoTag so repeated restores of the same
+  // save stay in-place without rebuilding. Parallel channels stay unchanged.
+  const bool isDatastore = (theChannel.isDatastore() == 1);
+  const int oldGeoTag = currentGeoTag;
+  const int curMatchTag = isDatastore ? dbGeoTag : currentGeoTag;
+
+  if (curMatchTag == 0 || lastChannel != theChannel.getTag() || domainData(0) != curMatchTag) {
 
     lastChannel = theChannel.getTag();
     
@@ -4172,6 +4212,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
     // clear out the all the components in the current domain
     this->clearAll();
+    lastChannel = theChannel.getTag();   // Ladruno (WP-1528 R3): clearAll() zeroed lastChannel
 
     currentTime = domainTime(0);
     committedTime = currentTime;
@@ -4616,7 +4657,20 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
   }
 
   // now set the domains lastGeoSendTag and currentDomainChangedFlag
-  lastGeoSendTag = currentGeoTag;
+  if (isDatastore) {
+    // Ladruno (WP-1528 R3): after every database restore (rebuild or in-place),
+    // advance currentGeoTag to max(old, restored) + 1 so kept analyses (#1540)
+    // always see a domain change and later saves after a change (#1541) never
+    // reuse an earlier stamp, while dbGeoTag stays at the restored list key so
+    // repeated restores of the same save do not rebuild.
+    dbGeoTag = domainData(0);
+    currentGeoTag = ((oldGeoTag > dbGeoTag) ? oldGeoTag : dbGeoTag) + 1;
+    lastGeoSendTag = dbGeoTag;
+    hasDomainChangedFlag = false;
+  } else {
+    dbGeoTag = currentGeoTag;   // Ladruno (WP-1528 R3): parallel stays unchanged
+    lastGeoSendTag = currentGeoTag;
+  }
 
   // if get here we were successful
   return 0;

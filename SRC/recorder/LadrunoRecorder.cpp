@@ -950,11 +950,11 @@ int LadrunoRecorder::record(int commitTag, double timeStamp)
 
 unsigned long long LadrunoRecorder::topologyFingerprint() const
 {
-	// WP-165 (R6): FNV-1a over the node, element and pressure-constraint sets —
-	// (tag, object address) per entry, plus the counts. Address, not only tag:
-	// `remove element 5; element ... 5` re-uses the tag with a NEW object, and
-	// the cached Response* of the old one must not survive. O(N) per stamp move
-	// (not per step) — cheap next to the full rebuild it avoids.
+	// WP-165 (R6) / WP-1528 (R4): FNV-1a over the node, element and pressure-constraint
+	// sets — (tag, monotonic Domain serial number) per entry, plus the counts. Serial
+	// number instead of raw object address: `remove element 5; element ... 5` can reuse
+	// the freed heap address, whereas the monotonic Domain serial never repeats (even
+	// across wipe/restore), so cached Response* of a replaced object never survives.
 	const Domain* dom_c = m_data->info.domain;
 	if (dom_c == 0)
 		return 0ULL;
@@ -974,7 +974,7 @@ unsigned long long LadrunoRecorder::topologyFingerprint() const
 		Node* n = 0;
 		while ((n = it()) != 0) {
 			mix((unsigned long long)(long long)n->getTag());
-			mix((unsigned long long)(uintptr_t)n);
+			mix(n->getLadrunoSerial());
 		}
 	}
 	{
@@ -982,14 +982,16 @@ unsigned long long LadrunoRecorder::topologyFingerprint() const
 		Element* e = 0;
 		while ((e = it()) != 0) {
 			mix((unsigned long long)(long long)e->getTag());
-			mix((unsigned long long)(uintptr_t)e);
+			mix(e->getLadrunoSerial());
 		}
 	}
 	{
 		Pressure_ConstraintIter& it = dom->getPCs();
 		Pressure_Constraint* pc = 0;
-		while ((pc = it()) != 0)
-			mix((unsigned long long)(uintptr_t)pc);
+		while ((pc = it()) != 0) {
+			mix((unsigned long long)(long long)pc->getTag());
+			mix(pc->getLadrunoSerial());
+		}
 	}
 	return h;
 }

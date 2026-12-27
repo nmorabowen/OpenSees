@@ -413,7 +413,7 @@ EnergyBalanceRecorder::buildCache(void)
         if (v2Layout) {
             Response *hgRes = ele->setResponse(hgArgv, 1, probeStream);
             if (hgRes != 0) {
-                HgEntry e = { ele->getTag(), ele, hgRes };
+                HgEntry e = { ele->getTag(), ele->getLadrunoSerial(), hgRes };
                 hgCache.push_back(e);
             }
         }
@@ -483,11 +483,13 @@ EnergyBalanceRecorder::record(int commitTag, double timeStamp)
             theDomain->getNumNodes() != cachedNumNodes)
             cacheValid = false;
         else
-            for (size_t i = 0; i < hgCache.size(); ++i)
-                if (theDomain->getElement(hgCache[i].tag) != hgCache[i].ele) {
+            for (size_t i = 0; i < hgCache.size(); ++i) {
+                Element *cur = theDomain->getElement(hgCache[i].tag);
+                if (cur == 0 || cur->getLadrunoSerial() != hgCache[i].serial) {
                     cacheValid = false;
                     break;
                 }
+            }
     }
 
     if (cacheValid == false)

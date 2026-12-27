@@ -276,6 +276,10 @@ class Domain
     virtual bool getDomainChangeFlag(void);    
     virtual void domainChange(void);    
     virtual void setDomainChangeStamp(int newStamp);
+    // Ladruno (WP-1528 R2): shared post-revertToStart helper for `reset` and
+    // `InitialStateAnalysis off` (Tcl and Python). Announces a domain change when a
+    // transient integrator is active, except TRBDF2/BackwardEuler/Houbolt (warns).
+    void ladrunoAfterRevertToStart(int transientIntegratorClassTag);
 
 
     // methods for output
@@ -356,6 +360,8 @@ class Domain
     double committedTime;             // the committed pseudo time
     double dT;                        // difference between committed and current time
     int	   currentGeoTag;             // an integer used to mark if domain has changed
+    int    dbGeoTag = 0;              // Ladruno (WP-1528 R3): database list key (stays at restored key until currentGeoTag moves)
+    unsigned long long ladrunoNextSerial = 1ULL; // Ladruno (WP-1528 R4): monotonic serial across wipe/restore (0 = never added)
     bool   hasDomainChangedFlag;      // a bool flag used to indicate if GeoTag needs to be ++
     int    theDbTag;                   // the Domains unique database tag == 0
     int    lastGeoSendTag;            // the value of currentGeoTag when sendSelf was last invoked
