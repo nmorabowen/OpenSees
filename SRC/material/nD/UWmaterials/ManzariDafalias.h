@@ -500,6 +500,7 @@ class ManzariDafalias : public NDMaterial
 	double  ladrunoSasIntersect(const double* S, const double* A, const double* dEps,   // Ladruno WP-129, WP-231
 	                double e0, double lo, double hi);   // Ladruno WP-129
 	double  ladrunoSasSurfMN(double cos3Theta, double M) const;              // Ladruno (local, -sasLodeShape mn): g_MN(theta; M) M - m
+	bool    ladrunoSasShapeOk(const double* S, double e);                    // Ladruno (local, -sasLodeShape mn): M^b and M^d below 3 at (S, e); always true with dm04
 	double  ladrunoSasF(const double* S, const double* A);                   // Ladruno WP-231: GetF
 	void    ladrunoSasNormal(const double* S, const double* A, double* n);    // Ladruno WP-231: GetNormalToYield
 	void    ladrunoSasModuli(const double* S, double e, double& K, double& G); // Ladruno WP-231: GetElasticModuli

@@ -104,7 +104,7 @@ SAS_NAMES = [
 SAS_REFUSE_CODES = {0: "none", 1: "startOutsideYield", 2: "startAlphaOutsideBounding",
                     3: "startInadmissible", 4: "errorAtDTmin", 5: "loadingNonPosH",
                     6: "tensionAtDTmin", 7: "driftFailed", 8: "alphaOutsideAtDTmin",
-                    9: "maxSubsteps"}
+                    9: "maxSubsteps", 10: "lodeShapeRatioOf3OrMore"}
 PATH_CODES = {
     -1: "notExplicit", 0: "elastic", 1: "startOutsideYield",
     2: "elasticToPlastic", 3: "plastic", 4: "unloadThenPlastic",

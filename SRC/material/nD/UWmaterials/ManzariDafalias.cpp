@@ -5748,14 +5748,9 @@ ManzariDafalias::GetStateDependent(const Vector &stress, const Vector &alpha, co
 
     cos3Theta = GetLodeAngle(n);
 
-    if (mLadrunoSas.opt.lodeShape == 0) {    // Ladruno (local, -sasLodeShape): the DM04 lines, untouched
     alphaBtheta = g(cos3Theta, m_c) * m_Mc * exp(-1.0 * m_nb * psi) - m_m;
     
     alphaDtheta = g(cos3Theta, m_c) * m_Mc * exp(m_nd * psi) - m_m;
-    } else {                                 // Ladruno (local, -sasLodeShape mn): the SAS-ME tangent reads these
-        alphaBtheta = ladrunoSasSurfMN(cos3Theta, m_Mc * exp(-1.0 * m_nb * psi));
-        alphaDtheta = ladrunoSasSurfMN(cos3Theta, m_Mc * exp(m_nd * psi));
-    }
 
     b0 = m_G0 * m_h0 * (1.0 - m_ch * e) / sqrt(p / m_P_atm);
     

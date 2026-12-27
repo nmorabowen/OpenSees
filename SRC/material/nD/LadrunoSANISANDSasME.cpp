@@ -154,7 +154,8 @@ enum { TR_ACCEPT = 0, TR_REJ_ERR = 1, TR_REJ_LOWP1 = 4, TR_REJ_LOWP2 = 5, TR_CAP
        TR_ACCEPT_PROJECTED = 12, TR_REJ_REVERSAL = 13 };
 // refusal codes (sasStats LAST_REFUSE_CODE)
 enum { RC_START_F = 1, RC_START_ALPHA = 2, RC_START_OTHER = 3, RC_DTMIN = 4,
-       RC_NONPOS_H = 5, RC_LOWP = 6, RC_DRIFT = 7, RC_ALPHA = 8, RC_CAP = 9 };
+       RC_NONPOS_H = 5, RC_LOWP = 6, RC_DRIFT = 7, RC_ALPHA = 8, RC_CAP = 9,
+       RC_SHAPE = 10 };   // Ladruno (local, -sasLodeShape mn): the update ends where no Matsuoka-Nakai cone exists
 // stage kinds
 enum { ST_ELASTIC = 0, ST_PLASTIC = 1, ST_NONPOS_H = -1, ST_TENSION = -2 };
 
@@ -278,6 +279,7 @@ const char* refuseName(int c)
     case RC_DRIFT:       return "driftCorrectionFailed";
     case RC_ALPHA:       return "alphaOutsideBoundingAtDTmin";
     case RC_CAP:         return "maxSubsteps";
+    case RC_SHAPE:       return "lodeShapeRatioOf3OrMore";   // Ladruno (local, -sasLodeShape mn)
     default:             return "?";
     }
 }
@@ -292,8 +294,10 @@ const char* refuseName(int c)
 // with its constants taken from M at every call. g(+1) is exactly 1 (triaxial
 // compression, cos3theta = +1), g(-1) = 3/(3 + M). The flow coefficients B and C keep
 // DM04's g(theta, c). For M >= 3 (sin(phi) >= 1) no such cone exists and the formula
-// would go wrong without a sign, so it answers NaN: every reader refuses it (a stage's
-// denominator is then non-finite, ladrunoSasAlphaRatio returns infinity).
+// would go wrong without a sign, so it answers NaN: a loading stage refuses it (its
+// denominator is then non-finite) and ladrunoSasAlphaRatio returns infinity. That alone
+// does not stop an elastic update, nor infinity <= infinity in the accept test, so every
+// update also ends with ladrunoSasShapeOk (refuse code 10).
 double
 ManzariDafalias::ladrunoSasSurfMN(double cos3Theta, double M) const
 {
@@ -304,6 +308,18 @@ ManzariDafalias::ladrunoSasSurfMN(double cos3Theta, double M) const
     double gam = (9.0 - s * s) * s / (t * sqrt(t));
     gam = gam > 1.0 ? 1.0 : gam;
     return cos(acos(-gam) / 3.0) / cos(acos(-gam * cos3Theta) / 3.0) * M - m_m;
+}
+
+bool
+ManzariDafalias::ladrunoSasShapeOk(const double* S, double e)
+{
+    if (mLadrunoSas.opt.lodeShape == 0)
+        return true;
+    double p = one3 * tr6(S) + m_Presidual;
+    p = (p < small) ? small : p;
+    const double psi = GetPSI(e, p);
+    return std::isfinite(ladrunoSasSurfMN(1.0, m_Mc * exp(-1.0 * m_nb * psi)))
+        && std::isfinite(ladrunoSasSurfMN(1.0, m_Mc * exp(m_nd * psi)));
 }
 
 // GetF
@@ -908,7 +924,14 @@ ManzariDafalias::ladrunoSasContinuumTangent(const Vector& S, const Vector& A, co
 {
     Vector n(6), d(6), b(6), R(6);
     double cos3Theta, h, psi, aB, aD, b0, Af, D, B, C, K, G;
-    GetStateDependent(S, A, Z, e, ain, n, d, b, cos3Theta, h, psi, aB, aD, b0, Af, D, B, C, R);
+    if (mLadrunoSas.opt.lodeShape == 0)
+        GetStateDependent(S, A, Z, e, ain, n, d, b, cos3Theta, h, psi, aB, aD, b0, Af, D, B, C, R);
+    else {      // Ladruno (local, -sasLodeShape mn): GetStateDependent has the DM04 shape only; the stages' own routine has both
+        double sv[6], av[6], zv[6], iv[6], nv[6], dv[6], bv[6], Rv[6];
+        for (int i = 0; i < 6; i++) { sv[i] = S(i); av[i] = A(i); zv[i] = Z(i); iv[i] = ain(i); }
+        ladrunoSasStateDep(sv, av, zv, e, iv, nv, dv, bv, cos3Theta, h, psi, aB, aD, b0, Af, D, B, C, Rv);
+        for (int i = 0; i < 6; i++) { n(i) = nv[i]; d(i) = dv[i]; b(i) = bv[i]; R(i) = Rv[i]; }
+    }
     GetElasticModuli(S, e, K, G);
     {
         double av[6], ainv[6], nv[6];
@@ -1415,7 +1438,9 @@ ManzariDafalias::ladrunoSasIntegrate(void)
                 }
             }
         }
-        if (elastic) {
+        if (elastic && !ladrunoSasShapeOk(S, mVoidRatio))   // Ladruno (local, -sasLodeShape mn): refused below
+            code = RC_SHAPE;
+        else if (elastic) {
             st[LSAS_ELASTIC] += 1.0;
             for (int i = 0; i < 6; i++) {
                 mSigma(i) = S[i]; mAlpha(i) = A[i]; mFabric(i) = Z[i]; mEpsilonE(i) = Ee[i];
@@ -1429,12 +1454,16 @@ ManzariDafalias::ladrunoSasIntegrate(void)
             return;
         }
         // ---- 2. the plastic portion ------------------------------------------
-        double curP[6];
-        for (int i = 0; i < 6; i++) {
-            curP[i] = dStrain[i] * a;
-            curP[i] += CurStrain[i];
+        if (code == 0) {
+            double curP[6];
+            for (int i = 0; i < 6; i++) {
+                curP[i] = dStrain[i] * a;
+                curP[i] += CurStrain[i];
+            }
+            code = ladrunoSasSubsteps(S, Ee, A, Z, ain, curP, NextStrain, onset, lamSum, lastPlastic);
+            if (code == 0 && !ladrunoSasShapeOk(S, mVoidRatio))   // Ladruno (local, -sasLodeShape mn)
+                code = RC_SHAPE;
         }
-        code = ladrunoSasSubsteps(S, Ee, A, Z, ain, curP, NextStrain, onset, lamSum, lastPlastic);
     } else {
         mLadrunoLastPath = 7;
         ladrunoTraceSubstep(0.0, 1.0, std::numeric_limits<double>::quiet_NaN(), TR_REFUSED, false);

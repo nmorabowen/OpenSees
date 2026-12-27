@@ -3333,6 +3333,11 @@ LadrunoSANISAND::sendSelf(int commitTag, Channel &theChannel)
 int
 LadrunoSANISAND::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 {
+    if (mLadrunoSas.opt.lodeShape != 0) {   // Ladruno (local, -sasLodeShape): a saved run never holds the shape, see sendSelf
+        opserr << "WARNING: LadrunoSANISAND::recvSelf - tag " << this->getTag()
+               << " runs -sasLodeShape mn, which no saved run holds. Refused." << endln;
+        return -1;
+    }
     int res = ManzariDafalias::recvSelf(commitTag, theChannel, theBroker);
     if (res < 0) {
         opserr << "WARNING: LadrunoSANISAND::recvSelf - base class failed to receive" << endln;
