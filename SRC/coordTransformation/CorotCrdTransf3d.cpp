@@ -336,6 +336,13 @@ CorotCrdTransf3d::initialize(Node *nodeIPointer, Node *nodeJPointer)
     alphaIq = this->getQuaternionFromRotMatrix(R0);    // pseudo-vector for node I
     alphaJq = this->getQuaternionFromRotMatrix(R0);    // pseudo-vector for node J
     
+    // Ladruno #1541: a restore that makes the model anew comes here after recvSelf(). The triads belong to alphaI and alphaJ, which stay
+    if (triadsReceived) {
+      alphaIq = alphaIqcommit;
+      alphaJq = alphaJqcommit;
+      triadsReceived = false;
+    }
+
     //opserr << "alphaIq: " << alphaIq;
     //opserr << "alphaJq: " << alphaJq;
     
@@ -2139,6 +2146,7 @@ CorotCrdTransf3d::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theB
   alphaJq = alphaJqcommit;
   
   initialDispChecked = true;
+  triadsReceived = true;
   return 0;  
 }
 

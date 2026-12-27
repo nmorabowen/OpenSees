@@ -141,5 +141,6 @@ private:
     
     double *nodeIInitialDisp, *nodeJInitialDisp;
     bool initialDispChecked;
+    bool triadsReceived = false;    // Ladruno #1541: by recvSelf(); initialize() keeps them
 };
 #endif
