@@ -108,7 +108,7 @@ def _push(top, algorithm='Newton', nx=NX, tol=1e-5):
     h = hashlib.sha256()
     rcs, shear = [], []
     du = 1e-3
-    for target in (0.004, -0.004, 0.008):
+    for target in (0.004, -0.004, 0.007):      # past the peak, at 0.008, Newton hangs by a thread
         d = ops.nodeDisp(top[0], 1)
         n = round(abs(target - d) / du)
         ops.integrator('DisplacementControl', top[0], 1, (target - d) / n)

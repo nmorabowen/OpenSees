@@ -1965,7 +1965,7 @@ int ASDShellT3::calculateAll(Matrix& LHS, Vector& RHS, int options)
             // Add drilling stiffness = Bd'*Kd*Bd * dA (LHS)
             if (m_reduced_integration) {
                 double drill_tang = m_drill_stiffness;
-                if (m_drill_mode == DrillingDOF_NonLinear)
+                if (m_drill_mode == DrillingDOF_NonLinear && !(options & OPT_LHS_IS_INITIAL))   // Ladruno WP-1499
                     drill_tang *= (1.0 - m_nldrill->damage_comm);
                 for (int i = 0; i < 18; i++) {
                     for (int j = 0; j < 18; j++) {

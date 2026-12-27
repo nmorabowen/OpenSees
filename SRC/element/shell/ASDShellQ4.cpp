@@ -1228,7 +1228,22 @@ const Matrix& ASDShellQ4::getInitialStiff()
     // calculate
     auto& LHS = ASDShellQ4Globals::instance().LHS_initial;
     auto& RHS = ASDShellQ4Globals::instance().RHS;
+    // Ladruno WP-1499 (#1331): the next update() moves the AGQI internal DOFs with the
+    // condensation data of the last call; those of the initial tangent are not for it
+    static thread_local Vector Q_residual(4);
+    static thread_local Matrix KQQ_inv(4, 4);
+    static thread_local Matrix KQU(4, 24);
+    if (m_eas) {
+        Q_residual = m_eas->Q_residual;
+        KQQ_inv = m_eas->KQQ_inv;
+        KQU = m_eas->KQU;
+    }
     calculateAll(LHS, RHS, (OPT_LHS | OPT_LHS_IS_INITIAL));
+    if (m_eas) {
+        m_eas->Q_residual = Q_residual;
+        m_eas->KQQ_inv = KQQ_inv;
+        m_eas->KQU = KQU;
+    }
     return LHS;
 }
 
@@ -2401,7 +2416,7 @@ int ASDShellQ4::calculateAll(Matrix& LHS, Vector& RHS, int options)
 
             // Add drilling stiffness = Bd'*Kd*Bd * dA (LHS)
             double drill_tang = m_drill_stiffness;
-            if (m_drill_mode == DrillingDOF_NonLinear) 
+            if (m_drill_mode == DrillingDOF_NonLinear && !(options & OPT_LHS_IS_INITIAL))   // Ladruno WP-1499
                 drill_tang *= (1.0 - m_nldrill->damage_comm[igauss]);
             // Ladruno WP-308: a zero Bd(i) or Bd(j) adds +-0: skip it (exact)
             for (int i = 0; i < 24; i++) {

@@ -334,6 +334,23 @@ def test_initial_stiffness_does_not_follow_the_damage(shell):
     assert (_initial_stiffness() == new).all()
 
 
+@pytest.mark.parametrize('shell', ['Q4', 'Q4-noeas'])
+def test_newton_on_the_initial_tangent(shell):
+    """It converges to the answer of the algorithm that closes every equilibrium
+    (#1573): the internal DOFs must not move with the initial tangent."""
+    paths = []
+    for algorithm in (('KrylovNewton',), ('Newton', '-initial')):
+        top = _wall(SHELLS[shell])
+        _analysis(('DisplacementControl', top[0], 1, 1e-4), 1e-9, 400)
+        ops.algorithm(*algorithm)
+        a = []
+        for _ in range(15):
+            assert ops.analyze(1) == 0
+            a.append(ops.getTime())
+        paths.append(np.array(a))
+    assert abs(paths[1] / paths[0] - 1).max() < 1e-4
+
+
 def test_initial_stiffness_follows_a_parameter():
     """The section keeps its initial tangent, but not past a parameter."""
     _wall(SHELLS['Q4'], _elastic)

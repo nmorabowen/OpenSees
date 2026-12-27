@@ -254,10 +254,12 @@ branch and the unmodified build.
 
 - A material may override `ladrunoResponseStored()` with true only after its getters were read: no global, no
   `ops_Dt`, no state picked up when asked, no tangent formed on demand from something another call changes.
+- The same `true` covers `getInitialTangent()`: one constant, whatever the state, until a parameter or `recvSelf`
+  changes it (WP-1499). The section keeps the sum over the layers under the same switch.
 - A new path that changes a layer's state, or a section parameter, must call
   `LayeredShellFiberSection::invalidateCache()` (or go through one of the methods that
   do). `setParameter` already switches the cache off.
 - `ASDShellQ4::getMass` must re-form when anything else feeding the mass becomes mutable
   (today: section `getRho()` and node coordinates only). Add it to the guard.
-- Out of scope, found here: `LayeredShellFiberSection::getInitialTangent()` is the
+- Found here, fixed by WP-1499: `LayeredShellFiberSection::getInitialTangent()` was the
   current tangent (quirk WP-308; issue #1331).
