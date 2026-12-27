@@ -73,4 +73,5 @@ Named by slug (WP-162): a new rule takes a new slug in `RULES` (`ci/check_quirk_
 | `reaction-scatter` | — | — | element headers | an element that overrides `addResistingForceToNodalReaction` without `ladrunoThreadSafeReaction() == false`: the threaded reaction loop would skip its override |
 | `ground-load` | — | — | element headers | an element class without an `addInertiaLoadToUnbalance` that uses the acceleration and not listed in `GROUND_LOAD_EXEMPT`: `UniformExcitation` silently ignores its mass |
 | `tcl-integrator-install` | — | — | classic-Tcl integrator | a classic-Tcl `integrator` branch that builds an integrator without `ladrunoSetIntegratorIfAny`: switching to it on a live analysis was a silent no-op (WP-171 follow-up) |
+| `ground-index` | — | — | all element files | a ground-motion load that reads the node's R*a_g vector with the node index instead of the direction, or multiplies the mass by a vector it never fills (#1562) |
 <!-- quirk-rules:end -->
