@@ -1,5 +1,6 @@
 ---
 wp: WP-1576
+pr: "#1582"
 title: "system SparseGEN gives a wrong answer after the model changed under a kept analysis"
 date: 2026-12-27
 status: "fixed-by WP-1576"
