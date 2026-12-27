@@ -879,8 +879,8 @@ int ASDShellT3::revertToLastCommit()
     for (int i = 0; i < 3; i++)
         success += m_sections[i]->revertToLastCommit();
     if (m_drill_mode == DrillingDOF_NonLinear) {
-        m_nldrill->stress_comm = m_sections[0]->getStressResultant();
-        m_nldrill->strain_comm = m_sections[0]->getSectionDeformation();
+        // Ladruno WP-1499 (#1499): stress_comm and strain_comm are those of the commit already;
+        // the section still holds the rejected strain here, until the next update
         m_nldrill->damage = m_nldrill->damage_comm;
     }
 
@@ -1283,6 +1283,7 @@ int  ASDShellT3::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
     }
     if (use_nldrill)
         m_nldrill = new NLDrillingData();
+    m_drill_mode = use_nldrill ? DrillingDOF_NonLinear : DrillingDOF_Elastic;   // Ladruno WP-1499
 
     // clear local x
     if (m_local_x) {

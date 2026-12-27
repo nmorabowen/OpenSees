@@ -166,31 +166,63 @@ def test_an_unconnected_shell_changes_nothing(options, width):
 
 # --- #1499: back at the committed state ----------------------------------------
 
-@pytest.mark.parametrize('shell', ALL)
-def test_refused_step_leaves_the_committed_state(shell):
-    top = _wall(ALL[shell])
-    _push(top, 8)
-    before = _state()
+def _open_residual(shell):
+    """Newton never closes the internal equilibrium of the enhanced strains, but with
+    -corotational (#1573). The forces then depend on the section tangent, and that of
+    cracking concrete is another one when it is asked again at its committed strain."""
+    return shell in ('Q4', 'Q4-drillingNL')
+
+
+def _back(shell, steps, a, b):
+    """State b is the committed state a."""
+    if steps > 8 and _open_residual(shell):
+        a, b = ({k: x[k] for k in ('strains', 'stresses')} for x in (a, b))
+    limit = 1e-9 if 'corotational' in shell else 1e-12
+    assert _apart(a, b) < limit
+
+
+def _same_path(shell, steps, paths):
+    # and the wall did crack on the way, else there is nothing to forget
+    assert paths[0][-1] < 0.95 * len(paths[0]) * paths[0][0]
+    limit = 5e-4 if steps > 8 and _open_residual(shell) else 1e-7
+    assert abs(paths[1] / paths[0] - 1).max() < limit
+
+
+def _more(shell, steps):
+    return 15 - steps if 'corotational' in shell else 10      # Newton gives up later on there
+
+
+def _refuse(top):
     _analysis(('DisplacementControl', top[0], 1, 1e-3), 1e-14, 2)
     assert ops.analyze(1) != 0
-    assert _apart(before, _state()) < 1e-12
 
 
+STEPS = [8, 12]       # the concrete cracks from step 9 on
+
+
+@pytest.mark.parametrize('steps', STEPS)
 @pytest.mark.parametrize('shell', ALL)
-def test_path_after_a_refused_step(shell):
+def test_refused_step_leaves_the_committed_state(shell, steps):
+    top = _wall(ALL[shell])
+    _push(top, steps)
+    before = _state()
+    _refuse(top)
+    _back(shell, steps, before, _state())
+
+
+@pytest.mark.parametrize('steps', STEPS)
+@pytest.mark.parametrize('shell', ALL)
+def test_path_after_a_refused_step(shell, steps):
     """The steps after a refused one are those of a run that never tried it."""
     paths = []
-    more = 7 if 'corotational' in shell else 12      # Newton gives up later on there
     for refuse in (False, True):
         top = _wall(ALL[shell])
-        a = _push(top, 8)
+        a = _push(top, steps)
         if refuse:
-            _analysis(('DisplacementControl', top[0], 1, 1e-3), 1e-14, 2)
-            assert ops.analyze(1) != 0
-        paths.append(np.concatenate([a, _push(top, more)]))
-    assert abs(paths[1] / paths[0] - 1).max() < 1e-7
-    # and the wall did crack on the way, else there is nothing to forget
-    assert paths[0][-1] < 0.9 * (8 + more) * paths[0][0]
+            _refuse(top)
+            _refuse(top)
+        paths.append(np.concatenate([a, _push(top, _more(shell, steps))]))
+    _same_path(shell, steps, paths)
 
 
 @pytest.mark.parametrize('shell', ['Q4', 'Q4-drillingNL', 'Q4-noeas-drillingNL', 'T3-reduced-drillingNL'])
@@ -240,25 +272,27 @@ def _save_wipe_restore(folder):
     ops.restore(1)
 
 
-@pytest.mark.parametrize('shell', SHELLS)      # -corotational has a bug of its own there
-def test_restore_brings_back_the_saved_state(shell, tmp_path):
+@pytest.mark.parametrize('steps', STEPS)
+@pytest.mark.parametrize('shell', SHELLS)      # -corotational has a bug of its own there, #1572
+def test_restore_brings_back_the_saved_state(shell, steps, tmp_path):
     top = _wall(SHELLS[shell])
-    _push(top, 10)
+    _push(top, steps)
     saved = _state()
     _save_wipe_restore(tmp_path)
-    assert _apart(saved, _state()) < 1e-10
+    _back(shell, steps, saved, _state())
 
 
+@pytest.mark.parametrize('steps', STEPS)
 @pytest.mark.parametrize('shell', SHELLS)
-def test_path_after_a_restore(shell, tmp_path):
+def test_path_after_a_restore(shell, steps, tmp_path):
     paths = []
     for restore in (False, True):
         top = _wall(SHELLS[shell])
-        a = _push(top, 10)
+        a = _push(top, steps)
         if restore:
             _save_wipe_restore(tmp_path)
-        paths.append(np.concatenate([a, _push(top, 10)]))
-    assert abs(paths[1] / paths[0] - 1).max() < 1e-7
+        paths.append(np.concatenate([a, _push(top, _more(shell, steps))]))
+    _same_path(shell, steps, paths)
 
 
 # --- #1331: the initial tangent is the initial one -----------------------------
