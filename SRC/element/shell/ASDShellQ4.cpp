@@ -2294,6 +2294,7 @@ int ASDShellQ4::calculateAll(Matrix& LHS, Vector& RHS, int options)
             if (m_drill_mode == DrillingDOF_NonLinear) {
                 drill_dstrain = m_sections[igauss]->getSectionDeformation();
                 drill_dstrain.addVector(1.0, m_nldrill->strain_comm[igauss], -1.0);
+                m_nldrill->damage[igauss] = m_nldrill->damage_comm[igauss];   // Ladruno WP-1499 (#1415): not that of a rejected iterate
                 if (drill_dstrain.Norm() > 1.0e-10) {
                     drill_dstress = m_sections[igauss]->getStressResultant();
                     drill_dstress.addVector(1.0, m_nldrill->stress_comm[igauss], -1.0);

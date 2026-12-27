@@ -738,3 +738,21 @@ def test_share_of_the_work_that_counts(shell, share, counts):
                    for s in (_linear(shell), DRILLING_NL[shell]))
     lost = (stiff - soft).sum() / stiff.sum()
     assert lost > 0.01 if counts else abs(lost) < 1e-6
+
+
+@pytest.mark.parametrize('shell', DRILLING_NL)
+def test_a_rejected_iterate_leaves_no_damage(shell):
+    """Springs that lock after 1e-12: the first iterate cracks the shell, the step ends at a
+    strain near 1e-11, too small to read a damage from."""
+    top = _wall(DRILLING_NL[shell], nx=1, nz=1, width=1.0, height=1.0)
+    for i, n in enumerate(top):
+        ops.node(100 + i, *ops.nodeCoord(n))
+        ops.fix(100 + i, 1, 1, 1, 1, 1, 1)
+        ops.uniaxialMaterial('ElasticMultiLinear', 50 + i, '-strain', -1.0, -1e-12, 1e-12, 1.0,
+                             '-stress', -1e14, -1.0, 1.0, 1e14)
+        ops.element('zeroLength', 100 + i, 100 + i, n, '-mat', 50 + i, '-dir', 1)
+    new = _twist_stiffness(top, 5)
+    _analysis(('LoadControl', 400.0), 1e-16)
+    assert ops.analyze(1) == 0
+    assert ops.testIter() > 1 and 0 < abs(_read('strains')).max() < 5e-11
+    assert abs(_twist_stiffness(top, 5) / new - 1).max() < 1e-6
