@@ -793,7 +793,7 @@ int
 TenNodeTetrahedron::addInertiaLoadToUnbalance(const Vector &accel)
 {
     static const int numberNodes = NumNodes ;   // Ladruno (#1563): was 4, from the 4-node element
-    static const int numberGauss = 1 ;
+    static const int numberGauss = NumGaussPoints ; // Ladruno (#1566): check all 4 material points, not point 0 only
     static const int ndf = 3 ;
 
     int i;
@@ -871,156 +871,406 @@ const Vector&  TenNodeTetrahedron::getResistingForceIncInertia( )
 }
 
 
+namespace {
+// Ladruno (#1566): 14-point, degree-5 symmetric quadrature rule on the
+// tetrahedron with strictly positive weights and strictly interior points.
+// Source: N. J. Walkington, "Quadrature on Simplices of Arbitrary Dimension",
+// Technical Report, Center for Nonlinear Analysis, Carnegie Mellon University
+// (2000), Table 3.1 (also tabulated in L. Zhang, T. Cui & H. Liu, "A set of
+// symmetric quadrature rules on triangles and tetrahedra", J. Comput. Math.
+// 27(1):89-96, 2009, Table 4.1). Orbits: 4*(a,b,b,b) + 4*(c,d,d,d) +
+// 6*(e,e,f,f). Weights follow TenNodeTetrahedron::shp3d's xsj convention
+// (sum(w) = 1/6, the reference tetrahedron volume; verified on all 126
+// barycentric monomials of degree <= 5 to 2.8e-17 in IEEE-754 double).
+struct Tet10MassRule {
+    static constexpr int NGP = 14;
+    static constexpr int NEN = 10;
+
+    double zeta[NGP][4];       // barycentric coordinates (z0, z1, z2, z3)
+    double w[NGP];             // weights summing to 1/6
+    double N[NGP][NEN];        // precomputed shape values N_a(zeta_q)
+    double rhoMap[NGP][4];     // linear map from 4 stiffness GPs: (z_k - beta)/(alpha - beta)
+    double refMass[NEN][NEN];  // sum_q w_q * N_j(q) * N_k(q) for straight-sided uniform rho
+
+    Tet10MassRule() {
+        const double b  = 0.31088591926330060980;
+        const double a  = 1.0 - 3.0 * b;            // 0.06734224221009817061
+        const double w1 = 0.01878132095300264180;   // 6*w1 = 0.11268792571801585080
+
+        const double d  = 0.09273525031089122640;
+        const double c  = 1.0 - 3.0 * d;            // 0.72179424906732632079
+        const double w2 = 0.01224884051939365826;   // 6*w2 = 0.07349304311636194954
+
+        const double e  = 0.04550370412564964949;
+        const double f  = 0.5 - e;                  // 0.45449629587435035051
+        const double w3 = 0.00709100346284691107;   // 6*w3 = 0.04254602077708146644
+
+        const double pts[NGP][4] = {
+            {a, b, b, b}, {b, a, b, b}, {b, b, a, b}, {b, b, b, a},
+            {c, d, d, d}, {d, c, d, d}, {d, d, c, d}, {d, d, d, c},
+            {e, e, f, f}, {e, f, e, f}, {e, f, f, e},
+            {f, e, e, f}, {f, e, f, e}, {f, f, e, e}
+        };
+        const double wts[NGP] = {
+            w1, w1, w1, w1,
+            w2, w2, w2, w2,
+            w3, w3, w3, w3, w3, w3
+        };
+
+        // The 4 stiffness points are permutations of (alpha, beta, beta, beta),
+        // defining a unique linear density field rho(zeta) = sum_k rhoMap[q][k] * rho_k
+        // with rhoMap[q][k] = (zeta_k - beta) / (alpha - beta) and 1/(alpha - beta) = sqrt(5).
+        const double sqrt5 = sqrt(5.0);
+        const double beta  = (5.0 - sqrt5) / 20.0;
+        const double invAB = sqrt5;
+
+        for (int j = 0; j < NEN; ++j)
+            for (int k = 0; k < NEN; ++k)
+                refMass[j][k] = 0.0;
+
+        for (int q = 0; q < NGP; ++q) {
+            const double z0 = pts[q][0];
+            const double z1 = pts[q][1];
+            const double z2 = pts[q][2];
+            const double z3 = pts[q][3];
+            zeta[q][0] = z0;
+            zeta[q][1] = z1;
+            zeta[q][2] = z2;
+            zeta[q][3] = z3;
+            w[q] = wts[q];
+
+            // Quadratic Lagrange shape values matching shp3d (note N8<->N9 swap).
+            N[q][0] = z0 * (2.0 * z0 - 1.0);
+            N[q][1] = z1 * (2.0 * z1 - 1.0);
+            N[q][2] = z2 * (2.0 * z2 - 1.0);
+            N[q][3] = z3 * (2.0 * z3 - 1.0);
+            N[q][4] = 4.0 * z0 * z1;
+            N[q][5] = 4.0 * z1 * z2;
+            N[q][6] = 4.0 * z2 * z0;
+            N[q][7] = 4.0 * z0 * z3;
+            N[q][8] = 4.0 * z2 * z3;   // * matches shp[3][8] = 4*zeta[2]*zeta4
+            N[q][9] = 4.0 * z1 * z3;   // * matches shp[3][9] = 4*zeta[1]*zeta4
+
+            for (int k = 0; k < 4; ++k)
+                rhoMap[q][k] = (zeta[q][k] - beta) * invAB;
+
+            for (int j = 0; j < NEN; ++j) {
+                const double wNj = w[q] * N[q][j];
+                for (int k = 0; k < NEN; ++k)
+                    refMass[j][k] += wNj * N[q][k];
+            }
+        }
+    }
+};
+
+const Tet10MassRule &getTet10MassRule() {
+    static const Tet10MassRule rule;
+    return rule;
+}
+} // namespace
+
+
+// Ladruno (#1566): Jacobian determinant only (same raw determinant xsj = 6*Jdet
+// convention as shp3d, including the historical N8<->N9 swap) without computing
+// the 30 physical shape derivatives unused by formInertiaTerms.
+double TenNodeTetrahedron::jacobianDet(const double zeta[4],
+                                       const double crd[3][NumNodes])
+{
+    const double z0 = zeta[0];
+    const double z1 = zeta[1];
+    const double z2 = zeta[2];
+    const double z3 = zeta[3];
+    const double c0 = 4.0 * z0 - 1.0;
+    const double c1 = 4.0 * z1 - 1.0;
+    const double c2 = 4.0 * z2 - 1.0;
+    const double c3 = 4.0 * z3 - 1.0;
+    const double f0 = 4.0 * z0;
+    const double f1 = 4.0 * z1;
+    const double f2 = 4.0 * z2;
+    const double f3 = 4.0 * z3;
+
+    double t[3][3];
+    for (int d = 0; d < 3; ++d) {
+        const double *x = crd[d];
+        const double J1 = x[0]*c0 + x[4]*f1 + x[6]*f2 + x[7]*f3;
+        const double J2 = x[1]*c1 + x[4]*f0 + x[5]*f2 + x[9]*f3;
+        const double J3 = x[2]*c2 + x[5]*f1 + x[6]*f0 + x[8]*f3;
+        const double J4 = x[3]*c3 + x[7]*f0 + x[8]*f2 + x[9]*f1;
+        t[d][0] = J2 - J1;
+        t[d][1] = J3 - J1;
+        t[d][2] = J4 - J1;
+    }
+
+    return t[0][0] * (t[1][1] * t[2][2] - t[1][2] * t[2][1])
+         - t[0][1] * (t[1][0] * t[2][2] - t[1][2] * t[2][0])
+         + t[0][2] * (t[1][0] * t[2][1] - t[1][1] * t[2][0]);
+}
+
+
 //*********************************************************************
 //form inertia terms
 
 void   TenNodeTetrahedron::formInertiaTerms( int tangFlag )
 {
-
-    static const int ndm = 3 ;
-
-    static const int ndf = NumDOFsPerNode ;
-
-    static const int numberNodes = NumNodes ;
-
-    static const int numberGauss = NumGaussPoints ;
-
-    static const int nShape = 4 ;
-
-    static const int massIndex = nShape - 1 ;
-
-    double xsj ;  // determinant jacaobian matrix
-
-    double dvol[numberGauss] ; //volume element
-
-    static double shp[nShape][numberNodes] ;  //shape functions at a gauss point
-
-    static double Shape[nShape][numberNodes][numberGauss] ; //all the shape functions
-
-    static double gaussPoint[ndm] ;
-
-    static Vector momentum(ndf) ;
-
-    int i, j, k, p, q ;
-    int jj, kk ;
-
-    double temp, rho, massJK ;
-
-
-    //zero mass
-    mass.Zero( ) ;
-
-    if (!do_update)
-    {
-        return ;
+    // Ladruno (#1566): integrate N^T N with the 14-point degree-5 positive-weight
+    // rule (Walkington 2000) instead of the 4 stiffness points, which capped the
+    // consistent mass matrix at rank 4 per direction (leaving 6 massless modes per
+    // direction, including the mesh-independent corners=6 / midsides=1 mode).
+    // Stiffness, stress points, and static results are untouched.
+    // All working buffers are stack-local so thread safety is no worse than the
+    // class-static mass/resid return contract.
+    if (!do_update) {
+        if (tangFlag == 1)
+            mass.Zero();
+        return;
     }
 
+    // Density comes from the 4 material points. If all 4 are zero, skip work.
+    const double rho0 = materialPointers[0]->getRho();
+    const double rho1 = materialPointers[1]->getRho();
+    const double rho2 = materialPointers[2]->getRho();
+    const double rho3 = materialPointers[3]->getRho();
+    if (rho0 == 0.0 && rho1 == 0.0 && rho2 == 0.0 && rho3 == 0.0) {
+        if (tangFlag == 1)
+            mass.Zero();
+        return;
+    }
 
-    //compute basis vectors and local nodal coordinates
-    computeBasis( ) ;
+    const bool uniformRho = (rho0 == rho1 && rho0 == rho2 && rho0 == rho3);
 
-    //gauss loop to compute and save shape functions
+    // Read nodal coordinates into a stack-local array and check whether the
+    // element is straight-sided (all 6 mid-edge nodes at edge midpoints).
+    // Edge table matches shp[3][4..9] (with the N8<->N9 swap).
+    double crd[3][NumNodes];
+    for (int i = 0; i < NumNodes; ++i) {
+        const Vector &coorI = nodePointers[i]->getCrds();
+        crd[0][i] = coorI(0);
+        crd[1][i] = coorI(1);
+        crd[2][i] = coorI(2);
+    }
 
-    int count = 0 ;
+    static const int edgeV[6][2] = {
+        {0, 1}, {1, 2}, {0, 2}, {0, 3}, {2, 3}, {1, 3}
+    };
+    bool isStraight = true;
+    for (int e = 0; e < 6; ++e) {
+        const int a = edgeV[e][0];
+        const int b = edgeV[e][1];
+        double d2 = 0.0;
+        double L2 = 0.0;
+        for (int d = 0; d < 3; ++d) {
+            const double diff = crd[d][4 + e] - 0.5 * (crd[d][a] + crd[d][b]);
+            const double edge = crd[d][b] - crd[d][a];
+            d2 += diff * diff;
+            L2 += edge * edge;
+        }
+        if (d2 > 1.0e-28 * L2) {
+            isStraight = false;
+            break;
+        }
+    }
 
-    // for ( i = 0; i < 2; i++ )
-    {
-        // for ( j = 0; j < 2; j++ )
-        {
-            for ( k = 0; k < numberGauss; k++ )
-            {
-                
-                gaussPoint[0] = sg[k] ;
-                gaussPoint[1] = sg[abs(1-k)] ;
-                gaussPoint[2] = sg[abs(2-k)] ;
+    const Tet10MassRule &rule = getTet10MassRule();
 
-                //get shape functions
-                shp3d( gaussPoint, xsj, shp, xl ) ;
+    // Fast path: straight-sided element with uniform density.
+    // The Jacobian determinant xsj is constant across the element, so M =
+    // (rho * xsj) * refMass with zero per-point Jacobian evaluations.
+    if (isStraight && uniformRho) {
+        const double t1 = crd[0][1] - crd[0][0];
+        const double t2 = crd[0][2] - crd[0][0];
+        const double t3 = crd[0][3] - crd[0][0];
+        const double t4 = crd[1][1] - crd[1][0];
+        const double t5 = crd[1][2] - crd[1][0];
+        const double t6 = crd[1][3] - crd[1][0];
+        const double t7 = crd[2][1] - crd[2][0];
+        const double t8 = crd[2][2] - crd[2][0];
+        const double t9 = crd[2][3] - crd[2][0];
+        const double xsj = t1 * (t5 * t9 - t6 * t8)
+                         - t2 * (t4 * t9 - t6 * t7)
+                         + t3 * (t4 * t8 - t5 * t7);
+        const double scale = rho0 * xsj;
 
-                //save shape functions
-                for ( p = 0; p < nShape; p++ )
-                {
-                    for ( q = 0; q < numberNodes; q++ )
-                    {
-                        Shape[p][q][count] = shp[p][q] ;
-                    }
-                } // end for p
-
-                //volume element to also be saved
-                dvol[count] = wg[0] * xsj ;
-
-                count++ ;
-
-            } //end for k
-        } //end for j
-    } // end for i
-
-
-
-    //gauss loop
-    for ( i = 0; i < numberGauss; i++ )
-    {
-
-        //extract shape functions from saved array
-        for ( p = 0; p < nShape; p++ )
-        {
-            for ( q = 0; q < numberNodes; q++ )
-            {
-                shp[p][q]  = Shape[p][q][i] ;
+        if (tangFlag == 1) {
+            mass.Zero();
+            for (int j = 0; j < NumNodes; ++j) {
+                const int jj = 3 * j;
+                const double dval = scale * rule.refMass[j][j];
+                mass(jj,     jj)     = dval;
+                mass(jj + 1, jj + 1) = dval;
+                mass(jj + 2, jj + 2) = dval;
+                for (int k = j + 1; k < NumNodes; ++k) {
+                    const int kk = 3 * k;
+                    const double val = scale * rule.refMass[j][k];
+                    mass(jj,     kk)     = val;
+                    mass(jj + 1, kk + 1) = val;
+                    mass(jj + 2, kk + 2) = val;
+                    mass(kk,     jj)     = val;
+                    mass(kk + 1, jj + 1) = val;
+                    mass(kk + 2, jj + 2) = val;
+                }
             }
-        } // end for p
+        } else {
+            double acc[NumNodes][3];
+            for (int j = 0; j < NumNodes; ++j) {
+                const Vector &aj = nodePointers[j]->getTrialAccel();
+                acc[j][0] = aj(0);
+                acc[j][1] = aj(1);
+                acc[j][2] = aj(2);
+            }
+            for (int j = 0; j < NumNodes; ++j) {
+                const double *row = rule.refMass[j];
+                double r0 = 0.0, r1 = 0.0, r2 = 0.0;
+                for (int k = 0; k < NumNodes; ++k) {
+                    const double mk = row[k];
+                    r0 += mk * acc[k][0];
+                    r1 += mk * acc[k][1];
+                    r2 += mk * acc[k][2];
+                }
+                const int jj = 3 * j;
+                resid(jj)     += scale * r0;
+                resid(jj + 1) += scale * r1;
+                resid(jj + 2) += scale * r2;
+            }
+        }
+        return;
+    }
 
+    // General path: curved element and/or non-uniform density across the 4 GPs.
+    // When the 4 stiffness-point densities differ, they define a unique linear
+    // density field rho(zeta) = sum_{k=0..3} ((zeta_k - beta)/(alpha - beta))*rho_k,
+    // which preserves total mass = avg(rho)*V exactly for straight-sided elements
+    // (and integrates linear rho*N_i*N_j of degree 5 exactly). Because the outer
+    // 14-point nodes lie beyond the 4 stiffness points, a steep/discontinuous
+    // non-negative contrast (e.g. >3.4x or a single GP mutated via setParameter)
+    // can extrapolate negative at outer points; in that case a Barth-Jespersen
+    // slope limiter scales the linear deviation toward rhoAvg so every mapped
+    // density stays >= 0 while preserving total mass = avg(rho)*V exactly.
+    double rho14[NumMassGaussPoints];
+    if (uniformRho) {
+        for (int q = 0; q < NumMassGaussPoints; ++q)
+            rho14[q] = rho0;
+    } else {
+        const double rhoAvg = 0.25 * (rho0 + rho1 + rho2 + rho3);
+        double rhoMin = 0.0;
+        for (int q = 0; q < NumMassGaussPoints; ++q) {
+            const double rq = rule.rhoMap[q][0] * rho0
+                            + rule.rhoMap[q][1] * rho1
+                            + rule.rhoMap[q][2] * rho2
+                            + rule.rhoMap[q][3] * rho3;
+            rho14[q] = rq;
+            if (q == 0 || rq < rhoMin)
+                rhoMin = rq;
+        }
+        if (rho0 >= 0.0 && rho1 >= 0.0 && rho2 >= 0.0 && rho3 >= 0.0 &&
+            rhoAvg > 0.0 && rhoMin < 0.0) {
+            const double theta = rhoAvg / (rhoAvg - rhoMin);
+            for (int q = 0; q < NumMassGaussPoints; ++q) {
+                double rq = rhoAvg + theta * (rho14[q] - rhoAvg);
+                if (rq < 0.0)
+                    rq = 0.0;
+                rho14[q] = rq;
+            }
+        }
+    }
 
-        //node loop to compute acceleration
-        momentum.Zero( ) ;
-        for ( j = 0; j < numberNodes; j++ )
-        {
-            momentum.addVector( 1.0, nodePointers[j]->getTrialAccel(), shp[massIndex][j] ) ;
+    double factor[NumMassGaussPoints];
+    if (isStraight) {
+        const double t1 = crd[0][1] - crd[0][0];
+        const double t2 = crd[0][2] - crd[0][0];
+        const double t3 = crd[0][3] - crd[0][0];
+        const double t4 = crd[1][1] - crd[1][0];
+        const double t5 = crd[1][2] - crd[1][0];
+        const double t6 = crd[1][3] - crd[1][0];
+        const double t7 = crd[2][1] - crd[2][0];
+        const double t8 = crd[2][2] - crd[2][0];
+        const double t9 = crd[2][3] - crd[2][0];
+        const double xsj = t1 * (t5 * t9 - t6 * t8)
+                         - t2 * (t4 * t9 - t6 * t7)
+                         + t3 * (t4 * t8 - t5 * t7);
+        for (int q = 0; q < NumMassGaussPoints; ++q)
+            factor[q] = rho14[q] * rule.w[q] * xsj;
+    } else {
+        for (int q = 0; q < NumMassGaussPoints; ++q) {
+            const double xsj = jacobianDet(rule.zeta[q], crd);
+            factor[q] = rho14[q] * rule.w[q] * xsj;
+        }
+    }
+
+    if (tangFlag == 1) {
+        mass.Zero();
+        double m10[NumNodes][NumNodes];
+        for (int j = 0; j < NumNodes; ++j)
+            for (int k = j; k < NumNodes; ++k)
+                m10[j][k] = 0.0;
+
+        for (int q = 0; q < NumMassGaussPoints; ++q) {
+            const double fq = factor[q];
+            const double *Nq = rule.N[q];
+            for (int j = 0; j < NumNodes; ++j) {
+                const double fNj = fq * Nq[j];
+                for (int k = j; k < NumNodes; ++k)
+                    m10[j][k] += fNj * Nq[k];
+            }
         }
 
-
-        //density
-        rho = materialPointers[i]->getRho() ;
-
-
-        //multiply acceleration by density to form momentum
-        momentum *= rho ;
-
-
-        //residual and tangent calculations node loops
-        jj = 0 ;
-        for ( j = 0; j < numberNodes; j++ )
-        {
-
-            temp = shp[massIndex][j] * dvol[i] ;
-
-            for ( p = 0; p < ndf; p++ )
-            {
-                resid( jj + p ) += ( temp * momentum(p) )  ;
+        for (int j = 0; j < NumNodes; ++j) {
+            const int jj = 3 * j;
+            const double dval = m10[j][j];
+            mass(jj,     jj)     = dval;
+            mass(jj + 1, jj + 1) = dval;
+            mass(jj + 2, jj + 2) = dval;
+            for (int k = j + 1; k < NumNodes; ++k) {
+                const int kk = 3 * k;
+                const double val = m10[j][k];
+                mass(jj,     kk)     = val;
+                mass(jj + 1, kk + 1) = val;
+                mass(jj + 2, kk + 2) = val;
+                mass(kk,     jj)     = val;
+                mass(kk + 1, jj + 1) = val;
+                mass(kk + 2, jj + 2) = val;
             }
+        }
+    } else {
+        double acc[NumNodes][3];
+        double r[NumNodes][3];
+        for (int j = 0; j < NumNodes; ++j) {
+            const Vector &aj = nodePointers[j]->getTrialAccel();
+            acc[j][0] = aj(0);
+            acc[j][1] = aj(1);
+            acc[j][2] = aj(2);
+            r[j][0] = 0.0;
+            r[j][1] = 0.0;
+            r[j][2] = 0.0;
+        }
 
-            if ( tangFlag == 1 )
-            {
+        for (int q = 0; q < NumMassGaussPoints; ++q) {
+            const double *Nq = rule.N[q];
+            double a0 = 0.0, a1 = 0.0, a2 = 0.0;
+            for (int j = 0; j < NumNodes; ++j) {
+                const double nj = Nq[j];
+                a0 += nj * acc[j][0];
+                a1 += nj * acc[j][1];
+                a2 += nj * acc[j][2];
+            }
+            const double fq = factor[q];
+            a0 *= fq;
+            a1 *= fq;
+            a2 *= fq;
+            for (int j = 0; j < NumNodes; ++j) {
+                const double nj = Nq[j];
+                r[j][0] += nj * a0;
+                r[j][1] += nj * a1;
+                r[j][2] += nj * a2;
+            }
+        }
 
-                //multiply by density
-                temp *= rho ;
-
-                //node-node mass
-                kk = 0 ;
-                for ( k = 0; k < numberNodes; k++ )
-                {
-                    massJK = temp * shp[massIndex][k] ;
-                    for ( p = 0; p < ndf; p++ )
-                    {
-                        mass( jj + p, kk + p ) += massJK ;
-                    }
-                    kk += ndf ;
-                } // end for k loop
-            } // end if tang_flag
-
-            jj += ndf ;
-        } // end for j loop
-    } //end for i gauss loop
+        for (int j = 0; j < NumNodes; ++j) {
+            const int jj = 3 * j;
+            resid(jj)     += r[j][0];
+            resid(jj + 1) += r[j][1];
+            resid(jj + 2) += r[j][2];
+        }
+    }
 }
 
 //*********************************************************************
