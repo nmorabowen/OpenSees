@@ -57,6 +57,7 @@
 #include <elementAPI.h>
 #include <LadrunoConstraintProjector.h>   // Ladruno: ADR-30
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <string.h>
 #include <stdlib.h>
@@ -159,7 +160,7 @@ void *OPS_CentralDifferenceLadruno(void)
 // Default constructor (broker)
 CentralDifferenceLadruno::CentralDifferenceLadruno()
     : TransientIntegrator(INTEGRATOR_TAGS_CentralDifferenceLadruno),
-      deltaT(0.0),
+      deltaT(0.0), dtOld(0.0), hasLastCommitted(false),
       Ut(0), Vhalf(0), Aprev(0), Vfull(0), Azero(0),
       updateCount(0), firstStep(true),
       compute_critical_timestep(0),
@@ -198,7 +199,7 @@ CentralDifferenceLadruno::CentralDifferenceLadruno(
     double divergenceFactor_, bool cflUseTangent_, int cflRecomputeEvery_,
     CTSLumping lumping_)
     : TransientIntegrator(classTag),
-      deltaT(0.0),
+      deltaT(0.0), dtOld(0.0), hasLastCommitted(false),
       Ut(0), Vhalf(0), Aprev(0), Vfull(0), Azero(0),
       updateCount(0), firstStep(true),
       compute_critical_timestep(compute_critical_timestep_),
@@ -359,17 +360,8 @@ int CentralDifferenceLadruno::domainChanged()
     // neither a dt nor a factored SOE.
     this->seedFromCommitted(theModel);
 
-    firstStep = true;
-    cflStepCount = 0;
-
-    // The KE-proxy divergence baseline is stale across a mesh change (a smaller /
-    // re-numbered model would compare its fresh KE against the old model's) — the
-    // breaker re-arms on the first nonzero KE of the new mesh.
-    prevKE = 0.0;
-    committedPrevKE = 0.0;
-
     // Ladruno (ADR-30): the projected-mass cache is invalid after a domain change;
-    // re-read diag(M) at the next starter. Then check (or project) IC compliance of
+    // re-read diag(M) before the next solve. Check (or project) IC compliance of
     // the committed (u0, v0) against every constraint group — Ut/Vhalf currently hold
     // them. enforceIC() needs no mass (it uses L, delta only), so it is safe here.
     massBuilt = false;
@@ -392,6 +384,107 @@ int CentralDifferenceLadruno::domainChanged()
         // silently skipped — warn once is handled by the handler path).
     }
 
+    // Ladruno (WP-1528 R1): preserve Vhalf, Aprev, dtOld, prevKE, and cflStepCount
+    // across a model change if and only if every current free direction existed at the
+    // last commit and its committed (u, v) equals what this integrator committed last,
+    // bit for bit (independent of equation numbering). Any mismatch anywhere (reset,
+    // restore, setNodeVel, new node, removed fix, -projectICs snap, or prior failed
+    // step) starts the whole model anew via the first-step starter.
+    bool canPreserve = false;
+    Domain *theDomain = theModel->getDomainPtr();
+    if (hasLastCommitted && dtOld > 0.0 && theDomain != 0) {
+        Vector nextVhalf(size);
+        Vector nextAprev(size);
+        std::vector<char> covered((size_t)size, 0);
+        int nCovered = 0;
+        bool allMatch = true;
+
+        NodeIter &theNodes = theDomain->getNodes();
+        Node *nodePtr = 0;
+        while ((nodePtr = theNodes()) != 0) {
+            DOF_Group *dg = nodePtr->getDOF_GroupPtr();
+            if (dg == 0)
+                continue;
+            const ID &id = dg->getID();
+            const int idSize = id.Size();
+            bool hasFree = false;
+            for (int i = 0; i < idSize; ++i) {
+                if (id(i) >= 0) {
+                    hasFree = true;
+                    break;
+                }
+            }
+            if (!hasFree)
+                continue;
+
+            auto it = lastCommittedByNode.find(nodePtr->getTag());
+            if (it == lastCommittedByNode.end()) {
+                allMatch = false;
+                break;
+            }
+            const CommittedNodeState &st = it->second;
+            if ((int)st.isFree.size() != idSize) {
+                allMatch = false;
+                break;
+            }
+            const Vector &cDisp = dg->getCommittedDisp();
+            const Vector &cVel  = dg->getCommittedVel();
+            if (cDisp.Size() < idSize || cVel.Size() < idSize) {
+                allMatch = false;
+                break;
+            }
+            for (int i = 0; i < idSize; ++i) {
+                const int loc = id(i);
+                if (loc < 0)
+                    continue;
+                if (loc >= size || !st.isFree[(size_t)i]) {
+                    allMatch = false;
+                    break;
+                }
+                const double uNow = (*Ut)(loc);
+                const double vNow = (*Vhalf)(loc);
+                const double uDoc = cDisp(i);
+                const double vDoc = cVel(i);
+                if (std::memcmp(&uNow, &st.u[(size_t)i], sizeof(double)) != 0 ||
+                    std::memcmp(&vNow, &st.vFull[(size_t)i], sizeof(double)) != 0 ||
+                    std::memcmp(&uDoc, &st.u[(size_t)i], sizeof(double)) != 0 ||
+                    std::memcmp(&vDoc, &st.vFull[(size_t)i], sizeof(double)) != 0) {
+                    allMatch = false;
+                    break;
+                }
+                nextVhalf(loc) = st.vHalf[(size_t)i];
+                nextAprev(loc) = st.aPrev[(size_t)i];
+                if (!covered[(size_t)loc]) {
+                    covered[(size_t)loc] = 1;
+                    ++nCovered;
+                }
+            }
+            if (!allMatch)
+                break;
+        }
+
+        if (allMatch && nCovered == size) {
+            *Vhalf = nextVhalf;
+            *Aprev = nextAprev;
+            firstStep = false;
+            canPreserve = true;
+        }
+    }
+
+    if (!canPreserve) {
+        firstStep = true;
+        dtOld = 0.0;
+        cflStepCount = 0;
+        committedCflStepCount = 0;
+        // The KE-proxy divergence baseline is stale across a fresh start (a smaller /
+        // re-numbered model would compare its fresh KE against the old model's) — the
+        // breaker re-arms on the first nonzero KE of the new mesh.
+        prevKE = 0.0;
+        committedPrevKE = 0.0;
+        hasLastCommitted = false;
+        lastCommittedByNode.clear();
+    }
+
     // dt_cr is computed here unconditionally (ADR C4): CriticalTimeStep runs its
     // OWN LAPACK eigensolve of K v = lambda M v, so it needs neither a dt nor the
     // factored global SOE. This makes the criticalTimeStep() query valid BEFORE the
@@ -407,7 +500,7 @@ int CentralDifferenceLadruno::domainChanged()
         aemCflRefused = true;
         return -1;
     }
-    if (compute_critical_timestep == 2)   // recompute cadence: mark fresh-needed
+    if (!canPreserve && compute_critical_timestep == 2)   // recompute cadence: mark fresh-needed
         compute_critical_timestep = 1;
 
     const double inf = std::numeric_limits<double>::infinity();
@@ -525,10 +618,34 @@ int CentralDifferenceLadruno::revertToLastStep(void)
     // Re-arm the starter: the next newStep(dt_retry) rebuilds the TRUE
     // v_{-1/2} = v_n - dt_retry/2 a_n at the retry dt (this also repairs a
     // starter that failed halfway through, after mutating Vhalf).
+    // Ladruno (WP-1528 R1/R5): clear dtOld and the committed snapshot so a
+    // failed step (incl. -cflAbort -2) always starts anew, also if a model
+    // change follows before the retry.
     firstStep = true;
+    dtOld = 0.0;
+    hasLastCommitted = false;
+    lastCommittedByNode.clear();
     updateCount = 0;
     prevKE = committedPrevKE;                     // keep the -divergence breaker armed
     cflStepCount = committedCflStepCount;         // keep the -recompute cadence
+    return 0;
+}
+
+// Ladruno (WP-1528 R1/R2): drop the cached leap-frog snapshot on `reset` so the
+// next run always starts anew via the starter (even if committed u and v were 0).
+int CentralDifferenceLadruno::revertToStart(void)
+{
+    firstStep = true;
+    dtOld = 0.0;
+    hasLastCommitted = false;
+    lastCommittedByNode.clear();
+    updateCount = 0;
+    prevKE = 0.0;
+    committedPrevKE = 0.0;
+    cflStepCount = 0;
+    committedCflStepCount = 0;
+    massBuilt = false;
+    massTangentValid = false;
     return 0;
 }
 
@@ -663,6 +780,7 @@ int CentralDifferenceLadruno::newStep(double _deltaT)
     // Vhalf = v_0 and Ut = u_0, so a load already applied at rest gets a consistent
     // a_0 (this is the fix the legacy CD classes never made). The SOE is formed and
     // factored HERE (it is not in domainChanged()).
+    const bool startingFresh = firstStep;
     if (firstStep) {
         firstStep = false;
 
@@ -702,11 +820,32 @@ int CentralDifferenceLadruno::newStep(double _deltaT)
         if (theProjector != 0)
             theProjector->project(*Aprev);       // Ladruno: project a_0 onto the manifold
         Vhalf->addVector(1.0, *Aprev, -0.5 * deltaT);   // v_{-1/2} = v_0 - dt/2 a_0 (projected)
+    } else if (theProjector != 0 && !massBuilt) {
+        // Ladruno (WP-1528 R1 + ADR-30): after a model change that preserved the
+        // leap-frog state (firstStep == false), the starter did not run. Form the
+        // mass matrix and build the projector mass NOW, before the first solve
+        // factors the Diagonal SOE in place; otherwise all ties are lost.
+        if (this->formTangent(CURRENT_TANGENT) < 0) {
+            opserr << "CentralDifferenceLadruno::newStep() - projector: formTangent failed\n";
+            return -3;
+        }
+        if (theProjector->buildMass(theLinSOE) < 0) {
+            opserr << "CentralDifferenceLadruno::newStep() - projector "
+                      "buildMass failed (massless DOF / non-Diagonal SOE)\n";
+            return -3;
+        }
+        massBuilt = true;
     }
 
-    // ---- Leap-frog advance (ADR How) ------------------------------------------
-    // v_{n+1/2} = v_{n-1/2} + dt a_n ;   u_{n+1} = u_n + dt v_{n+1/2}
-    Vhalf->addVector(1.0, *Aprev, deltaT);   // Vhalf is now v_{n+1/2}
+    // ---- Leap-frog advance (ADR How; Ladruno WP-1528 R5, #1528) ---------------
+    // Vhalf sits half an OLD committed step before t_n, and the new half-step
+    // velocity belongs half a NEW step after t_n, so the interval is
+    // (dtOld + deltaT) / 2. On a fresh start the starter just placed Vhalf at
+    // t_n - deltaT / 2, so the interval is deltaT.
+    const double dtHalf = (startingFresh || dtOld <= 0.0 || dtOld == deltaT)
+                              ? deltaT
+                              : 0.5 * (dtOld + deltaT);
+    Vhalf->addVector(1.0, *Aprev, dtHalf);   // Vhalf is now v_{n+1/2}
     Ut->addVector(1.0, *Vhalf, deltaT);      // Ut    is now u_{n+1}
 
     // Set the trial state for the (M-only) solve of a_{n+1}. Accel = 0 so the
@@ -871,7 +1010,58 @@ int CentralDifferenceLadruno::commit(void)
     }
 
     // Time was already advanced inside newStep()/update() via updateDomain(newtime, dt).
-    return theModel->commitDomain();
+    int rc = theModel->commitDomain();
+    if (rc < 0)
+        return rc;
+
+    // Ladruno (WP-1528 R1 & R5): record the committed step size and a per-node
+    // snapshot of committed (u, v_full) together with (v_half, a_prev) for every
+    // free direction, dropping any removed nodes.
+    dtOld = deltaT;
+    lastCommittedByNode.clear();
+    hasLastCommitted = false;
+    Domain *theDomain = theModel->getDomainPtr();
+    if (theDomain != 0 && Ut != 0 && Vhalf != 0 && Aprev != 0 && Vfull != 0) {
+        const int size = Ut->Size();
+        std::vector<char> covered((size_t)size, 0);
+        int nCovered = 0;
+        NodeIter &theNodes = theDomain->getNodes();
+        Node *nodePtr = 0;
+        while ((nodePtr = theNodes()) != 0) {
+            DOF_Group *dg = nodePtr->getDOF_GroupPtr();
+            if (dg == 0)
+                continue;
+            const ID &id = dg->getID();
+            const int idSize = id.Size();
+            const Vector &cDisp = dg->getCommittedDisp();
+            const Vector &cVel  = dg->getCommittedVel();
+            if (cDisp.Size() < idSize || cVel.Size() < idSize)
+                continue;
+            CommittedNodeState st;
+            st.isFree.assign((size_t)idSize, 0);
+            st.u.assign((size_t)idSize, 0.0);
+            st.vFull.assign((size_t)idSize, 0.0);
+            st.vHalf.assign((size_t)idSize, 0.0);
+            st.aPrev.assign((size_t)idSize, 0.0);
+            for (int i = 0; i < idSize; ++i) {
+                const int loc = id(i);
+                if (loc >= 0 && loc < size) {
+                    st.isFree[(size_t)i] = 1;
+                    st.u[(size_t)i]      = cDisp(i);
+                    st.vFull[(size_t)i]  = cVel(i);
+                    st.vHalf[(size_t)i]  = (*Vhalf)(loc);
+                    st.aPrev[(size_t)i]  = (*Aprev)(loc);
+                    if (!covered[(size_t)loc]) {
+                        covered[(size_t)loc] = 1;
+                        ++nCovered;
+                    }
+                }
+            }
+            lastCommittedByNode[nodePtr->getTag()] = std::move(st);
+        }
+        hasLastCommitted = (nCovered == size && size > 0);
+    }
+    return rc;
 }
 
 // Modal-damping hook (ADR C5): returns the LAGGED half-step velocity. At every

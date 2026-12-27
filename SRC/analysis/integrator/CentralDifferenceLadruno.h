@@ -109,6 +109,8 @@
 #include <TransientIntegrator.h>
 #include <CriticalTimeStep.h>   // CTSLumping, CTSResult, computeCriticalTimeStep()
 #include <LadrunoProjectionConsumer.h>   // Ladruno: ADR-30 explicit constraint projection
+#include <unordered_map>        // Ladruno (WP-1528 R1): per-node committed leap-frog snapshot
+#include <vector>
 
 class DOF_Group;
 class FE_Element;
@@ -176,6 +178,7 @@ public:
     // well-defined second-order restart (the starter evaluates C·v at the
     // full-step v_n instead of the lagged v_{n+1/2}).
     int revertToLastStep(void);
+    int revertToStart(void) override;   // Ladruno (WP-1528 R1/R2): drop cached half-step state on reset
 
     // Modal-damping hook: returns the LAGGED half-step velocity (ADR C5).
     const Vector &getVel(void);
@@ -249,6 +252,21 @@ protected:
 private:
     // Time step
     double deltaT;
+    double dtOld;      // Ladruno (WP-1528 R5, #1528): step size of the last COMMITTED step (0 = none)
+
+    // Ladruno (WP-1528 R1): committed free-DOF state keyed by (nodeTag, dofIndex)
+    // so domainChanged() can keep Vhalf, Aprev, dtOld, prevKE and cflStepCount across
+    // equation renumbering whenever every free direction's committed (u, v) is
+    // unchanged bit for bit. Transient — NOT serialized.
+    struct CommittedNodeState {
+        std::vector<int>    isFree;
+        std::vector<double> u;
+        std::vector<double> vFull;
+        std::vector<double> vHalf;
+        std::vector<double> aPrev;
+    };
+    std::unordered_map<int, CommittedNodeState> lastCommittedByNode;
+    bool hasLastCommitted;
 
     // Primary leap-frog state
     Vector *Ut;        // displacement u_n (advanced to u_{n+1} during newStep)
