@@ -461,7 +461,11 @@ def _bent_strip(shell, sign):
     ops.nDMaterial('PlateRebar', 4, 3, 0.0)
     ops.nDMaterial('PlateRebar', 5, 3, 90.0)
     ops.section('LayeredShell', 10, 5, 4, 0.004, 5, 0.004, 2, 0.184, 5, 0.004, 4, 0.004)
-    ops.element(element, 1, 1, 2, 3, 4, 10, *options)
+    if element == 'ASDShellT3':
+        ops.element(element, 1, 1, 2, 3, 10, *options)
+        ops.element(element, 2, 1, 3, 4, 10, *options)
+    else:
+        ops.element(element, 1, 1, 2, 3, 4, 10, *options)
     ops.timeSeries('Linear', 1)
     ops.pattern('Plain', 1, 1)
     for n in (3, 4):
@@ -480,14 +484,18 @@ def _bent_strip(shell, sign):
     return ops.nodeDisp(3, 6) - before
 
 
-@pytest.mark.parametrize('shell', ['Q4-drillingNL', 'Q4-noeas-drillingNL'])
-def test_bending_softens_the_drilling_stiffness(shell):
-    """By as much as the bars yielded, 0.99, whichever face is in tension."""
+@pytest.mark.parametrize('shell, softer', [
+    ('Q4-drillingNL', 20), ('Q4-noeas-drillingNL', 20), ('T3-reduced-drillingNL', 1.1)])
+def test_bending_softens_the_drilling_stiffness(shell, softer):
+    """The bars yielded, 0.99 of the bending stiffness is gone; whichever face is in
+    tension. Two triangles resist the twist mostly with their membrane."""
     element, options = DRILLING_NL[shell]
-    linear = tuple(o for o in options if o != '-drillingNL') + ('-drillingStab', 1.0)
+    linear = tuple(o for o in options if o != '-drillingNL')
+    if element == 'ASDShellQ4':
+        linear += ('-drillingStab', 1.0)
     stiff = _bent_strip((element, linear), 1)
     soft = [_bent_strip(DRILLING_NL[shell], sign) for sign in (1, -1)]
-    assert soft[0] > 20 * stiff > 0
+    assert soft[0] > softer * stiff > 0
     assert abs(soft[1] / soft[0] - 1) < 1e-6
 
 
