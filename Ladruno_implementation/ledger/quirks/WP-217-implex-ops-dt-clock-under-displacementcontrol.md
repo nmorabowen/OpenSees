@@ -55,3 +55,11 @@ date: 2026-10-29
   The harness now runs these variants and flags `clock` on the confounded ones.
 - **Guidance:** prefer LoadControl (sp) or `-implexAlpha 0` for IMPL-EX RC runs. Moving the RC
   materials to `LadrunoImplexClock.h` is an open follow-up.
+
+#### Follow-up (WP-260r): the ASD materials, opt-in
+
+- `ASDConcrete3D`, `ASDConcrete1D` and `ASDSteel1D` have the same live `ops_Dt` ratio. It cost the d6a wall about
+  nine iterations per step under `DisplacementControl`. `-implexClock step` fixes the ratio at 1. The default is
+  unchanged, and there is no `pseudo` (#1488). See `Ladruno_implementation/260r_asd_implex_clock.md`.
+- One live-clock material is enough to lose the two-iteration steps, so set the flag on all of them.
+  `LadrunoConcrete3D`, `LadrunoRCConcrete` and `LadrunoRCFiniteStrain` are still on the live clock.

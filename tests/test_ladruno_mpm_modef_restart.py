@@ -15,7 +15,7 @@ only; Q5: G3 on the two Python shapes, plus same-process Tcl for LadrunoJ2; Q7: 
 * G2 -- 232m's C4 slide deck saved mid-slide (step 2500 of 5000).
 * G3 -- one deck per admitted material family, and a route-S two-phase body.
 * G4 -- pack v6 next to v5 in mode A; a hand-patched v5 "mode F" pack is refused; D3's upgrade
-  WARNINGs.
+  WARNINGs; a pack from before `mpm tangent` restores as `reduced`, with a WARNING (WP-318).
 * G5 -- D5 (a mode-F save before the first step), and mode A's pre-step refusal still in force.
 
 Every run is a child process (tests/ladruno_mpm_modef_restart_harness.py); "equal" is a digest
@@ -127,7 +127,7 @@ def _dp_norm_ep(pre):
 def _g1_preconditions(pre):
     assert _dp_norm_ep(pre) > 0.0, "G1 precondition: no DruckerPrager particle has yielded at the save"
     c = pre["contact"]
-    assert len(c) == 16, c
+    assert len(c) == 22, c                # WP-319, A4.5
     assert c[0] == 1.0 and c[2] > 0 and c[10] > 0 and c[7] != 0.0, \
         f"G1 precondition: contact is not live at the save (nPair, ctSteps, Jn) = {c[2], c[10], c[7]}"
 
@@ -637,11 +637,20 @@ def _lst(v):
     return [float(x) for x in v] if isinstance(v, (list, tuple)) else [float(v)]
 
 
-def _mode_a(ops, x0=0.0, two_bodies=False):
+def _mode_a(ops, x0=0.0, two_bodies=False, tangent="reduced"):
+    """tangent=None: the default. WP-318: a pack older than version 10 restores with the older matrix,
+    `reduced`; `full` converges to the same answer along another path, so its last bits differ. The rows that
+    compare such a pack bit for bit with a run of this build therefore run `reduced` too. A build without the
+    command has only that matrix."""
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
     ops.nDMaterial("ElasticIsotropic", 1, 1.0e3, 0.3)
     ops.mpm("grid", 1, "-origin", x0, 0.0, "-h", 0.5, "-cells", 6, 4, "-basis", "gimp")
+    if tangent:
+        try:
+            ops.mpm("tangent", tangent)
+        except Exception:
+            pass
     ops.mpm("mode", "quasiStatic")
     ops.mpm("body", 1, "box", 0.0, 0.0, 1.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", 1.0)
     if two_bodies:
@@ -671,7 +680,10 @@ def _state(ops):
             for v in [_lst(ops.mpm("particleData", f))]}
 
 
-RESET_TALLY = [0.0, -1.0] + [0.0] * 14
+def _reset_tally(q):
+    """The reset tallies: 22 values (WP-319, A4.5)."""
+    assert len(q) == 22, q
+    return [0.0, -1.0] + [0.0] * (len(q) - 2)
 
 
 _MODEA_NOWIPE_CHILD = r"""
@@ -763,13 +775,58 @@ def test_g4_v6_and_v5_restore_alike(tmp_path):
     got = {}
     for tag in (1, 2):
         _restore(ops, db, tag)
-        assert _lst(ops.mpm("debug", "contact")) == RESET_TALLY, tag
+        q = _lst(ops.mpm("debug", "contact"))
+        assert q == _reset_tally(q), tag
         assert _lst(ops.mpm("debug", "contact", "rows")) == [], tag
         _analysis(ops)
         s0 = _state(ops)
         ops.mpm("analyze", 2, 0.25)
         got[tag] = (s0, _state(ops))
     assert got[1] == got[2]
+
+
+def test_g4_older_pack_restores_reduced_with_a_warning(tmp_path):
+    """WP-318, what a user gets: a default mode-A run (`mpm tangent full`) saved as this version and as
+    version 7, the last one without the setting. The current pack restores `full` and says nothing. The older
+    one restores `reduced` with one WARNING that names the command. It converges to the same answer (1e-8 of
+    the largest displacement), and `mpm tangent full` after the restore gives the bits of the uninterrupted
+    run."""
+    ops = _ops()
+    db = str(tmp_path / "older")
+    _mode_a(ops, tangent=None)
+    assert int(ops.mpm("info", "tangent")) == 1
+    x0 = _lst(ops.mpm("particleData", "x"))
+    ops.mpm("analyze", 2, 0.25)
+    ops.database("File", db)
+    ops.save(1)
+    ops.mpm("debug", "packVersion", 7)
+    ops.save(2)
+    ops.mpm("analyze", 2, 0.25)
+    ref, x_ref = _state(ops), _lst(ops.mpm("particleData", "x"))
+
+    def go_on(tag, tangent=None):
+        with _cap() as cap:
+            _restore(ops, db, tag)
+        restored = int(ops.mpm("info", "tangent"))
+        if tangent:
+            ops.mpm("tangent", tangent)
+        _analysis(ops)
+        ops.mpm("analyze", 2, 0.25)
+        return cap.text, restored
+
+    warn = "WARNING mpm restart pack -- version 7 carries no tangent setting"
+    text, restored = go_on(1)
+    assert restored == 1 and "tangent setting" not in text, text
+    assert _state(ops) == ref
+    text, restored = go_on(2)
+    assert restored == 0 and text.count(warn) == 1 and "'mpm tangent reduced'" in text, text
+    assert "active grid nodes may differ" not in text, text      # equal particle masses: no second sentence
+    x = _lst(ops.mpm("particleData", "x"))
+    largest = max(abs(a - b) for a, b in zip(x_ref, x0))
+    assert 0.0 < max(abs(a - b) for a, b in zip(x, x_ref)) <= 1e-8 * largest
+    go_on(2, "full")
+    assert _state(ops) == ref
+    ops.wipe()
 
 
 def _vects(db):
@@ -834,7 +891,8 @@ def test_g4_mode_f_v5_request_upgrades(tmp_path):
     assert "WARNING mpm restart pack -- version 5" in cap.text and "mode F" in cap.text, cap.text
     _restore(ops, db, 1)
     assert _lst(ops.mpm("debug", "contact", "rows")) == [1.0, 2.0, 0.3]
-    assert struct.pack("<16d", *_lst(ops.mpm("debug", "contact"))) == struct.pack("<16d", *tally)
+    n = len(tally)
+    assert struct.pack(f"<{n}d", *_lst(ops.mpm("debug", "contact"))) == struct.pack(f"<{n}d", *tally)
     ops.wipe()
 
 

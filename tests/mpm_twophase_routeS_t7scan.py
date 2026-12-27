@@ -28,7 +28,10 @@ def spec():
         f[0] = float(sys.argv[5])
         sp["fluid"] = tuple(f)
     if twin:
+        # No pore pressure, so nothing to drain: the pfix goes with the fluid. It never acted here,
+        # and since WP-1435 the engine refuses it on a single-phase model.
         sp.pop("fluid")
+        sp.pop("pfix")
     return sp
 
 

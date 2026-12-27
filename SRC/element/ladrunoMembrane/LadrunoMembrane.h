@@ -36,6 +36,7 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 class Node;
@@ -155,6 +156,11 @@ private:
   // WP-204: in-plane displacement of every external node in the e1/e2 frame
   void gatherInPlaneDisp(std::vector<double> &ur) const;
   double tangentScale(void);
+  // #1546: a load that would be lost
+  enum class Lost { frame, loadType };
+  bool frameTakesLoad(int frameIdx) const;
+  bool loseLoad(Lost what, int tag);
+  void reportFrame(int frameIdx, const char *className, const char *why);
 
   std::vector<int> m_polyNodeTags;
   std::vector<int> m_frameTags;
@@ -204,6 +210,15 @@ private:
   std::vector<CachedSubLoad> m_unitSubLoads;
   std::vector<double> m_unitSupportAreas;
   std::vector<std::unique_ptr<ElementalLoad>> m_activeBeamLoads;
+
+  // #1546: ElementalLoad::applyLoad drops addLoad's code, so a refused load is
+  // remembered here: update() and commitState() fail while m_loadLost is set.
+  // zeroLoad() clears it. m_lostReported (frame tags, load types) keeps the message
+  // to one per rejection; it is emptied by a load without rejection and after a revert.
+  enum class Revert { none, reverted, reloaded };
+  bool m_loadLost = false;
+  std::vector<std::pair<Lost, int>> m_lostReported;
+  Revert m_revert = Revert::none;
 
   Vector m_appliedTotalLoad;
   double m_appliedNormalPressure;

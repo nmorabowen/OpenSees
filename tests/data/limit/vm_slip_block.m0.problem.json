@@ -1,0 +1,148 @@
+{
+ "arrays": "vm_slip_block.m0.problem.npz",
+ "boundary_sets": [
+  {
+   "kind": "symmetry",
+   "name": "wall1"
+  },
+  {
+   "kind": "symmetry",
+   "name": "wall0"
+  },
+  {
+   "kind": "fixed",
+   "name": "base"
+  },
+  {
+   "kind": "fixed",
+   "name": "foot0"
+  },
+  {
+   "kind": "fixed",
+   "name": "foot1"
+  },
+  {
+   "footing": 0,
+   "kind": "footing",
+   "name": "side0"
+  },
+  {
+   "footing": 0,
+   "kind": "footing",
+   "name": "side1"
+  },
+  {
+   "footing": 0,
+   "kind": "footing",
+   "name": "top"
+  }
+ ],
+ "conventions": {
+  "facets": "opposite_vertex_outward",
+  "footing_resultant": "footing_on_soil",
+  "sign": "tension_positive",
+  "strain_rate_shear": "engineering",
+  "stress_shear": "tensor",
+  "tet10": "vtk",
+  "voigt": [
+   "xx",
+   "yy",
+   "zz",
+   "xy",
+   "yz",
+   "zx"
+  ]
+ },
+ "domain": {
+  "exterior_load_free": true,
+  "ground": null,
+  "symmetry_sets": [],
+  "target": "box",
+  "truncation_sets": []
+ },
+ "footings": [
+  {
+   "interface_law": "bonded",
+   "name": "plate",
+   "x_ref": [
+    0.5,
+    3.0,
+    0.5
+   ]
+  }
+ ],
+ "format": "ladruno-limit-problem",
+ "format_version": 0,
+ "length_scale": 3.0,
+ "name": "vm_slip_block:1x3x1",
+ "problem_sha256": "bfca3b70283d71b277e867140dd38ebab85a6ed16a809de7e8a95613ef49f84f",
+ "queries": [
+  {
+   "F0": [
+    [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   ],
+   "F1": [
+    [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   ],
+   "form": "ray",
+   "id": "q",
+   "restrained": [
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     2
+    ],
+    [
+     0,
+     3
+    ],
+    [
+     0,
+     4
+    ],
+    [
+     0,
+     5
+    ]
+   ]
+  }
+ ],
+ "regions": [
+  {
+   "b0": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "b1": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "criterion": "von_mises",
+   "k": 1.0,
+   "name": "soil"
+  }
+ ],
+ "units": {
+  "force": "kN",
+  "length": "m"
+ }
+}

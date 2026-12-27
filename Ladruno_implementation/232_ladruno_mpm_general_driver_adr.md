@@ -87,6 +87,12 @@ first-class front and back end in apeGmsh. FE and MPM in one model is a later ph
 - **An explicit FE–MPM seam.** v1 couples MPM only to rigid or prescribed-motion bodies expressed as
   grid conditions, and explicit mode **refuses a Domain with free FE DOFs**. A deformable FE–MPM
   seam comes later, implicit first (§9).
+
+  > **Amendment (WP-232n, 2026-12-25) to this non-goal.** The seam exists in mode A since WP-232n (#1325,
+  > #1503): `mpm seam` ties FE nodes to the grid of single-phase bodies on the assembled solver, bonded
+  > only. Its scope is in "Amendment (232n kickoff, 2026-12-16)" after the §8 table, its spec in
+  > `tests/mpm_seam_interface.md`. Explicit mode still refuses a Domain with free FE DOFs.
+
 - **Parallel.** Serial in v1; the engine threads its own particle loop only for materials on the
   WP-107 allowlist, which today contains no soil model (W14).
 - **FE → MPM handoff.** It needs a material state-transfer primitive (`getHistory` / `setHistory`).
@@ -1143,6 +1149,35 @@ which the driver refuses); its test arrives with the first admitted length consu
 >   - The early-contact distance (R row, 3.03 h at R/4) was measured before K5′ and is superseded;
 >     it was not re-measured with the gap check.
 
+> **Amendment (232n kickoff, 2026-12-16): phase 8's scope, its tie and its gates, fixed before any
+> seam number.** The brief is `wp-briefs.md` "232n" (owner rulings Q1–Q6, decisions N-K1…N-K10,
+> gates N0–N13, PB-R2 deferred). Base: `ladruno` @ `4adddfa3d` (WP-306 and the
+> `ladruno-v20261216` release included).
+>
+> - **Scope.** FE elements (beams or solids) share one implicit mode-A analysis with MPM particles,
+>   2D plane strain and 3D, transient and quasi-static, every shipped basis. Mode F keeps its
+>   free-FE-DOF refusal, and so does the WP-298 matrix-free driver, which sees no Domain.
+> - **The tie** (Q1). Each tied FE node gets a seam tie element, re-pointed every step, on
+>   `LadrunoEmbeddedNode`'s kernel (penalty with `-k auto`, or AL). Its weights are the engine's own
+>   basis at the node's step-start position, renormalised over the kept support by the 232f rule.
+>   Its gap is incremental, because a grid node's committed displacement is zero at each step start:
+>   g0 is re-captured every step.
+> - **Bonded only** (Q2). Separation and slip are 232o's.
+> - **The refusal** (Q3). It is lifted in mode A. An untied FE node inside the particles is refused
+>   unless the user marks it `-free`.
+> - **Beam nodes** (Q1's condition, Q5). Seam nodes may carry 3 or 6 DOF. The tie's matrix covers
+>   every DOF of the node, and its rotational rows and columns are zero. Rotations stay free, and a
+>   rotation option on a seam row is refused.
+> - **Restart** (Q4). It ships: `MPM_PACK_VERSION` 7 → 8, and an older pack restores with no seam
+>   rows.
+> - **Seam rows born after a stage** (Q6, N-K9). A row added between `mpm analyze` calls is born
+>   force-free at the current state. Gate N13 holds this; the mutant `SEAMBORNREF` turns it red.
+> - **References** are closed forms, the numpy oracle written from `tests/mpm_seam_interface.md`
+>   alone, and pure-FE decks of the same geometry, never MPM. The line-pile gates (N5b′ / N5c′)
+>   compare at matched resolution, because an embedded line pile has no mesh-converged FE limit. A
+>   physical pile claim is PB-R2, registered against piles-validation R2's D_ext and deferred until
+>   scale allows it.
+
 ## 9. The first slice and the phase order
 
 **Slice 1 — the fork and apeGmsh together, contract first.**
@@ -1376,6 +1411,21 @@ ADR-88).
   upgrade, a save before the first step. Amendments at §1 and §5.2; spec `tests/mpm_interface.md`
   §6.9; gates `tests/test_ladruno_mpm_modef_restart.py`; mutants `RSTFRESH`, `RSTNOTALLY`,
   `RSTNOROWS` (MPM codes 7-9).
+- **2026-12-25** — #1503: six MPM pull requests in one merge, on top of #1484. They are WP-232n (#1325, phase 8's
+  tied seam), WP-320 (#1456), WP-318 (#1454), WP-1435 (#1466), WP-319 (#1455) and the sign of `DruckerPrager`'s
+  kinematic hardening (#1457). Restart pack 11 holds the seam rows, the gaps, the tangent setting and the contact
+  tallies. The owner decided the points below the same day, except where one is called open. No band changed:
+  - WP-232n: N8's point at s = 0.15 m (11.71 %, band 10 %) stays as registered and is a recorded miss. N10's
+    second row is a miss too (#1107), and still open. Plan §0e, `tests/mpm_seam_verification_plan.md`.
+  - WP-320: O5 at a = 3 (1.0522 against 1.05) and O6 (falls of 9.2 % and 8.3 % against 80 %, cause #1462) are
+    recorded misses. An open particle still cannot go back to an elastic stage. The scope
+    is `DruckerPrager` only for now (#1470, #1471). Form M is still open. `320_mpm_opening_memory.md` §13.
+  - WP-318: the default of `mpm tangent` is `full`. A like-with-like reference for T8 is still open.
+    `318_mpm_modea_tangent.md`.
+  - WP-319: C5's force at a/16 (0.964, band 2 %) is a recorded miss. From the next round on K-C5s must hold for
+    0.2 s before a reading. C5's convergence clause misses too, and its wording is still open.
+    `319_mpm_contact_normal.md` §5.
+  - WP-1435: the four refusals beyond its first list stay. `1435_mpm_refuse_or_honour.md`.
 
 ---
 

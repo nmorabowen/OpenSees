@@ -25,6 +25,8 @@
 // Implements a standard 10-node tetrahedron element.
 //
 // This element has 4 Gauss points of integration.
+// Ladruno (#1566): stiffness/stress use the 4 Gauss points; inertia terms use
+// a 14-point degree-5 positive-weight tetrahedral rule (Walkington 2000).
 //
 //
 // ============================================================================
@@ -148,6 +150,8 @@ private :
 
   //Number of Gauss-points
   enum {NumGaussPoints=4};
+  // Ladruno (#1566): 14-point degree-5 quadrature for inertia terms only.
+  enum {NumMassGaussPoints=14};
   enum {NumNodes=10};
   enum {NumDOFsPerNode=3};
   enum {NumStressComponents=6};
@@ -209,6 +213,10 @@ private :
 
     //inertia terms
     void formInertiaTerms( int tangFlag ) ;
+
+    // Ladruno (#1566): Jacobian determinant only (same xsj convention as shp3d)
+    // for curved elements in formInertiaTerms without computing dN/dx.
+    static double jacobianDet( const double zeta[4], const double crd[3][NumNodes] ) ;
 
     //form residual and tangent
     void formResidAndTangent( int tang_flag ) ;

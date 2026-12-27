@@ -38,7 +38,7 @@ _MKL = r"C:\Program Files (x86)\Intel\oneAPI\mkl\latest\bin"
 _ICOMP = r"C:\Program Files (x86)\Intel\oneAPI\compiler\latest\bin"
 for d in (MODDIR, _IMPI, _LIBFABRIC, _MKL, _ICOMP):
     if d and os.path.isdir(d):
-        os.add_dll_directory(d)
+        getattr(os, "add_dll_directory", str)(d)  # Windows only
 os.environ["PATH"] = os.pathsep.join(
     [p for p in (_IMPI, _LIBFABRIC, MODDIR, os.environ.get("PATH", "")) if p])
 sys.path.insert(0, MODDIR)

@@ -112,6 +112,20 @@ a `.bat` with any Unix-side tool, check:
 file Ladruno_scripts/build.bat   # must say "with CRLF line terminators"
 ```
 
+## Linux: `build.sh`
+
+`build.sh` runs Conan, CMake and Ninja inside the container described by `linux/Containerfile` and fills `dist/`; `test`
+runs Zone-A on it, `test-mpi` the tests that launch ranks, and `install` puts it in a venv. Usage is in the script's header and in
+[`BUILDING.md`](../BUILDING.md#linux). The image pins GCC, Conan, numpy and the other test packages to the versions of a
+green Zone-A run, so when a test fails here and not in CI, look for what differs before blaming the engine. Three
+differences found while writing it, each of which looked like an engine failure:
+
+- **LAPACK.** With MKL in the image, `find_package(LAPACK)` picks it even for the MKL-free build. `build.sh` disables the
+  search, so the bundled `OTHER/LAPACK` is linked as in CI, and checks each binary's MKL dependencies.
+- **numpy.** 2.5 on an AVX-512 CPU moves six oracle tests that hold numpy to 1e-15.
+- **Waiting threads.** 8-thread tests beside a busy suite spin instead of sleeping and pass the 900 s limit, so `test`
+  sets `OMP_WAIT_POLICY=passive`.
+
 ## Release recipe (WP-166)
 
 1. Every Zone-A run on `ladruno` uploads artifact `opensees-linux-<sha>`

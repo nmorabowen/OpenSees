@@ -6886,6 +6886,7 @@ eigenAnalysis(ClientData clientData, Tcl_Interp *interp, int argc,
   int loc = 1;
   double shift = 0.0;
   bool findSmallest = true;
+  bool skipCheck = true;   // Ladruno #1557
 
 #if defined(_PARALLEL_INTERPRETERS) && defined(_LADRUNO_CMS)
   bool cms = strcmp(argv[1], "-ladrunoCMS") == 0 ||
@@ -7016,6 +7017,9 @@ eigenAnalysis(ClientData clientData, Tcl_Interp *interp, int argc,
 
     else if ((strcmp(argv[loc],"-findLargest") == 0))
       findSmallest = false;
+
+    else if (strcmp(argv[loc],"-noSkipCheck") == 0)   // Ladruno #1557
+      skipCheck = false;
     
     else if ((strcmp(argv[loc],"genBandArpack") == 0) || 
          (strcmp(argv[loc],"-genBandArpack") == 0) ||
@@ -7265,6 +7269,10 @@ eigenAnalysis(ClientData clientData, Tcl_Interp *interp, int argc,
     for (int i=0; i<requiredDataSize; i++)
       resDataPtr[i] = '\n';
     
+    // Ladruno #1557: per call, the SOE is reused
+    if (theEigenSOE != 0 && theEigenSOE->getClassTag() == EigenSOE_TAGS_ArpackSOE)
+      static_cast<ArpackSOE *>(theEigenSOE)->setSkipCheck(skipCheck);
+
     int result = 0;
 
     if (theStaticAnalysis != 0) {
@@ -7305,17 +7313,27 @@ eigenAnalysis(ClientData clientData, Tcl_Interp *interp, int argc,
       Tcl_SetResult(interp, resDataPtr, TCL_STATIC);
     }
 
+    // Ladruno #1555: a failed eigen leaves no modes of an earlier one behind
+    if (result != 0) {
+      EigenSOE::clearDomainModes(theDomain);
+      numEigen = 0;
+    }
+
     // Ladruno ADR-43: a FEAST failure (including a -certify Sturm/inertia
     // REFUSE) must stop the deck — mirroring OPS_eigenFeast's "analysis
-    // failed" error. Upstream classic swallows ARPACK failures (falls
-    // through to TCL_OK); that behavior is kept byte-identical for the
-    // non-FEAST solvers.
+    // failed" error. Ladruno #1555: so must a failure of any other solver.
+    // Upstream classic returned TCL_OK with an empty result, so a deck went on
+    // without modes; the Python interpreter always raised.
     if (result != 0 && typeSolver == EigenSOE_TAGS_LadrunoCMS) {
       opserr << "WARNING eigen -ladrunoCMS: analysis failed\n";
       return TCL_ERROR;
     }
     if (result != 0 && typeSolver == EigenSOE_TAGS_FeastEigenSOE) {
       opserr << "WARNING eigen -feast: analysis failed\n";
+      return TCL_ERROR;
+    }
+    if (result != 0) {   // Ladruno #1555
+      opserr << "WARNING eigen: analysis failed\n";
       return TCL_ERROR;
     }
 
@@ -12035,7 +12053,12 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
   // Ladruno WP-232m (C10): modes 4-6 are the MPM contact mutants; Ladruno WP-301 (G1m): 7-9 the restart mutants
   const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT", "NOAPPROACH", "NORMALFLIP", "NOFRICTION",
                               "RSTFRESH", "RSTNOTALLY", "RSTNOROWS", "RSTNOMF",   // Ladruno WP-303: + RSTNOMF
-                              "GVSTARTLESS", "RSTSILENT"};   // Ladruno WP-306 (H5): + 11, 12
+                              "GVSTARTLESS", "RSTSILENT",   // Ladruno WP-306 (H5): + 11, 12
+                              "SEAMNOG0", "SEAMONESIDE", "SEAMRAWS", "SEAMBORNREF",   // Ladruno WP-232n (N11): 13-16
+                              "ADMSKIP", "ARGDROP",                                   // Ladruno WP-1435 (A6): 17 and 18
+                              "GAPFORGET", "OPENDILATE",                              // Ladruno WP-320: 19 and 20
+                              "MATGEO", "MCUTGLOBAL", "MATMID", "MATFBAR", "MCUTLOCAL",    // Ladruno WP-318: 21 to 25
+                              "OLDNORMAL", "NOFALLBACK", "HELDNOISE"};   // Ladruno WP-319: 26, 27, 28
 
   // Ladruno: count derived from the table -- see the twin in
   // OpenSeesOutputCommands.cpp for why the hardcoded bound was a live hazard.

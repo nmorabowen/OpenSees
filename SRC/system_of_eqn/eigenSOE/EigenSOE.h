@@ -33,6 +33,7 @@ class Matrix;
 class Vector;
 class ID;
 class LinearSOE;
+class Domain;
 
 class EigenSOE : public MovableObject
 {
@@ -56,6 +57,10 @@ class EigenSOE : public MovableObject
      // methods to get the eigenvectors and eigenvalues
      virtual const Vector &getEigenvector(int mode);
      virtual double getEigenvalue(int mode);          
+
+     // Ladruno #1555: after an eigen that failed, drop the eigenvalues, node
+     // eigenvectors and modal properties that an earlier eigen left in the Domain
+     static void clearDomainModes(Domain &theDomain);
      
   protected:
      virtual int setSolver(EigenSolver &newSolver);

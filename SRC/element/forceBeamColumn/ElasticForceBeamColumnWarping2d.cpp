@@ -472,7 +472,13 @@ ElasticForceBeamColumnWarping2d::getResistingForce(void)
   static Vector Se(NEBD);
   this->computeBasicForces(Se);
 
-  return crdTransf->getGlobalResistingForce(Se, p0Vec);
+  const Vector &P = crdTransf->getGlobalResistingForce(Se, p0Vec);
+  if (rho == 0.0)
+    return P;
+
+  theVector = P;
+  theVector.addVector(1.0, load, -1.0);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
+  return theVector;
 }
 
 void
@@ -595,6 +601,7 @@ ElasticForceBeamColumnWarping2d::zeroLoad(void)
 {
   // This is a semi-hack -- MHS
   numEleLoads = 0;
+  load.Zero();   // Ladruno (#1563): -M*R*a_g of UniformExcitation
 
   return;
 }
@@ -745,24 +752,23 @@ ElasticForceBeamColumnWarping2d::computeSectionForces(Vector &sp, int isec)
 int 
 ElasticForceBeamColumnWarping2d::addInertiaLoadToUnbalance(const Vector &accel)
 {
-  // Check for a quick return
   if (rho == 0.0)
     return 0;
 
-  // get R * accel from the nodes
+  // Ladruno (#1563): accumulate -M*R*a_g with the element's own mass matrix
   const Vector &Raccel1 = theNodes[0]->getRV(accel);
-  const Vector &Raccel2 = theNodes[1]->getRV(accel);    
+  const Vector &Raccel2 = theNodes[1]->getRV(accel);
+  if (Raccel1.Size() != 4 || Raccel2.Size() != 4) {
+    opserr << "ElasticForceBeamColumnWarping2d::addInertiaLoadToUnbalance - incompatible RV size\n";
+    return -1;
+  }
 
-  double L = crdTransf->getInitialLength();
-  double m = 0.5*rho*L;
-
-  // Should be done through p0[0]
-  /*
-  load(0) -= m*Raccel1(0);
-  load(1) -= m*Raccel1(1);
-  load(3) -= m*Raccel2(0);
-  load(4) -= m*Raccel2(1);
-  */
+  static Vector Raccel(8);
+  for (int i = 0; i < 4; i++) {
+    Raccel(i) = Raccel1(i);
+    Raccel(i + 4) = Raccel2(i);
+  }
+  load.addMatrixVector(1.0, this->getMass(), Raccel, -1.0);
 
   return 0;
 }

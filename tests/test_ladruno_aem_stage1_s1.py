@@ -1398,5 +1398,145 @@ def test_r23_1_sms_builders_refuse_zero_mass_mp_slave(integrator_args, capfd):
     assert "zero-mass MP-constrained slave" in (captured.err + captured.out)
 
 
+# ---------------------------------------------------------------------------
+# Issue #1468: criticalTimeStep & SMS builders keep a separated Mode-A face
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("ndm", [2, 3])
+def test_issue_1468_separated_face_keeps_cfl_and_sms_stability(ndm, capfd):
+    """Issue #1468: a separated Mode-A face (2D and 3D) keeps its
+    criticalTimeStep and eleResponse('dtcr') bound both while open and while
+    closed again; explicit CentralDifferenceLadruno at 0.9*dt stays put under
+    constant compression; and both SMS mass-scaling builders
+    (CentralDifferenceSMS and CentralDifferenceSMSConsistent) see the separated
+    face as throttling and cap the post-scaling stable step identically."""
+    E, G, L, B, T, M = 30.0e9, 12.0e9, 0.8, 0.4, 0.25, 192.0
+    concrete = ["-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 2.0e6, 0.7, 0.25, 0.10, 0.002]
+
+    def _build_three_block():
+        ops.wipe()
+        if ndm == 2:
+            ops.model("basic", "-ndm", 2, "-ndf", 3)
+            for i in (1, 2, 3):
+                ops.node(i, L * (i - 1), 0.0)
+                ops.mass(i, M, M, 10.0)
+                ops.fix(i, int(i == 1), 1, 1)
+            for tag, e, g, law in ((1, E, G, concrete), (2, E / 1000.0, G / 1000.0, [])):
+                x = L * (tag - 0.5)
+                ops.element(
+                    "LadrunoAEMInterface2D", tag, tag, tag + 1,
+                    x, -B / 2.0, x, B / 2.0, T, 4,
+                    "-E", e, "-G", g, *law,
+                )
+        else:
+            ops.model("basic", "-ndm", 3, "-ndf", 6)
+            for i in (1, 2, 3):
+                ops.node(i, L * (i - 1), 0.0, 0.0)
+                ops.mass(i, M, M, M, 10.0, 10.0, 10.0)
+                ops.fix(i, int(i == 1), 1, 1, 1, 1, 1)
+            for tag, e, g, law in ((1, E, G, concrete), (2, E / 1000.0, G / 1000.0, [])):
+                x = L * (tag - 0.5)
+                ops.element(
+                    "LadrunoAEMInterface3D", tag, tag, tag + 1,
+                    x, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                    B, T, 2, 2,
+                    "-E", e, "-G", g, *law,
+                )
+
+    def _set_analysis(explicit: bool, integrator_args=("CentralDifferenceLadruno",)):
+        ops.wipeAnalysis()
+        ops.system("Diagonal" if explicit else "FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-10, 50)
+        ops.algorithm("Linear" if explicit else "Newton")
+        ops.integrator(*(integrator_args if explicit else ("LoadControl", 1.0)))
+        ops.analysis("Transient" if explicit else "Static")
+
+    def _step() -> tuple[float, float]:
+        _set_analysis(True)
+        assert ops.analyze(1, 1.0e-9) == 0
+        return float(ops.criticalTimeStep()), float(ops.eleResponse(1, "dtcr")[0])
+
+    def _move(pat_tag: int, u: float):
+        ops.timeSeries("Constant", pat_tag)
+        ops.pattern("Plain", pat_tag, pat_tag)
+        ops.sp(2, 1, u)
+        assert ops.analyze(1) == 0
+        ops.remove("loadPattern", pat_tag)
+
+    def _push(pat_tag: int, dt: float, integrator_args=("CentralDifferenceLadruno",), seconds: float = 0.25) -> float:
+        _set_analysis(True, integrator_args)
+        for n in (2, 3):
+            ops.setNodeDisp(n, 1, 0.0, "-commit")
+            ops.setNodeVel(n, 1, 0.0, "-commit")
+        ops.timeSeries("Constant", pat_tag)
+        ops.pattern("Plain", pat_tag, pat_tag)
+        if ndm == 2:
+            ops.load(2, -5000.0, 0.0, 0.0)
+        else:
+            ops.load(2, -5000.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        largest = 0.0
+        for _ in range(int(seconds / dt)):
+            assert ops.analyze(1, dt) == 0
+            largest = max(largest, abs(float(ops.nodeDisp(2, 1))))
+        ops.remove("loadPattern", pat_tag)
+        return largest
+
+    try:
+        # 1. Exact #1468 script (2D and 3D): dt_bonded == dt_open == dt_closed; stable at 0.9*dt
+        _build_three_block()
+        dt_bonded, ele_dt_bonded = _step()
+        assert dt_bonded > 0.0
+        assert ele_dt_bonded == pytest.approx(dt_bonded, rel=1e-12)
+
+        _set_analysis(False)
+        _move(5, 0.1)
+        assert float(ops.eleResponse(1, "separated")[0]) == 1.0
+        dt_open, ele_dt_open = _step()
+        assert dt_open == pytest.approx(dt_bonded, rel=1e-12), (
+            f"ndm={ndm}: step changed while separated & open: {dt_bonded:.6e} -> {dt_open:.6e}"
+        )
+        assert ele_dt_open == pytest.approx(dt_bonded, rel=1e-12)
+
+        _set_analysis(False)
+        _move(6, -1.0e-6)
+        assert float(ops.eleResponse(1, "separated")[0]) == 1.0
+        fx_i = float(ops.eleForce(1)[3 if ndm == 2 else 6])
+        assert fx_i < -3000.0, f"ndm={ndm}: expected closed compression contact, got {fx_i}"
+        dt_closed, ele_dt_closed = _step()
+        # Under compression K_G can slightly tighten dt_closed below dt_bonded (e.g. ~4e-7 in 3D)
+        assert dt_closed <= dt_bonded * (1.0 + 1e-12) and dt_closed == pytest.approx(dt_bonded, rel=1e-5), (
+            f"ndm={ndm}: step changed while separated & closed: {dt_bonded:.6e} -> {dt_closed:.6e}"
+        )
+        assert ele_dt_closed == pytest.approx(dt_closed, rel=1e-12)
+
+        max_u = _push(11, 0.9 * dt_closed, ("CentralDifferenceLadruno",), seconds=0.5)
+        assert math.isfinite(max_u) and max_u < 1.0e-4, (
+            f"ndm={ndm}: block unstable at 0.9*dt_closed: max |u|={max_u:.3e} m"
+        )
+
+        # 2. Both SMS mass-scaling builders see the separated face identically to a bonded face
+        #    (self-reported Mode-A face throttles dtTarget = 5 * dt_bonded and caps the post-scaling step).
+        dt_target = 5.0 * dt_bonded
+        for sms_name in ("CentralDifferenceSMS", "CentralDifferenceSMSConsistent"):
+            _build_three_block()
+            _set_analysis(False)
+            _move(5, 0.1)
+            assert float(ops.eleResponse(1, "separated")[0]) == 1.0
+            capfd.readouterr()
+            _set_analysis(True, (sms_name, dt_target))
+            assert ops.analyze(1, 0.8 * dt_target) == 0
+            err = capfd.readouterr().err
+            assert "1 throttling element(s)" in err, (
+                f"ndm={ndm} {sms_name}: separated face was not seen by mass-scaling builder:\n{err}"
+            )
+            assert "exceeds the POST-SCALING effective stable step" in err, (
+                f"ndm={ndm} {sms_name}: separated face did not cap post-scaling dt:\n{err}"
+            )
+    finally:
+        ops.wipe()
+
+
+
 
 

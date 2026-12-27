@@ -1693,7 +1693,8 @@ const Matrix & SFI_MVLEM::getDamp(void)
 // N/A to this model - no element loads
 void SFI_MVLEM::zeroLoad(void)
 {
-	// does nothing 
+	if (theLoad != 0)
+		theLoad->Zero();   // Ladruno (#1563): -M*R*a_g of UniformExcitation
 }
 
 // N/A to this model - no element loads
@@ -1705,6 +1706,21 @@ int SFI_MVLEM::addLoad(ElementalLoad *theLoad, double loadFactor)
 // N/A to this model - no element loads
 int SFI_MVLEM::addInertiaLoadToUnbalance(const Vector &accel)
 {
+	if (NodeMass == 0.0 || theLoad == 0)
+		return 0;
+
+	// Ladruno (#1563): accumulate -M*R*a_g with the lumped mass of getMass()
+	const Vector &Raccel1 = theNodes[0]->getRV(accel);
+	const Vector &Raccel2 = theNodes[1]->getRV(accel);
+	if (Raccel1.Size() != 3 || Raccel2.Size() != 3) {
+		opserr << "SFI_MVLEM::addInertiaLoadToUnbalance - incompatible RV size\n";
+		return -1;
+	}
+	(*theLoad)(0) -= NodeMass*Raccel1(0);
+	(*theLoad)(1) -= NodeMass*Raccel1(1);
+	(*theLoad)(3) -= NodeMass*Raccel2(0);
+	(*theLoad)(4) -= NodeMass*Raccel2(1);
+
 	return 0;
 }
 
@@ -1750,6 +1766,9 @@ const Vector & SFI_MVLEM::getResistingForce()
   }
   
   // Return element force vector
+	if (theLoad != 0)
+		SFI_MVLEMR.addVector(1.0, *theLoad, -1.0);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
+
   return SFI_MVLEMR;
 }
 

@@ -46,7 +46,7 @@ using namespace ladruno_rc_kernel;
 //  parser:  nDMaterial LadrunoRCFiniteStrain $tag $E $nu  (same grammar as
 //  LadrunoRCConcrete; consumed by element LadrunoBrick -geom finite). All RC
 //  physics flags (-beta/-interlock/-cyclic/-xcrack/-shearRetention/-tensStiff/
-//  -autoRegularization/-implex) ride the SHARED kernel unchanged.
+//  -autoRegularization/-implex) ride the SHARED kernel unchanged. -implexClock step: Ladruno WP-260r2.
 // ===========================================================================
 void* OPS_LadrunoRCFiniteStrain(void)
 {
@@ -77,7 +77,7 @@ void* OPS_LadrunoRCFiniteStrain(void)
   double shearRetFactor = 0.4;
   bool   xcrackOn = false;
   double degKappa = 0.5, degSlipRef = 0.01, degMin = 0.1;
-  bool   implexOn = false, implexCtrl = false;
+  bool   implexOn = false, implexCtrl = false, implexClockStep = false;   // implexClockStep: Ladruno WP-260r2
   double implexAlpha = 1.0, implexErrTol = 0.05, implexTimeRedLim = 0.01;
   int    tensStiffMode = 0;
   // Ladruno (C2): the vc default is the Vecchio-Collins 1986 MCFT constant 200
@@ -147,6 +147,12 @@ void* OPS_LadrunoRCFiniteStrain(void)
       if (OPS_GetDoubleInput(&nd, &implexErrTol) < 0 || OPS_GetDoubleInput(&nd, &implexTimeRedLim) < 0) {
         opserr << "LadrunoRCFiniteStrain: -implexControl needs $errTol $timeReductionLimit.\n"; return 0; }
     }
+    // Ladruno WP-260r2: -implexClock step
+    else if (strcmp(opt, "-implexClock") == 0) {
+      const char* m = (OPS_GetNumRemainingInputArgs() > 0) ? OPS_GetString() : 0;
+      if (m && strcmp(m, "step") == 0) implexClockStep = true;
+      else { opserr << "LadrunoRCFiniteStrain: -implexClock needs {step}.\n"; return 0; }
+    }
     else if (strcmp(opt, "-shearRetention") == 0) {
       const char* m = (OPS_GetNumRemainingInputArgs() > 0) ? OPS_GetString() : 0;
       if      (m && strcmp(m, "mcft")  == 0) shearRetMode = 0;
@@ -202,6 +208,9 @@ void* OPS_LadrunoRCFiniteStrain(void)
     else { ladruno_opt::reportUnhandled("LadrunoRCFiniteStrain", tag, opt); return 0; }
   }
 
+  if (implexClockStep && !implexOn) {   // Ladruno WP-260r2
+    opserr << "nDMaterial LadrunoRCFiniteStrain error (tag " << tag << "): -implexClock needs -implex.\n"; return 0; }
+
   if (xcrackOn) interlockCyclic = true;
   if (shearRetMode == 1 || shearRetMode == 2) interlockCyclic = true;
   if (shearRetMode != 0) interlockOn = true;
@@ -253,7 +262,7 @@ void* OPS_LadrunoRCFiniteStrain(void)
   P.aggSize = aggSize; P.crackStrain = crackStrain; P.crackSpacing = crackSpacing;
   P.lch = lch; P.betaSrMin = betaSrMin; P.sqrtFc = 0.0;
   P.xcrackOn = xcrackOn; P.degKappa = degKappa; P.degSlipRef = degSlipRef; P.degMin = degMin;
-  P.implex = implexOn; P.implexAlpha = implexAlpha; P.implexControl = implexCtrl;
+  P.implex = implexOn; P.implexAlpha = implexAlpha; P.implexControl = implexCtrl; P.implexClockStep = implexClockStep;
   P.implexErrTol = implexErrTol; P.implexTimeRedLim = implexTimeRedLim;
   P.tensStiffMode = tensStiffMode; P.tensStiffC = tensStiffC;
   P.tensStiffAlpha = tensStiffAlpha; P.ftPeak = 0.0;
@@ -311,6 +320,8 @@ LadrunoRCFiniteStrain::~LadrunoRCFiniteStrain() {}
 // ===========================================================================
 double LadrunoRCFiniteStrain::implexTimeFactor(void) const
 {
+  // Ladruno WP-260r2: as LadrunoRCConcrete::implexTimeFactor
+  if (P.implex && P.implexClockStep) return ladrunoAtCommittedState() ? 0.0 : P.implexAlpha;
   if (!P.implex || !commitDone) return P.implexAlpha;
   if (dtime_n_commit <= 0.0 || dtime_n <= 0.0) return P.implexAlpha;
   double tf = dtime_n / dtime_n_commit * P.implexAlpha;
@@ -516,7 +527,7 @@ int LadrunoRCFiniteStrain::sendSelf(int commitTag, Channel& theChannel)
   data(c++) = P.lch; data(c++) = P.betaSrMin; data(c++) = P.sqrtFc;
   data(c++) = P.xcrackOn ? 1.0 : 0.0;
   data(c++) = P.degKappa; data(c++) = P.degSlipRef; data(c++) = P.degMin;
-  data(c++) = P.implex ? 1.0 : 0.0;
+  data(c++) = (P.implex ? 1 : 0) + (P.implexClockStep ? 2 : 0);   // WP-260r2: 0 / 1 without the flag, as before
   data(c++) = P.implexAlpha;
   data(c++) = P.implexControl ? 1.0 : 0.0;
   data(c++) = P.implexErrTol; data(c++) = P.implexTimeRedLim;
@@ -585,7 +596,7 @@ int LadrunoRCFiniteStrain::recvSelf(int commitTag, Channel& theChannel, FEM_Obje
   P.lch = data(c++); P.betaSrMin = data(c++); P.sqrtFc = data(c++);
   P.xcrackOn = (data(c++) != 0.0);
   P.degKappa = data(c++); P.degSlipRef = data(c++); P.degMin = data(c++);
-  P.implex = (data(c++) != 0.0);
+  { const int m = (int)data(c++); P.implex = (m & 1) != 0; P.implexClockStep = (m & 2) != 0; }   // WP-260r2
   P.implexAlpha = data(c++);
   P.implexControl = (data(c++) != 0.0);
   P.implexErrTol = data(c++); P.implexTimeRedLim = data(c++);
@@ -638,7 +649,7 @@ void LadrunoRCFiniteStrain::Print(OPS_Stream& s, int)
   s << "  interlock: " << (P.interlockOn ? "ON" : "off")
     << (P.interlockCyclic ? " (cyclic)" : "") << (P.xcrackOn ? " (xcrack)" : "") << endln;
   s << "  implex: " << (P.implex ? "ON" : "off");
-  if (P.implex) s << "  alpha=" << P.implexAlpha << "  lastError=" << implexError;
+  if (P.implex) s << "  alpha=" << P.implexAlpha << (P.implexClockStep ? "  clock=step" : "") << "  lastError=" << implexError;
   s << endln;
   s << "  autoRegularization: " << (P.autoReg ? "ON" : "off");
   if (P.autoReg) s << "  lch_ref=" << P.lchRef << (regularizationDone ? "  lch=" : "  (pending)");

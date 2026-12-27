@@ -109,7 +109,9 @@ were not read. Decisions are numbered (B*n*) so a review can cite them. Conventi
   `f_{a,i} = V Σ_d σ_id g′_{a,i,d} − S′_{a,i} m_p b_i`; `K = Tᵀ K T`. Lumped mass
   `M_aa = W_a m_p I` with the unsigned weight `W_ι = S_ι + S_g` (`:626`, today `S[k] * mp`) — the
   mode-F folded mass. GIMP / linear pass equal components (bitwise the shipped arithmetic).
-- **B9 — order with the empty-node treatment.** Fold first; the cutoff tests folded masses;
+- **B9 — order with the empty-node treatment.** Fold first; the cutoff tests folded masses in mode F
+  and route S, and the folded unsigned weights `2^k Σ_p W_ι > c_m` in mode A (WP-318; the same numbers
+  when all particle masses are equal);
   `renormalize` (`LadrunoMPMImplicit.cpp:563-576`) uses the unsigned `W` for its sums and scales
   every component alike: `S′ ← S′/ΣW`, `∇S′ ← (∇S′ − S′ Σ∇W)/ΣW`. With nothing dropped `ΣW = 1`,
   `Σ∇W = 0`: the identity; for GIMP and linear `W = S`: today's rule.
@@ -185,7 +187,8 @@ were not read. Decisions are numbered (B*n*) so a review can cite them. Conventi
    `S′ = −6e-16` at the face by round-off (G1-K4's `S′ ≥ 0`); per axis it is exactly ≥ 0.
 3. **B6 / B9, the face-layer cutoff (critic A1, ready-flip review).** The face-layer node's
    mass is one-sided as well, so the active-node cutoff tests its mass × 2^k (k = the `fix`
-   faces through it) in mode F (step 4, `activeNodes`) and in mode A's mass map. New gate legs
+   faces through it) in mode F (step 4, `activeNodes`) and in mode A's map (since WP-318 the sum of
+   the weights, times one common mass). New gate legs
    G8-A and G8-F-cut.
 4. **Restart format.** The host's pack version goes 1 → 2 (it carries the body force); a version-1
    database is refused.

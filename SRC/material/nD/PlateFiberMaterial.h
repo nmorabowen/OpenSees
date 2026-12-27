@@ -63,6 +63,7 @@ class PlateFiberMaterial: public NDMaterial{
     // Ladruno WP-192: threaded element loops opt-in (delegates to the wrapped 3D material).
     bool ladrunoThreadSafeUpdate(void) const { return theMaterial != 0 && theMaterial->ladrunoThreadSafeUpdate(); }
     bool ladrunoThreadSafeForm(void) const { return theMaterial != 0 && theMaterial->ladrunoThreadSafeForm(); }
+    bool ladrunoResponseStored(void) const { return theMaterial != 0 && theMaterial->ladrunoResponseStored(); }   // Ladruno WP-308
     NDMaterial *getCopy( const char *type ) ;
 
     //send back order of strain in vector form

@@ -35,6 +35,7 @@
 #include <ArrayOfTaggedObjects.h>
 #include <SectionForceDeformation.h>
 #include <TclSectionTester.h>
+#include <LadrunoMaterialStatus.h>   // Ladruno WP-260r: LadrunoStepScope
 #include <Vector.h>
 #include <DummyStream.h>
 #include <Response.h>
@@ -188,6 +189,7 @@ TclSectionTester_setStrainSection(ClientData clientData, Tcl_Interp *interp,
 
   // if the section exists, otherwise throw an error
   if (theTestingSection !=0) {
+    LadrunoStepScope ladrunoStep(LADRUNO_STEP_OPEN);   // Ladruno WP-260r: a strain step, although no Domain time passes
     theTestingSection->setTrialSectionDeformation(data);
     if (count == countsTillCommit) {
       theTestingSection->commitState();    

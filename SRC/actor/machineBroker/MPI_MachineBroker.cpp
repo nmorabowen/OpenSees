@@ -33,6 +33,38 @@
 #include <ID.h>
 
 #include <mpi.h>
+#include <stdlib.h>
+#include <string.h>
+
+// Ladruno (#1550): start as one rank when no launcher started the process.
+// The bundled Intel MPI defaults to the shm:ofi fabric, and finds libfabric and
+// its providers only through variables that ladruno-mpiexec sets, so without it
+// MPI_Init failed and the process crashed. One rank has nobody to talk to: ask
+// for shared memory only, for this MPI_Init only, and put the environment back
+// so that programs started from the model do not inherit it.
+static void
+ladrunoInitMPI(int &argc, char **&argv)
+{
+#ifdef __linux__
+  // Set by Hydra and by srun (PMI, PMI2, PMIx). Under any of them, change nothing.
+  bool launched = getenv("PMI_FD") || getenv("PMI_PORT") || getenv("PMI_RANK") ||
+    getenv("PMI_SIZE") || getenv("PMIX_RANK") ||
+    (getenv("I_MPI_PMI_LIBRARY") && getenv("SLURM_STEP_ID"));
+  if (!launched) {
+    const char *old = getenv("I_MPI_FABRICS");
+    char *saved = old ? strdup(old) : 0;
+    setenv("I_MPI_FABRICS", "shm", 1);
+    MPI_Init(&argc, &argv);
+    if (saved) {
+      setenv("I_MPI_FABRICS", saved, 1);
+      free(saved);
+    } else
+      unsetenv("I_MPI_FABRICS");
+    return;
+  }
+#endif
+  MPI_Init(&argc, &argv);
+}
 
 MPI_MachineBroker::MPI_MachineBroker(FEM_ObjectBroker *theBroker, int argc, char **argv)
   :MachineBroker(theBroker)
@@ -40,7 +72,7 @@ MPI_MachineBroker::MPI_MachineBroker(FEM_ObjectBroker *theBroker, int argc, char
   int flag = 0;
   MPI_Initialized(&flag);
   if (!flag) {
-      MPI_Init(&argc, &argv);
+      ladrunoInitMPI(argc, argv);  // Ladruno (#1550)
   }
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &size);

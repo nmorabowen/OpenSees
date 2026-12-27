@@ -194,6 +194,8 @@ static const OptSpec kLadrunoRCOptions[] = {
   {"-lateralNoRoot", 1, "WP-247"},
   // Ladruno WP-263: the dual-number tangent (tangentMode 3, opt-in; default stays mode 0)
   {"-dualTangent", 0, "WP-263"},
+  // Ladruno WP-260r2: the IMPL-EX extrapolation ratio (step = a constant ratio)
+  {"-implexClock", 1, "WP-260r2"},
 };
 
 // ---------------------------------------------------------------------------
