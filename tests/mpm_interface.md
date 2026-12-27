@@ -307,7 +307,9 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   stage flag is asserted again, last, because `ManzariDafalias::recvSelf` overwrites it from its
   own record; then the series. A `restore` without `wipe`, on the datastore the `save` opened,
   reaches the live host when Domain's change stamp is set (its unchanged-geometry branch): the
-  materials it owns are deleted first, as the destructor does. The user's Parameters stay
+  materials it owns are deleted first, as the destructor does. The grid conditions of its last
+  step stay in the pattern until the next step removes them (#1539), and a time series goes when
+  the record has none: the run goes on bit for bit as without the restore. The user's Parameters stay
   usable: a soil-stage registration (`parameter <t> loadPattern <tag> updateMaterialStage
   <mat>`) points at the host and is kept; a Parameter registered with the particle materials is
   cleaned and registered again with the restored materials (its argv is kept), and one that no

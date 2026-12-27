@@ -457,9 +457,10 @@ mode-A step), then `restore <n>` — in the same process after `wipe` and `model
 new one — rebuild your analysis and continue. Without `wipe`, `mpm analyze` can go on with the analysis
 you have: it gives the same bits as a new one (#1512; before, it could end the process with a segmentation
 fault). Plain `analyze` still needs a new one. Keep the whole analysis or build it all again: `integrator`
-alone, after such a restore or after `mpm reset`, can end the process (stock OpenSees, not repaired). Do not
-restore without `wipe` when no step followed the save: the old grid conditions stay beside the new ones, and the
-answer is wrong where a `gridvel` moves or ends (not repaired). The particle state, the elements and their
+alone, after such a restore or after `mpm reset`, can end the process (stock OpenSees, #1540). A restore
+without `wipe` right after the save, with no step in between, gives the run without a restore bit for bit
+(#1539; before, the old grid conditions stayed beside the new ones, and the answer was wrong without a message
+where a `gridvel` moved or ended). The particle state, the elements and their
 materials, the grid nodes and the counters come back; re-issue `mpm output`. Right after a restore and
 until the next step, `mpm debug seam` returns zeros and `nodeReaction` of a tied node is 0 (a call of
 `reactions` then gives the node's other forces, without the tie's). In both modes, a database older than pack
