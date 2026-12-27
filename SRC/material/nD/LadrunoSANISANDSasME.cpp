@@ -285,6 +285,27 @@ const char* refuseName(int c)
 
 // ---- Ladruno WP-231: the model's own functions on stack arrays ----------
 
+// Ladruno (local, -sasLodeShape mn): the back-stress radius g(theta; M) M - m of a
+// Matsuoka-Nakai surface whose triaxial-compression ratio is M (M^b or M^d, both
+// functions of psi). With sin(phi) = 3M/(6+M), gam = (9 - s^2) s / (3 + s^2)^1.5 and
+// f(x) = cos(acos(-gam x)/3), g = f(1)/f(cos3theta): LadrunoHS's closed form (WP-210)
+// with its constants taken from M at every call. g(+1) is exactly 1 (triaxial
+// compression, cos3theta = +1), g(-1) = 3/(3 + M). The flow coefficients B and C keep
+// DM04's g(theta, c). For M >= 3 (sin(phi) >= 1) no such cone exists and the formula
+// would go wrong without a sign, so it answers NaN: every reader refuses it (a stage's
+// denominator is then non-finite, ladrunoSasAlphaRatio returns infinity).
+double
+ManzariDafalias::ladrunoSasSurfMN(double cos3Theta, double M) const
+{
+    if (!(M > 0.0 && M < 3.0))
+        return std::numeric_limits<double>::quiet_NaN();
+    const double s = 3.0 * M / (6.0 + M);
+    const double t = 3.0 + s * s;
+    double gam = (9.0 - s * s) * s / (t * sqrt(t));
+    gam = gam > 1.0 ? 1.0 : gam;
+    return cos(acos(-gam) / 3.0) / cos(acos(-gam * cos3Theta) / 3.0) * M - m_m;
+}
+
 // GetF
 double
 ManzariDafalias::ladrunoSasF(const double* S, const double* A)
@@ -347,8 +368,13 @@ ManzariDafalias::ladrunoSasStateDep(const double* stress, const double* alpha, c
 
     psi = GetPSI(e, p);
     cos3Theta = lode6(n);
-    alphaBtheta = g(cos3Theta, m_c) * m_Mc * exp(-1.0 * m_nb * psi) - m_m;
-    alphaDtheta = g(cos3Theta, m_c) * m_Mc * exp(m_nd * psi) - m_m;
+    if (mLadrunoSas.opt.lodeShape == 0) {   // Ladruno (local, -sasLodeShape): the DM04 lines, untouched
+        alphaBtheta = g(cos3Theta, m_c) * m_Mc * exp(-1.0 * m_nb * psi) - m_m;
+        alphaDtheta = g(cos3Theta, m_c) * m_Mc * exp(m_nd * psi) - m_m;
+    } else {
+        alphaBtheta = ladrunoSasSurfMN(cos3Theta, m_Mc * exp(-1.0 * m_nb * psi));
+        alphaDtheta = ladrunoSasSurfMN(cos3Theta, m_Mc * exp(m_nd * psi));
+    }
     b0 = m_G0 * m_h0 * (1.0 - m_ch * e) / sqrt(p / m_P_atm);
 
     for (int i = 0; i < 6; i++) {
@@ -499,7 +525,9 @@ ManzariDafalias::ladrunoSasAlphaRatio(const double* a, const double* s, double e
     double p = one3 * tr6(s) + m_Presidual;
     p = (p < small) ? small : p;
     const double psi = GetPSI(e, p);
-    const double aB = g(c3, m_c) * m_Mc * exp(-1.0 * m_nb * psi) - m_m;
+    const double aB = (mLadrunoSas.opt.lodeShape == 0)   // Ladruno (local, -sasLodeShape)
+        ? g(c3, m_c) * m_Mc * exp(-1.0 * m_nb * psi) - m_m
+        : ladrunoSasSurfMN(c3, m_Mc * exp(-1.0 * m_nb * psi));
     if (!(aB > 0.0))
         return std::numeric_limits<double>::infinity();
     return sqrt(1.5) * na / aB;

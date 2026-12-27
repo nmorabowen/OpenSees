@@ -1077,6 +1077,21 @@ OPS_LadrunoSANISAND(void)
             else if (k == 'r') sasOpt.reseatHyst = v;
             else sasOpt.softCap = v;
         }
+        // Ladruno (local, not for merging): the deviatoric shape of the bounding and
+        // dilatancy surfaces, SAS-ME only. dm04 (DEFAULT) is byte-identical to no flag.
+        else if (strcmp(argTok, "-sasLodeShape") == 0 || strcmp(argTok, "-saslodeshape") == 0) {
+            seenFlag = true;
+            sawSasToken = true;
+            const char *modeTok = (OPS_GetNumRemainingInputArgs() > 0) ? OPS_GetString() : 0;
+            if (modeTok != 0 && strcmp(modeTok, "dm04") == 0) sasOpt.lodeShape = 0;
+            else if (modeTok != 0 && strcmp(modeTok, "mn") == 0) sasOpt.lodeShape = 1;
+            else {
+                opserr << "WARNING nDMaterial LadrunoSANISAND tag " << tag
+                       << ": -sasLodeShape wants dm04 (DEFAULT) | mn (Matsuoka-Nakai on the bounding"
+                          " and dilatancy surfaces; the flow direction keeps DM04)" << endln;
+                return 0;
+            }
+        }
         // Ladruno WP-152: the tension cutoff (separation), SAS-ME only, OFF by
         // default: -sasTensionCutoff p_sep p_contact (model stress units).
         else if (strcmp(argTok, "-sasTensionCutoff") == 0 || strcmp(argTok, "-sastensioncutoff") == 0) {
@@ -1143,7 +1158,7 @@ OPS_LadrunoSANISAND(void)
                        << " -flipAlphaIn / -errFloor / -alphaBoundTol / -alphaProject /"   // Ladruno WP-129
                        << " -sasAlphaIn / -sasErrorVars /"                                 // Ladruno WP-129
                        << " -sasHFloor / -sasReseatHyst / -sasSoftCap /"                   // Ladruno WP-151
-                       << " -sasTensionCutoff / -sasSepMaxP0 /"                            // Ladruno WP-152
+                       << " -sasTensionCutoff / -sasSepMaxP0 / -sasLodeShape /"            // Ladruno WP-152, local
                        << " -cppmOnFail / -cppmHalvings / -cppmLineSearch / -cppmStart /" // Ladruno WP-130
                        << " -cppmTangent / -meFallback / -dualTangent" << endln;   // Ladruno WP-130, WP-272
                 return 0;
@@ -1214,7 +1229,7 @@ OPS_LadrunoSANISAND(void)
         opserr << "WARNING nDMaterial LadrunoSANISAND tag " << tag
                << ": -errFloor / -alphaBoundTol / -alphaProject / -sasAlphaIn / -sasErrorVars"
                   " / -sasHFloor / -sasReseatHyst / -sasSoftCap"   // Ladruno WP-151
-                  " / -sasTensionCutoff / -sasSepMaxP0"             // Ladruno WP-152
+                  " / -sasTensionCutoff / -sasSepMaxP0 / -sasLodeShape"   // Ladruno WP-152, local
                   " are SAS-ME options and are read ONLY by IntScheme " << LADRUNO_INT_SAS_ME
                << " (this deck asks for IntScheme " << (int)oData[0] << "). Refused rather than"
                   " accepted and ignored." << endln;
@@ -1238,6 +1253,26 @@ OPS_LadrunoSANISAND(void)
                << ": -sasHFloor does nothing under -sasAlphaIn stale (ModifiedEuler's h is"
                   " kept as it is). Refused rather than accepted and ignored." << endln;
         return 0;
+    }
+    // Ladruno (local, -sasLodeShape mn): not built into the dual kernel, and no
+    // Matsuoka-Nakai cone exists at a triaxial ratio of 3 or more. The deck's densest
+    // reachable start (e_init at p -> 0) is checked here; a later state is refused at
+    // run time (ladrunoSasSurfMN).
+    if (sasOpt.lodeShape != 0) {
+        if (sawDualTangent && dualTangent != 0) {
+            opserr << "WARNING nDMaterial LadrunoSANISAND tag " << tag
+                   << ": -sasLodeShape mn is not built into the -dualTangent kernel, which would hand"
+                      " out the tangent of the DM04 shape. Drop one of them." << endln;
+            return 0;
+        }
+        const double Mb0 = dData[3] * exp(-1.0 * dData[12] * (dData[2] - dData[6]));   // Mc exp(-nb (e_init - e0))
+        if (!(dData[3] > 0.0 && dData[3] < 3.0 && Mb0 < 3.0)) {
+            opserr << "WARNING nDMaterial LadrunoSANISAND tag " << tag
+                   << ": -sasLodeShape mn needs M_c and M^b = M_c exp(-n_b psi) below 3 (sin(phi) < 1);"
+                      " this deck has M_c = " << dData[3] << " and M^b = " << Mb0
+                   << " at e_init and p = 0. Refused." << endln;
+            return 0;
+        }
     }
     // Ladruno WP-152: the separated state sits at p_min, so re-contact must be
     // above it; and the cutoff is not qualified with -implex (the IMPL-EX
@@ -2308,6 +2343,11 @@ LadrunoSANISAND::setLadrunoSasOptions(const LadrunoSasOptions &opt, bool verbose
                           " (small-strain cycles stay on one h branch). Validated for cyclic work"
                           " only at c_rev <= 1." << endln;
         }
+        if (opt.lodeShape != 0)   // Ladruno (local, -sasLodeShape)
+            opserr << "LadrunoSANISAND tag " << this->getTag()
+                   << ": Lode shape = Matsuoka-Nakai on the bounding and dilatancy surfaces (-sasLodeShape mn;"
+                      " a LOCAL option, not published); the flow direction keeps DM04's g(theta, c). Refused with"
+                      " -dualTangent on, off IntScheme 129, at M >= 3 and on save. Response: sasLodeShape = 1." << endln;
         if (opt.tcPcontact > 0.0)   // Ladruno WP-152
             opserr << "LadrunoSANISAND tag " << this->getTag()
                    << ": WP-152 tension cutoff (separation), an OPT-IN constitutive choice: a point whose"
@@ -3115,6 +3155,12 @@ LadrunoSANISAND::ladrunoWireFingerprint(const Vector &lwire, double fp[13]) cons
 int
 LadrunoSANISAND::sendSelf(int commitTag, Channel &theChannel)
 {
+    if (mLadrunoSas.opt.lodeShape != 0) {   // Ladruno (local, -sasLodeShape): the wire block has no slot for it
+        opserr << "WARNING: LadrunoSANISAND::sendSelf - tag " << this->getTag()
+               << " runs -sasLodeShape mn, which the saved layout does not hold: a restore would run the DM04"
+                  " shape without a message. Refused." << endln;
+        return -1;
+    }
     int res = ManzariDafalias::sendSelf(commitTag, theChannel);
     if (res < 0) {
         opserr << "WARNING: LadrunoSANISAND::sendSelf - base class failed to send" << endln;
@@ -6162,6 +6208,8 @@ LadrunoSANISAND::ladrunoDualUnqualified(void) const
         return "replaces the TanType 2 (consistent) tangent, and this material runs another TanType";
     if (mImplexOpt.enabled)
         return "is not qualified with -implex (the IMPL-EX tangent is Ce(p_n) whatever TanType says)";
+    if (mLadrunoSas.opt.lodeShape != 0)                                       // Ladruno (local, -sasLodeShape)
+        return "is not built for -sasLodeShape mn (the dual kernel has the DM04 shape)";
     return 0;
 }
 
@@ -6245,6 +6293,12 @@ LadrunoSANISAND::updateParameter(int parameterID, Information &info)
             opserr << "WARNING LadrunoSANISAND tag " << this->getTag()
                    << ": IntegrationScheme " << v << " is not an integer in [0, 255];"
                       " refused." << endln;
+            return -1;
+        }
+        if (mLadrunoSas.opt.lodeShape != 0 && (int)v != LADRUNO_INT_SAS_ME) {   // Ladruno (local, -sasLodeShape)
+            opserr << "WARNING LadrunoSANISAND tag " << this->getTag()
+                   << ": IntegrationScheme " << (int)v << " refused: -sasLodeShape mn is built into IntScheme "
+                   << LADRUNO_INT_SAS_ME << " only." << endln;
             return -1;
         }
         if ((int)v == LADRUNO_INT_SAS_ME && mImplexOpt.enabled) {
@@ -6517,6 +6571,7 @@ constexpr int LadrunoSanisandCppmOptionsResponseID     = 33100;   // Ladruno WP-
 // reseatHyst, softCap.
 constexpr int LadrunoSanisandSasOptionsResponseID      = 33101;   // Ladruno WP-130 / WP-151
 constexpr int LadrunoSanisandCommitStatsResponseID     = 33102;   // Ladruno WP-153
+constexpr int LadrunoSanisandSasLodeShapeResponseID    = 33111;   // Ladruno (local, -sasLodeShape): 0 = DM04, 1 = Matsuoka-Nakai
 constexpr int LadrunoSanisandDualTangentResponseID     = 33103;   // Ladruno WP-272
 constexpr int LadrunoSanisandConsistentTanResponseID   = 33104;   // Ladruno WP-272
 constexpr int LadrunoSanisandDualStatsResponseID       = 33105;   // Ladruno WP-272
@@ -6702,6 +6757,16 @@ LadrunoSANISAND::setResponse(const char **argv, int argc, OPS_Stream &output)
         output.endTag();
         Vector probe(LWIRE_SAS_OPT_N);
         return new MaterialResponse(this, LadrunoSanisandSasOptionsResponseID, probe);
+    }
+    // Ladruno (local, -sasLodeShape): which surface shape THIS point runs. Kept out
+    // of sasOptions, whose 12 columns are the wire block.
+    if (argc > 0 && strcmp(argv[0], "sasLodeShape") == 0) {
+        output.tag("NdMaterialOutput");
+        output.attr("matType", getClassType());
+        output.attr("matTag", getTag());
+        output.tag("ResponseType", "sas_lodeShape");
+        output.endTag();
+        return new MaterialResponse(this, LadrunoSanisandSasLodeShapeResponseID, Vector(1));
     }
     // Ladruno WP-129: the SAS-ME census. EVERY column is PER INTEGRATION POINT,
     // cumulative since revertToStart except the LAST_* ones; survives
@@ -6973,6 +7038,11 @@ LadrunoSANISAND::getResponse(int responseID, Information &matInformation)
         out(11) = mLadrunoSas.opt.tcP0Max;      // Ladruno WP-152 review #2
         return matInformation.setVector(out);
     }
+    if (responseID == LadrunoSanisandSasLodeShapeResponseID) {     // Ladruno (local, -sasLodeShape)
+        Vector out(1);
+        out(0) = (double)mLadrunoSas.opt.lodeShape;
+        return matInformation.setVector(out);
+    }
     if (responseID == LadrunoSanisandCppmOptionsResponseID) {
         Vector out(7);
         out(0) = (double)mCPPMOnFail;
@@ -7211,6 +7281,7 @@ LadrunoSANISAND::Print(OPS_Stream &s, int flag)
                                : o.alphaInMode == 1 ? "bracket" : "STALE (attribution)")
           << ", rho_alpha bound 1 + " << o.alphaBoundTol
           << (o.alphaProject ? " (projected)" : " (reject / refuse)")
+          << (o.lodeShape != 0 ? ", Lode shape Matsuoka-Nakai (local -sasLodeShape mn)" : "")
           << "; refusals so far " << mLadrunoSas.stats[LSAS_REFUSALS]
           << " (sasStats); -honorTolR and the ModifiedEuler TolE below are INERT"
           << (o.alphaInMode == 0 ? "; -reversalTol/-reversalRel are INERT (no P2-5 guard"

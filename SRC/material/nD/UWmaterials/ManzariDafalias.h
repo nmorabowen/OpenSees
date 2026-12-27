@@ -101,10 +101,12 @@ struct LadrunoSasOptions {                                                  // L
     double tcPsep;         // Ladruno WP-152: tension cutoff: a code 4/9 refusal at committed p0 < tcPsep separates (0 = tension only)
     double tcPcontact;     // Ladruno WP-152: tension cutoff: re-contact pressure (> tcPsep, > p_min); <= 0 = cutoff OFF (DEFAULT)
     double tcP0Max;        // Ladruno WP-152 (review #2): a tension refusal separates only at committed p0 <= tcP0Max (else it refuses)
+    int    lodeShape;      // Ladruno (local, -sasLodeShape): shape of the bounding and dilatancy surfaces: 0 = DM04 g(theta, c) (DEFAULT), 1 = Matsuoka-Nakai. NOT on the wire: sendSelf refuses
     LadrunoSasOptions() : errFloor(-1.0), alphaBoundTol(0.1), alphaEntryTol(2.0), alphaProject(0),
                           alphaInMode(0), errorVars(0),   // Ladruno WP-129
                           hFloor(0.0), reseatHyst(0.0), softCap(0.0),   // Ladruno WP-151
-                          tcPsep(0.0), tcPcontact(0.0), tcP0Max(0.0) {}   // Ladruno WP-152
+                          tcPsep(0.0), tcPcontact(0.0), tcP0Max(0.0),   // Ladruno WP-152
+                          lodeShape(0) {}   // Ladruno (local, -sasLodeShape)
 };   // Ladruno WP-129
 enum {                                                                      // Ladruno WP-129
     LSAS_UPDATES = 0, LSAS_ELASTIC, LSAS_SUBSTEPS, LSAS_ACCEPTED, LSAS_REJ_ERR,   // Ladruno WP-129
@@ -497,6 +499,7 @@ class ManzariDafalias : public NDMaterial
 	void    ladrunoSasElastic(const double* S, const double* dEps, double e0, double e1, double* dS);  // Ladruno WP-129, WP-231
 	double  ladrunoSasIntersect(const double* S, const double* A, const double* dEps,   // Ladruno WP-129, WP-231
 	                double e0, double lo, double hi);   // Ladruno WP-129
+	double  ladrunoSasSurfMN(double cos3Theta, double M) const;              // Ladruno (local, -sasLodeShape mn): g_MN(theta; M) M - m
 	double  ladrunoSasF(const double* S, const double* A);                   // Ladruno WP-231: GetF
 	void    ladrunoSasNormal(const double* S, const double* A, double* n);    // Ladruno WP-231: GetNormalToYield
 	void    ladrunoSasModuli(const double* S, double e, double& K, double& G); // Ladruno WP-231: GetElasticModuli
