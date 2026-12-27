@@ -1028,9 +1028,11 @@ FileDatastore::openFile(char *fileName, FileDatastoreOutputFile *theFileStruct, 
   } else {
     int header = 0;
     bool twice = false, newList = false;
-    res->seekg(0, ios::beg);
-    if (fileEnd >= (int)sizeof(int))
+    if (toWrite == false && fileEnd >= (int)sizeof(int)) {
+      res->seekg(0, ios::beg);
       res->read((char *)&header, sizeof(int));
+    } else
+      res->seekg(sizeof(int), ios::beg);
     STREAM_POSITION_TYPE pos = sizeof(int);
     for ( ; pos + dataSize <= fileEnd && res->read(data, dataSize); pos += dataSize) {
       const int dataTag = *(theIntData.dbTag);
