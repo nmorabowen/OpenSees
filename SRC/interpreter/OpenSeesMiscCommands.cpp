@@ -1427,9 +1427,9 @@ int OPS_InitialStateAnalysis()
 	InitialStateParameter theP(false);
 	theP.setDomain(theDomain);
 
-	// Ladruno (WP-1528 R2 B3): three-group dispatch when no static analysis is in use.
+	// Ladruno (WP-1528 R2 B3/E1): three-group dispatch when no static analysis is in use.
 	theDomain->ladrunoAfterRevertToStart(
-	    OPS_LadrunoGetTransientIntegratorClassTag(), "InitialStateAnalysis off");
+	    OPS_LadrunoGetTransientIntegratorClassTag(), "InitialStateAnalysis off", false);
 
 	return 0;
 

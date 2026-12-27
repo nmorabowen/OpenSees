@@ -2163,12 +2163,12 @@ resetModel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
 	if (theTransientIntegrator != 0) {
 		theTransientIntegrator->revertToStart();
 	}
-	// Ladruno (WP-1528 R2 B3): three-group post-revertToStart dispatch when no
+	// Ladruno (WP-1528 R2 B3/E1): three-group post-revertToStart dispatch when no
 	// static analysis is in use.
 	theDomain.ladrunoAfterRevertToStart(
 	    (theStaticAnalysis == 0 && theTransientIntegrator != 0)
 	        ? theTransientIntegrator->getClassTag() : -1,
-	    "reset");
+	    "reset", true);
 	
 	return TCL_OK;
 }
@@ -10426,11 +10426,11 @@ InitialStateAnalysis(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Ch
     InitialStateParameter theP(false);
     theP.setDomain(&theDomain);
 
-    // Ladruno (WP-1528 R2 B3): three-group dispatch when no static analysis is in use.
+    // Ladruno (WP-1528 R2 B3/E1): three-group dispatch when no static analysis is in use.
     theDomain.ladrunoAfterRevertToStart(
         (theStaticAnalysis == 0 && theTransientIntegrator != 0)
             ? theTransientIntegrator->getClassTag() : -1,
-        "InitialStateAnalysis off");
+        "InitialStateAnalysis off", false);
 
     return TCL_OK;
     

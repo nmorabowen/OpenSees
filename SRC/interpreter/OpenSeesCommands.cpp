@@ -2631,7 +2631,7 @@ int OPS_resetModel()
     // static analysis is in use.
     if (theDomain != 0) {
 	theDomain->ladrunoAfterRevertToStart(
-	    OPS_LadrunoGetTransientIntegratorClassTag(), "reset");
+	    OPS_LadrunoGetTransientIntegratorClassTag(), "reset", true);
     }
 
     return 0;

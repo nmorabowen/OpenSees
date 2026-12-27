@@ -285,7 +285,8 @@ class Domain
     // Ladruno (WP-1528 R2/R3): shared three-group post-revertToStart helper for
     // `reset` and `InitialStateAnalysis off`, plus `restore` kept-analysis warning.
     void ladrunoAfterRevertToStart(int transientIntegratorClassTag,
-                                   const char *cmdName = "reset");
+                                   const char *cmdName = "reset",
+                                   bool integratorReverted = true);
     void ladrunoWarnRestoreIntegrator(int transientIntegratorClassTag);
 
 

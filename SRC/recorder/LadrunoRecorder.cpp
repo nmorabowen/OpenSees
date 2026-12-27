@@ -781,60 +781,60 @@ int LadrunoRecorder::record(int commitTag, double timeStamp)
 		m_data->first_domain_changed_done = true;
 		rebuild_model = true;
 	}
-	else if (!user_barrier && !kind_flip &&
-	         new_stamp != m_data->last_seen_stamp &&
-	         !m_data->stage_failed) {
-		const unsigned long long fp = topologyFingerprint();
-		if (fp != 0ULL && fp == m_data->topology_fp) {
-		// WP-165 (R6) / WP-1528 (R4): the stamp moved but the node/element set did not
-		// (contact re-emit, eleLoad, an SP pattern, ...): keep the MODEL_STAGE, its
-		// sources, envelopes and energy integrals. Every cached Element*/Node* is still
-		// the live object (the fingerprint hashes tags and monotonic Domain serial numbers).
-		m_data->last_seen_stamp = new_stamp;
-		// apeGmsh #2034: a PartitionedDomain worker runs no interpreter, so a
-		// user `domainChange` on P0 reaches it only as a stamp move; it cannot
-		// be told from an internal re-stamp and is folded here. Say so once.
-		if (m_data->send_self_count < 0 && !m_data->worker_fold_warned) {
-			m_data->worker_fold_warned = true;
-			opserr << "LadrunoRecorder warning: partition " << m_data->p_id
-			       << " folded a domain-change stamp into MODEL_STAGE["
-			       << info.current_model_stage_id << "]: a PartitionedDomain "
-			          "worker cannot see a user `domainChange` stage barrier, so "
-			          "this part file may hold fewer MODEL_STAGEs than part 0\n";
+	else {
+		const bool stamp_moved = (new_stamp != m_data->last_seen_stamp);
+		bool fold_stage = false;
+		if (!user_barrier && !kind_flip && stamp_moved && !m_data->stage_failed) {
+			const unsigned long long fp = topologyFingerprint();
+			fold_stage = (fp != 0ULL && fp == m_data->topology_fp);
 		}
-		} else {
-			goto ladruno_rebuild_stage;
+		if (fold_stage) {
+			// WP-165 (R6) / WP-1528 (R4): the stamp moved but the node/element set did not
+			// (contact re-emit, eleLoad, an SP pattern, ...): keep the MODEL_STAGE, its
+			// sources, envelopes and energy integrals. Every cached Element*/Node* is still
+			// the live object (the fingerprint hashes tags and monotonic Domain serial numbers).
+			m_data->last_seen_stamp = new_stamp;
+			// apeGmsh #2034: a PartitionedDomain worker runs no interpreter, so a
+			// user `domainChange` on P0 reaches it only as a stamp move; it cannot
+			// be told from an internal re-stamp and is folded here. Say so once.
+			if (m_data->send_self_count < 0 && !m_data->worker_fold_warned) {
+				m_data->worker_fold_warned = true;
+				opserr << "LadrunoRecorder warning: partition " << m_data->p_id
+				       << " folded a domain-change stamp into MODEL_STAGE["
+				       << info.current_model_stage_id << "]: a PartitionedDomain "
+				          "worker cannot see a user `domainChange` stage barrier, so "
+				          "this part file may hold fewer MODEL_STAGEs than part 0\n";
+			}
 		}
-	}
-	else if (user_barrier || kind_flip || new_stamp != m_data->last_seen_stamp) {
-	ladruno_rebuild_stage:
-		m_data->last_seen_stamp = new_stamp;
-		// WP-164: close out the ending stage BEFORE the stamp moves — envelopes
-		// are now rewritten on the flush cadence, not every step, so their last
-		// extremes (and the element COLUMN_MAP, resolved from the stage stamp)
-		// must land under the OLD MODEL_STAGE; then flush it to disk.
-		// WP-233: a new stage is a layout step. Open it first, so a close-out
-		// envelope that still needs its group can be created now.
-		if (!openLayout())
-			return -1;
-		if (!m_data->stage_failed) {
-			if (m_data->envelope_mode)
-				finalizeAllSinks();
-			flushFile();
+		else if (user_barrier || kind_flip || stamp_moved) {
+			m_data->last_seen_stamp = new_stamp;
+			// WP-164: close out the ending stage BEFORE the stamp moves — envelopes
+			// are now rewritten on the flush cadence, not every step, so their last
+			// extremes (and the element COLUMN_MAP, resolved from the stage stamp)
+			// must land under the OLD MODEL_STAGE; then flush it to disk.
+			// WP-233: a new stage is a layout step. Open it first, so a close-out
+			// envelope that still needs its group can be created now.
+			if (!openLayout())
+				return -1;
+			if (!m_data->stage_failed) {
+				if (m_data->envelope_mode)
+					finalizeAllSinks();
+				flushFile();
+			}
+			if (m_data->kind_pending) {
+				opserr << "LadrunoRecorder warning: MODEL_STAGE["
+				       << info.current_model_stage_id << "] closed with no analysis "
+				          "visible at any recorded step; its KIND stays the "
+				          "provisional 'static' (pass -kind to state it)\n";
+			}
+			// apeGmsh #2034: a barrier or a kind flip can arrive without a stamp
+			// move, so the id is the stamp only when it is past the current id;
+			// otherwise current+1. Every later stamp move takes max(id+1, stamp)
+			// again, so the ids stay strictly increasing and never collide.
+			info.current_model_stage_id =
+				std::max(info.current_model_stage_id + 1, new_stamp);
+			rebuild_model = true;
 		}
-		if (m_data->kind_pending) {
-			opserr << "LadrunoRecorder warning: MODEL_STAGE["
-			       << info.current_model_stage_id << "] closed with no analysis "
-			          "visible at any recorded step; its KIND stays the "
-			          "provisional 'static' (pass -kind to state it)\n";
-		}
-		// apeGmsh #2034: a barrier or a kind flip can arrive without a stamp
-		// move, so the id is the stamp only when it is past the current id;
-		// otherwise current+1. Every later stamp move takes max(id+1, stamp)
-		// again, so the ids stay strictly increasing and never collide.
-		info.current_model_stage_id =
-			std::max(info.current_model_stage_id + 1, new_stamp);
-		rebuild_model = true;
 	}
 	if (rebuild_model) {
 		m_data->last_barrier = barrier_now;

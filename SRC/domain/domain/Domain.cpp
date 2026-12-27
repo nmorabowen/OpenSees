@@ -3172,18 +3172,24 @@ ladrunoIsUnrepairableTransientIntegrator(int tag)
 
 void
 Domain::ladrunoAfterRevertToStart(int transientIntegratorClassTag,
-                                  const char *cmdName)
+                                  const char *cmdName,
+                                  bool integratorReverted)
 {
-    // Ladruno (WP-1528 R2 B3): shared three-group helper for `reset` and
+    // Ladruno (WP-1528 R2 B3/E1): shared three-group helper for `reset` and
     // `InitialStateAnalysis off` (Tcl and Python).
-    // Group 1: no transient analysis or already right today -> do nothing
-    //   (keeps Newmark/LadrunoHHT/LadrunoGeneralizedAlpha/KRAlphaExplicit from
-    //   opening an extra MPCO stage or disturbing -factorOnce).
-    if (transientIntegratorClassTag < 0 ||
-        transientIntegratorClassTag == INTEGRATOR_TAGS_Newmark ||
-        transientIntegratorClassTag == INTEGRATOR_TAGS_LadrunoHHT ||
-        transientIntegratorClassTag == INTEGRATOR_TAGS_LadrunoGeneralizedAlpha ||
-        transientIntegratorClassTag == INTEGRATOR_TAGS_KRAlphaExplicit)
+    if (transientIntegratorClassTag < 0)
+        return;
+
+    // Group 1: already right after `reset` (which called integrator->revertToStart()),
+    //   keeping Newmark/LadrunoHHT/LadrunoGeneralizedAlpha/KRAlphaExplicit from
+    //   opening an extra MPCO stage or disturbing -factorOnce. When the command
+    //   did NOT call the integrator (`InitialStateAnalysis off`,
+    //   integratorReverted == false), these four fall through to Group 3.
+    if (integratorReverted &&
+        (transientIntegratorClassTag == INTEGRATOR_TAGS_Newmark ||
+         transientIntegratorClassTag == INTEGRATOR_TAGS_LadrunoHHT ||
+         transientIntegratorClassTag == INTEGRATOR_TAGS_LadrunoGeneralizedAlpha ||
+         transientIntegratorClassTag == INTEGRATOR_TAGS_KRAlphaExplicit))
         return;
 
     // Group 2: integrators that remember older steps or old loads -> print one
@@ -3196,7 +3202,8 @@ Domain::ladrunoAfterRevertToStart(int transientIntegratorClassTag,
         return;
     }
 
-    // Group 3: all other transient integrators -> announce domainChange().
+    // Group 3: all other transient integrators (and Group 1 when the command
+    //   did not call integrator->revertToStart()) -> announce domainChange().
     this->domainChange();
 }
 
