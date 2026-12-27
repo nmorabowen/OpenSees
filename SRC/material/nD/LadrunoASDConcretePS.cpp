@@ -485,7 +485,7 @@ template <class F> static void visitState(PS::State& s, PS::Secant& K, F&& f)
   for (int i = 0; i < 3; ++i) f(s.eps[i]);
   for (int i = 0; i < 3; ++i) f(s.seff[i]);
   f(s.a0); f(s.a1); f(s.ha); f(s.hb); f(s.R);
-  f(s.xt); f(s.xtOld); f(s.xc); f(s.xcOld);
+  f(s.xt); f(s.xtOld); f(s.xc); f(s.xcOld); f(s.keep);
   for (int i = 0; i < 2; ++i) f(s.srn[i]);
   for (int i = 0; i < 2; ++i) f(s.crn[i]);
   f(s.xtMax); f(s.xcMax);

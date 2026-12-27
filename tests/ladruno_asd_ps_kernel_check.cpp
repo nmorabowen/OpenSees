@@ -976,7 +976,7 @@ static int materialChecks()
   static const char* const STATE[6] = { "tension", "compression", "compression along a crack", "compression, crack at 45 degrees",
                                         "tension along a crushed direction", "none, cracked" };
   typedef std::vector<std::array<double, 3>> Strains;
-  struct Stiff { double across, along, shear, rest, expected; };
+  struct Stiff { double across, along, shear, rest, expected, drift; };
   const auto zeroState = [](const Cfg& cfg, int state, double deg, double off, Strains& path) {
     Shared sh(cfg);
     Kernel k(sh);
@@ -1018,25 +1018,40 @@ static int materialChecks()
     const int along = 1, across = 1 + sh.P.nt.n / 2;   // slots of the planes at deg = 0
     const bool pull = state == 0 || state == 4;
     r.expected = 1.0 - 0.5 * (sh.P.ht.at(k.planes[0][pull ? along : across]).d + sh.P.hc.at(k.planes[1][pull ? across : along]).d);
+    // half of the load, kept constant: how much the strain still moves [ft / E] after some steps
+    const double load[3] = { 0.5 * stress(0), off * FT, 0.0 };
+    for (int n = 0; n < 8; ++n) {
+      const double was[3] = { e[0], e[1], e[2] };
+      for (int m = 0; m < 25; ++m)
+        for (int q = 0; q < 3; ++q) { const double E = slope(q); add(q, (load[q] - stress(q)) / E); }
+      stress(0);
+      k.commit();
+      r.drift = maxdiff(e, was, 3) * E0 / FT;
+    }
     return r;
   };
   Strains path;
 
   // The stiffness is the same at every angle of the axes and with a round-off of either sign.
-  double turned = 0.0, half = 0.0;
-  for (int state = 0; state < 6; ++state) {
-    const Stiff a = zeroState(Cfg(), state, 0.0, 0.0, path);
-    double w = 0.0;
+  double turned = 0.0, half = 0.0, drift = 0.0;
+  for (double keep : { 0.0, 0.25 }) for (int state = 0; state < 6; ++state) {
+    Cfg cfg;
+    cfg.sr0 = keep;
+    const Stiff a = zeroState(cfg, state, 0.0, 0.0, path);
+    double w = 0.0, d = a.drift;
     for (int deg = 0; deg <= 90; deg += 5) for (double off : { 0.0, 1.0e-10, -1.0e-10 }) {
-      const Stiff b = zeroState(Cfg(), state, deg, off, path);
+      const Stiff b = zeroState(cfg, state, deg, off, path);
+      d = std::max(d, b.drift);
       w = std::max(w, std::max(std::fabs(a.shear - b.shear), std::max(std::fabs(a.across - b.across), std::fabs(a.along - b.along))));
     }
-    std::printf("   stress: %-34s across %.4f E', along %.4f E', shear %.4f G; at rest across %.4f, expected %.4f; turned %.1e\n",
-                STATE[state], a.across, a.along, a.shear, a.rest, a.expected, w);
+    std::printf("   stress: %-34s across %.4f E', along %.4f E', shear %.4f G; at rest across %.4f, expected %.4f; turned %.1e; constant load %.1e\n",
+                STATE[state], a.across, a.along, a.shear, a.rest, a.expected, w, d);
     turned = std::max(turned, w);
-    if (state < 5) half = std::max(half, std::fabs(a.rest - a.expected));
+    drift = std::max(drift, d);
+    if (keep == 0.0 && state < 5) half = std::max(half, std::fabs(a.rest - a.expected));
   }
   bad += verdict("stiffness with a stress of zero, axes turned by 0 to 90 degrees", turned < 1.0e-7, turned);
+  bad += verdict("strain at a constant load with a stress of zero", drift < 1.0e-6, drift);
   bad += verdict("stiffness across a uniaxial stress, half of it from each damage", half < 1.0e-9, half);
 
   // At rest, that is with the same strain again and again, the extrapolation has nothing to add: the stress of the step is the

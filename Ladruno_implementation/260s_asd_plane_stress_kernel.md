@@ -92,8 +92,12 @@ The native law counts a principal stress below 1e-6 of the tensile strength as z
 - *Crack planes the step follows:* the axis with stress takes its own damage, and the axis without stress takes the other one. So a
   crushing across a tension counts as a crack across a compression does. A point without any stress has no axis, and both damages
   follow the plane normal to z, which gives the elastic stiffness.
-- *Error of the step and `-shearRetention`:* judged on those same planes. At rest, with the same strain again, the step then adds no
-  stress and has no more error than the wrapper.
+- *Error of the step:* judged on those same planes. At rest, with the same strain again, the step then adds no stress and has no
+  more error than the wrapper.
+- *Retained shear* (`-shearRetention`): a stress next to zero is no tension, so across a compression the plane normal to z decides
+  whether shear is retained, as in the 3D law with a small compression there. With a small tension there the wrapper retains it; the
+  retained shear then makes that stress a compression, which switches it off again, and a constant load swings between two states
+  for ever. In the native law the point comes to rest with a stress of either sign below the limit.
 
 Everything else that is committed keeps the true value: the stresses, because very small steps add up, and the equivalent strains with
 the planes they belong to. A round-off put on another plane would count there as a crack strain that has just begun, and the next
@@ -108,8 +112,8 @@ The next step is also closer to the solution. One coarse step from such a state,
 | crushed in uniaxial compression | 2.03 / 1.00 | 1.04 / 0.81 | 1.44 / 0.86 |
 | cracked, then crushed along the crack | 1.06 / 0.85 | 1.06 / 0.83 | 1.06 / 0.82 |
 
-The committed stress is the same with all three, except with `-shearRetention`: there the 3D law lets the sign decide whether the
-retained shear acts (#1543).
+The committed stress is the same with all three, except with `-shearRetention`: there the 3D law lets the sign decide whether
+the retained shear acts (#1543), and the native law takes the side of a small compression.
 
 ## On a wall
 

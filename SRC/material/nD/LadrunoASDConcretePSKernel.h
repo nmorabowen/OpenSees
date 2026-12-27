@@ -191,6 +191,7 @@ struct State {
   double srn[2] = { 0.0, 0.0 };       // crack normal at the largest tensile strain so far (-shearRetention, crackPattern)
   double crn[2] = { 0.0, 0.0 };       // the same in compression (crushPattern)
   double xtMax = 0.0, xcMax = 0.0;
+  double keep = 1.0;                  // 0: no retained shear in the next step (-shearRetention)
 };
 
 // The law of the step for one extrapolation factor.
@@ -209,6 +210,7 @@ struct Implicit {
   int locT, locC;                     // closest crack planes
   int nextT, nextC;                   // the ones the next step follows: others only for a stress next to zero
   double dtNext, dcNext;              // and the total damage there
+  bool keep;                          // false: no retained shear, now and in the next step (-shearRetention)
   double tn[2], cn[2];                // in-plane part of their normals: a principal axis, or 0 for z
   bool growT, growC;
   double xt, xc;                      // new strain at locT, locC
@@ -287,7 +289,7 @@ inline void explicitSecant(const Params& P, const State& st, double factor, Seca
     W[3 * i + i] += d0;
   }
 
-  if (P.sr0 > 0.0 && D.t > 0.0) {
+  if (P.sr0 > 0.0 && D.t > 0.0 && st.keep != 0.0) {
     // W += beta Ps (I - W), Ps = 2 mnt (x) wnt: the shear traction on the plane of the crack normal n
     const double beta = shearRetentionBeta(P, st);
     const double n0 = st.srn[0], n1 = st.srn[1];
@@ -459,11 +461,20 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
     o.dtNext = N.t;
     o.dcNext = N.c;
   }
+
+  // Retained shear needs tensile damage. Across a compression a stress next to zero is no tension: as in the 3D law with a
+  // small compression there, the plane normal to z decides. Otherwise the retained shear would add to that stress, the stress
+  // would change its sign, and a constant load would switch the term on and off for ever.
+  o.keep = true;
+  if (P.sr0 > 0.0 && (za == 0.0 || zb == 0.0) && za + zb < 0.0) {
+    pt = P.ht.at(planesT[0]);
+    o.keep = damage(P, pt, pt.x - pt.q / P.E, pc, xcPl, 0.0).t > 1.0e-12;   // not a round-off
+  }
   for (int i = 0; i < 3; ++i) {
     o.seff[i] = (1.0 - D.tp) * ST[i] + (1.0 - D.cp) * SC[i];
     o.stress[i] = (1.0 - D.t) * ST[i] + (1.0 - D.c) * SC[i];
   }
-  if (P.sr0 > 0.0 && o.dtNext > 0.0) {   // as the next step will
+  if (P.sr0 > 0.0 && o.dtNext > 0.0 && o.keep) {
     const double n0 = st.srn[0], n1 = st.srn[1];
     const double l0 = ST[0] + SC[0] - o.stress[0];
     const double l1 = ST[1] + SC[1] - o.stress[1];
@@ -525,6 +536,7 @@ inline void commit(const Params& P, State& st, double* planesT, double* planesC,
   st.ha = o.ha;
   st.hb = o.hb;
   st.R = o.R;
+  st.keep = o.keep ? 1.0 : 0.0;
 }
 
 } // namespace LadrunoASDConcretePSKernel
