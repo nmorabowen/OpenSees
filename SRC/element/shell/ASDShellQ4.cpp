@@ -1247,10 +1247,7 @@ const Matrix& ASDShellQ4::getMass()
         for (int j = 0; j < 3; j++)
             guard[4 + a * 3 + j] = crd(j);
     }
-    // Not with -noeas: its drilling term reads the Jacobian that the last call on
-    // this thread left (#1498), and the integration below is one of those calls.
-    // (A -noeas shell next to default ones can still see another Jacobian than before.)
-    if (guard_ok && m_lumped_mass_valid && m_eas) {
+    if (guard_ok && m_lumped_mass_valid) {
         bool hit = true;
         for (int k = 0; k < 16 && hit; k++)
             hit = (guard[k] == m_lumped_mass_guard[k]);
@@ -2166,6 +2163,7 @@ int ASDShellQ4::calculateAll(Matrix& LHS, Vector& RHS, int options)
     // Drilling strain-displacement matrix at center for reduced integration
     shapeFunctions(0.0, 0.0, N);
     shapeFunctionsNaturalDerivatives(0.0, 0.0, dN);
+    jac.calculate(reference_cs, dN);   // Ladruno WP-1499: it was that of the last shell on this thread
     computeBdrilling(reference_cs, 0.0, 0.0, jac, agq, N, dN, Bd0, m_eas);
     static thread_local Vector drill_dstrain(8);   // Ladruno WP-192
     static thread_local Vector drill_dstress(8);   // Ladruno WP-192

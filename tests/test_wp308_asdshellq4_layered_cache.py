@@ -536,8 +536,6 @@ def test_cache_after_restore(tmp_path):
 
 FLAT = [(0.0, 0.0, 0.0), (1.1, 0.1, 0.0), (1.3, 1.2, 0.0), (-0.1, 0.9, 0.0)]
 WARPED = [(0.0, 0.0, 0.0), (1.1, 0.1, 0.12), (1.3, 1.2, -0.05), (-0.1, 0.9, 0.15)]
-# -noeas builds its drilling term with the Jacobian of the last shell (#1498)
-STALE_JACOBIAN = pytest.mark.xfail(strict=True, reason='#1498')
 OPTIONS = {'default': (), 'noeas': ('-noeas',), 'local': ('-local', 0.6, 0.5, 0.2),
            'drillingStab': ('-drillingStab', 0.4), 'drillingNL': ('-drillingNL',)}
 
@@ -573,7 +571,7 @@ def _unbalanced(position):
 
 
 @pytest.mark.parametrize('shape', [FLAT, WARPED], ids=['flat', 'warped'])
-@pytest.mark.parametrize('option', [pytest.param(o, marks=STALE_JACOBIAN) if o == 'noeas' else o for o in OPTIONS])
+@pytest.mark.parametrize('option', OPTIONS)
 def test_stiffness_is_symmetric_and_free_of_rigid_motions(shape, option):
     np = pytest.importorskip('numpy')
     _one(shape, OPTIONS[option])
@@ -602,9 +600,7 @@ def test_stiffness_is_symmetric_and_free_of_rigid_motions(shape, option):
 
 
 @pytest.mark.parametrize('shape', [FLAT, WARPED], ids=['flat', 'warped'])
-@pytest.mark.parametrize('option,kinematics', [
-    pytest.param(o, k, marks=STALE_JACOBIAN) if (o, k) == ('noeas', 'linear') else (o, k)
-    for o in OPTIONS for k in ('linear', 'corotational')])
+@pytest.mark.parametrize('option,kinematics', [(o, k) for o in OPTIONS for k in ('linear', 'corotational')])
 def test_forces_balance(shape, option, kinematics):
     corotational = kinematics == 'corotational'
     _one(shape, OPTIONS[option] + (('-corotational',) if corotational else ()), fixed=(1, 2))
