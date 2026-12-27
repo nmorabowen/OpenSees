@@ -10,6 +10,9 @@ status: "fixed-by WP-1576"
   `32e35012a`: any `analyze` after the domain changed, if the analysis was not made anew. A node, an element or an `sp`
   that comes or goes is enough, and so is `domainChange` with nothing changed. In MPM mode A the active grid changes as
   the body moves, so a plain run is enough.
+- **Also on a model that never changes:** `eigen` after an `analyze` sets the system up again. On a fixed mesh (Python) the
+  first eigenvalue was 60.1 instead of 3.21, without a message, and the steps after it were wrong too. `eigen` before the
+  first `analyze` was right.
 - **Seen:** with `algorithm Linear`, return code 0, no message and displacements 40 to 50 % off; with `Newton` a step
   that does not converge (-3); a mesh that grew ended the process (0xC0000005); the MPM decks failed, crashed or
   never came back, not always the same way. Some decks are right by luck (a small time step, another `-permSpec`), so one

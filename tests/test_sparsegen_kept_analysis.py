@@ -2,8 +2,8 @@
 
 `SuperLU::setSize()` called `sp_preorder()` while `options.Fact` still said SamePattern from the last factorization.
 `sp_preorder()` makes the elimination tree only for DOFACT, so the new system was factorized with the tree of the old
-one, or with memory that was never set if it had grown. A second set-up on the same graph (`domainChange`) was enough. What
-followed was a wrong answer with return code 0 (`algorithm Linear`), a step that did not converge (`Newton`), a crash,
+one, or with memory that was never set if it had grown. A second set-up on the same graph was enough: `domainChange`, or
+`eigen` after a step, on a model that never changes. What followed was a wrong answer with return code 0 (`algorithm Linear`), a step that did not converge (`Newton`), a crash,
 or a run that never came back. `-symm` failed at the second factorization even without a change: `dgstrf()` read a
 `GlobalLU_t` that nobody had set.
 
@@ -44,6 +44,7 @@ class Mesh:
     def __init__(self, ops, spec):
         self.ops, self.n, self.skew = ops, spec.get("n", N), spec.get("skew", 0.1)
         self.top, self.loaded = -1, spec.get("loaded", self.n//2)
+        self.eigen = [1.0]                              # until `modes`
         ops.wipe()
         ops.model("basic", "-ndm", 2, "-ndf", 2)
         ops.nDMaterial("ElasticIsotropic", 1, 1.0e3, 0.3)
@@ -88,13 +89,17 @@ class Mesh:
         """The system is set up again, on the graph it has."""
         self.ops.domainChange()
 
+    def modes(self):
+        """The model stays as it is; `eigen` sets the system up again and solves with it."""
+        self.eigen = self.ops.eigen(3)
+
     def nothing(self):
         pass
 
     def state(self, rc):
         ops = self.ops
         ops.reactions()
-        return {"rc": rc, "size": ops.systemSize(), "time": ops.getTime(),
+        return {"rc": rc, "size": ops.systemSize(), "time": ops.getTime(), "eigen": self.eigen,
                 "u": [ops.nodeDisp(t, d) for t in sorted(ops.getNodeTags()) for d in (1, 2)],
                 "reaction": sum(ops.nodeReaction(self.tag(i, 0), 2) for i in range(self.n + 1))}
 
@@ -216,7 +221,7 @@ def _same(got, ref, fields, names):
 
 def _mesh_follows(analysis, changes, options=(), **more):
     got, ref = _pair({"analysis": analysis, "changes": changes, **more}, options)
-    _same(got, ref, ("u",), ["the start", *changes])
+    _same(got, ref, ("u", "eigen"), ["the start", *changes])
     row = 2*(more.get("n", N) + 1)
     steps = [b["size"] - a["size"] for a, b in zip(got, got[1:])]
     assert steps == [{"grow": row, "shrink": -row}.get(c, 0) for c in changes], "the deck did not change as it says"
@@ -229,6 +234,7 @@ def _mesh_follows(analysis, changes, options=(), **more):
 
 CHANGES = {
     "the same graph": ["signal"],
+    "eigen": ["modes"],                                 # nothing changes; the first value was 60.1 instead of 3.21
     "another graph": ["link", "relink"],                # the number of equations stays
     "it grows": ["grow"],
     "it shrinks": ["shrink"],
