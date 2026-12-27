@@ -778,6 +778,8 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
       return -1;
     }
     this->setTimeSeries(ts);
+  } else if (series != 0) {
+    this->setTimeSeries(0);            // #1539: the saved host had none; a live one got it after the save
   }
   closeOutput();          // the writer is not restored: re-issue `mpm output` (D4, both modes)
   return 0;

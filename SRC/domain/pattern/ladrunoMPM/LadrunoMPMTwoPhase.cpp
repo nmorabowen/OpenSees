@@ -828,7 +828,7 @@ LadrunoMPMPattern::prepareStepUP(double hStep, std::string &err)
   }
   bool plateMissing = false;
   for (int f = 0; f < 2 * nd; f++) if (eng.fc.plateOn[f] && plateTag[f] == 0) plateMissing = true;
-  const bool specChanged = nodeSetChanged || plateMissing || !(newSpec == lastSpec);
+  const bool specChanged = nodeSetChanged || plateMissing || hostSPsStale() || !(newSpec == lastSpec);
   if (specChanged) removeHostSPs();
   auto ensureBases = [&]() {
     if (basesSet) return;

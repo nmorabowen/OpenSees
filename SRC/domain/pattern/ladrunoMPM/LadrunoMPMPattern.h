@@ -493,6 +493,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
                    bool operator==(const SpecRow &o) const
                    { return ext == o.ext && dof == o.dof && value == o.value && constant == o.constant; } };
   std::vector<SpecRow>    lastSpec;        // the SP set those tags realise, in lattice terms
+  // #1539: SPs in the pattern that lastSpec does not describe, one row per tag (a restore into the live host)
+  bool                    hostSPsStale(void) const { return hostSPTags.size() != lastSpec.size(); }
   int                     hostPayloadDbTag;
   bool                    elementsRestored; // restored with elements in the Domain: relink first
   double                  stepT0;          // Domain time at the start of the attempt

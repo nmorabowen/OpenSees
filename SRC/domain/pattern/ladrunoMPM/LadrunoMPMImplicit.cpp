@@ -1287,7 +1287,7 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
       for (long x : want)
         if (liveTag.find(x) == liveTag.end()) { nodeSetChanged = true; break; }
   }
-  const bool specChanged = nodeSetChanged || !(newSpec == lastSpec);
+  const bool specChanged = nodeSetChanged || hostSPsStale() || !(newSpec == lastSpec);
   // From here on the grid state is being changed: a failure is -2 (the driver aborts and
   // `mpm reset` is required -- review item 8), never "nothing changed".
   MPM_PHASE_NEXT(ph, "mpm.a.sp");            // WP-232g
@@ -2669,8 +2669,12 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   if (sanisandStage != 0) LadrunoSANISAND::ladrunoRestoreStageFlag(sanisandStage);
   // the per-step SPs are rebuilt by the next step; in mode A the materials live in the
   // restored elements (relinked at the next `mpm analyze`), in mode F they follow this pack in
-  // the host's own record (LadrunoMPMPattern::recvSelf, WP-301 D1)
-  hostSPTags.clear();
+  // the host's own record (LadrunoMPMPattern::recvSelf, WP-301 D1).
+  // #1539: a live host (no `wipe`, no step since the save) still has the SPs of its last step in the
+  // pattern, so hostSPTags keeps their tags: cleared, it left them there for the rest of the run, beside
+  // the new ones. They are not deleted here, because the analysis the user kept may point at them
+  // until its next look at the Domain. Without lastSpec they are stale: the next step removes them
+  // before it raises the Domain's stamp, and so do `mpm reset` and the destructor.
   lastSpec.clear();
   eles.clear();
   matOwnedByEle.clear();
