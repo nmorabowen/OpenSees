@@ -67,11 +67,11 @@ def test_no_flag_series_numbers(mat):
 
 @pytest.mark.parametrize("rebar", sorted(PIN_WALL))
 def test_no_flag_wall_numbers(rebar):
-    """The band is 1 %, not round-off: in plane stress the sign of a normal stress of about 1e-17 decides
-    the frozen tension projector of ASDConcrete3D, so a 1e-10 change of the preload, or another BLAS thread
-    count, moves this base shear by up to 0.5 % in any build. `step` moves it by 3.7 % (measured, step 5, both
-    walls), so the band can tell the two apart. The exact comparison is
-    test_no_flag_is_bit_identical_to_the_unmodified_build."""
+    """The band is 1 %, not round-off, from the time when the `-drillingNL` of these shells formed a damage from
+    the ratio of two round-off errors (#1415): a 1e-12 change of the preload, or another BLAS thread count, moved
+    this base shear by up to 1 %. Since WP-1499 it moves by 1e-7 (linux; not measured on Windows, so the band
+    stays). `step` moves it by 3.7 % (measured, step 5, both walls), so the band can tell the two apart. The exact
+    comparison is test_no_flag_is_bit_identical_to_the_unmodified_build."""
     r = decks.wall(ops, rebar=rebar)
     assert r["shear"] == pytest.approx(PIN_WALL[rebar], rel=1e-2)
     on = decks.wall(ops, "step", rebar=rebar)
