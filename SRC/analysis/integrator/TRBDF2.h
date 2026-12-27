@@ -57,6 +57,7 @@ public:
     int formNodTangent(DOF_Group *theDof);        
     
     int domainChanged(void);    
+    void ladrunoDomainRestored(void) {dt = 0.0;}   // Ladruno #1540: the next step is a first one
     int newStep(double deltaT);    
     int revertToLastStep(void);        
     int update(const Vector &deltaU);

@@ -35,6 +35,7 @@
 #include <stdlib.h>
 
 #include <LoadPattern.h>
+#include <Domain.h>        // Ladruno #1540: ladrunoPatternRebuilt
 #include <stdlib.h>
 #include <ID.h>
 #include <TimeSeries.h>
@@ -750,6 +751,9 @@ LoadPattern::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker
       !sameAsStored(this->getSPs(), lpData(3), listKey*lpData(6), listTag, theChannel)) {
 
     // clear out the all the components in the current load pattern
+    // Ladruno #1540: an analysis holds the SP_Constraints of the pattern
+    if (theChannel.isDatastore() == 1 && this->getDomain() != 0 && (theSPs->getNumComponents() > 0 || lpData(3) > 0))
+      this->getDomain()->ladrunoPatternRebuilt();
     this->clearAll();
     lastChannel = theChannel.getTag();
     currentGeoTag = lpData(0);

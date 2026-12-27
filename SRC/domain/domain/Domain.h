@@ -277,8 +277,12 @@ class Domain
     virtual void domainChange(void);    
     virtual void setDomainChangeStamp(int newStamp);
 
+    // Ladruno #1540: what the last restore did to the things an analysis holds. 0: nothing. 1: the components are the same objects and have
+    // another state. 2: components were deleted and made anew. Asked once by the `restore` command, which tells the analyses; 0 after that.
+    int ladrunoTakeRestored(void) {const int what = ladrunoRestored; ladrunoRestored = 0; return what;}
+    void ladrunoPatternRebuilt(void) {ladrunoRestored = 2;}   // LoadPattern::recvSelf: it deleted SP_Constraints
     // Ladruno #1541: the datastore met an error that no component reported. The model is a part of a save
-    void ladrunoRestoreFailed(void) {ladrunoPartOfSave = true;}
+    void ladrunoRestoreFailed(void) {ladrunoPartOfSave = true; ladrunoStateTag = -1; if (ladrunoRestored == 0) ladrunoRestored = 1;}
 
 
     // methods for output
@@ -411,6 +415,8 @@ class Domain
 
     int lastChannel;
 
+    int ladrunoRestored = 0;          // Ladruno #1540: see ladrunoTakeRestored
+    int ladrunoStateTag = -1;         // Ladruno #1540: the save that holds the committed state of now; -1: none
     bool ladrunoPartOfSave = false;   // Ladruno #1541: a restore began and did not end well; such a model cannot be saved
 
     // Integer array: index[i] = tag of component i

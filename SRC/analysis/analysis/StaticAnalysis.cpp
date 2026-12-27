@@ -406,6 +406,39 @@ StaticAnalysis::initialize(void)
     return 0;
 }
 
+// Ladruno #1540. A restore gives the Domain the stamp of the save, so the stamp does not tell that the analysis has to set itself up again.
+// In place (1) a static step reads the state from the Domain and the set-up stands. After a rebuild (2) the FE_Elements and DOF_Groups point
+// to deleted objects: they go now, before a command uses them, and the next step makes new ones.
+void
+StaticAnalysis::ladrunoDomainRestored(int what)
+{
+    if (what == 0)
+	return;
+
+    // these take the sign of the next load increment from their last step, and no database has it
+    switch (theIntegrator->getClassTag()) {
+      case INTEGRATOR_TAGS_ArcLength:
+      case INTEGRATOR_TAGS_ArcLength1:
+      case INTEGRATOR_TAGS_HSConstraint:
+      case INTEGRATOR_TAGS_MinUnbalDispNorm:
+      case INTEGRATOR_TAGS_EQPath:
+      case INTEGRATOR_TAGS_LadrunoArcLength:
+	opserr << "WARNING restore - a database does not hold the direction in which a path-following integrator goes along the path:"
+	          " it keeps the one of its last step before the restore, a new one starts forward. Check the next step\n";
+	break;
+      default:
+	break;
+    }
+
+    if (what == 2) {
+	theAnalysisModel->clearAll();
+	theConstraintHandler->clearAll();
+	theAlgorithm->ladrunoDomainRestored();
+	domainStamp = 0;
+    }
+}
+
+
 int
 StaticAnalysis::domainChanged(void)
 {

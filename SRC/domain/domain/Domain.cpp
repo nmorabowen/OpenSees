@@ -1218,6 +1218,7 @@ Domain::clearAll(void) {
   currentGeoTag = 0;
   lastGeoSendTag = -1;
   lastChannel = 0;
+  ladrunoStateTag = -1;        // Ladruno #1540
   ladrunoPartOfSave = false;   // Ladruno #1541
 
   // rest the flag to be as initial
@@ -2312,6 +2313,8 @@ Domain::record(bool fromAnalysis)
 int
 Domain::commit(void)
 {
+    ladrunoStateTag = -1;   // Ladruno #1540: also when the commit is refused or is one of the contact augmentation
+
     // Ladruno (ADR-310 P4b): pre-commit topology & volume check for -principal AEM faces.
     // Runs before nodes or elements commit so a refused volume leaves the model unchanged.
     // Inline no-op while the model does not change and no -principal face exists.
@@ -2463,6 +2466,7 @@ Domain::commit(void)
 int
 Domain::revertToLastCommit(void)
 {
+    ladrunoStateTag = -1;         // Ladruno #1540: a step that failed can leave its trace in the integrator
     ladrunoSetTimeStands(true);   // Ladruno WP-260r: see ladrunoAtCommittedState; before the element reverts
     // 
     // first invoke revertToLastCommit  on all nodes and elements in the domain
@@ -2498,6 +2502,7 @@ Domain::revertToLastCommit(void)
 int
 Domain::revertToStart(void)
 {
+    ladrunoStateTag = -1;        // Ladruno #1540
     m_loadConstActive = false;   // Ladruno WP-209
     // 
     // first invoke revertToLastCommit  on all nodes and 
@@ -4095,6 +4100,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
   }
 
   // if get here we were successful
+  ladrunoStateTag = commitTag;   // Ladruno #1540
   return commitTag;
 }
 
@@ -4210,7 +4216,9 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     }
 
     // clear out the all the components in the current domain
+    ladrunoRestored = 2;   // Ladruno #1540
     this->clearAll();
+    this->domainChange();  // Ladruno #1540: if the rest fails, no analysis takes the part that is here for the model it has set up
     ladrunoPartOfSave = true;   // Ladruno #1541: until the end of this method
 
     currentTime = domainTime(0);
@@ -4562,6 +4570,10 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
     // in this block .. we have the components they just have to recv themselves again
     
+    // Ladruno #1540: a restore of the state that is there changes nothing for an analysis. A LoadPattern can still make it 2.
+    if (ladrunoRestored == 0 && ladrunoStateTag != cTag)
+      ladrunoRestored = 1;
+    ladrunoStateTag = -1;
     ladrunoPartOfSave = true;   // Ladruno #1541: until the end of this method
 
     Node *theNode;
@@ -4660,6 +4672,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
   // now set the domains lastGeoSendTag and currentDomainChangedFlag
   lastGeoSendTag = currentGeoTag;
+  ladrunoStateTag = cTag;      // Ladruno #1540
   ladrunoPartOfSave = false;   // Ladruno #1541
 
   // if get here we were successful

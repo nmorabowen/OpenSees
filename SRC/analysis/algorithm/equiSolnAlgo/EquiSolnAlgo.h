@@ -62,6 +62,7 @@ class EquiSolnAlgo: public SolutionAlgorithm
     
     // virtual functions
     virtual int solveCurrentStep(void) =0;
+    virtual void ladrunoDomainRestored(void) {}   // Ladruno #1540: the analysis will set itself up again after a restore
     virtual int setConvergenceTest(ConvergenceTest *theNewTest);    
     virtual ConvergenceTest *getConvergenceTest(void);     
 

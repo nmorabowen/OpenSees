@@ -56,6 +56,7 @@
 #include <Matrix.h>
 #include <ID.h>
 #include <Graph.h>
+#include <classTags.h>   // Ladruno #1540
 #include <profiler/ProfilerMacros.h>
 
 // Constructor
@@ -416,6 +417,28 @@ DirectIntegrationAnalysis::eigen(int numMode, bool generalized, bool findSmalles
     return 0;
 }
 
+
+
+// Ladruno #1540. See StaticAnalysis::ladrunoDomainRestored. A transient integrator holds the last response too: also after a restore in
+// place it is set up again, and what it keeps through a domainChanged() is told that the past of the run is another one now.
+void
+DirectIntegrationAnalysis::ladrunoDomainRestored(int what)
+{
+    if (what == 0)
+	return;
+
+    if (theIntegrator->getClassTag() == INTEGRATOR_TAGS_CentralDifferenceNoDamping)
+	opserr << "WARNING restore - CentralDifferenceNoDamping: a database does not hold its velocity at half a step."
+	          " The run goes on with the committed nodal velocity in its place\n";
+
+    if (what == 2) {
+	theAnalysisModel->clearAll();
+	theConstraintHandler->clearAll();
+    }
+    theAlgorithm->ladrunoDomainRestored();
+    theIntegrator->ladrunoDomainRestored();
+    domainStamp = 0;
+}
 
 
 int

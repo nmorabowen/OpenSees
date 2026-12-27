@@ -142,6 +142,7 @@ extern "C" int         OPS_ResetInputNoBuilder(ClientData clientData, Tcl_Interp
 
 // analysis model
 #include <AnalysisModel.h>
+#include <LadrunoRestored.h>   // Ladruno #1540
 
 // convergence tests
 #include <CTestNormUnbalance.h>
@@ -1329,6 +1330,14 @@ TclCommand_ladrunoStaggeredAnalyze(ClientData clientData, Tcl_Interp *interp, in
   sprintf(buffer, "%d", result);
   Tcl_SetResult(interp, buffer, TCL_VOLATILE);
   return TCL_OK;
+}
+
+
+// Ladruno #1540: for the `restore` command (TclDatabaseCommands.cpp), which does not see the objects of the analysis
+void
+ladrunoTclAfterRestore(bool failed)
+{
+  ladrunoAfterRestore(failed, theDomain, theStaticAnalysis, theTransientAnalysis, theAnalysisModel, numEigen);
 }
 
 
@@ -2942,6 +2951,8 @@ printA(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
       }
       currentArg++;
   }
+  if (ladrunoNotSetUp("printA", theSOE, theAnalysisModel))   // Ladruno #1540
+    return TCL_ERROR;
   if (theSOE != 0) {
     if (theStaticIntegrator != 0)
       theStaticIntegrator->formTangent();
@@ -3057,6 +3068,8 @@ printB(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
       }
       currentArg++;
   }
+  if (ladrunoNotSetUp("printB", theSOE, theAnalysisModel))   // Ladruno #1540
+    return TCL_ERROR;
   if (theSOE != 0) {
     if (theStaticIntegrator != 0)
       theStaticIntegrator->formUnbalance();
