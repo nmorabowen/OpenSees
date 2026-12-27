@@ -4654,7 +4654,8 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
         opserr << "Domain::recv - the contact engine failed in recvSelf\n";
         return -13;
       }
-    }
+    } else if (theContactDomain != 0 && theChannel.isDatastore() == 1)
+      theContactDomain->recvSelf(commitTag, theChannel, 0, 0);   // Ladruno #1541: warns if contact was defined after the save
   }
 
   // now set the domains lastGeoSendTag and currentDomainChangedFlag
