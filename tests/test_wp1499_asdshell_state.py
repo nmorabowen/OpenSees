@@ -13,6 +13,8 @@
        so `betaK0`, `Newton -initial`, the `-drillingNL` predictor and the thickness
        ASDShellT3 stabilizes its shear with followed the damage.
 #1415  `-drillingNL` read a damage from the ratio of two round-off errors.
+#1580  Since #1331 a layered section asks its layers for their initial tangent. The J2
+       materials gave the 3D one in plane stress, and FSAM overwrote its current one.
 """
 import pytest
 from _testbed import ops
@@ -169,7 +171,8 @@ def test_an_unconnected_shell_changes_nothing(options, width):
 def _open_residual(shell):
     """Newton never closes the internal equilibrium of the enhanced strains, but with
     -corotational (#1573). The forces then depend on the section tangent, and that of
-    cracking concrete is another one when it is asked again at its committed strain."""
+    cracking concrete is another one when it is asked again at its committed strain: they
+    come back 2e-3 to 5e-3 away, strains and stresses exactly (1e-2 before #1499)."""
     return shell in ('Q4', 'Q4-drillingNL')
 
 
@@ -399,6 +402,83 @@ def test_initial_stiffness_follows_a_parameter():
     after = _initial_stiffness()
     assert abs(after - before).max() > 0.1 * abs(before).max()
     assert (after == _matrix(0.0, 0.0, 1.0)).all()              # the layers are elastic
+
+
+# --- #1580: the initial tangent of the layers ----------------------------------
+
+PLANE_STRESS = {
+    'J2Plasticity': ('J2Plasticity', 1, 1.6e7, 1.2e7, 3e3, 3e3, 0.0, 1e5),
+    'LadrunoJ2': ('LadrunoJ2', 1, 1.6e7, 1.2e7, '-iso', 'voce', 3e3, 0.0, 0.0, 0.0),
+    # it condenses where it builds the matrix: a second time would divide zero by zero
+    'LadrunoHS': ('LadrunoHS', 1, 35e3, 35e3, 105e3, 0.5, 25.0, 42.0, 12.0, '-sig0', 50.0),
+}
+
+
+def _fsam():
+    ops.uniaxialMaterial('SteelMPF', 11, 400e3, 400e3, 200e6, 0.02, 0.02, 20.0, 0.925, 0.15)
+    ops.uniaxialMaterial('ConcreteCM', 12, -30e3, -0.002, 3e7, 7.0, 1.035, 3e3, 1e-4, 1.2, 1e4)
+    ops.nDMaterial('FSAM', 1, 0.0, 11, 11, 12, 0.004, 0.004, 0.5, 0.01)
+
+
+def _panels(kind, material, plate=False, rho=0.0):
+    """Cantilever of 2 x 4 plane-stress quads, or of shells with that material in every
+    layer (`plate`: through PlateFromPlaneStress). Returns the top nodes."""
+    if kind == 'shell':
+        def layers():
+            material()
+            if plate:
+                ops.nDMaterial('PlateFromPlaneStress', 2, 1, 1.25e7)
+            ops.uniaxialMaterial('Elastic', 3, 200e6)       # _wall defines its bars with it
+        return _wall(SHELLS['Q4'], layers, rho=rho, layers=(2 if plate else 1, 0.1) * 3)
+    ops.wipe()
+    ops.model('basic', '-ndm', 2, '-ndf', 2)
+    for k in range(5):
+        for i in range(3):
+            ops.node(1 + i + 3 * k, 1.0 * i, 1.0 * k)
+            if k == 0:
+                ops.fix(1 + i, 1, 1)
+            elif rho:
+                ops.mass(1 + i + 3 * k, 0.2 * rho, 0.2 * rho)
+    material()
+    for e in range(8):
+        a = 1 + e % 2 + 3 * (e // 2)
+        ops.element('quad', 1 + e, a, a + 1, a + 4, a + 3, 0.2, 'PlaneStress', 1)
+    ops.timeSeries('Linear', 1)
+    ops.pattern('Plain', 1, 1)
+    for n in (13, 14, 15):
+        ops.load(n, 1.0, 0.0)
+    return [13, 14, 15]
+
+
+@pytest.mark.parametrize('kind', ['quad', 'shell'])
+@pytest.mark.parametrize('material', PLANE_STRESS)
+def test_initial_tangent_in_plane_stress(material, kind):
+    """On a new model it is the tangent: E/(1 - nu^2), not the lambda + 2 mu of 3D."""
+    _panels(kind, lambda: ops.nDMaterial(*PLANE_STRESS[material]))
+    new, tangent = _initial_stiffness(), _matrix(0.0, 0.0, 1.0)
+    assert abs(tangent).max() > 1e3
+    assert abs(new - tangent).max() < 1e-12 * abs(tangent).max()        # false for a nan
+
+
+def test_reading_the_initial_tangent_leaves_the_current_one():
+    """With betaK0 the shell reads the initial tangent in every residual. A damping too
+    small to matter must not cost iterations."""
+    runs = []
+    for beta in (0.0, 1e-14):
+        top = _panels('shell', _fsam, plate=True, rho=2.4)
+        for n in top:
+            ops.load(n, 100.0, 0, 0, 0, 0, 0)
+        ops.rayleigh(0.0, 0.0, beta, 0.0)
+        _analysis(('Newmark', 0.5, 0.25), 1e-9, 100, kind='Transient')
+        u, its = [], []
+        for _ in range(20):
+            assert ops.analyze(1, 0.002) == 0
+            u.append(ops.nodeDisp(top[0], 1))
+            its.append(ops.testIter())
+        runs.append((np.array(u), its))
+    assert max(runs[0][1]) > 2                          # it left the elastic range
+    assert _apart(runs[1][0], runs[0][0]) < 1e-6
+    assert runs[1][1] == runs[0][1]
 
 
 # --- #1415: no damage from round-off -------------------------------------------

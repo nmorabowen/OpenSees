@@ -903,6 +903,7 @@ int FSAM::revertToStart(void)
 // Calculate initial partial stiffness matrix
 const Matrix& FSAM::getInitialTangent (void)
 {
+	static thread_local Matrix initial_tangent(3,3);   // Ladruno WP-1499 (#1580): tangent_matrix is the current one, getTangent() only returns it
 
 	double TeTaStper;
 	double Ecsafe = 1.00*Ec;
@@ -926,19 +927,19 @@ const Matrix& FSAM::getInitialTangent (void)
 	double dtxydey =-((-(E0x*roux) + E0y*rouy + (E0x*roux + E0y*rouy)*cos(2.0*TeTaSt))*sin(2.0*TeTaSt))/4.0;
 	double dtxydgamma =(Ecsafe/2.0)+(E0x*roux + E0y*rouy)*pow(cos(TeTaSt),2.0)*pow(sin(TeTaSt),2.0);
 
-	tangent_matrix(0,0) = dsxdex;
-	tangent_matrix(0,1) = dsxdey;
-	tangent_matrix(0,2) = dsxdgamma;
+	initial_tangent(0,0) = dsxdex;
+	initial_tangent(0,1) = dsxdey;
+	initial_tangent(0,2) = dsxdgamma;
 
-	tangent_matrix(1,0) = dsydex;
-	tangent_matrix(1,1) = dsydey;
-	tangent_matrix(1,2) = dsydgamma;
+	initial_tangent(1,0) = dsydex;
+	initial_tangent(1,1) = dsydey;
+	initial_tangent(1,2) = dsydgamma;
 
-	tangent_matrix(2,0) = dtxydex;
-	tangent_matrix(2,1) = dtxydey;
-	tangent_matrix(2,2) = dtxydgamma;
+	initial_tangent(2,0) = dtxydex;
+	initial_tangent(2,1) = dtxydey;
+	initial_tangent(2,2) = dtxydgamma;
 
-	return tangent_matrix;
+	return initial_tangent;
 }
 
 // Commit State - determines state of concrete panel based on strain field and commits uniaxial materials
