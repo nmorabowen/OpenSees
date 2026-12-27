@@ -408,15 +408,27 @@ int CentralDifferenceLadruno::formEleTangent(FE_Element *theEle) {
 }
 ```
 
-**`domainChanged()`** — allocates the five state vectors
-(`Ut, Vhalf, Aprev, Vfull, Azero`), seeds $\mathbf u_n,\mathbf v_{n-1/2}(=\mathbf v_0),
-\mathbf a_n$ from the committed DOF state, sets `firstStep = true`, and **runs the
+**`domainChanged()`** — allocates the state vectors
+(`Ut, Vhalf, Aprev, Vfull, Azero, Aproj`), seeds $\mathbf u_n,\mathbf v_{n-1/2}(=\mathbf v_0),
+\mathbf a_n$ from the committed DOF state, and **runs the
 `dt_cr` eigensolve unconditionally** so `criticalTimeStep()` is valid before any
 `analyze`. It does **not** solve for $\mathbf a_0$ (no `dt`, no factored SOE).
+If every current free direction existed at the last committed step and its
+committed $(\mathbf u_n, \mathbf v_n)$ matches bit for bit (keyed by node tag
+and DOF, independent of equation numbering — WP-1528 R1), `Vhalf`, `Aprev`,
+`dtOld`, `-divergence` `prevKE`, and `-recompute` `cflStepCount` are restored
+and `firstStep` stays `false` (so mid-run model changes do not restart the
+leap-frog scheme; `CentralDifferenceSMS` and `CentralDifferenceSMSConsistent`
+inherit this). Otherwise (`reset`, `restore`, `setNodeVel`, new node, removed
+`fix`, or a prior failed step), `firstStep = true` starts the whole model anew.
 
-**`newStep(dt)`** — on the first call, runs the starter (§2.5); then does the
-leap-frog advance `Vhalf += dt·Aprev; Ut += dt·Vhalf`, sets the trial response
-with zero accel, advances the clock. Optionally refreshes/aborts on `dt_cr`.
+**`newStep(dt)`** — on a fresh start (`firstStep == true`), runs the starter
+(§2.5); after a preserved model change under `LadrunoProjection`, forms the mass
+tangent and calls `buildMass()` before the first solve. Then does the leap-frog
+advance `Vhalf += dtHalf·Aprev; Ut += dt·Vhalf`, where `dtHalf = 0.5·(dtOld + dt)`
+when `dt` changes from the last committed step `dtOld` (WP-1528 R5, `#1528`, or
+`dt` on a fresh start / constant step), sets the trial response with zero accel,
+and advances the clock. Optionally refreshes/aborts on `dt_cr`.
 
 **`update(U)`** — `U` is the solved $\mathbf a_{n+1}$. Runs the NaN/Inf abort,
 forms the clean full-step velocity `Vfull = Vhalf + 0.5·dt·U`, pushes

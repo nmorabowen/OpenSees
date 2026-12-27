@@ -147,15 +147,30 @@ uₙ₊₁    = uₙ + Δt·v_{n+½}
   from the committed Rayleigh factors at the lagged half-step velocity.
 - Stability: `Δt_cr = (2/ω_max)(√(1+ξ²)−ξ)` — damping reduces the step (T3/T4).
 
-### Initialization (B1 fix)
+### Initialization (B1 fix) and model changes (WP-1528 R1 & R5)
 
-`domainChanged()` does **only**: allocate state, seed `uₙ, v₋½(=v₀), aₙ` from committed
-disp/vel/accel, and run `CriticalTimeStep::computeCriticalTimeStep(model, useTangent,
+`domainChanged()` allocates state, seeds `uₙ, v₋½(=v₀), aₙ` from committed
+disp/vel/accel, and runs `CriticalTimeStep::computeCriticalTimeStep(model, useTangent,
 lumping)` (cache `dt_cr` so `getCriticalTimeStep()` is valid before the first `analyze`).
 It does **not** solve for `a₀` — Δt is unset and the SOE is unfactored there.
 
-On the **first `newStep`/`update`** (Δt set, SOE formed/factored), behind a `firstStep`
-flag:
+- **Preserving leap-frog state over mid-run model changes (WP-1528 R1):** `domainChanged()`
+  builds a `(nodeTag, dof) -> oldEqn` table (with the node's `Domain` serial number) once
+  when equation numbers are made, so runs without a model change pay zero cost in `commit()`
+  (which only records `dt_old = deltaT` and marks `hasLastCommitted = true`). On a subsequent
+  `domainChanged()`, if every current free direction existed at the last commit and its
+  committed `(u, v)` matches the integrator's committed `(Ut, Vfull)` bit for bit (independent
+  of equation numbering), `(Vhalf, Aprev, dt_old, prevKE, cflStepCount)` are restored and
+  `firstStep` stays `false` (under `LadrunoProjection`, `newStep()` forms the mass tangent
+  and calls `buildMass()` before the first solve). Any mismatch (`reset`, `restore`,
+  `setNodeVel`, new node, removed `fix`, `-projectICs` snap, or a failed step) starts the
+  whole model anew via the first-step starter.
+- **Variable time step (WP-1528 R5, `#1528`):** when Δt changes between committed steps
+  (including across a preserved model change), `Vhalf` advances over `0.5 * (dt_old + Δt)`
+  using the last committed step `dt_old` (a failed step clears `dt_old` and re-arms the
+  starter).
+
+On a fresh start (first `newStep`/`update` with `firstStep == true`, Δt set, SOE formed/factored):
 ```
 a₀  = M⁻¹ ( P₀ − C·v₀ − Fᵢₙₜ(u₀) )       // the first ordinary explicit solve
 v₋½ = v₀ − ½Δt·a₀                         // back half-step starter (replaces v₀ seed)
