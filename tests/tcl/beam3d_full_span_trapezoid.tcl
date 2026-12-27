@@ -6,7 +6,7 @@
 # local z = global Z), fixed at node 1; reactions of a load w(x) = a + (b-a)x/L
 # are fixed by statics: force (a+b)L/2, moment about the support L^2 (a+2b)/6.
 # A full-span UNIFORM load must still be a Beam3dUniformLoad: mixedBeamColumn
-# accepts that class only (it drops a partial load), so it checks the type.
+# accepts that class only (eleLoad refuses a partial load on it), so it checks the type.
 # Terminal marker: "BEAM3D_FULL_SPAN_TRAPEZOID: PASS" or "... FAIL (n checks)".
 # OpenSees.exe exits 0 on a Tcl error, so only the marker proves the deck ran.
 

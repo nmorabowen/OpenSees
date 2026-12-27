@@ -58,6 +58,8 @@
 #include <string.h>
 #include <Channel.h>
 
+#include <algorithm>   // Ladruno #1557
+#include <vector>
 #include <fstream>
 #include <iostream>
 using namespace std;
@@ -67,9 +69,10 @@ static int sizeWork = 0;
 
 ArpackSolver::ArpackSolver()
 :EigenSolver(EigenSOLVER_TAGS_ArpackSolver),
- theSOE(0), numModesMax(0), numMode(0), size(0),
+ theSOE(0), theArpackSOE(0), numModesMax(0), numMode(0), size(0),
  eigenvalues(0), eigenvectors(0), 
- v(0), workl(0), workd(0), resid(0), select(0)
+ v(0), workl(0), workd(0), resid(0), select(0),
+ sizeMax(0), ncvMax(0)
 {
   // do nothing here.    
 }
@@ -115,7 +118,13 @@ extern "C" int  DSEUPD(bool *rvec, char *howmny,
 		       double *v,
 		       int *ldv, int *iparam, int *ipntr, double *workd, 
 		       double *workl, int *lworkl, int *info);
+
+extern "C" int  DSTEQR(char *compz, int *n, double *d, double *e, double *z,
+		       int *ldz, double *work, int *info);   // Ladruno #1557
 #else
+
+extern "C" int dsteqr_(char *compz, int *n, double *d, double *e, double *z,
+		       int *ldz, double *work, int *info);   // Ladruno #1557
 
 extern "C" int dsaupd_(int *ido, char* bmat, int *n, char *which, int *nev, 
 		       double *tol, double *resid, int *ncv, double *v, int *ldv,
@@ -132,6 +141,42 @@ extern "C" int dseupd_(bool *rvec, char *howmny, logical *select, double *d, dou
 
 
 
+// Ladruno #1555: (re)allocate the work arrays when any of the three sizes has
+// grown or the number of equations has changed. Upstream looked at numModes
+// only, so an eigen repeated on a model that had gained equations overran them.
+void
+ArpackSolver::setWorkSpace(int n, int nev, int ncv)
+{
+  if (n == sizeMax && nev <= numModesMax && ncv <= ncvMax)
+    return;
+
+  if (n == sizeMax) {
+    if (nev < numModesMax) nev = numModesMax;
+    if (ncv < ncvMax) ncv = ncvMax;
+  }
+
+  if (v != 0) delete [] v;
+  if (workl != 0) delete [] workl;
+  if (workd != 0) delete [] workd;
+  if (eigenvalues != 0) delete [] eigenvalues;
+  if (eigenvectors != 0) delete [] eigenvectors;
+  if (resid != 0) delete [] resid;
+  if (select != 0) delete [] select;
+
+  size_t nn = n;
+  v = new double[nn * ncv]();
+  workl = new double[ncv*ncv + 8*ncv + 1]();
+  workd = new double[3 * nn + 1]();
+  eigenvalues = new double[nev]();
+  eigenvectors = new double[nn * nev]();
+  resid = new double[nn]();
+  select = new int[ncv]();
+
+  sizeMax = n;
+  numModesMax = nev;
+  ncvMax = ncv;
+}
+
 int
 ArpackSolver::solve(int numModes, bool generalized, bool findSmallest)
 {
@@ -140,15 +185,15 @@ ArpackSolver::solve(int numModes, bool generalized, bool findSmallest)
     return -1;
   }
 
+  // Ladruno #1555: no mode is readable until this solve has all of them
+  numMode = 0;
+
   theSOE = theArpackSOE->theSOE;
 
   if (theSOE == 0) {
     opserr << "ArpackSolver::setSize() - no LinearSOE set\n";
     return -1;
   }
-  
-  // set up the space for ARPACK functions.
-  // this is done each time method is called!! .. this needs to be cleaned up
   
   int n = size;
   int nev = numModes;
@@ -158,37 +203,6 @@ ArpackSolver::solve(int numModes, bool generalized, bool findSmallest)
 
   int processID = theArpackSOE->processID;
   
-  // set up the space for ARPACK functions.
-  // this is done each time method is called!! .. this needs to be cleaned up
-  if (numModes > numModesMax) {
-    
-    if (v != 0) delete [] v;
-    if (workl != 0) delete [] workl;
-    if (workd != 0) delete [] workd;
-    if (eigenvalues != 0) delete [] eigenvalues;
-    if (eigenvectors != 0) delete [] eigenvectors;
-    if (resid != 0) delete [] resid;
-    if (select != 0) delete [] select;
-    
-    v = new double[ldv * ncv];
-    workl = new double[lworkl + 1];
-    workd = new double[3 * n + 1];
-    eigenvalues = new double[nev];
-    eigenvectors = new double[n * nev];
-    resid = new double[n];
-    select = new int[ncv];
-
-    for (int i=0; i<lworkl+1; i++)
-	   workl[i] = 0;
-    for (int i=0; i<3*n+1; i++)
-      workd[i] = 0;
-
-    for (int i=0; i<ldv*ncv; i++)
-      v[i] = 0;
-    
-    numModesMax = numModes;
-  }
-
   char which[3];
   if (findSmallest == true) {
     strcpy(which, "LM");
@@ -216,7 +230,41 @@ ArpackSolver::solve(int numModes, bool generalized, bool findSmallest)
   int ido = 0;
   int ierr = 0;
   
-  int counter = 0;
+  // Ladruno #1555: ARPACK can return with fewer converged modes than requested
+  // (iparam[4] < nev, info 1 or 3). Upstream printed a line and returned success
+  // with leftover memory in the missing slots. Now the solve is repeated and, if
+  // modes are still missing, fails.
+  //  - Usual reason: a repeated eigenvalue with tol = 0 (machine precision). The
+  //    second copy that rounding brings into a small Krylov space holds the
+  //    first one's error bound at 2-4 eps, for ever.
+  //  - A retry starts from a new vector (dgetv0 continues its random sequence)
+  //    in a larger space, where this stall is rare. Do not loosen tol instead:
+  //    that makes ARPACK skip copies of a repeated mode much more often.
+  //  - No size is safe from skipping a mode, neither here nor in the first
+  //    attempt: addSkippedModes (#1557) looks for skipped modes after both.
+  //  - The space cannot exceed the rank of M. dsaupd then returns -9999 with the
+  //    size it could build in iparam[4]: the next attempt uses that size.
+  //  - The restarts are scaled so each attempt costs about the same.
+  //  - The first attempt is unchanged, and so is its result.
+  const int maxAttempts = 4;
+  const int ncvFirst = ncv;
+  int ncvLimit = n;
+
+  for (int attempt = 1; ; attempt++) {
+
+  setWorkSpace(n, nev, ncv);
+  lworkl = ncv*ncv + 8*ncv;
+  tol = 0.0;
+  info = 0;
+  ido = 0;
+  iparam[0] = 1;
+  iparam[2] = maxitr;
+  iparam[6] = mode;
+  if (attempt > 1 && ncv > ncvFirst) {
+    iparam[2] = int(double(maxitr)*(ncvFirst - nev)/(ncv - nev));
+    if (iparam[2] < 20)
+      iparam[2] = 20;
+  }
 
   while (1) { 
       
@@ -306,6 +354,47 @@ ArpackSolver::solve(int numModes, bool generalized, bool findSmallest)
     }
     break;
   }
+
+  // Ladruno #1555: in parallel every rank must take the same decision here, or
+  // the ones that go on wait for the others for ever. Both calls are collective
+  // and give all ranks the same answer.
+  int sameInfo = theArpackSOE->checkSameInt(info);
+  int sameConv = theArpackSOE->checkSameInt(iparam[4]);
+  if (sameInfo != 1 || sameConv != 1) {
+    opserr << "ArpackSolver::solve() - the processes do not agree on the "
+              "converged modes; eigen failed. processID, info, converged: "
+           << processID << " " << info << " " << iparam[4] << endln;
+    return -1;
+  }
+
+  int numConverged = (info < 0) ? 0 : iparam[4];
+
+  if (numConverged >= nev || (info < 0 && attempt == 1))
+    break;
+
+  if (attempt == maxAttempts) {
+    if (processID <= 0)
+      opserr << "ArpackSolver::solve() - " << numConverged << " of the "
+             << nev << " requested modes converged after " << attempt
+             << " attempts (ARPACK info " << info << "); eigen failed and "
+                "returns no modes. Try fewer modes, -fullGenLapack (small "
+                "models) or -feast.\n";
+    return -5;
+  }
+
+  if (info == -9999 && iparam[4] > nev && iparam[4] < ncvLimit)
+    ncvLimit = iparam[4];
+  int ncvLast = ncv;
+  ncv = (attempt + 1)*ncvFirst;
+  if (ncv > ncvLimit)
+    ncv = ncvLimit;
+
+  if (processID <= 0)
+    opserr << "ArpackSolver::solve() - " << numConverged << " of " << nev
+           << " modes converged with " << ncvLast << " Lanczos vectors (ARPACK "
+              "info " << info << "); trying again with " << ncv << endln;
+
+  } // next attempt
   
   if (info < 0) {
     opserr << "ArpackSolver::Error with _saupd info = " << info << endln;
@@ -360,22 +449,10 @@ ArpackSolver::solve(int numModes, bool generalized, bool findSmallest)
       opserr << "unrecognised return value\n";
     }
 
-    if (eigenvalues != 0) 
-      delete [] eigenvalues;
-    eigenvalues = 0;
-    if (eigenvectors != 0)
-      delete [] eigenvectors;
-    eigenvectors = 0;
-    
+    // Ladruno #1555: the arrays stay allocated (they were deleted here, but
+    // numModesMax was not reset, so the next eigen used null pointers)
     return info;
   } else {
-    if (info == 1) {
-      opserr << "ArpackSolver::Maximum number of iteration reached." << endln;
-    } else if (info == 3) {
-      opserr << "ArpackSolver::No Shifts could be applied during implicit,";
-      opserr << "Arnoldi update, try increasing NCV." << endln;
-    }
-    
     double sigma = shift;
     if (iparam[4] > 0) {
       rvec = true;
@@ -447,12 +524,22 @@ ArpackSolver::solve(int numModes, bool generalized, bool findSmallest)
 	}
 	
 	
-	return info;
+	// Ladruno #1555: a positive info was taken as success by the callers
+	return (info > 0) ? -info : info;
 	
       }
     }
   }
   
+  // Ladruno #1557: convergence does not mean that no mode was skipped. Not for
+  // -findLargest: a skipped mode is then at the far end of the spectrum of the
+  // operator, where a short Lanczos run finds nothing.
+  if (theArpackSOE->skipCheck && findSmallest) {
+    int res = this->addSkippedModes(numModes);
+    if (res < 0)
+      return res;
+  }
+
   numMode = numModes;
 
   /*
@@ -483,6 +570,253 @@ ArpackSolver::solve(int numModes, bool generalized, bool findSmallest)
 
   // clean up the memory
   return 0;
+}
+
+
+// Ladruno #1557: result = (K - shift*M)^-1 Mx, with the calls of the loop above
+int
+ArpackSolver::applyOperator(double *Mx, double *result)
+{
+  Vector rhs(Mx, size);
+  if (theArpackSOE->processID > 0)
+    theSOE->zeroB();
+  else
+    theSOE->setB(rhs);
+
+  int ierr = theSOE->solve();
+  if (ierr < 0) {
+    opserr << "ArpackSolver::solve() - the LinearSOE failed to solve "
+              "(returned " << ierr << "); eigen aborted\n";
+    return -1;
+  }
+  const Vector &X = theSOE->getX();
+  for (int i=0; i<size; i++)
+    result[i] = X(i);
+  return 0;
+}
+
+
+// Ladruno #1557: ARPACK can report full convergence and still have skipped a
+// copy of a repeated (or nearly repeated) mode, with the next higher mode in its
+// place. One start vector holds one direction of a repeated eigenvalue; the
+// other copies enter the Krylov space through rounding only, and the solve can
+// end before they do. A larger space makes it rarer on some models and not on
+// others.
+//
+// So look at what is left: in the space M-orthogonal to the modes found, a
+// skipped mode is the dominant one, and a short Lanczos run meets it at once.
+// Put it in the place of the highest mode and look again, until nothing lower is
+// left. Each round adds a mode that belongs to the answer, so nev rounds are
+// enough; more means that the modes cannot be told apart, and eigen fails.
+//
+// This is a search, not a proof: a mode that the start vector has no component
+// of stays unseen. The start vector is our own and always the same, so ARPACK's
+// random sequence, and with it the result of the next eigen, does not change.
+//
+// Returns 0, or < 0 if the modes could not be checked or completed.
+int
+ArpackSolver::addSkippedModes(int nev)
+{
+  const int n = size;
+  const int processID = theArpackSOE->processID;
+  std::vector<double> mode(n);
+
+  for (int round = 0; ; round++) {
+
+    // the found mode that is farthest from the shift would have to give way
+    int last = 0;
+    for (int i=1; i<nev; i++)
+      if (fabs(eigenvalues[i] - shift) > fabs(eigenvalues[last] - shift))
+	last = i;
+    const double thetaLast = 1.0/fabs(eigenvalues[last] - shift);
+
+    double theta = 0.0;
+    int found = this->findSkippedMode(nev, round, thetaLast, theta, &mode[0]);
+    if (found < 0)
+      return found;
+    if (found == 0) {
+      if (round > 0 && processID <= 0)
+	opserr << "ArpackSolver::solve() - ARPACK had skipped " << round
+	       << " of the " << nev << " modes (repeated or close modes); "
+	          "found and added\n";
+      return 0;
+    }
+    if (round == nev) {
+      if (processID <= 0)
+	opserr << "ArpackSolver::solve() - lower modes than the " << nev
+	       << " found keep appearing after " << round << " were added; "
+	          "eigen failed and returns no modes. Try -fullGenLapack "
+	          "(small models) or -feast.\n";
+      return -6;
+    }
+
+    // out with the last one, in with the new one, in ascending order
+    const double lambda = shift + 1.0/theta;
+    int pos = last;
+    for ( ; pos < nev-1; pos++) {
+      eigenvalues[pos] = eigenvalues[pos+1];
+      memcpy(&eigenvectors[size_t(pos)*n], &eigenvectors[size_t(pos+1)*n],
+	     n*sizeof(double));
+    }
+    for ( ; pos > 0 && eigenvalues[pos-1] > lambda; pos--) {
+      eigenvalues[pos] = eigenvalues[pos-1];
+      memcpy(&eigenvectors[size_t(pos)*n], &eigenvectors[size_t(pos-1)*n],
+	     n*sizeof(double));
+    }
+    eigenvalues[pos] = lambda;
+    memcpy(&eigenvectors[size_t(pos)*n], &mode[0], n*sizeof(double));
+  }
+}
+
+
+// Ladruno #1557: Lanczos with full reorthogonalization for the dominant
+// eigenpair of (K - shift*M)^-1 M in the complement of the nev modes found.
+// Returns 1 with the pair if it is closer to the shift than thetaLast, 0 if
+// there is none, < 0 on failure. Every rank does the same operations on the same
+// numbers; the decision of each step is compared all the same.
+int
+ArpackSolver::findSkippedMode(int nev, int round, double thetaLast,
+			      double &theta, double *mode)
+{
+  const int n = size;
+  const int minSteps = 8;      // before "there is none" is believed
+  const int maxSteps = 200;
+  const double margin = 1.0e-8;   // relative; a copy of the last mode is a tie
+
+  std::vector<std::vector<double> > Q;       // the Lanczos vectors
+  std::vector<double> alpha, beta;           // the tridiagonal matrix
+  std::vector<double> w(n), Mw(n), z, work;
+
+  // w <- w minus its components along the modes found and Q. Twice, for full
+  // orthogonality; Mw is up to date on return, and so is the M-norm.
+  auto orthogonalize = [&](double *lastCoef) -> double {
+    for (int pass=0; pass<2; pass++) {
+      this->myMv(n, &w[0], &Mw[0]);
+      const int numQ = (int)Q.size();
+      for (int j=0; j<nev+numQ; j++) {
+	const double *q = (j < nev) ? &eigenvectors[size_t(j)*n] : &Q[j-nev][0];
+	double c = 0.0;
+	for (int i=0; i<n; i++)
+	  c += q[i]*Mw[i];
+	for (int i=0; i<n; i++)
+	  w[i] -= c*q[i];
+	if (lastCoef != 0 && j == nev+numQ-1)
+	  *lastCoef += c;
+      }
+    }
+    this->myMv(n, &w[0], &Mw[0]);
+    double norm = 0.0;
+    for (int i=0; i<n; i++)
+      norm += w[i]*Mw[i];
+    return sqrt(fabs(norm));
+  };
+
+  // the start vector: random, the same on every rank and in every call
+  unsigned long long seed = 88172645463325252ULL + 7919ULL*round;
+  for (int i=0; i<n; i++) {
+    seed ^= seed << 13;  seed ^= seed >> 7;  seed ^= seed << 17;
+    w[i] = double(seed >> 11)/4503599627370496.0 - 1.0;
+  }
+  this->myMv(n, &w[0], &Mw[0]);
+  double norm0 = 0.0;
+  for (int i=0; i<n; i++)
+    norm0 += w[i]*Mw[i];
+  norm0 = sqrt(fabs(norm0));
+  double norm = orthogonalize(0);
+
+  // decisions: 0 go on, 1 found, 2 there is none, 3 failed
+  int decision = 0;
+  if (!(norm > 1.0e-11*norm0))
+    decision = 2;              // the modes found are all that M has
+  if (norm != norm || norm0 != norm0)
+    decision = 3;
+  if (theArpackSOE->checkSameInt(decision) != 1)
+    decision = 3;
+
+  if (decision == 0) {
+    // one application, so that the first vector is in the range of the operator
+    for (int i=0; i<n; i++)
+      Mw[i] /= norm;
+    if (this->applyOperator(&Mw[0], &w[0]) < 0)
+      return -1;
+    norm = orthogonalize(0);
+    if (!(norm > 1.0e-14*thetaLast))
+      decision = 2;
+    if (norm != norm)
+      decision = 3;
+    if (theArpackSOE->checkSameInt(decision) != 1)
+      decision = 3;
+  }
+
+  while (decision == 0) {
+
+    // the next Lanczos vector; Mw goes with it
+    for (int i=0; i<n; i++) {
+      w[i] /= norm;
+      Mw[i] /= norm;
+    }
+    Q.push_back(w);
+    if (this->applyOperator(&Mw[0], &w[0]) < 0)
+      return -1;
+    double a = 0.0;
+    norm = orthogonalize(&a);
+    alpha.push_back(a);
+    beta.push_back(norm);
+
+    // the dominant Ritz pair and its error bound
+    int m = (int)alpha.size();
+    std::vector<double> d(alpha), e(beta);
+    z.assign(size_t(m)*m, 0.0);
+    work.assign(2*m, 0.0);
+    char compz = 'I';
+    int info = 0;
+#ifdef _WIN32
+    DSTEQR(&compz, &m, &d[0], &e[0], &z[0], &m, &work[0], &info);
+#else
+    dsteqr_(&compz, &m, &d[0], &e[0], &z[0], &m, &work[0], &info);
+#endif
+    int top = (fabs(d[0]) > fabs(d[m-1])) ? 0 : m-1;
+    theta = d[top];
+    const double *s = &z[size_t(top)*m];
+    const double value = fabs(theta);
+    const double bound = norm*fabs(s[m-1]);
+
+    if (info != 0 || value != value || bound != bound)
+      decision = 3;
+    else if (value > thetaLast*(1.0 + margin)) {
+      // a Ritz value never exceeds the largest eigenvalue: a mode was skipped.
+      // Go on to machine precision, like ARPACK
+      if (bound <= 1.0e-15*value)
+	decision = 1;
+    } else if (bound <= 1.0e-4*value || value + 10.0*bound < thetaLast) {
+      if (m >= minSteps || norm <= 1.0e-13*value)
+	decision = 2;
+    }
+    if (decision == 0 && m >= maxSteps)
+      decision = 3;
+    if (theArpackSOE->checkSameInt(decision) != 1)
+      decision = 3;
+
+    if (decision == 1) {
+      std::fill(w.begin(), w.end(), 0.0);
+      for (int j=0; j<m; j++)
+	for (int i=0; i<n; i++)
+	  w[i] += s[j]*Q[j][i];
+      Q.clear();
+      norm = orthogonalize(0);
+      for (int i=0; i<n; i++)
+	mode[i] = w[i]/norm;
+    }
+  }
+
+  if (decision == 3) {
+    if (theArpackSOE->processID <= 0)
+      opserr << "ArpackSolver::solve() - the search for skipped modes failed "
+	        "after " << (int)alpha.size() << " steps; eigen failed and returns "
+	        "no modes. -noSkipCheck leaves the search out.\n";
+    return -7;
+  }
+  return (decision == 1) ? 1 : 0;
 }
 
 
@@ -601,7 +935,11 @@ const Vector &
 ArpackSolver::getEigenvector(int mode)
 {
   if (mode <= 0 || mode > numMode) {
-    theVector.Zero();
+    // Ladruno #1555: a zero vector, not a pointer outside eigenvectors
+    static Vector noVector;
+    noVector.resize(size);
+    noVector.Zero();
+    return noVector;
   }
   
   int index = (mode - 1) * size;
