@@ -443,3 +443,59 @@ def test_cracked_wall_still_softens_its_drilling_stiffness(shell):
     stiff = _push(_wall((element, linear)), 20)
     soft = _push(_wall(DRILLING_NL[shell]), 20)
     assert abs(soft[-1] / stiff[-1] - 1) > 1e-3
+
+
+def _bent_strip(shell, sign):
+    """One flat shell with equal bars near both faces, bent past their yield. Returns
+    its twist about the normal under a small moment, which shows the drilling stiffness."""
+    element, options = shell
+    ops.wipe()
+    ops.model('basic', '-ndm', 3, '-ndf', 6)
+    for n, (x, y) in enumerate([(0, 0), (1, 0), (1, 1), (0, 1)], 1):
+        ops.node(n, float(x), float(y), 0.0)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    ops.fix(2, 1, 1, 1, 1, 1, 1)
+    ops.nDMaterial('ElasticIsotropic', 1, 3e6, 0.0)
+    ops.nDMaterial('PlateFiber', 2, 1)
+    ops.uniaxialMaterial('Steel02', 3, 400e3, 200e6, 0.01, 18.0, 0.925, 0.15)
+    ops.nDMaterial('PlateRebar', 4, 3, 0.0)
+    ops.nDMaterial('PlateRebar', 5, 3, 90.0)
+    ops.section('LayeredShell', 10, 5, 4, 0.004, 5, 0.004, 2, 0.184, 5, 0.004, 4, 0.004)
+    ops.element(element, 1, 1, 2, 3, 4, 10, *options)
+    ops.timeSeries('Linear', 1)
+    ops.pattern('Plain', 1, 1)
+    for n in (3, 4):
+        ops.load(n, 0, 0, 0, 1.0, 0, 0)
+    _analysis(('DisplacementControl', 3, 4, sign * 1e-3), 1e-10, 100)
+    for _ in range(40):
+        assert ops.analyze(1) == 0
+    ops.loadConst('-time', 0.0)
+    ops.timeSeries('Linear', 2)
+    ops.pattern('Plain', 2, 2)
+    for n in (3, 4):
+        ops.load(n, 0, 0, 0, 0, 0, 1e-3)
+    before = ops.nodeDisp(3, 6)
+    _analysis(('LoadControl', 1.0), 1e-12, 100)
+    assert ops.analyze(1) == 0
+    return ops.nodeDisp(3, 6) - before
+
+
+@pytest.mark.parametrize('shell', ['Q4-drillingNL', 'Q4-noeas-drillingNL'])
+def test_bending_softens_the_drilling_stiffness(shell):
+    """By as much as the bars yielded, 0.99, whichever face is in tension."""
+    element, options = DRILLING_NL[shell]
+    linear = tuple(o for o in options if o != '-drillingNL') + ('-drillingStab', 1.0)
+    stiff = _bent_strip((element, linear), 1)
+    soft = [_bent_strip(DRILLING_NL[shell], sign) for sign in (1, -1)]
+    assert soft[0] > 20 * stiff > 0
+    assert abs(soft[1] / soft[0] - 1) < 1e-6
+
+
+@pytest.mark.parametrize('shell', ['Q4-drillingNL', 'Q4-noeas-drillingNL'])
+def test_a_push_from_the_other_side_is_the_mirror_image(shell):
+    paths = []
+    for du in (1e-4, -1e-4):
+        top = _wall(DRILLING_NL[shell])
+        paths.append(_push([top[1]], 18, du))            # the node on the axis of the wall
+    assert paths[0][-1] < 0.95 * 18 * paths[0][0]        # it cracked
+    assert abs(paths[1] / paths[0] + 1).max() < 1e-7
