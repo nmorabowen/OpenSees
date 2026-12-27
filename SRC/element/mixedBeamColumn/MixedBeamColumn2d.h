@@ -78,6 +78,7 @@ class MixedBeamColumn2d : public Element
     const Matrix &getDamp(void);
 
     void zeroLoad(void);
+    int addInertiaLoadToUnbalance(const Vector &accel);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
     int addLoad(ElementalLoad *theLoad, double loadFactor);
 
     const Vector &getResistingForce(void);
@@ -123,6 +124,7 @@ class MixedBeamColumn2d : public Element
     int doRayleigh;                         // flag for whether or not rayleigh damping is active for this element
     bool geomLinear;						// flag for whether or not the interation geometric nonlinearity is active
     double rho;                    // mass density per unit length
+    Vector load = Vector(6);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
 
     int itr;
     int initialFlag;            // indicates if the element has been initialized

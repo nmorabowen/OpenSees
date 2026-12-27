@@ -216,6 +216,9 @@ TriSurfaceLoad::setDomain(Domain *theDomain)
     theVector = (numDOF == 9) ? &internalForces9 : &internalForces18;    
       
     // call the base class method
+    // Ladruno (#1563): getMass() needs the area before the first residual
+    this->UpdateBase(GsPts[0][0], GsPts[0][0]);
+
     this->DomainComponent::setDomain(theDomain);
 }
 
@@ -292,7 +295,7 @@ TriSurfaceLoad::getInitialStiff(void)
 void 
 TriSurfaceLoad::zeroLoad(void)
 {
-    return;
+    load.Zero();   // Ladruno (#1563): -M*R*a_g of UniformExcitation
 }
 
 int 
@@ -316,6 +319,21 @@ TriSurfaceLoad::addLoad(ElementalLoad *theLoad, double loadFactor)
 int 
 TriSurfaceLoad::addInertiaLoadToUnbalance(const Vector &accel)
 {
+  if (rhoH == 0.0)
+    return 0;
+
+  // Ladruno (#1563): accumulate -M*R*a_g with the lumped mass of getMass()
+  if (load.Size() != numDOF) {
+    load.resize(numDOF);
+    load.Zero();
+  }
+  const Matrix &M = this->getMass();
+  const int nodeDOF = numDOF / SL_NUM_NODE;
+  for (int i = 0; i < SL_NUM_NODE; i++) {
+    const Vector &Raccel = theNodes[i]->getRV(accel);
+    for (int k = 0; k < 3; k++)
+      load(i*nodeDOF + k) -= M(i*nodeDOF + k, i*nodeDOF + k) * Raccel(k);
+  }
   return 0;
 }
 
@@ -338,35 +356,29 @@ TriSurfaceLoad::getResistingForce()
 		}
 	}
 
+	if (load.Size() == numDOF)
+		theVector->addVector(1.0, load, -1.0);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
+
 	return *theVector;
 }
 
 const Vector &
 TriSurfaceLoad::getResistingForceIncInertia()
-{   
-    static Vector accel(SL_NUM_DOF);
-    accel.Zero();
-    
+{
     *theVector = getResistingForce();
 
-    int pos = 0;
-    for (int i = 0; i < SL_NUM_NODE; ++i)
-    {
-      const Vector &a = theNodes[i]->getAccel();
-      accel(pos++) = a(i);
-    }
-
+    // Ladruno (#1563): +M*a of every node's own three translations (was -M*a, with the
+    // node number used as the direction)
     if (rhoH != 0.0) {
-      double Area = myNhat.Norm();      
-      double m = rhoH*Area/3;
-      int nodeDOF = (numDOF == 9) ? 3 : 6;
-      for (int i = 0; i < 3; i++) {
-	(*theVector)(i)           -= m*accel(i);
-	(*theVector)(i+nodeDOF)   -= m*accel(i+nodeDOF);
-	(*theVector)(i+2*nodeDOF) -= m*accel(i+2*nodeDOF);		
+      const Matrix &M = this->getMass();
+      const int nodeDOF = numDOF / SL_NUM_NODE;
+      for (int i = 0; i < SL_NUM_NODE; i++) {
+        const Vector &a = theNodes[i]->getTrialAccel();
+        for (int k = 0; k < 3; k++)
+          (*theVector)(i*nodeDOF + k) += M(i*nodeDOF + k, i*nodeDOF + k) * a(k);
       }
     }
-    
+
     return *theVector;
 }
 

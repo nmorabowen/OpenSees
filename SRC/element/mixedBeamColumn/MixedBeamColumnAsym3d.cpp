@@ -1052,7 +1052,13 @@ const Vector & MixedBeamColumnAsym3d::getResistingForce(void) {
   Pr.addMatrixTransposeVector(0.0, Tr, internalForce, 1.0); //compared with dispBeamColumn, we don't consider element load here.
 
   Vector p0Vec(p0, 5);
-  return crdTransf->getGlobalResistingForce(Pr, p0Vec);
+  const Vector &P = crdTransf->getGlobalResistingForce(Pr, p0Vec);
+  if (rho == 0.0)
+    return P;
+
+  theVector = P;
+  theVector.addVector(1.0, load, -1.0);   // Ladruno (#1563): -M*R*a_g of UniformExcitation
+  return theVector;
 }
 
 int MixedBeamColumnAsym3d::update() {
@@ -1298,6 +1304,29 @@ void MixedBeamColumnAsym3d::zeroLoad(void) {
   p0[2] = 0.0;
   p0[3] = 0.0;
   p0[4] = 0.0;
+  load.Zero();   // Ladruno (#1563): -M*R*a_g of UniformExcitation
+}
+
+int MixedBeamColumnAsym3d::addInertiaLoadToUnbalance(const Vector &accel) {
+  if (rho == 0.0)
+    return 0;
+
+  // Ladruno (#1563): accumulate -M*R*a_g with the element's own mass matrix
+  const Vector &Raccel1 = theNodes[0]->getRV(accel);
+  const Vector &Raccel2 = theNodes[1]->getRV(accel);
+  if (Raccel1.Size() != 6 || Raccel2.Size() != 6) {
+    opserr << "MixedBeamColumnAsym3d::addInertiaLoadToUnbalance - incompatible RV size\n";
+    return -1;
+  }
+
+  static Vector Raccel(12);
+  for (int i = 0; i < 6; i++) {
+    Raccel(i) = Raccel1(i);
+    Raccel(i + 6) = Raccel2(i);
+  }
+  load.addMatrixVector(1.0, this->getMass(), Raccel, -1.0);
+
+  return 0;
 }
 
 int MixedBeamColumnAsym3d::addLoad(ElementalLoad *theLoad, double loadFactor) {
