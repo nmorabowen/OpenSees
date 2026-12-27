@@ -890,7 +890,7 @@ CorotCrdTransfWarping2d::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroke
             if (flag == 1) {
                 if (nodeJInitialDisp == 0)
                     nodeJInitialDisp = new double [3];
-                for (i=10, j=0; i<=13; i++, j++)
+                for (i=12, j=0; i<=14; i++, j++)      // Ladruno #1541: was 10 to 13, four numbers into three places
                     nodeJInitialDisp[j] = data(i);
             }
             
