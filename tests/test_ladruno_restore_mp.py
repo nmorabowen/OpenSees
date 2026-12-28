@@ -252,7 +252,7 @@ database File a$pid
 an
 save 1
 set out [run 60]
-restore 1; an; append out " [run 60]"
+restore 1; append out " [nodeMass 3 1]"; an; append out " [run 60]"
 restore 1; an; append out " [run 60]"
 restore 1; wipeAnalysis
 append out " [nodeMass 3 1] [nodeMass $n 1]"
@@ -276,15 +276,17 @@ exit
 def test_the_added_mass_of_a_shared_node(integrator, tmp_path):
     """#1648. Each rank adds the part of its own elements to its own node 3, and takes off, saves and restores that part only.
     The analysis is built again after each restore, because `system MPIDiagonal` cannot be set up twice (#950).
-    Before: the run after the first restore blew up, and the process ended where it printed the displacement."""
+    Before: no added mass at the nodes after the first restore, and the run after it blew up: the process ended where it printed
+    the displacement."""
     got, _ = _two_ranks(tmp_path, "scaled", SCALED.replace("INTEGRATOR", integrator + " -maxAddedMass 0"))
     for rank, own in ((0, 0.05), (1, 0.0)):                # the `mass` of node 3 on this rank
         v, parts = got[rank], []
-        for k in (7, 7, 7, 2, 7, 2, 7, 2):
+        for k in (7, 1, 7, 7, 2, 7, 2, 7, 2):
             parts.append(v[:k])
             v = v[k:]
-        first, again, once_more, end, middle, bare, middle_again, middle_end = parts
+        first, restored, again, once_more, end, middle, bare, middle_again, middle_end = parts
         assert first[0] == middle[0] == 0.0 and abs(first[2]) > 1.0e-3 and not v
+        assert restored == first[5:6]                      # the analysis is still there, and so is its added mass
         assert again == once_more == first
         assert middle_again == middle
         assert first[5:] == middle[5:] == pytest.approx([own + 1.7, 0.05 + (1.7 if rank else 3.4)], rel=1.0e-12)

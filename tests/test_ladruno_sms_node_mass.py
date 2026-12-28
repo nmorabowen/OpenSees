@@ -6,12 +6,13 @@ the repair the integrator subtracted what it had added once: the added mass was 
 was negative, with return code 0. And `save` wrote the added part into the database.
 
 Now the integrator keeps the mass it found and the one it wrote, and puts the first one back only where the node has the
-second one, but for rounding. A database holds the bare masses.
+second one, bit for bit. After a restore every node of a run that goes on gets its added part again, also where the save has
+another bare mass. A database holds the bare masses.
 
 "Before" in a test says what the build before the repair (67b580bc7) gives there, for nodes with `mass` 0.05. A chain without
 `mass` gives the same with 0 for 0.05. "The last digits" is 0.04999999999999982 for 0.05: 0.05 + 3.4 - 3.4.
 
-Every node mass here is compared with `==`, but for two in the run with `recorder Collapse` (1e-12). Every run after a restore
+Every node mass here is compared with `==`, but where the test says 1e-12. Every run after a restore
 is compared with `==` too, with a run that has a set-up of the analysis at the same step: the save holds all the state of these
 runs (elastic). A run that went on over the save without a set-up differs in the last digits, because a set-up of
 `CentralDifferenceSMS` makes the velocity at half a step anew from the committed velocity and acceleration: `CLOSE` is for these.
@@ -38,6 +39,10 @@ INTEGRATORS = {
     "CentralDifferenceSMS": ("CentralDifferenceSMS", 0.02, "-maxAddedMass", 0.0),
     "ExplicitBatheSMS": ("ExplicitBatheSMS", 0.54, 0.02, "-maxAddedMass", 0.0),
     "ExplicitBatheLNVDSMS": ("ExplicitBatheLNVDSMS", 0.54, 0.1, 0.02, "-maxAddedMass", 0.0),
+}
+CONSISTENT = {                                             # no mass on the nodes
+    "CentralDifferenceSMSConsistent": ("CentralDifferenceSMSConsistent", 0.02, "-maxAddedMass", 0.0),
+    "ExplicitBathe-consistent": ("ExplicitBathe", 0.54, "-sms", 0.02, "-consistent", "-maxAddedMass", 0.0),
 }
 NODES = range(7)
 DT = 0.018
@@ -79,7 +84,7 @@ def _analysis(ops, name):
     ops.numberer("Plain")
     ops.system("Diagonal")
     ops.algorithm("Linear")
-    ops.integrator(*INTEGRATORS[name])
+    ops.integrator(*{**INTEGRATORS, **CONSISTENT}[name])
     ops.analysis("Transient")
 
 
@@ -275,7 +280,7 @@ def test_no_negative_mass_after_a_restore(rows, then):
 @pytest.mark.parametrize("how", ["wipeAnalysis", "wipe"])
 def test_save_in_mid_run_and_a_new_analysis(rows, how):
     """Before: the added mass was in the database (3.45 for 0.05), and the new analysis added it again: 6.85 for 3.45 in the
-    run, the displacements off by 1.4 to 1.6 times the largest one, 3.45 for 0.05 at the end."""
+    run, the displacements off by 1.3 to 1.9 times the largest one, 3.45 for 0.05 at the end."""
     assert rows["C %s bare" % how] == rows["bare"]
     _same_run(rows["C " + how])
     assert H.off(_flat(rows["C " + how][1]), _flat(rows["C %s, went on" % how])) <= CLOSE
@@ -486,7 +491,7 @@ def test_a_database_of_an_older_build_with_the_analysis_kept(name, by, tmp_path)
 
 
 def deck_rounding(ops, tmp, name, by):
-    """The masses are off by the factor 1 + `by`, once for each of the four operations."""
+    """Before each operation the masses are off by the factor 1 + `by`: the ones with the added part, or the bare ones."""
     def off(m):
         for q in NODES:
             ops.mass(q, m[q] * (1.0 + by))
@@ -494,38 +499,123 @@ def deck_rounding(ops, tmp, name, by):
     out, bare = {}, [0.05] * len(NODES)
     _start(ops, name, 0.05, tmp / "a")
     _go(ops, 20)
-    written = _masses(ops)
+    out["written"] = written = _masses(ops)
     off(written)
     ops.wipeAnalysis()
-    out["at the end"] = [_masses(ops), bare, written]
+    out["at the end"] = _masses(ops)
 
     _start(ops, name, 0.05, tmp / "b")
     _go(ops, 20)
     off(written)
     ops.save(1)
-    out["after the save"] = [_masses(ops), written, written]
+    out["after the save"] = _masses(ops)
     ops.wipeAnalysis()
     ops.restore(1)
-    out["in the database"] = [_masses(ops), bare, written]
+    out["in the database"] = _masses(ops)
 
-    _start(ops, name, 0.05, tmp / "c")
-    _go(ops, 20)
-    off(bare)
-    ops.save(1)
-    ops.restore(1)
-    out["after the restore"] = [_masses(ops), written, bare]
+    for key, m in (("bare", bare), ("scaled", written)):
+        _start(ops, name, 0.05, tmp / key)
+        _go(ops, 20)
+        off(m)
+        ops.save(1)
+        ops.restore(1)
+        out[key + ", restored"] = _masses(ops)
+        ops.wipeAnalysis()
+        out[key + ", end"] = _masses(ops)
     return out
 
 
 @pytest.mark.parametrize("by", [1.0e-13, -1.0e-13, 1.0e-10])
 @pytest.mark.parametrize("name", INTEGRATORS)
 def test_rounding_is_not_another_mass(name, by, tmp_path):
-    """1e-12 is the limit, relative and for each entry. What is put on the node is exact. A larger difference is another mass.
-    Before: 0.05000000000034 at the end, 3.45 in the database and 0.05 after the restore, whatever the difference."""
+    """Only a restore allows for rounding, 1e-12 relative for each entry, because of the databases of older builds: what it puts
+    on the node is exact. The added part is taken off only where the mass is there bit for bit; the last digits of a `mass` are
+    the user's. Before: 0.05000000000034 at the end, and the restored mass was what the file has, without the added part."""
     r, _ = _child("rounding", tmp_path, name=name, by=by)
-    assert len(r) == 4
-    for k, (got, exact, was) in r.items():
-        assert got == (exact if abs(by) < 1.0e-12 else [x * (1.0 + by) for x in was]), k
+    bare, written = [0.05] * len(NODES), r["written"]
+    added = _child("added", tmp_path, name=name)[0]
+    other, other_bare = [x * (1.0 + by) for x in written], [x * (1.0 + by) for x in bare]
+    assert other != written and other_bare != bare
+    assert r["at the end"] == r["after the save"] == r["in the database"] == other
+    if abs(by) < 1.0e-12:
+        assert r["bare, restored"] == r["scaled, restored"] == written
+        assert r["bare, end"] == r["scaled, end"] == bare
+    else:
+        assert r["bare, restored"] == [a + b for a, b in zip(other_bare, added)]
+        assert r["scaled, restored"] == [a + b for a, b in zip(other, added)]
+        assert r["bare, end"] == other_bare and r["scaled, end"] == other
+
+
+def deck_added(ops, tmp, name):
+    return _added(ops, name)
+
+
+def deck_next_to_the_scaled_mass(ops, tmp, name):
+    """`mass 3 3.45` in the run, where `nodeMass 3` is 3.450000000000001."""
+    _model(ops, 0.05)
+    _analysis(ops, name)
+    _go(ops, 20)
+    was = ops.nodeMass(3, 1)
+    new = round(was, 9)
+    ops.mass(3, new)
+    ops.domainChange()
+    _go(ops, 1)
+    m = ops.nodeMass(3, 1)
+    ops.wipeAnalysis()
+    return [was, new, m, ops.nodeMass(3, 1), _added(ops, name)[3]]
+
+
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_a_mass_command_with_nearly_the_scaled_mass(name, tmp_path):
+    """The new mass is the user's, also where it is the scaled one but for rounding. Before: 3.45 for 6.85 in the run, and
+    0.05 for 3.45 at the end."""
+    (was, new, m, end, added), _ = _child("next_to_the_scaled_mass", tmp_path, name=name)
+    assert was != new and abs(was - new) < 1.0e-12 * new, "the deck shows nothing"
+    assert m == new + added
+    assert end == new
+
+
+def deck_another_mass_before_the_restore(ops, tmp, name, how):
+    """Save, `mass 3 0.9`, a set-up with it, restore of the save, no step in between. The analysis is kept."""
+    def look():
+        if how == "eigen":
+            _eigen(ops, 1)
+        else:
+            ops.integrator(*INTEGRATORS[name])
+
+    _start(ops, name, 0.05, tmp / "a")
+    _go(ops, 20)
+    written = _masses(ops)
+    look()
+    want = _go(ops, 40)
+    _start(ops, name, 0.05, tmp / "b")
+    _go(ops, 20)
+    ops.save(1)
+    ops.mass(3, 0.9)
+    look()
+    m = [_masses(ops)]
+    ops.restore(1)
+    m.append(_masses(ops))
+    got = _go(ops, 40)
+    m.append(_masses(ops))
+    ops.wipeAnalysis()
+    m.append(_masses(ops))
+    return written, want, got, m
+
+
+@pytest.mark.parametrize("how", ["eigen", "integrator"])
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_a_restore_after_a_look_at_another_mass(name, how, tmp_path):
+    """The restore makes no new set-up here, because the model of the save is the present one: node 3 needs its added part at
+    once, on another bare mass than at the last set-up. Without it: mass 0.05 for 3.45, 1e50 for 0.008 with
+    CentralDifferenceSMS, return code 0. Before: the set-up had 0.9 for 4.3. The restore was right, with the added part in the
+    database, but for the last digits at the end."""
+    (written, want, got, m), _ = _child("another_mass_before_the_restore", tmp_path, name=name, how=how)
+    bare = [0.05] * len(NODES)
+    assert m[0][3] == pytest.approx(0.9 + written[3] - 0.05, rel=1.0e-12)
+    assert m[1] == m[2] == written
+    assert m[3] == bare
+    assert got == want and "analyze failed" not in want
 
 
 # --------------------------------------------------------------------------- #
@@ -845,8 +935,39 @@ def test_analysis_static_after_the_mass_scaling(name, tmp_path):
     assert e == right
 
 
+def deck_consistent(ops, tmp, name, scaled):
+    """The energy table of a model without mass scaling, after one with a consistent mass scaling in the same process, or alone."""
+    if scaled:
+        _model(ops, 0.05)
+        _analysis(ops, name)
+        if "analyze failed" in _go(ops, 20):
+            raise RuntimeError("analyze failed")
+        ops.system("BandGeneral")
+        ops.analysis("Static")
+        if ops.analyze(1) != 0:
+            raise RuntimeError("the deck shows nothing")
+    _model(ops, 0.05)
+    ops.recorder("EnergyBalance", "-file", str(tmp / "e.txt"), "-time", "-v2", "-precision", 17)
+    _newmark(ops)
+    run = _go(ops, 20)
+    ops.wipe()
+    return [run, (tmp / "e.txt").read_text()]
+
+
+@pytest.mark.parametrize("name", CONSISTENT)
+def test_a_consistent_mass_scaling_ends_with_the_model(name, tmp_path):
+    """It has no mass on the nodes, but the energy recorder asks for its part of the kinetic energy. Before: KE_ele of the next
+    model was 0.0192 for 0.0106, and there was a column KE_ms."""
+    r = {}
+    for scaled in (False, True):
+        (tmp_path / str(scaled)).mkdir()
+        r[scaled], _ = _child("consistent", tmp_path / str(scaled), name=name, scaled=scaled)
+    assert "analyze failed" not in r[False][0] and len(r[False][1].splitlines()) == 20
+    assert r[True] == r[False]
+
+
 # --------------------------------------------------------------------------- #
-#  recorder Collapse                                                          #
+#  Others who read a node mass, change it and write it back                   #
 # --------------------------------------------------------------------------- #
 
 def deck_collapse(ops, tmp, name):
@@ -873,21 +994,134 @@ def deck_collapse(ops, tmp, name):
     m = [ops.nodeMass(2, 1)]
     ops.recorder("Collapse", "-ele", 2, "-sec", 1, "-crit", "maxStrain", -1.0, "-mass", 0.2,
                  "-file", str(tmp / "collapse.txt"), "-time")
-    rc += [ops.analyze(1, 1.0e-4) for _ in range(3)]
+    # after Collapse in the list, so its row of this step sees the masses that Collapse left
+    ops.recorder("EnergyBalance", "-file", str(tmp / "e.txt"), "-time", "-v2", "-precision", 17)
+    H.mark("columns")
+    rc.append(ops.analyze(1, 1.0e-4))
+    H.mark("end")
+    v = [ops.nodeVel(q, 1) for q in range(5)]
+    rc += [ops.analyze(1, 1.0e-4) for _ in range(2)]
     m.append(ops.nodeMass(2, 1))
     left = ops.getEleTags()
     ops.wipeAnalysis()
-    return rc, left, m, [ops.nodeMass(q, 1) for q in range(5)]
+    end = [ops.nodeMass(q, 1) for q in range(5)]
+    ops.wipe()
+    return rc, left, m, end, v, [float(x) for x in (tmp / "e.txt").read_text().splitlines()[0].split()]
 
 
 @pytest.mark.parametrize("name", INTEGRATORS)
 def test_recorder_collapse_takes_mass_from_the_model(name, tmp_path):
     """The recorder reads a node mass, changes it and writes it back. Without the added mass being off meanwhile: 148.9 for 49.9
-    in the run and 99.4 for 0.4 at the end. Before, when it was subtracted at the end: right but for the last digits."""
-    (rc, left, m, end), _ = _child("collapse", tmp_path, name=name)
+    in the run and 99.4 for 0.4 at the end. A recorder that comes after it has to see the added part in the step of the removal:
+    KE_nod is the energy of the bare masses and KE_ms. Without it was 6.5e-7 for 1.6e-4 in one deck.
+    Before, when the added part was subtracted at the end: right but for the last digits."""
+    (rc, left, m, end, v, row), out = _child("collapse", tmp_path, name=name)
     assert rc == [0] * 4 and left == [1, 3, 4], "nothing was removed: the deck shows nothing"
     assert m == pytest.approx([99.5, 49.9], rel=1.0e-12)
     assert end == [0.5, 0.4, 0.4, 0.5, 0.5]
+    columns = H.between(out, "columns").split("[model: ")[1].split("]")[0].split()
+    e = dict(zip(columns, row[1:], strict=True))
+    assert e["KE_ms"] > 0.0
+    assert e["KE_nod"] == pytest.approx(e["KE_ms"] + sum(0.5 * a * b * b for a, b in zip(end, v)), rel=1.0e-12, abs=0.0)
+
+
+BODY_NODES = {1: (0.0, 0.0), 2: (1.0, 0.0), 3: (1.0, 1.0), 4: (0.0, 1.0)}
+
+
+def deck_rigid_body(ops, tmp, name):
+    """Four nodes with mass 0.5 on twelve bars. A LadrunoRigidBody of the four nodes is made in the run and removed again."""
+    def model():
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 3)
+        ops.uniaxialMaterial("Elastic", 1, 1.0e4)
+        for q, (x, y) in BODY_NODES.items():
+            ops.node(q, x, y, 1.0)
+            ops.mass(q, 0.5, 0.5, 0.5)
+            ops.node(10 + q, x, y, 0.0)
+            ops.fix(10 + q, 1, 1, 1)
+        e = 0
+        for by in (0, 1, 3):
+            for q in BODY_NODES:
+                e += 1
+                ops.element("Truss", e, q, 11 + (q - 1 + by) % 4, 1.0, 1, "-rho", 0.6)
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(1, 1.0, 2.0, 3.0)
+
+    def analysis():
+        ops.wipeAnalysis()
+        ops.constraints("Transformation")
+        ops.numberer("RCM")
+        ops.system("BandGeneral")
+        ops.algorithm("Linear")
+        ops.integrator(*INTEGRATORS[name])
+        ops.analysis("Transient")
+
+    def go(n):
+        out = []
+        for _ in range(n):
+            if ops.analyze(1, 0.003) != 0:
+                raise RuntimeError("analyze failed")
+            out.append([x for q in BODY_NODES for x in ops.nodeDisp(q)])
+        return out
+
+    def masses():
+        return [ops.nodeMass(q, 1) for q in ops.getNodeTags() if q in BODY_NODES or q > 100]      # the body's own node is the last
+
+    def body():
+        ops.element("LadrunoRigidBody", 100, 4, *BODY_NODES)
+
+    model()
+    analysis()
+    go(10)
+    out = {"before": masses()}
+    body()
+    out["made"] = masses()
+    out["run"] = go(20)
+    out["with the body"] = masses()
+    ops.remove("element", 100)
+    out["removed"] = masses()
+    go(5)
+    out["without the body"] = masses()
+    ops.wipeAnalysis()
+    out["end"] = masses()
+
+    model()                                                # the same with a new analysis for the body
+    analysis()
+    go(10)
+    ops.wipeAnalysis()
+    body()
+    analysis()
+    out["want"] = go(20)
+    ops.wipeAnalysis()
+    out["body, end"] = masses()
+    ops.remove("element", 100)
+    out["body, end, removed"] = masses()
+
+    model()                                                # made and removed without a step between
+    analysis()
+    go(10)
+    body()
+    ops.remove("element", 100)
+    out["at once"] = masses()
+    ops.wipeAnalysis()
+    out["at once, end"] = masses()
+    return out
+
+
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_a_rigid_body_made_and_removed_in_the_run(name, tmp_path):
+    """The body takes the masses of its nodes and gives them back at its end: the bare ones. The added part stays on the nodes until
+    the next set-up, which adds nothing at the nodes of a body. Before: 16.7 for 2.0 in the body, -3.68 for 0 at its nodes after
+    the next set-up, and 4.18 for 0.5 at the end."""
+    r, _ = _child("rigid_body", tmp_path, name=name)
+    scaled = r["before"][0]
+    assert scaled > 4.0 and r["before"] == [scaled] * 4
+    assert r["made"][4] == 2.0 and r["made"][:4] == pytest.approx([scaled - 0.5] * 4, rel=1.0e-12)
+    assert r["with the body"] == r["body, end"] == [0.0] * 4 + [2.0]
+    assert r["run"] == r["want"] and max(map(abs, r["run"][-1])) > 1.0e-5
+    assert r["removed"] == r["end"] == r["body, end, removed"] == r["at once, end"] == [0.5] * 4
+    assert r["without the body"] == r["at once"] == r["before"]
 
 
 # --------------------------------------------------------------------------- #
@@ -993,6 +1227,85 @@ def test_classic_tcl(name, tmp_path):
     assert v["C2"] == v["C1"]
     assert v["B"] == v["Cbare"] == [0.05]
     assert v["F"] == [0.1]
+
+
+TCL_LOOK = TCL_CHAIN + """
+proc look {how} {
+    if {$how == "eigen"} {eigen -fullGenLapack 1} else {integrator INTEGRATOR}
+}
+foreach how {eigen integrator} {
+    chain
+    analysis_
+    analyze 20 0.018
+    look $how
+    run "want-$how" 40
+    chain
+    database File $how
+    analysis_
+    analyze 20 0.018
+    save 1
+    mass 3 0.9
+    look $how
+    mass_ "other-$how"
+    restore 1
+    mass_ "back-$how"
+    run "got-$how" 40
+    wipeAnalysis
+    mass_ "end-$how"
+}
+puts DECK-END
+"""
+
+
+@H.needs_tcl
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_classic_tcl_a_restore_after_a_look_at_another_mass(name, tmp_path):
+    """As `test_a_restore_after_a_look_at_another_mass`. Without the added part at node 3 the process ended with
+    CentralDifferenceSMS: `nodeDisp` prints into 40 characters, and the run had blown up."""
+    out = H.tcl(TCL_LOOK.replace("INTEGRATOR", " ".join(map(str, INTEGRATORS[name]))), tmp_path)
+    for how in ("eigen", "integrator"):
+        v = {k: H.tcl_values(out, "%s-%s" % (k, how)) for k in ("want", "other", "back", "got", "end")}
+        assert v["other"] == pytest.approx([0.9 + v["want"][4] - 0.05], rel=1.0e-12)
+        assert v["got"] == v["want"] and v["want"][0] == 0
+        assert v["back"][0] == v["want"][4] > 1.0
+        assert v["end"] == [0.05]
+
+
+TCL_CONSISTENT = TCL_CHAIN + """
+proc lose {} {
+    chain
+    analysis_
+    analyze 20 0.018
+    integrator LoadControl 0.0
+    system BandGeneral
+    analysis Static
+    analyze 1
+}
+proc table {file} {
+    recorder EnergyBalance -file $file -time -v2 -precision 17
+    constraints Plain; numberer Plain; system BandGeneral; algorithm Linear
+    integrator Newmark 0.5 0.25
+    analysis Transient
+    analyze 20 0.018
+    wipe
+}
+chain; table alone.txt
+lose; chain; table wipe.txt
+lose; wipeAnalysis; table wipeAnalysis.txt
+lose; table integrator.txt
+puts DECK-END
+"""
+
+
+@H.needs_tcl
+@pytest.mark.parametrize("name", CONSISTENT)
+def test_classic_tcl_a_consistent_mass_scaling_that_nobody_ends(name, tmp_path):
+    """`wipe`, `wipeAnalysis` and another transient `integrator`. Before: a column KE_ms in all three tables."""
+    H.tcl(TCL_CONSISTENT.replace("INTEGRATOR", " ".join(map(str, CONSISTENT[name]))), tmp_path)
+    t = {f.stem: [line.split() for line in f.read_text().splitlines()] for f in tmp_path.glob("*.txt")}
+    assert len(t) == 4 and {len(v) for v in t.values()} == {20}
+    assert t["wipe"] == t["alone"]
+    assert {k: {len(row) for row in v} for k, v in t.items()} == dict.fromkeys(t, {len(t["alone"][0])})
 
 
 TCL_LOST = TCL_CHAIN + """
