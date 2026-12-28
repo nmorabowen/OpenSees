@@ -351,7 +351,7 @@ both Route 0 substitutes measurably fail.
 | Route | Verdict | Effort | Dynamic artifact | Framework risk | Blocked on |
 |---|---|:---:|---|:---:|---|
 | 0 — shipped substitutes (consistent SMS / rigidify / mesh repair / implicit) | **DEFAULT** | — | consistent SMS: deformation-mode inertia only (f₁ −0.17% measured) | none | nothing — shipped |
-| B — adaptive-Δt driver | **ACCEPT-ON-TRIGGER** | S | none (with mandatory stagger reseed) | low (reseed discipline; MPI-collective decisions) | headroom oracle ≥2× on a named consumer |
+| B — adaptive-Δt driver | **ACCEPT-ON-TRIGGER** | S | none (with mandatory stagger reseed; since WP-1528 / `#1589`, `CentralDifferenceLadruno` handles Δt changes without reseed) | low (reseed discipline; MPI-collective decisions) | headroom oracle ≥2× on a named consumer |
 | A — subcycling / MTS | **DEFER + trigger** | L | interface wave reflection (Δt/dispersion mismatch) + GC dissipation; no added inertia | high (commit cadence, MPI, recorders, contact) | §Triggers + corrected P0 oracle |
 | C — IMEX partitioning | **DEFER** | L–XL | interface coupling artifacts | very high (analysis architecture) | a real project; GC machinery from A *if* A goes GC |
 

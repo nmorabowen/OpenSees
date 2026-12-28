@@ -171,8 +171,10 @@ It does **not** solve for `a₀` — Δt is unset and the SOE is unfactored ther
   step counter; the first step that is compared uses the mark up, also when the solution then
   refuses that step. `ladrunoDomainRestored()` (inherited by `CentralDifferenceSMS` and
   `CentralDifferenceSMSConsistent`) clears `firstStep`, `dt_old`, `hasLastCommitted`, and
-  `eqnByNode` (and calls the base version) so `restore`, `reset`, and `InitialStateAnalysis off`
-  always start anew via the starter — even when restored `(u, v)` match the prior commit or
+  `eqnByNode` (and calls the base version) so `reset`, `InitialStateAnalysis off`, and
+  `restore` (when the restored state differs from the one the model is in; if nothing was
+  committed since that save or restore, nothing is told and the run goes on with its digits)
+  start anew via the starter — even when restored `(u, v)` match the prior commit or
   `initialize` sits between `restore` and `analyze`. Any other mismatch (`setNodeVel`, new node,
   removed `fix`, or a prior failed step) likewise starts anew via the starter.
   **Limits:** (a) parallel systems of equations (`MumpsParallel`, `MPIDiagonal`, `Distributed*`,
@@ -180,9 +182,12 @@ It does **not** solve for `a₀` — Δt is unset and the SOE is unfactored ther
   `-projectICs` starts the model anew with `rigidLink beam` and with any tie added during the
   run, and adding/removing a partial tie under `Transformation` also starts anew; (c) when
   forces or masses jump at a kept change, the velocity misses `dt/2` times the jump of the
-  acceleration once per change and the motion keeps this error — issue `integrator` again if
-  second-order accuracy is needed; (d) with `modalDamping`, a silent element that reorders
-  equations (e.g. under `RCM`) still changes digits because
+  acceleration once per change and the motion keeps this error. The error is of first order in
+  the step; before WP-1528 every change was a new start, which is of second order without
+  damping. Whoever needs that at a jump builds the analysis again there: `wipeAnalysis` and
+  the analysis commands. The `integrator` command alone is not enough: after a removal it can
+  crash, and it can drop the ties of `LadrunoProjection`; (d) with `modalDamping`, a silent
+  element that reorders equations (e.g. under `RCM`) still changes digits because
   `IncrementalIntegrator::setupModal()` caches modal vectors in the old equation order (`#1594`).
 - **Variable time step (WP-1528 R5, `#1528` for `CentralDifferenceLadruno` only; `#1593` tracks legacy explicit integrators):** when Δt changes between committed steps
   (including across a preserved model change), `Vhalf` advances over `0.5 * (dt_old + Δt)`

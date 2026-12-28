@@ -240,12 +240,20 @@ suppress inertia in the residual).
   across mid-run model changes on serial systems of equations when every free direction's
   committed `(u, v)` matches the last committed step bit for bit (defaulting to fresh start
   before `seedFromCommitted()`/`enforceIC()`, overriding `ladrunoDomainRestored()` — inherited
-  by the two SMS subclasses — so `restore`, `reset`, and `InitialStateAnalysis off` always start
-  anew including across `restore -> initialize -> analyze`, and starting anew on parallel SOEs,
-  `setNodeVel`, new free DOFs, `-projectICs` with `rigidLink beam` or any tie added during the
-  run, partial-tie add/remove under `Transformation`, or a failed step — WP-1528 R1, `#1591`; note that when forces or masses jump at a kept change the velocity misses `dt/2`
-  times the acceleration jump once per change and keeps that error, and `modalDamping` with
-  equation reordering still drifts in `setupModal()`, `#1594`), and run the $\Delta t_{cr}$
+  by the two SMS subclasses — so `reset`, `InitialStateAnalysis off`, and `restore` (when the
+  restored state differs from the one the model is in; if nothing was committed since that save
+  or restore, nothing is told and the run goes on with its digits) start anew including across
+  `restore -> initialize -> analyze`, and starting anew on parallel SOEs, `setNodeVel`, new
+  free DOFs, `-projectICs` with `rigidLink beam` or any tie added during the run, partial-tie
+  add/remove under `Transformation`, or a failed step — WP-1528 R1, `#1591`; note that when
+  forces or masses jump at a kept change the velocity misses `dt/2` times the acceleration jump
+  once per change and keeps that error (the error is of first order in the step; before WP-1528
+  every change was a new start, which is of second order without damping — whoever needs that
+  at a jump builds the analysis again there with `wipeAnalysis` and the analysis commands; the
+  `integrator` command alone is not enough, as after a removal it can crash and it can drop the
+  ties of `LadrunoProjection`), and `modalDamping` with equation reordering still drifts in
+  `setupModal()`, `#1594`; in `OpenSeesMP`, every rank must give `reset`, `InitialStateAnalysis off`,
+  and `restore`), and run the $\Delta t_{cr}$
   eigensolve unconditionally (so the query is valid pre-analyze).
 - `newStep(dt)` — fresh starts run the starter; only when the critical step is calculated
   (`-cfl`, `-cflAbort`, `-tangent` or `-recompute`), after any model change

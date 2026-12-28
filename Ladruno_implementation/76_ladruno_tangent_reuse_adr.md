@@ -555,6 +555,7 @@ Tcl `specifyAlgorithm` (`SRC/tcl/commands.cpp:4467`) and the Python/interpreter 
 (`SRC/CMakeLists.txt:8-30`) and is dead in this build — left untouched.
 
 > [!warning] `-initial -factoronce` inherits an existing trap
+> Since WP-1528 (#1589) `ModifiedNewton` and `ExpressNewton` have this reset; the box describes the state before.
 > `factorOnce` has **no `domainChanged` reset** —
 > `SolutionAlgorithm::domainChanged()` is virtual but `ModifiedNewton` does not
 > override it, and the latch only ever resets on a convergence *failure*

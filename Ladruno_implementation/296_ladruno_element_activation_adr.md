@@ -108,9 +108,10 @@ and `InitialStateAnalysis off` still do not move the Domain stamp (so `recorder 
 and `recorder ladruno` keep a single stage and `save -> reset/InitialStateAnalysis off -> restore`
 stays in place); when a transient analysis is active, they call
 `DirectIntegrationAnalysis::ladrunoDomainRestored(1, false)` (after
-`integrator->revertToStart()` for `reset`), with no warning printed, so every
-transient integrator repeats the first run bit for bit. Static analyses remain
-unaffected after both commands. Recorded as a quirk.
+`integrator->revertToStart()` for `reset`), so transient runs repeat the first
+run bit for bit (with the exceptions named in the quirk
+`WP-1528-restore-and-reset.md`). Static analyses remain unaffected after both
+commands. Recorded as a quirk.
 
 **D3 — Orphan DOFs get a diagonal-only stamp.** A node whose every attached
 element is inactive has an all-zero row: the system is singular (PARDISO
