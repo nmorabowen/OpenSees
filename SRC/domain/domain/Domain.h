@@ -196,6 +196,10 @@ class Domain
     virtual  void setLoadConstant(void);
     virtual void  unsetLoadConstant(void);
     bool isLoadConstant(void) const { return m_loadConstActive; }   // Ladruno WP-209
+    // Ladruno #1650: for a load that cannot be applied, because Load::applyLoad() is void. The step then fails: update()
+    // returns an error, and commit() refuses before it changes anything, for the integrators that ignore update()'s code.
+    // false when the revert after the failed step applies the same loads again: the load has already said why.
+    bool ladrunoLoadNotApplied(void) { ladrunoLoadMissing = true; return !ladrunoLoadReported; }
     virtual  int  initialize(void);    
     virtual  int  setRayleighDampingFactors(double alphaM, double betaK, double betaK0, double betaKc);
     // Ladruno ADR46: the factors are cascaded to elements/nodes and were never
@@ -438,6 +442,8 @@ class Domain
     bool contactAugmenting = false;           // Ladruno: ADR-41 D1 (held-load augmentation suppression; the
                                               // in-class init is a safety net — every ctor also sets it false)
     bool m_loadConstActive = false;           // Ladruno WP-209: true after setLoadConstant() until unset/reset/wipe
+    bool ladrunoLoadMissing = false;          // Ladruno #1650: a load of the last applyLoad() could not be applied
+    bool ladrunoLoadReported = false;         // Ladruno #1650: see ladrunoLoadNotApplied
 };
 
 #endif

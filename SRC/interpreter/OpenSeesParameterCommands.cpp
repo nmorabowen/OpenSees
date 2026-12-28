@@ -516,7 +516,9 @@ int OPS_updateParameter() {
     return -1;
   }
 
-  theDomain->updateParameter(paramTag, newValue);
+  // Ladruno #1650: only a refused value is an error, and the object has said why
+  if (theDomain->updateParameter(paramTag, newValue) == LADRUNO_PARAMETER_REFUSED)
+    return -1;
 
   if (OPS_SetIntOutput(&num, &paramTag, true) < 0) {
     opserr << "WARNING: parameter - failed to set parameter tag\n";

@@ -345,7 +345,9 @@ TclModelBuilderParameterCommand(ClientData clientData, Tcl_Interp *interp,
     }
 
     //    theParameter->update(newValue);
-    theTclDomain->updateParameter(paramTag, newValue);
+    // Ladruno #1650: only a refused value is an error, and the object has said why
+    if (theTclDomain->updateParameter(paramTag, newValue) == LADRUNO_PARAMETER_REFUSED)
+      return TCL_ERROR;
 
   }
 

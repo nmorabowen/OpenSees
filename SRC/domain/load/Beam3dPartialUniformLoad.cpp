@@ -29,6 +29,7 @@
 #include <FEM_ObjectBroker.h>
 #include <Information.h>
 #include <Parameter.h>
+#include <LadrunoElementLoadSupport.h>   // Ladruno #1650
 
 Vector Beam3dPartialUniformLoad::data(8);
 
@@ -59,14 +60,25 @@ Beam3dPartialUniformLoad::getData(int &type, double loadFactor)
   data(0) = wTransya;
   data(1) = wTransza;
   data(2) = wAxiala;
-  data(3) = aOverL;
-  data(4) = bOverL;
+  double a = aOverL, b = bOverL;   // Ladruno #1650: the elements drop a load that passes the end by round-off
+  ladrunoSpanOnMember(a, b);
+  data(3) = a;
+  data(4) = b;
   data(5) = wTransyb;
   data(6) = wTranszb;
   data(7) = wAxialb;
   return data;
 }
 
+void
+Beam3dPartialUniformLoad::applyLoad(double loadFactor)   // Ladruno #1650
+{
+  const bool carries = theElement != 0 && loadFactor != 0.0 &&
+			(wTransya != 0.0 || wTransza != 0.0 || wAxiala != 0.0 ||
+			 wTransyb != 0.0 || wTranszb != 0.0 || wAxialb != 0.0);
+  if (ladrunoLoadSpanApplies(*this, aOverL, bOverL, carries))
+    this->ElementalLoad::applyLoad(loadFactor);
+}
 
 int 
 Beam3dPartialUniformLoad::sendSelf(int commitTag, Channel &theChannel)
@@ -146,11 +158,15 @@ Beam3dPartialUniformLoad::setParameter(const char **argv, int argc, Parameter &p
   if (strcmp(argv[0],"wAxiala") == 0 || strcmp(argv[0],"wxa") == 0)
     return param.addObject(2, this);
 
-  if (strcmp(argv[0],"aOverL") == 0 || strcmp(argv[0],"a") == 0)
+  if (strcmp(argv[0],"aOverL") == 0 || strcmp(argv[0],"a") == 0) {
+    param.setValue(aOverL);   // Ladruno #1650: the value that stays when an update is refused
     return param.addObject(3, this);
+  }
 
-  if (strcmp(argv[0],"bOverL") == 0 || strcmp(argv[0],"b") == 0)
+  if (strcmp(argv[0],"bOverL") == 0 || strcmp(argv[0],"b") == 0) {
+    param.setValue(bOverL);   // Ladruno #1650: the value that stays when an update is refused
     return param.addObject(4, this);
+  }
 
   if (strcmp(argv[0], "wTransyb") == 0 || strcmp(argv[0], "wyb") == 0)
     return param.addObject(6, this);
@@ -178,11 +194,9 @@ Beam3dPartialUniformLoad::updateParameter(int parameterID, Information &info)
     wAxiala = info.theDouble;
     return 0;
   case 3:
-    aOverL = info.theDouble;
-    return 0;
+    return ladrunoMoveLoad(*this, "aOverL", aOverL, info.theDouble);   // Ladruno #1650
   case 4:
-    bOverL = info.theDouble;
-    return 0;
+    return ladrunoMoveLoad(*this, "bOverL", bOverL, info.theDouble);   // Ladruno #1650
   case 6:
     wTransyb = info.theDouble;
     return 0;
