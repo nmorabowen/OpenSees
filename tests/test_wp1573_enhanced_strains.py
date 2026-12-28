@@ -76,10 +76,10 @@ def _analysis(integrator, algorithm='Newton', kind='Static', tol=1e-11, iteratio
     ops.analysis(kind, '-noWarnings')
 
 
-def _push(layers, steps, algorithm='Newton', out=None, part=1.0):
-    """Displacement-controlled steps, `part` of the usual size. Appends the load factors to `out`."""
+def _push(layers, steps, algorithm='Newton', out=None):
+    """Displacement-controlled steps. Appends the load factors to `out`."""
     out = [] if out is None else out
-    _analysis(('DisplacementControl', TOP[0], 1, part * STEP[layers]), algorithm)
+    _analysis(('DisplacementControl', TOP[0], 1, STEP[layers]), algorithm)
     for step in range(steps):
         assert ops.analyze(1) == 0, (algorithm, step)
         out.append(ops.getTime())
@@ -221,11 +221,7 @@ def _save_wipe_restore(folder):
 @pytest.mark.parametrize('layers', ['j2', 'concrete'])
 @pytest.mark.parametrize('mesh', MESHES)
 def test_an_interruption_leaves_no_trace(mesh, layers, algorithm, event, tmp_path):
-    """A step that is refused, or a restore. The path after it is that of a run without it.
-
-    J2 layers go on in quarter steps: their first tangent after either event is the elastic one, and with this
-    little hardening Newton does not come back from it at the full size. `-corotational`, whose internal residual
-    was always closed, does not either."""
+    """A step that is refused, or a restore. The path after it is that of a run without it."""
     states = []
     for interrupted in (False, True):
         _wall(mesh, layers)
@@ -235,17 +231,19 @@ def test_an_interruption_leaves_no_trace(mesh, layers, algorithm, event, tmp_pat
             assert ops.analyze(1) != 0
         elif interrupted:
             _save_wipe_restore(tmp_path)
-        states.append(_state(_push(layers, 3, algorithm, path, 0.25 if layers == 'j2' else 1.0)))
+        states.append(_state(_push(layers, 3, algorithm, path)))
     assert _apart(*states) < 1e-6
 
 
-@pytest.mark.parametrize('cells, size, steps', [(2, 50.0, 400), (2, 50.0, 550), (4, 25.0, 200), (4, 25.0, 400)])
-def test_a_softening_bar_dissipates_its_fracture_energy(cells, size, steps, monkeypatch):
+@pytest.mark.parametrize('cells, size, steps, limit', [
+    (2, 50.0, 400, 0.01), (2, 50.0, 550, 0.01), (4, 25.0, 200, 0.01), (4, 25.0, 400, 0.01), (8, 12.5, 425, 0.05)])
+def test_a_softening_bar_dissipates_its_fracture_energy(cells, size, steps, limit, monkeypatch):
     """The bar of test_ladrunoRCConcrete_meshobj cracks in its weak end. Its energy is that of the same
     bar without the enhanced strains, which is the fracture energy that the law was given. With Newton
     the default shells gave twice that (1081 against 540): their enhanced strains stood still at a
     residual of up to 7e-2. Several numbers of steps, for the solver has to find its way out of the
-    uniform state, which balances but is not stable: one that stays there gives 884 or 1081 with some."""
+    uniform state, which balances but is not stable: one that stays there gives 884 or 1081 with some.
+    With 8 cells it scatters with the number of steps, by up to 3.4 % of the 540 here."""
     import test_ladrunoRCConcrete_meshobj as bar
     energy = []
     for options in ((), ('-noeas',)):
@@ -255,7 +253,8 @@ def test_a_softening_bar_dissipates_its_fracture_energy(cells, size, steps, monk
             _, e, done = bar._run_bar(cells, cells // 2, size, True, nsteps=steps)
         assert done == steps
         energy.append(e)
-    assert energy[0] == pytest.approx(energy[1], rel=0.01)
+    print('ENERGY', cells, steps, energy)
+    assert energy[0] == pytest.approx(energy[1], rel=limit)
 
 
 def test_prescribed_displacements_do_not_hide_the_residual():
@@ -318,8 +317,8 @@ def test_a_uniform_shell_stays_uniform():
     assert abs(with_eas - without).max() < 1e-9 * size
 
 
-def _cyclic_wall(algorithm, crack_planes, monkeypatch):
-    """The wall of test_wp308_asdshellq4_layered_cache, +-4 mm and 7 mm in steps of 1 mm: base shear of every step."""
+def _cyclic_wall(algorithm, crack_planes, monkeypatch, parts=1, tol=1e-5, iterations=50):
+    """The wall of test_wp308_asdshellq4_layered_cache, +-4 mm and 7 mm in steps of 1 mm / `parts`: base shear of every step."""
     import test_wp308_asdshellq4_layered_cache as deck
     material = ops.nDMaterial
 
@@ -336,21 +335,69 @@ def _cyclic_wall(algorithm, crack_planes, monkeypatch):
     for n in top:
         ops.load(n, 1.0, 0, 0, 0, 0, 0)
     ops.system('UmfPack'); ops.numberer('RCM'); ops.constraints('Plain')
-    ops.test('NormDispIncr', 1e-5, 50, 0); ops.algorithm(algorithm)
+    ops.test('NormDispIncr', tol, iterations, 0); ops.algorithm(algorithm)
     shear = []
     for steps, du in ((4, 1e-3), (8, -1e-3), (11, 1e-3)):
-        ops.integrator('DisplacementControl', top[0], 1, du)
+        ops.integrator('DisplacementControl', top[0], 1, du / parts)
         ops.analysis('Static', '-noWarnings')
-        for _ in range(steps):
+        for _ in range(steps * parts):
             assert ops.analyze(1) == 0, (algorithm, len(shear) + 1)
             shear.append(ops.getTime())
     return np.array(shear)
 
 
 def test_a_cyclic_wall_does_not_depend_on_the_algorithm(monkeypatch):
-    """The end shear was 2.8 % apart, 216.5 kN with Newton and 210.6 with KrylovNewton."""
-    a, b = (_cyclic_wall(algorithm, False, monkeypatch) for algorithm in ('Newton', 'KrylovNewton'))
-    assert abs(a - b).max() < 0.0025 * abs(a).max()
+    """The end shear was 2.8 % apart, 216.5 kN with Newton and 210.6 with KrylovNewton. In quarter steps: a step
+    of 1 mm can end in more than one balanced state here, and the two then differ by 6e-3 at any tolerance."""
+    a, b = (_cyclic_wall(algorithm, False, monkeypatch, 4, 1e-10, 300) for algorithm in ('Newton', 'KrylovNewton'))
+    print('APART', abs(a - b).max() / abs(a).max())
+    assert abs(a - b).max() < 1e-6 * abs(a).max()
+
+
+def _refusing_shell(seed, tolerance, algorithm='Newton'):
+    """One distorted shell, all its displacements prescribed, in 20 steps up to the first that is refused.
+    The largest IMPL-EX error of each accepted step."""
+    rng = np.random.default_rng(seed)
+    P = np.array([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], float)
+    P[:, [0, 2]] += 0.12 * rng.uniform(-1, 1, (4, 2))
+    ops.wipe()
+    ops.model('basic', '-ndm', 3, '-ndf', 6)
+    for n, p in enumerate(P, 1):
+        ops.node(n, *map(float, p))
+    ops.nDMaterial('ASDConcrete3D', 1, 3e7, 0.2, *LAWS, '-implex', '-implexControl', tolerance, 0.01)
+    ops.nDMaterial('PlateFromPlaneStress', 2, 1, 1.25e7)
+    ops.section('LayeredShell', 10, 4, *(2, 0.05) * 4)
+    ops.element('ASDShellQ4', 1, 1, 2, 3, 4, 10)
+    ops.timeSeries('Linear', 1)
+    ops.pattern('Plain', 1, 1)
+    for n in range(1, 5):
+        for dof in range(1, 7):
+            ops.sp(n, dof, float(2e-3 * rng.uniform(-1, 1)) if dof in (1, 3) else 0.0)
+    ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Transformation')
+    ops.test('FixedNumIter', 3)
+    ops.algorithm(algorithm)
+    ops.integrator('LoadControl', 1 / 60)
+    ops.analysis('Static', '-noWarnings')
+    errors = []
+    while len(errors) < 20 and ops.analyze(1) == 0:
+        errors.append(max(ops.eleResponse(1, 'material', str(g), 'fiber', str(k), 'implexError')[0]
+                          for g in range(1, 5) for k in range(1, 5)))
+    return errors
+
+
+@pytest.mark.parametrize('algorithm', ['Newton', 'ModifiedNewton'])
+@pytest.mark.parametrize('seed', [53, 175, 183, 216, 264])
+def test_a_refusal_of_the_law_refuses_the_step(seed, algorithm):
+    """`-implexControl` refuses a strain whose IMPL-EX error is too large, and asks for a shorter step so. The
+    solver backs off from such a strain. If it cannot balance the shell before it, the step is refused: it was
+    accepted with an open residual, an error just below the tolerance and strains up to 11 % off."""
+    balanced = _refusing_shell(seed, 1e9)
+    first = next(k for k, e in enumerate(balanced) if e > 0.05)
+    assert first >= 2 and balanced[first] > 0.06
+    print('SEED', seed, algorithm, first, [round(e, 4) for e in balanced[:first + 1]])
+    assert len(_refusing_shell(seed, 0.05, algorithm)) == first
+    # and a tolerance that the balanced shell keeps refuses nothing
+    assert _refusing_shell(seed, 1.5 * max(balanced[:first + 1]), algorithm)[:first + 1] == pytest.approx(balanced[:first + 1], rel=1e-6)
 
 
 def test_a_law_that_jumps_does_not_stop_the_wall(monkeypatch):

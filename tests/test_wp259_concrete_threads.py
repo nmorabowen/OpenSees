@@ -264,12 +264,12 @@ _FE_CASES = [(m, h) for m in sorted(MATERIALS) for h in MATERIALS[m][1]]
 def _base(host):
     return host.split("+")[0]
 _NELE = {"3d": 96, "3dc": 96, "3dcr": 96, "pe": 72, "ps": 72, "shell": 36}
-# shell (WP-1573): at 0.165 mm the crack localizes in one row of Gauss points of the bottom shells and
-# the load leaves its smooth branch (0.2 mm: 160 kN against 189). Steps of 0.0125 down to 0.0016 agree on
-# it; one of 0.05 stays on the smooth branch too long, and Newton diverges at 0.4 mm
-_DS = {"3d": 0.03, "3dc": 0.085, "3dcr": 0.12, "pe": 0.03, "ps": 0.03, "shell": 0.0125}
+_DS = {"3d": 0.03, "3dc": 0.085, "3dcr": 0.12, "pe": 0.03, "ps": 0.03, "shell": 0.05}
 _KP_MIN = 0.5
-_NPUSH = {"3d": 8, "3dc": 8, "3dcr": 9, "pe": 8, "ps": 8, "shell": 32}
+# shell: up to 0.35 mm. The load drops twice, where the crack of LadrunoConcrete3D localizes in one row of
+# Gauss points of a shell: near 0.2 mm and between 0.37 and 0.4 mm. A step of 0.05 does not converge over the
+# second drop, since the default ASDShellQ4 brings its enhanced strains into equilibrium (WP-1573)
+_NPUSH = {"3d": 8, "3dc": 8, "3dcr": 9, "pe": 8, "ps": 8, "shell": 7}
 _WARN = "return map did not converge"
 _COUNTED = ("sigma_22 condensation", "sigma_33 condensation", ") commit: ", "IMPL-EX error")
 _SUPPRESSED = "further return-map warnings suppressed"

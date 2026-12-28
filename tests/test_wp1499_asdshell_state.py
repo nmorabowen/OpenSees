@@ -193,9 +193,12 @@ def test_a_rotated_shell_feels_nothing(options):
 
 def _back(shell, steps, a, b):
     """State b is the committed state a."""
-    # cracked, with enhanced strains: the element closes their residual to 1e-9, not to zero (WP-1573)
-    limit = 1e-9 if 'corotational' in shell or steps > 8 and shell in ('Q4', 'Q4-drillingNL') else 1e-12
-    assert _apart(a, b) < limit
+    if steps > 8 and shell in ('Q4', 'Q4-drillingNL'):
+        # cracked: the element closes the residual of its enhanced strains to 1e-9, not to zero (WP-1573), and
+        # what is left enters the forces
+        assert _apart(a, b) < 1e-9
+        a, b = ({k: x[k] for k in ('strains', 'stresses')} for x in (a, b))
+    assert _apart(a, b) < (1e-9 if 'corotational' in shell else 1e-12)
 
 
 def _same_path(shell, steps, paths):

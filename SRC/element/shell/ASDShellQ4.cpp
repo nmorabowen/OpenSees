@@ -2649,15 +2649,16 @@ void ASDShellQ4::AGQIinitialize()
 }
 
 // Ladruno WP-1573 (#1573): the AGQI internal DOFs q at the displacements of this update.
-// AGQIupdate() only predicts them; here their residual R = -int(BQ^T N) is brought to zero, so
-// that no accepted step, and no choice of algorithm, leaves them unbalanced. Newton steps, with
+// AGQIupdate() only predicts them; here their residual R = -int(BQ^T N) is brought to zero,
+// whatever the algorithm asks for before and after. Newton steps, with
 // - secant corrections, for the laws whose tangent is not that of their stress;
 // - the negative eigenvalues of the stiffness made positive where its step would raise the work
 //   (softening): this leads away from a uniform softening shell, which is not stable;
 // - shorter steps where the work of the residual along the step changes sign and stays large.
 // A law can jump (ASDConcrete3D -crackPlanes, where the crack plane changes). Then there may be no
-// q that balances the shell, and q stays before the jump. What is left of R after that, or after
-// the last iteration, goes into the forces of the shell by the condensation in calculateAll().
+// q that balances the shell, and q stays before the jump, without a look at the other side of it.
+// What is left of R after that, or after the last iteration, goes into the forces of the shell by
+// the condensation in calculateAll(). A law that refuses a strain is no jump: its code is returned.
 int ASDShellQ4::AGQIsolve()
 {
     static constexpr double tolerance = 1.0e-9; // of the sum of the terms of R, each positive
@@ -2682,6 +2683,7 @@ int ASDShellQ4::AGQIsolve()
     for (int i = 0; i < 4; i++)
         q[i] = m_eas->Q(i);
     int result = 0;
+    int refusal = 0;   // the code of the trial that closed the last bracket from above, if refused
     double ratio = 0.0;
     for (int iter = 0; iter < max_iter; iter++) {
         // the stiffness: the tangent, or a secant correction (Broyden) of the last one
@@ -2715,6 +2717,7 @@ int ASDShellQ4::AGQIsolve()
         }
         double s = 1.0, lo = 0.0, hi = 0.0, w_lo = w, w_hi = 0.0;
         bool jump = false;
+        refusal = 0;
         for (int cut = 0; ; cut++) {
             for (int i = 0; i < 4; i++)
                 q[i] = q_old[i] + s * d[i];
@@ -2732,6 +2735,7 @@ int ASDShellQ4::AGQIsolve()
             else {
                 hi = s;
                 w_hi = refused ? -w_lo : w_try;
+                refusal = !refused ? 0 : result < 0 ? result : -1;
             }
             jump = cut == max_cuts || hi - lo < 1.0e-3 * lo;
             s = lo;
@@ -2747,6 +2751,9 @@ int ASDShellQ4::AGQIsolve()
     }
     for (int i = 0; i < 4; i++)
         m_eas->Q(i) = q[i];
+    // a law that refuses the balanced state (-implexControl) refuses the step
+    if (result >= 0 && refusal < 0 && !(r <= tolerance * (scale[0] + bending * scale[1])))
+        result = refusal;
     return result;
 }
 

@@ -25,7 +25,9 @@ pr: "#1570, fixed in #1613"
 - **Left:** where a law jumps there may be no enhanced strain that balances the shell.
   `ASDConcrete3D -crackPlanes`, implicit, does (#1623): `Newton` can then alternate between two
   states and refuse a step that it passed before, on a residual it did not see. Smaller steps do
-  not always help; `KrylovNewton` got past it in every run.
+  not always help; `KrylovNewton` got past it in every run. The solver stops before the jump and
+  does not look behind it: in 14 to 40 % of such exits a balanced state did exist at the same
+  displacements, with forces 2 % away in the median and 11 % at most.
 - **`Newton` alternates at the yield point of the steel.** With the enhanced strains in balance, a
   fully cracked shell carries the force of its reinforcement alone at all four points. When
   `Hysteretic` steel yields there, its stiffness changes by a factor of 3000, and `Newton` can go
@@ -34,8 +36,13 @@ pr: "#1570, fixed in #1613"
   whether it passes: with node coordinates moved by 1e-14 to 1e-12, 5 of 10 runs stopped at 26 of
   30 mm. Before the fix all 10 finished, one of them with 14 cuts. With elastic steel there is no
   cut. `KrylovNewton`, from the start or only for a refused step, finished all 8 runs.
-- **A lower load past the peak, at any step size.** The crack localizes in one row of Gauss points,
-  as the characteristic length assumes. On a 6 x 6 wall with `LadrunoConcrete3D` the load is 160 kN
-  where `-noeas` has 189. Before the fix the step size decided which of the two came out.
+- **A lower load past the peak.** The crack localizes in one row of Gauss points, as the
+  characteristic length assumes. On a 6 x 6 wall with `LadrunoConcrete3D` the load at 0.2 mm is
+  160 kN with steps of 0.0125 mm or less, where `-noeas` has 189. Before the fix the step size
+  decided which of the two came out. The load drops a second time between 0.37 and 0.4 mm, and
+  there `Newton` does not converge with a step of 0.05 mm. With step cuts the wall finishes.
+- **A large step past cracking can have more than one balanced state.** On a cyclic wall one step
+  of 1 mm ends 6e-3 apart with `Newton` and `KrylovNewton`, both balanced, at any tolerance; with
+  quarter steps they agree to 4e-8. `-noeas` does not show it there.
 
 Learned 2026-12-27 and 2026-12-28.
