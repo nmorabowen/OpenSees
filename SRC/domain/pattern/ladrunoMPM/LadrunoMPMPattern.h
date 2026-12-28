@@ -702,6 +702,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   bool restoreRefusedFlag = false;      // WP-301 round 5: a restore failed after it began to write
   void linkRestored(void);                  // #1578
   bool stressNotBack(const NDMaterial *m) const;                    // #1578
+  bool stressCorrected(const NDMaterial *m) const;                  // #1578: LadrunoHS -implex
   bool tangentNotBack(const NDMaterial *m) const;                   // #1578: every material but the elastic ones
   int  recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker, bool &began);
   // WP-232k (D9, D10, D13)

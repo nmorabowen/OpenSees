@@ -346,6 +346,15 @@ LadrunoMPMPattern::stressNotBack(const NDMaterial *m) const
          (isDruckerPragerTag(m->getClassTag()) || m->getClassTag() == ND_TAG_LadrunoJ2);
 }
 
+// #1578: LadrunoHS with -implex answers the extrapolated stress of its last step, on which the run stands. Its
+// record carries the corrected one, and until the next step the restored material answers that.
+bool
+LadrunoMPMPattern::stressCorrected(const NDMaterial *m) const
+{
+  return noStepSinceRestore && stepped && m != 0 && isHSTag(m->getClassTag()) &&
+         static_cast<const LadrunoHS *>(m)->implexStressCommitted();
+}
+
 // #1578: no record of a material carries the tangent of its last step. Between a restore and the next step
 // LadrunoHS and LadrunoSANISAND have their stress, but like the two above they answer the elastic tangent.
 bool
@@ -372,7 +381,7 @@ LadrunoMPMPattern::particleSigZZ(std::vector<double> &out, std::string &err)
     return -1;
   }
   for (int p = 0; p < N; p++)
-    if (mats[p] != 0 && !stressNotBack(mats[p])) out[p] = mats[p]->getStressZZ();
+    if (mats[p] != 0 && !stressNotBack(mats[p]) && !stressCorrected(mats[p])) out[p] = mats[p]->getStressZZ();
   return 0;
 }
 
@@ -408,15 +417,30 @@ LadrunoMPMPattern::particleResponse(const std::vector<std::string> &args, bool s
     else for (int k = 0; k < d.Size(); k++) out.push_back(d(k));
     delete r;
   }
-  if (answered && !sizeOnly && args[0].find("angent") != std::string::npos &&   // also consistentTangent, dualTangent, ...
-      std::any_of(mats.begin(), mats.end(), [this](NDMaterial *m) { return tangentNotBack(m); }))
-    opserr << "WARNING mpm particleResponse -- no step since the restore: the materials do not save their tangent,"
-              " which reads as elastic or 0 until the next step\n";
-  else if (answered && !sizeOnly &&
-           std::any_of(mats.begin(), mats.end(), [this](NDMaterial *m) { return stressNotBack(m); }))
-    opserr << "WARNING mpm particleResponse -- no step since the restore: DruckerPrager and LadrunoJ2 do not save"
-              " their stress, strain and tangent, which read as 0 or elastic until the next step (`mpm particleData"
-              " sig` has the stress)\n";
+  if (answered && !sizeOnly && noStepSinceRestore) {                       // #1578
+    auto any = [this](auto is) { return std::any_of(mats.begin(), mats.end(), is); };
+    if (args[0].find("angent") != std::string::npos) {                     // also consistentTangent, dualTangent, ...
+      if (any([this](NDMaterial *m) { return tangentNotBack(m); }))
+        opserr << "WARNING mpm particleResponse -- no step since the restore: the materials do not save their tangent,"
+                  " which reads as elastic or 0 until the next step\n";
+    } else {
+      if (any([this](NDMaterial *m) { return stressNotBack(m); }))
+        opserr << "WARNING mpm particleResponse -- no step since the restore: DruckerPrager and LadrunoJ2 do not save"
+                  " their stress, strain and tangent, which read as 0 or elastic until the next step (`mpm particleData"
+                  " sig` has the stress)\n";
+      if (any([this](NDMaterial *m) { return stressCorrected(m); }))
+        opserr << "WARNING mpm particleResponse -- no step since the restore: LadrunoHS with -implex saves its corrected"
+                  " stress. Until the next step it answers that and what follows from it, not the extrapolated stress of"
+                  " the run (`mpm particleData sig` has it), and implexError can read 0\n";
+      // the stress of LadrunoSANISAND is the one of the run with -implex too, the error of its last step is in no record
+      if ((args[0] == "implexError" || args[0] == "implexDetail") &&
+          any([this](NDMaterial *m) { return m != 0 && stepped && isSanisandTag(m->getClassTag()) &&
+                                             static_cast<LadrunoSANISAND *>(m)->getLadrunoImplexOptions().enabled &&
+                                             LadrunoSANISAND::ladrunoStageFlag() != 0; }))
+        opserr << "WARNING mpm particleResponse -- no step since the restore: LadrunoSANISAND does not save the error of"
+                  " its last -implex step, which reads 0 until the next step\n";
+    }
+  }
   if (!answered && !sizeOnly) {          // WP-1435 (R1): an empty list looked like an answer
     std::string ask, types;
     for (const std::string &a : args) ask += (ask.empty() ? "" : " ") + a;
