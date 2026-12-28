@@ -775,10 +775,15 @@ struct Params {
     // Eq. 28, with the live width and the live compression across each crack. No slip state, no wear. MPa and mm only.
     int    crackShearLaw = 0;              // -crackShearLaw {legacy|vc}
     // Ladruno WP-326: beta after the peak of the crushing curve. 0 follow: beta keeps reading the live e1 | 1 hold: once the
-    // compressive threshold has passed the peak abscissa of the backbone, beta does not fall below the value it had there. The
-    // MCFT formula gives the largest stress of a strut in uniformly cracked concrete; the loss after it is the falling branch
-    // of the backbone, which is scaled to the element size, while the raw e1 of one row of elements is not.
+    // compressive threshold has passed the peak abscissa of the backbone, beta does not fall below the value it had there. A
+    // modelling choice: the tests behind the MCFT formula stop at the largest load. The loss after it is left to the falling
+    // branch of the backbone, which is scaled to the element size, while the raw e1 of one row of elements is not.
+    // Nothing is held if the formula still gave 1 at the peak: concrete crushed before it cracked keeps the live beta.
     int    betaPastPeak = 0;               // -betaPastPeak {follow|hold}
+    // Ladruno WP-326: the opening that the vc limit reads. 0 total: the strain across the crack | 1 net: less the compressive
+    // strain along the struts beyond the peak abscissa. A crushed row that slides grows by equal parts in tension and
+    // compression, and that part of the strain across the crack is no opening.
+    int    crackOpening = 0;               // -crackOpening {total|net}
 };
 
 // Strain abscissa of the tension backbone's maximum stress (the crack-onset threshold used by
@@ -944,7 +949,8 @@ struct RCHist {
     // --- Ladruno WP-322 (crackShearLaw = vc): largest opening strain across crack 1 and across crack 2, and the part of
     // each that was there beyond the peak of the tension curve before the cracks formed ---
     double eOpen1, eOpen2, eCap1, eCap2;
-    // --- Ladruno WP-326 (betaPastPeak = hold): beta where the threshold passed the peak of the crushing curve; 0 = not yet ---
+    // --- Ladruno WP-326 (betaPastPeak = hold): beta where the threshold passed the peak of the crushing curve; 0 = not yet,
+    // -1 = passed while the formula still gave 1, never held ---
     double betaHold;
 };
 
@@ -1216,12 +1222,14 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     double betaHold = in.betaHold; bool betaHeld = false;
     if (P.betaOn && P.betaPastPeak == 1) {
         T hold = in.betaHold;
-        if (!(in.betaHold > 0.0)) {
+        if (in.betaHold < 0.0) hold = 0.0;
+        else if (in.betaHold == 0.0) {
             const double xcPeak = backbonePeakAbscissa(P.hc);
             if (new_xc > xcPeak) {
                 const T a = (in.xc < xcPeak) ? T((xcPeak - in.xc) / (new_xc - in.xc)) : T(0.0);
                 hold = betaCompr(T(in.eps1 + a * (e1_beta - in.eps1)), P.betaFloor, P.betaC);
-                betaHold = value(hold);
+                if (hold < 1.0) betaHold = value(hold);
+                else { betaHold = -1.0; hold = 0.0; }
             }
         }
         if (hold > beta) { beta = hold; betaHeld = true; }
@@ -1510,14 +1518,19 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
                     eCap1 = value(cap1); eCap2 = value(cap2);
                 }
                 const T t0 = fabs(tau_sm);
-                const T over1 = t0 - crackShearLimit(P, f1, T(macauley(o1)*sth)), over2 = t0 - crackShearLimit(P, f2, T(macauley(o2)*sth));
+                T w1 = macauley(o1), w2 = macauley(o2);
+                if (P.crackOpening == 1) {                       // WP-326
+                    const T slip = e1 - exx - eyy - backbonePeakAbscissa(P.hc);
+                    if (slip > 0.0) { w1 = macauley(T(w1 - slip)); w2 = macauley(T(w2 - slip)); }
+                }
+                const T over1 = t0 - crackShearLimit(P, f1, T(w1*sth)), over2 = t0 - crackShearLimit(P, f2, T(w2*sth));
                 T cut = 0.0;
                 if (over1 > 0.0) cut = crackedShare(P.ht, xPeak, T(m1 - cap1)) * over1;
                 if (over2 > 0.0) { const T cut2 = crackedShare(P.ht, xPeak, T(m2 - cap2)) * over2; if (cut2 > cut) cut = cut2; }
                 il_capped = cut > 0.0;
                 tau_ci = !il_capped ? tau_sm : (tau_sm > 0.0) ? T(tau_sm - cut) : T(tau_sm + cut);
                 betaSr = il_capped ? T(tau_ci / tau_sm) : T(1.0);
-                wmax = in.wmax; if (macauley(o1)*sth > wmax) wmax = macauley(o1)*sth;
+                wmax = in.wmax; if (w1*sth > wmax) wmax = w1*sth;
                 if (value(m2 - cap2) > xPeak) cracked2 = 1.0;
                 tauCr = tau_ci; gammaCr = 2.0*(eyy - exx)*cs + gxy*(c2 - s2);            // output only
                 if constexpr (ladruno_dual::is_dual<T>::value) il_floor = tau_sm;
