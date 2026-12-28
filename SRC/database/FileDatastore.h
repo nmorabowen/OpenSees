@@ -129,6 +129,7 @@ class FileDatastore: public FE_Datastore
     int restoreState(int commitTag);        // Ladruno #1505, #1577
     
   protected:
+    void lastTagLost(void);                 // Ladruno #1577
 
   private:
     // Private methods

@@ -85,6 +85,7 @@ class FE_Datastore: public Channel
     FEM_ObjectBroker *getObjectBroker(void);
     Domain *getDomain(void) {return theDomain;}
     void tagInUse(int dbTag) {if (dbTag > lastDbTag) lastDbTag = dbTag;}   // Ladruno #1577: or getDbTag gives it a second time
+    virtual void lastTagLost(void) {}                                      // Ladruno #1577: the stored one could not be read
     
   private:
     FEM_ObjectBroker *theObjectBroker;

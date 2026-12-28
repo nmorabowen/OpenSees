@@ -206,6 +206,36 @@ FileDatastore::restoreState(int commitTag)
 }
 
 
+// Ladruno #1577: file 0 is gone or cut, and with it the last tag given. Every file has its largest tag in front, so the largest one of all
+// the saves takes its place. With the tags of the restored save alone the next save could give a tag of a third one again, and a restore of
+// that one would take the new component for the saved one
+void
+FileDatastore::lastTagLost(void)
+{
+  typedef std::filesystem::path Path;     // names are compared as the system has them: another file of the folder can have any name
+  try {
+    const Path name(dataBase);
+    Path fronts[3] = {name.filename(), name.filename(), name.filename()};
+    fronts[0] += ".IDs.";
+    fronts[1] += ".VECs.";
+    fronts[2] += ".MATs.";
+    for (const std::filesystem::directory_entry &entry :
+	   std::filesystem::directory_iterator(name.has_parent_path() ? name.parent_path() : Path("."))) {
+      const Path file = entry.path().filename();
+      for (const Path &front : fronts) {
+	int largest = 0;
+	if (file.native().compare(0, front.native().size(), front.native()) != 0)
+	  continue;
+	std::ifstream in(entry.path(), ios::in | ios::binary);
+	if (in.read((char *)&largest, sizeof(int)))
+	  this->tagInUse(largest);
+      }
+    }
+  } catch (const std::exception &) {      // a name that the code page of the system does not have: the tags of the restored save have to do
+  }
+}
+
+
 int
 FileDatastore::closeFiles(MAP_FILES &theFiles)
 {
@@ -1067,8 +1097,9 @@ FileDatastore::openFile(char *fileName, FileDatastoreOutputFile *theFileStruct, 
 
       // Ladruno #1505: a file is the header and whole records, and no record is above the header. In a database of an older build a save has
       // lists in the files of another number, and there a later save that did not finish leaves a piece behind them. It does no harm: a list
-      // that is missing is refused by the one that asks for it. (File 0 without a save 0 has the last tag given: it belongs to every save.)
-      const bool ofOther = (fileTag != stateTag && (mark == 0 || (mark < 0 && fileTag != 0)));
+      // that is missing is refused by the one that asks for it. The same for file 0 without a save 0: it has the last tag given and nothing
+      // of a state, and lastTagLost finds the tag again.
+      const bool ofOther = (fileTag != stateTag && mark <= 0);
       if (ofOther == false && (pos != fileEnd || header > (maxDataTag > 0 ? maxDataTag : 0))) {
 	delete res;
 	return this->fileFailed("a piece is missing at the end of", fileName);
