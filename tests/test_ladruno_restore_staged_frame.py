@@ -8,6 +8,9 @@ four degrees of freedom took the numbers of node J from the wrong place.
 The 3D `Corotational` one loses more, and in every frame: `initialize` writes the undeformed triads of the nodes over
 the ones that were received, while the rotations they belong to stay. Forces and displacements are wrong from there on.
 
+`Truss` and `TrussSection` keep the displacement of the node in the same way. `sendSelf` wrote it only for the bars that
+have one, into a record that all bars share: the others were saved with the origin of the bar before them.
+
 The save, two steps: the answer is the run that goes on. `node I`, `node J`: the end of the new beam that has moved;
 `one stage`: both beams are there from the start.
 """
@@ -152,6 +155,91 @@ def test_a_beam_with_warping_on_a_node_that_has_moved(moved, tmp_path):
     (straight, got), _ = H.child(ME, "warping", tmp_path, moved=moved)
     assert max(map(abs, straight)) > 1.0e-3
     assert H.off(got, straight) <= 1.0e-8
+
+
+def deck_bars(ops, tmp, element, saves, step):
+    """Two bars in a line, the second one put in after the node between them has moved. Its tag is above or below."""
+    def bar(tag, i, j):
+        ops.element(element, tag, i, j, *((1,) if element == "TrussSection" else (1.0, 1)))
+
+    def state():
+        return [ops.nodeDisp(2, 1), *(ops.eleResponse(e, "axialForce")[0] for e in sorted(ops.getEleTags()))]
+
+    out = {}
+    for moved in ("the first bar", "the second bar"):
+        a, b = (2, 1) if moved == "the first bar" else (1, 2)
+        db = tmp / moved.replace(" ", "_")
+        if step == "restore":
+            H.fresh(ops, db, 2, 2)
+            ops.restore(1)
+            _steps(ops, 10, new=True)
+            out[moved + ", in a new process"] = state()
+            continue
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        for n in (1, 2, 3):
+            ops.node(n, float(n - 1), 0.0)
+            ops.fix(n, 0 if n == 2 else 1, 1)
+        ops.uniaxialMaterial("Elastic", 1, 1.0e6)
+        ops.section("Elastic", 1, 1.0e6, 1.0, 1.0)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, 10.0, 0.0)
+        bar(a, 1, 2)
+        _steps(ops, 10, new=True)
+        bar(b, 2, 3)
+        _steps(ops, 10, new=True)
+        ops.database("File", str(db))
+        for _ in range(saves):
+            ops.save(1)
+        _steps(ops, 10)
+        out[moved] = state()
+        ops.restore(1)
+        _steps(ops, 10, new=True)
+        out[moved + ", in place"] = state()
+    return out
+
+
+@pytest.mark.parametrize("saves", [1, 2])
+@pytest.mark.parametrize("element", ["Truss", "TrussSection"])
+def test_a_bar_on_a_node_that_has_moved(element, saves, tmp_path):
+    """The bar that was there from the start came back with the origin of the other one, if that one was saved before it."""
+    r = {**H.child(ME, "bars", tmp_path, element=element, saves=saves, step="save")[0],
+         **H.child(ME, "bars", tmp_path, element=element, saves=saves, step="restore")[0]}
+    for moved, forces in (("the first bar", [-10.0, 20.0]), ("the second bar", [20.0, -10.0])):
+        # 10 on the bar that was there, then 20 more on both of them
+        assert r[moved] == pytest.approx([2.0e-5, *forces], rel=1.0e-4), "the deck is not what it says"
+        # a new process takes the length of the bar from the nodes as they were at first: 1.0e-5 of it here
+        for way, tol in (("in place", 1.0e-9), ("in a new process", 1.0e-4)):
+            got = r["%s, %s" % (moved, way)]
+            assert got == pytest.approx(r[moved], rel=tol, abs=0.0), \
+                "%s is the new one, %s: the bars hold %s, not %s" % (moved, way, got[1:], r[moved][1:])
+
+
+def deck_inertia(ops, tmp):
+    """Its initial displacement goes into no answer, only into what `print` says of it."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    for n in (1, 2, 3):
+        ops.node(n, float(n), 0.0)
+    ops.element("InertiaTruss", 2, 1, 2, 1.0)
+    ops.setNodeDisp(2, 1, 0.25, "-commit")
+    ops.element("InertiaTruss", 1, 2, 3, 1.0)               # it has the lower tag: it is the first one in a save
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    H.fresh(ops, tmp / "a", 2, 2)
+    ops.restore(1)
+    out = {}
+    for e in (1, 2):
+        ops.printModel("-file", str(tmp / ("%d.txt" % e)), "-ele", "-flag", 0, e)
+        out[str(e)] = (tmp / ("%d.txt" % e)).read_text()
+    return out
+
+
+def test_an_inertia_truss_on_a_node_that_has_moved(tmp_path):
+    r = H.child(ME, "inertia", tmp_path)[0]
+    said = {e: [float(x) for x in r[e].split("initialDisplacements:")[1].split()[:2]] for e in r}
+    assert said == {"1": [-0.25, 0.0], "2": [0.0, 0.0]}
 
 
 @H.needs_tcl

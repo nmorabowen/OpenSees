@@ -277,6 +277,79 @@ def test_a_record_that_may_be_missing_and_a_file_that_is_cut(tmp_path):
             assert name in H.between(text, name)
 
 
+def deck_two_saves(ops, tmp):
+    _bars(ops)
+    ops.uniaxialMaterial("Elastic", 2, 10.0)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    ops.element("Truss", 2, 1, 2, 1.0, 2)
+    ops.save(2)
+
+
+def deck_last_tag(ops, tmp, size):
+    """`a.IDs.1.0` holds the last tag that was given, for all the saves, and nothing of a state."""
+    deck_two_saves(ops, tmp)
+    ops.database("File", str(tmp / "other"))               # lets the file go
+    f = tmp / "a.IDs.1.0"
+    data, out = f.read_bytes(), {}
+    f.write_bytes(data[:size])
+    for tag in (1, 2):
+        for way in ("in a new process", "in place"):
+            if way != "in place":
+                H.fresh(ops, tmp / "a")
+            name = "%d, %s" % (tag, way)
+            H.mark(name)
+            out[name] = _stiffness(ops) if H.ok(ops.restore, tag) else "refused"
+    H.mark("end")
+    return [len(data), out]
+
+
+@pytest.mark.parametrize("size", [0, 5, 11])
+def test_a_cut_file_of_the_last_tag(size, tmp_path):
+    """Every number was refused, for a file that a restore can do without: the saves are right when it is gone."""
+    (whole, r), text = _child("last_tag", tmp_path, size=size)
+    assert whole == 12, "the file has another length: cut it at another place"
+    for name in r:
+        assert r[name] != "refused", "save %s:\n%s" % (name, H.between(text, name))
+        assert r[name] == pytest.approx({"1": 1.0, "2": 11.0}[name[0]], rel=1.0e-9), name
+
+
+def deck_tag_of_another_save(ops, tmp, size):
+    """The file of the last tag is lost, and the first of two saves is the one that is restored and goes on."""
+    H.fresh(ops, tmp / "other")
+    f = tmp / "a.IDs.1.0"
+    if size < 0:
+        f.unlink()
+    else:
+        f.write_bytes(f.read_bytes()[:size])
+    H.fresh(ops, tmp / "a")
+    ops.restore(1)
+    ops.uniaxialMaterial("Elastic", 3, 100.0)
+    ops.element("Truss", 2, 1, 3, 1.0, 3)                  # between the held nodes; the bar 2 of save 2 holds node 2
+    ops.save(3)
+    out = {}
+    for way in ("in place", "in a new process"):
+        for tag in (2, 3, 1):
+            if way != "in place":
+                H.fresh(ops, tmp / "a")
+            H.mark("%d, %s" % (tag, way))
+            out["%d, %s" % (tag, way)] = [_stiffness(ops), [ops.eleNodes(e) for e in ops.getEleTags()]] \
+                if H.ok(ops.restore, tag) else "refused"
+    return out
+
+
+@pytest.mark.parametrize("size", [99, -1, 0, 5, 11], ids=["whole", "gone", "0", "5", "11"])
+def test_a_tag_of_a_save_that_was_not_restored(size, tmp_path):
+    """The tags of the restored save are not all that are in use: the new bar got the one of the bar of save 2, and
+    `restore 2` took it for that one, without a message."""
+    want = {1: [1.0, [[1, 2]]], 2: [11.0, [[1, 2], [1, 2]]], 3: [1.0, [[1, 2], [1, 3]]]}
+    _child("two_saves", tmp_path)
+    r, _ = _child("tag_of_another_save", tmp_path, size=size)
+    for name, got in r.items():
+        k, nodes = want[int(name[0])]
+        assert got == [pytest.approx(k, rel=1.0e-9), nodes], "save %s: %s for %s" % (name, got, [k, nodes])
+
+
 # --------------------------------------------------------------------------- #
 #  The mark of a save                                                         #
 # --------------------------------------------------------------------------- #
@@ -684,6 +757,150 @@ def deck_name(ops, tmp, name):
 
 
 # --------------------------------------------------------------------------- #
+#  #1541: a material that was not received whole                               #
+# --------------------------------------------------------------------------- #
+
+BACKBONE = {2: (300.0, 0.0015, 330.0, 0.02), 3: (300.0, 0.0015, 330.0, 0.02, 340.0, 0.1)}
+#: points of the backbone; pinchX, pinchY, damfc1, damfc2, beta
+HYSTERETIC = {"three points, damage of the energy": (3, (1.0, 1.0, 0.0, 0.5, 0.0)),
+              "two points, damage of the energy": (2, (1.0, 1.0, 0.0, 0.5, 0.0)),
+              "damage of the ductility": (3, (1.0, 1.0, 0.05, 0.0, 0.0)),
+              "no damage": (3, (0.8, 0.5, 0.0, 0.0, 0.4))}
+CYCLES = {"reloads": ((0.004, -0.008), (0.007, -0.012, 0.020)), "far out": ((0.03, -0.05, 0.045), (0.03, -0.09, 0.09))}
+
+
+def _bar_in_cycles(ops, material, n=1):
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    ops.node(1, 0.0)
+    ops.node(2, 1.0)
+    ops.fix(1, 1)
+    material()
+    for e in range(1, n + 1):
+        ops.element("corotTruss", e, 1, 2, 1.0, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 1.0)
+
+
+def _cycles(ops, way):
+    """The load of every step, eight to each turn."""
+    out = []
+    for du in way:
+        _analysis(ops, "LoadControl", 1.0)
+        ops.integrator("DisplacementControl", 2, 1, du / 8)
+        for _ in range(8):
+            _steps(ops, 1)
+            out.append(ops.getTime())
+    return out
+
+
+def deck_hysteretic(ops, tmp, name, cycles, step):
+    """The loads after `save 1`. The bar of a new model lies where other materials were."""
+    points, rest = HYSTERETIC[name]
+
+    def hysteretic(tag=1, scale=1.0):
+        side = [x * (1.0 if k % 2 else scale) for k, x in enumerate(BACKBONE[points])]
+        ops.uniaxialMaterial("Hysteretic", tag, *side, *(-x for x in side), *rest)
+
+    before, after = CYCLES[cycles]
+    if step == "restore":
+        H.fresh(ops, tmp / "a", 1, 1)
+        ops.restore(1)
+        return {"in a new process": _cycles(ops, after)}
+    _bar_in_cycles(ops, hysteretic)
+    _cycles(ops, before)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    out = {"right": _cycles(ops, after)}
+    ops.restore(1)
+    out["in place"] = _cycles(ops, after)
+    for scale in (3.0, 1.0e-3):
+        ops.wipe()
+        ops.model("basic", "-ndm", 1, "-ndf", 1)
+        for tag in range(1, 61):
+            hysteretic(tag, scale)
+        H.fresh(ops, tmp / "a", 1, 1)
+        ops.restore(1)
+        out["after others, %g" % scale] = _cycles(ops, after)
+    return out
+
+
+def _wrong_loads(r):
+    right = r.pop("right")
+    assert max(right) > 5.0 and min(right) < -5.0, "the bar does not go to and fro: the deck shows nothing"
+    wrong = [way for way in r if r[way] != pytest.approx(right, rel=1.0e-9, abs=1.0e-9)]
+    assert not wrong, "%s: the first loads are %s for %s" % (wrong, r[wrong[0]][:10], right[:10])
+
+
+@pytest.mark.parametrize("cycles", list(CYCLES))
+@pytest.mark.parametrize("name", list(HYSTERETIC))
+def test_the_energy_of_a_hysteretic_material(name, cycles, tmp_path):
+    """A `Hysteretic` that was received did not have the energy under its backbone, by which it divides the one it has
+    dissipated: the damage was what the memory held, and with a 0 there also a material without damage went wrong."""
+    r, _ = _child("hysteretic", tmp_path, name=name, cycles=cycles, step="save")
+    r.update(_child("hysteretic", tmp_path, name=name, cycles=cycles, step="restore")[0])
+    _wrong_loads(r)
+
+
+def deck_hysteretic_sm(ops, tmp, more, cycles):
+    def material(*rest):
+        side = BACKBONE[3]
+        ops.uniaxialMaterial("HystereticSM", 1, "-posEnv", *side, "-negEnv", *(-x for x in side), "-pinch", 0.8, 0.5, *rest)
+
+    before, after = CYCLES[cycles]
+    _bar_in_cycles(ops, lambda: material(*more))
+    _cycles(ops, before)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    out = {"right": _cycles(ops, after)}
+    ops.restore(1)
+    out["in place"] = _cycles(ops, after)
+    _bar_in_cycles(ops, lambda: material("-damage", 0.2, 0.2, "-degEnv", 0.5, 0.5), 60)
+    _cycles(ops, (0.03, -0.05, 0.045, -0.06))              # their peaks of damage stay in the memory
+    H.fresh(ops, tmp / "a", 1, 1)
+    ops.restore(1)
+    out["after damaged ones"] = _cycles(ops, after)
+    return out
+
+
+@pytest.mark.parametrize("cycles", list(CYCLES))
+@pytest.mark.parametrize("more", [(), ("-beta", 0.4), ("-rotY", 0.001)], ids=["plain", "beta", "rotY"])
+def test_a_hysteretic_sm_material_without_damage(more, cycles, tmp_path):
+    """It took the size of the damage from the memory. (With `-damage` its peak is not in the record: a known limit.)"""
+    _wrong_loads(_child("hysteretic_sm", tmp_path, more=more, cycles=cycles)[0])
+
+
+def deck_hysteretic_sm_before_damage(ops, tmp, damfc1):
+    """Saved while the bar is elastic: there is no damage yet, so the record has all that a new bar needs."""
+    side = BACKBONE[3]
+    options = ("-pinch", 0.8, 0.5, "-damage", damfc1, 0.1, "-degEnv", 0.2, 0.2, "-rotY", 0.001)
+
+    def bars(n):
+        _bar_in_cycles(ops, lambda: ops.uniaxialMaterial("HystereticSM", 1, "-posEnv", *side, "-negEnv", *(-x for x in side),
+                                                         *options), n)
+
+    after = (0.004, -0.008, 0.012, -0.018, 0.02)
+    bars(20)                                               # more than one: which memory a new bar gets is chance
+    _cycles(ops, (0.0005, -0.0005))
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    out = {"right": _cycles(ops, after)}
+    for before in ((), (0.02, -0.03)):                     # bars without and with damage leave their numbers in the memory
+        bars(60)
+        _cycles(ops, before)
+        H.fresh(ops, tmp / "a", 1, 1)
+        ops.restore(1)
+        out["after bars that went to %s" % (before,)] = _cycles(ops, after)
+    return out
+
+
+@pytest.mark.parametrize("damfc1", [0.02, -0.02], ids=["one side", "both sides"])
+def test_a_hysteretic_sm_material_that_was_saved_before_its_damage(damfc1, tmp_path):
+    _wrong_loads(_child("hysteretic_sm_before_damage", tmp_path, damfc1=damfc1)[0])
+
+
+# --------------------------------------------------------------------------- #
 #  #1541: the lists of one save and the changes of another                    #
 # --------------------------------------------------------------------------- #
 
@@ -833,7 +1050,7 @@ def deck_tags(ops, tmp, how, step):
     if step == "write":
         nodes(1, 20)
         ops.save(1)
-        if how == "the deck was started again":
+        if how != "the files of one save were copied":
             nodes(21, 60)
             ops.save(2)
     elif step == "write again":                            # the same deck, stopped after its first save
@@ -842,6 +1059,8 @@ def deck_tags(ops, tmp, how, step):
     elif step == "go on":
         if how == "the files of one save were copied":     # those with its number: a.IDs.1.0 stays behind
             (tmp / "a.IDs.1.0").unlink()
+        if how.startswith("the file of the last tag has"):
+            (tmp / "a.IDs.1.0").write_bytes((tmp / "a.IDs.1.0").read_bytes()[:int(how.split()[7])])
         ops.restore(1 if how == "the files of one save were copied" else 2)
         nodes(len(ops.getNodeTags()) + 1, 100)
         ops.save(3)
@@ -854,7 +1073,8 @@ def deck_tags(ops, tmp, how, step):
 
 @pytest.mark.parametrize("how, steps", [
     ("the deck was started again", ("write", "write again", "go on")),
-    ("the files of one save were copied", ("write", "go on"))])
+    ("the files of one save were copied", ("write", "go on")),
+    *(("the file of the last tag has %d bytes of 12" % size, ("write", "go on")) for size in (0, 5, 11))])
 def test_no_tag_is_given_twice(how, steps, tmp_path):
     """The largest tag is stored once in a database, by the last save of whatever process, so a process that restored
     a larger model gave tags that were in use. The save went well and could not be restored."""
@@ -952,6 +1172,22 @@ def _old(tmp, name):
             shutil.copy(OLD_DB / f, tmp / f)
 
 
+def write_parameters(folder):
+    """The `par` files: save 9 was made with two Parameters of elements alive, save 8 with two of a pattern."""
+    from _testbed import ops
+    _bars(ops)
+    ops.uniaxialMaterial("Elastic", 2, 10.0)
+    ops.element("Truss", 2, 1, 2, 1.0, 2)
+    ops.database("File", str(Path(folder).resolve() / "par"))
+    for tag, what in ((9, (("element", 1, "E"), ("element", 2, "E"))), (8, (("loadPattern", 1, "loadAtNode", 2, 1),) * 2)):
+        for k in (0, 1):
+            ops.parameter(3 + k, *what[k])
+        ops.save(tag)
+        for k in (0, 1):
+            ops.remove("parameter", 3 + k)
+    ops.wipe()
+
+
 def write_fixture(folder):
     """data/wp1505_old_db, without its `mpm` files: only a build without this repair can write it. See its README."""
     from _testbed import ops
@@ -964,6 +1200,7 @@ def write_fixture(folder):
     if (folder / "fe.save.9").exists():
         raise RuntimeError("this build writes marks: it is no old build")
     ops.wipe()
+    write_parameters(folder)
     for good in (1, 2, 3):                                 # save 4, saved so many times after a save that was refused
         for step in ("refused", "good"):
             _child("steel", folder, step=step, good=good, db="steel%d" % good)
@@ -995,6 +1232,33 @@ def test_a_database_of_an_older_build(tmp_path):
     assert r["K"] == pytest.approx([11.0, 101.0, 11.0, 101.0, 11.0], rel=1.0e-9)
     assert r["untouched"], "`restore` changed the files of the database, or added one"
     assert not H.lines(H.between(text, "restore 9"), "WARNING")
+
+
+def deck_old_parameters(ops, tmp, tag):
+    _old(tmp, "par")
+    H.fresh(ops, tmp / "par")
+    H.mark("restore")
+    if not H.ok(ops.restore, tag):
+        return {"K": "refused"}
+    H.mark("on")
+    out = {"tags": ops.getParamTags(), "K": _stiffness(ops)}
+    ops.parameter(3, "element", 2, "E")
+    ops.updateParameter(3, 90.0)
+    out["K, updated"] = _stiffness(ops)
+    H.mark("again")
+    ops.restore(tag)                                       # a Parameter is a change of the model: made anew, with a WARNING
+    H.mark("end")
+    return {**out, "tags again": ops.getParamTags(), "K again": _stiffness(ops)}
+
+
+@pytest.mark.parametrize("tag", [9, 8], ids=["of elements", "of a pattern"])
+def test_an_old_database_with_two_parameters(tag, tmp_path):
+    """#1252. The older build accepted the save, and no build could open it: the second Parameter had the tag of the first."""
+    r, text = _child("old_parameters", tmp_path, tag=tag)
+    assert r["K"] != "refused", "the save cannot be opened:\n" + H.between(text, "restore")
+    assert r == {"tags": [], "K": pytest.approx(11.0, rel=1.0e-9), "K, updated": pytest.approx(91.0, rel=1.0e-9),
+                 "tags again": [], "K again": pytest.approx(11.0, rel=1.0e-9)}
+    assert H.lines(H.between(text, "again"), "WARNING Domain::recvSelf", "(tags 3)")
 
 
 def deck_old_and_a_killed_save(ops, tmp):

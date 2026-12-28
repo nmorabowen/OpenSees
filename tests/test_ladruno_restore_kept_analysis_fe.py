@@ -472,6 +472,142 @@ def test_a_step_that_failed_between_the_save_and_the_restore(name, tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+#  A committed state that changes without a step                              #
+# --------------------------------------------------------------------------- #
+
+BY_HAND = {"setNodeDisp": 0.05, "setNodeVel": 5.0, "setNodeAccel": 500.0}
+
+
+def deck_state_by_hand(ops, tmp, name):
+    """`save 1`, a committed state given by hand, a command that sets the analysis up with it, `restore 1`."""
+    static, linear, analysis = _build(ops, name)
+    integrator = {**ONE_STEP, **MULTI_STEP}[name]
+    cases = {"right": (None, "integrator"), "integrator alone": (None, "integrator"),
+             **{c + ", integrator": (c, "integrator") for c in BY_HAND}, "setNodeVel, eigen": ("setNodeVel", "eigen")}
+    out = {}
+    for case, (command, then) in cases.items():
+        _chain(ops, static, linear)
+        analysis()
+        _step(ops, 3)
+        ops.database("File", str(tmp / re.sub(r"\W", "_", case)))
+        ops.save(1)
+        if command:
+            for n in (2, 3, 4):
+                getattr(ops, command)(n, 1, BY_HAND[command], "-commit")
+        if then == "integrator":
+            ops.integrator(*integrator)
+        else:
+            ops.eigen("-fullGenLapack", 2)
+        if case != "right":                                # a new integrator at the save, and no restore at all
+            ops.restore(1)
+        _step(ops, 5)
+        out[case] = _state(ops)
+    H.mark("end")
+    return out
+
+
+@pytest.mark.parametrize("name", ["Newmark", "ExplicitBathe", "CentralDifferenceLadruno"])
+def test_a_state_that_was_given_by_hand(name, tmp_path):
+    """`setNodeDisp | Vel | Accel ... -commit` change the committed state and are no step: the restore took the state for the
+    one of the save, and the integrator went on from the numbers it had read in between."""
+    r, _ = _child("state_by_hand", tmp_path, name=name)
+    right = r.pop("right")
+    wrong = {case: "%.1e" % H.off(r[case], right) for case in r if H.off(r[case], right) > 1.0e-10}
+    assert not wrong, "off the run: %s" % wrong
+
+
+def deck_pressure_by_hand(ops, tmp):
+    """`setNodePressure` commits the velocity of the pressure node, which has no other link to the bar."""
+    out = {}
+    for case in ("right", "setNodePressure"):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 1.0, 0.0)
+        ops.fix(1, 1, 1)
+        ops.fix(2, 0, 1)
+        ops.mass(2, 2.0, 2.0)
+        ops.uniaxialMaterial("Elastic", 1, 100.0)
+        ops.element("Truss", 1, 1, 2, 1.0, 1)
+        ops.model("basic", "-ndm", 2, "-ndf", 1)
+        ops.node(3, 1.0, 0.0)
+        ops.mass(3, 1.0)
+        ops.pressureConstraint(2, 3)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, 5.0, 0.0)
+        _analysis(ops, handler=("Plain",), algorithm=("Linear",))
+        _step(ops, 5)
+        ops.database("File", str(tmp / case))
+        ops.save(1)
+        if case != "right":
+            ops.setNodePressure(2, 7.0)
+        ops.integrator("Newmark", 0.5, 0.25)
+        ops.restore(1)
+        _step(ops, 3)
+        out[case] = [ops.nodeDisp(2, 1), ops.nodeVel(3, 1), ops.nodeDisp(3, 1)]
+    return out
+
+
+def test_a_pressure_that_was_given_by_hand(tmp_path):
+    r, _ = _child("pressure_by_hand", tmp_path)
+    assert r["right"][0] != 0.0
+    assert r["setNodePressure"] == pytest.approx(r["right"], rel=1.0e-12, abs=1.0e-12)
+
+
+BACK_TO_START = ["steps, reset", "steps, reset, steps", "reset", "steps, InitialStateAnalysis off", "InitialStateAnalysis off",
+                 "InitialStateAnalysis on and off, steps"]
+
+
+def deck_back_to_start(ops, tmp, name):
+    """`save 1`, back to the initial state by `reset` or `InitialStateAnalysis off`, `restore 1`, on with the analysis that is
+    there. A recorder and a Parameter live through it: the model is not made anew."""
+    static, linear, analysis = _build(ops, name)
+    out = {}
+    for case in ("right", *BACK_TO_START):
+        _chain(ops, static, linear)
+        analysis()
+        db = tmp / re.sub(r"\W", "_", case)
+        ops.parameter(7, "element", 1, "E")
+        ops.recorder("Node", "-file", str(db) + ".txt", "-time", "-node", 4, "-dof", 1, "disp")
+        _step(ops, 3)
+        ops.database("File", str(db))
+        ops.save(1)
+        H.mark(case)
+        for word in case.split(", ") if case != "right" else ():
+            if word == "steps":
+                _step(ops, 2)
+            elif word == "reset":
+                ops.reset()
+            else:
+                for flag in word.split()[1:]:
+                    if flag != "and":
+                        ops.InitialStateAnalysis(flag)
+        if case == "right":
+            analysis()                                     # what a multi-step integrator has after a restore
+        else:
+            ops.restore(1)
+        _step(ops, 5)
+        out[case] = [_state(ops), ops.getParamTags()]
+        ops.wipe()
+        out[case].append([round(100 * float(s.split()[0])) for s in Path(str(db) + ".txt").read_text().splitlines()])
+    H.mark("end")
+    return out
+
+
+@pytest.mark.parametrize("name", ["HHT", "CentralDifferenceLadruno"])
+def test_back_to_the_initial_state_and_then_a_restore(name, tmp_path):
+    r, text = _child("back_to_start", tmp_path, name=name)
+    right = r.pop("right")[0]
+    for case, (state, tags, rows) in r.items():
+        assert H.off(state, right) <= 1.0e-10, "%s: off the run by %.1e" % (case, H.off(state, right))
+        assert tags == [7], "%s: the Parameter is gone" % case
+        assert rows[:3] == [1, 2, 3] and rows[-5:] == [4, 5, 6, 7, 8], "%s: the recorder wrote %s" % (case, rows)
+        assert len(rows) == 8 + 2 * case.count("steps"), "%s: the recorder wrote %s" % (case, rows)
+        assert not H.lines(H.between(text, case), "WARNING Domain::recvSelf"), "%s: the model was made anew" % case
+
+
+# --------------------------------------------------------------------------- #
 #  What a restore in place left behind                                        #
 # --------------------------------------------------------------------------- #
 
@@ -551,6 +687,27 @@ def test_a_mass_that_was_given_after_the_save(tmp_path):
     assert abs(r["heavy"] / r["light"] - 1.0) > 0.01, "the mass has no effect: the deck shows nothing"
     assert r["mass"] == [0.0, 0.0, 0.0]
     assert r["light again"] == pytest.approx(r["light"], rel=1.0e-9)
+
+
+def deck_load(ops, tmp, static):
+    """A save before the first step: no node has a load yet. The load of the last step is no part of it."""
+    _chain(ops, static)
+    _analysis(ops, static)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    out = {"at the save": [ops.nodeUnbalance(n, 1) for n in (2, 5)]}
+    _step(ops, 3, static)
+    out["later"] = [ops.nodeUnbalance(n, 1) for n in (2, 5)]
+    ops.restore(1)
+    return {**out, "restored": [ops.nodeUnbalance(n, 1) for n in (2, 5)]}
+
+
+@pytest.mark.parametrize("static", [0, 1], ids=["transient", "static"])
+def test_the_load_of_a_node_before_the_next_step(static, tmp_path):
+    """The next step and `reactions` give the nodes their loads anew; until then `nodeUnbalance` reads what the restore left."""
+    r, _ = _child("load", tmp_path, static=static)
+    assert min(r["later"]) > 0.1, "the nodes have no load: the deck shows nothing"
+    assert r["at the save"] == r["restored"] == [0.0, 0.0], r
 
 
 def deck_trial(ops, tmp, how):
@@ -805,6 +962,91 @@ def test_parameters_and_recorders_stay(tmp_path):
     assert not H.lines(text, "WARNING Domain::recvSelf")
 
 
+def deck_parameters_over_saves(ops, tmp, rounds):
+    """Two Parameters of elements live through `rounds` of a save and a restore in place, and then do their work."""
+    out = {}
+    for way in ("straight", "restored"):
+        _chain(ops, linear=True)
+        _analysis(ops)
+        ops.parameter(3, "element", 1, "E")
+        ops.parameter(4, "element", 2, "E")
+        ops.addToParameter(4, "element", 3, "E")
+        ops.updateParameter(3, 1.1e4)
+        _step(ops, 2)
+        ops.database("File", str(tmp / way))
+        for k in range(rounds if way == "restored" else 0):
+            H.mark("save %d" % k)
+            ops.save(1)
+            _step(ops, 2)
+            H.mark("restore %d" % k)
+            ops.restore(1)
+        H.mark(way + ", on")
+        out[way] = [ops.getParamTags(), [ops.getParamValue(t) for t in ops.getParamTags()]]
+        ops.updateParameter(4, 3.0e4)
+        _step(ops, 3)
+        out[way].append(_state(ops))
+    H.mark("end")
+    return out
+
+
+@pytest.mark.parametrize("rounds", [1, 2, 3])
+def test_parameters_over_saves_and_restores(rounds, tmp_path):
+    """#1252. The restore gave every Parameter the tag of the last one, and the next save ended the process."""
+    r, text = _child("parameters_over_saves", tmp_path, rounds=rounds)
+    tags, values, state = r["restored"]
+    assert (tags, values) == ([3, 4], r["straight"][1]), "%s with the values %s, and not [3, 4]" % (tags, values)
+    assert H.off(state, r["straight"][2]) <= 1.0e-10, "the Parameters do not reach their elements any more"
+    assert not H.lines(text, "Parameter::", "not yet implemented"), "a Parameter was asked to go into the database"
+
+
+#: what the Parameters of the save are; each kind was refused by `restore` for another reason
+IN_A_SAVE = {
+    "of elements": [("element", 1, "E"), ("element", 2, "E")],
+    "of a pattern": [("loadPattern", 1, "loadAtNode", 5, 1), ("loadPattern", 1, "loadAtNode", 2, 1)],
+    "of a node": [("node", 4, "disp", 1)],
+}
+
+
+def deck_parameters_in_a_save(ops, tmp, kind):
+    """The save is made with Parameters alive, and opened in a new process: it has none, and they are given again."""
+    out = {}
+    for way in ("straight", "restored"):
+        def parameters():
+            for k, what in enumerate(IN_A_SAVE[kind]):
+                ops.parameter(3 + k, *what)
+        _chain(ops, linear=True)
+        _analysis(ops)
+        parameters()
+        _step(ops, 3)
+        ops.database("File", str(tmp / way))
+        ops.save(1)
+        if way == "restored":
+            H.fresh(ops, tmp / way)
+            H.mark("restore")
+            if not H.ok(ops.restore, 1):
+                return {"restored": "refused"}
+            H.mark("restored")
+            out["tags"] = ops.getParamTags()
+            out["update without a Parameter"] = H.ok(ops.updateParameter, 3, 1.0)
+            _analysis(ops)
+            parameters()
+        if kind != "of a node":
+            ops.updateParameter(3, 2.0e4 if kind == "of elements" else 100.0)
+        _step(ops, 3)
+        out[way] = _state(ops)
+    return out
+
+
+@pytest.mark.parametrize("kind", list(IN_A_SAVE))
+def test_a_save_that_was_made_with_parameters(kind, tmp_path):
+    """#1252. Parameters are not in a database: the save was accepted and could not be opened by any other process."""
+    r, text = _child("parameters_in_a_save", tmp_path, kind=kind)
+    assert r["restored"] != "refused", "the save cannot be opened:\n" + text[text.index("@@ restore"):][:600]
+    assert r["tags"] == [], "%s: nothing of the save can fill these" % r["tags"]
+    assert not r["update without a Parameter"], "a Parameter that is not there was updated without an error"
+    assert H.off(r["restored"], r["straight"]) <= 1.0e-10
+
+
 @pytest.mark.parametrize("form", FORMS[1:])
 def test_parameters_and_recorders_go_with_a_message(form, tmp_path):
     _, text = _child("parameters_and_recorders", tmp_path, form=form)
@@ -939,6 +1181,21 @@ puts "AGAIN_%s [nodeDisp 2 1] [nodeDisp 4 1]"
     for c in TCL_COMMAND:
         assert H.off(H.tcl_values(out, "AGAIN_" + c), H.tcl_values(out, "STRAIGHT_" + c)) <= 1.0e-10, c
         assert H.tcl_values(out, "REFUSED_" + c) == [float(form != "in place" and c.startswith("print"))], c
+
+
+@H.needs_tcl
+def test_tcl_a_state_that_was_given_by_hand(tmp_path):
+    out = H.tcl("".join("""
+wipe
+%s
+save 2; %s 3 1 %g -commit; integrator Newmark 0.5 0.25; restore 2
+puts "RC [analyze 5 0.01]"; puts "HAND_%s [nodeDisp 2 1] [nodeDisp 4 1]"
+restore 2
+puts "RC [analyze 5 0.01]"; puts "RIGHT_%s [nodeDisp 2 1] [nodeDisp 4 1]"
+""" % (TCL_CHAIN.replace("File a", "File " + c), c, value, c, c) for c, value in BY_HAND.items()) + "puts DECK-END\n", tmp_path)
+    assert out.count("RC 0") == 2 * len(BY_HAND)
+    for c in BY_HAND:
+        assert H.off(H.tcl_values(out, "HAND_" + c), H.tcl_values(out, "RIGHT_" + c)) <= 1.0e-10, c
 
 
 @H.needs_tcl

@@ -386,6 +386,364 @@ def test_the_stage_of_a_soil_after_a_restore(how, tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+#  The stress and the tangent that a material does not save, in every solver  #
+# --------------------------------------------------------------------------- #
+
+SOLVERS = ["assembled", "matrix-free", "explicit", "explicit, contact"]
+ASK = {"stress": ("particleResponse", "stress"), "tangent": ("particleResponse", "tangent"),
+       "sigZZ": ("particleData", "sigZZ"), "pencil": ("criticalTimeStep", "drainedPencil")}
+NO_STEP = "no step since the restore"
+
+
+def _ask(ops, when):
+    """The four answers, each after a mark of its own: a list of numbers, or "refused"."""
+    out = {}
+    for name, command in ASK.items():
+        H.mark("%s, %s" % (when, name))
+        try:
+            answer = ops.mpm(*command)
+            out[name] = list(answer) if isinstance(answer, (list, tuple)) else [answer]
+        except Exception:
+            out[name] = "refused"
+    H.mark(when + ", end")
+    return out
+
+
+def _pushed_block(ops, material, solver):
+    """The block of `_model`, pushed so hard that it yields; with contact it slides on the floor against a second one."""
+    bulk, shear = E / (3 * (1 - 2 * NU)), E / (2 * (1 + NU))
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    if material == "DruckerPrager":
+        ops.nDMaterial("DruckerPrager", 1, bulk, shear, 3.0e3, 0.2, 0.1, *([0.0] * 7), RHO)
+    elif material == "LadrunoJ2":
+        ops.nDMaterial("LadrunoJ2", 1, bulk, shear, "-iso", "voce", 3.0e3, 0.0, 0.0, 0.0)
+    else:
+        ops.nDMaterial("ElasticIsotropic", 1, E, NU)
+    ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.25, "-cells", 10, 6, "-basis", "gimp")
+    ops.mpm("mode", "explicit" if solver.startswith("explicit") else "implicit")
+    if solver == "matrix-free":
+        ops.mpm("solver", "matrixFree", "-tol", 1.0e-9)
+    ops.mpm("body", 1, "box", 0.0, 0.0, 1.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", RHO)
+    if solver == "explicit, contact":
+        ops.mpm("body", 2, "box", 1.25, 0.0, 2.0, 0.75, "-ppc", 2, "-mat", 1, "-rho", RHO)
+        ops.mpm("contact", 1, 2, "-mu", 0.3)
+        ops.mpm("velocity", 1, "uniform", 2.0, 0.0)
+        ops.mpm("wall", "ymin", 0.2)
+    else:
+        ops.mpm("fix", "ymin", "xy")
+    ops.mpm("gravity", 6.0, -9.81)
+
+
+def _no_step(ops, solver):
+    """A step that ends in nothing: too long for an explicit run, without convergence in the others."""
+    x = list(ops.mpm("particleData", "x"))
+    if solver == "assembled":
+        ops.test("NormUnbalance", 1.0e-300, 2)
+    if solver == "matrix-free":
+        ops.mpm("solver", "matrixFree", "-tol", 1.0e-9, "-maxIter", 1)
+        ops.mpm("cut", 2.0, 0)
+    taken = H.ok(ops.mpm, "analyze", 1, 0.5 if solver.startswith("explicit") else DT)
+    if solver == "assembled":
+        ops.test("NormUnbalance", 1.0e-6, 40)
+    if solver == "matrix-free":
+        ops.mpm("solver", "matrixFree", "-tol", 1.0e-9, "-maxIter", 25)
+    if taken or list(ops.mpm("particleData", "x")) != x:
+        raise RuntimeError("the step did not fail: the deck shows nothing")
+
+
+def deck_not_saved(ops, tmp, material, solver, failed=0):
+    """The save in the yielding block, back, a step that fails if asked for, the four questions, a good step, the same."""
+    out = {}
+    explicit = solver.startswith("explicit")
+    for route in ("straight", "in place", "wipe"):
+        _pushed_block(ops, material, solver)
+        _analysis(ops)
+        dt = 1.0e-3 if explicit else DT
+        if ops.mpm("analyze", 60 if explicit else 6, dt) != 0:
+            raise RuntimeError("mpm analyze failed")
+        db = tmp / route.replace(" ", "_")
+        ops.database("File", str(db))
+        ops.save(1)
+        if route != "straight":
+            _restore(ops, route, db, 1)
+            _analysis(ops)
+            if failed:
+                _no_step(ops, solver)
+        out[route] = [_ask(ops, route + ", at once")]
+        if ops.mpm("analyze", 1, dt) != 0:
+            raise RuntimeError("mpm analyze failed")
+        out[route].append(_ask(ops, route + ", after a step"))
+    return out
+
+
+def _as_the_run(r, text, route, run, when):
+    """After a good step the four answers are those of the run, and nothing is said."""
+    for name in ASK:
+        got, want, where = r[route][when][name], run[when][name], "%s, after a step, %s" % (route, name)
+        assert got != "refused", where + ": refused"
+        assert NO_STEP not in H.between(text, where), where
+        assert (got == want == []) or H.off(got, want) <= 1.0e-10, "%s: %s for %s" % (where, got[:3], want[:3])
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("material", ["DruckerPrager", "LadrunoJ2"])
+def test_every_solver_says_that_the_stress_is_not_there_yet(material, solver, tmp_path):
+    """The explicit and the matrix-free solver answered with a stress of 0 and an elastic pencil, and said nothing."""
+    r, text = _child("not_saved", tmp_path, material=material, solver=solver)
+    run = r.pop("straight")
+    assert max(map(abs, run[0]["stress"])) > 1.0e4 and run[0]["pencil"] != "refused"
+    for route in r:
+        got = r[route][0]
+        assert len(got["stress"]) == len(run[0]["stress"]), route
+        assert H.lines(H.between(text, route + ", at once, stress"), "WARNING", "particleResponse", NO_STEP), \
+            "%s: `particleResponse stress` answers %s without a word" % (route, got["stress"][:3])
+        assert got["sigZZ"] and all(v != v for v in got["sigZZ"]), \
+            "%s: `particleData sigZZ` answers %s and not NaN" % (route, got["sigZZ"][:3])
+        assert got["pencil"] == "refused", \
+            "%s: the drained pencil answers %s for %s" % (route, got["pencil"], run[0]["pencil"])
+        assert NO_STEP in H.between(text, route + ", at once, pencil"), H.between(text, route + ", at once, pencil")
+        if got["tangent"]:                                 # DruckerPrager does not answer it
+            assert H.lines(H.between(text, route + ", at once, tangent"), "WARNING", "particleResponse", NO_STEP), route
+        _as_the_run(r, text, route, run, 1)
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("material", ["DruckerPrager", "LadrunoJ2"])
+def test_a_step_that_fails_does_not_bring_the_tangent_back(material, solver, tmp_path):
+    """After a step that is refused or does not converge each answer is still right, or not a number, or said to be wrong."""
+    r, text = _child("not_saved", tmp_path, material=material, solver=solver, failed=1)
+    run = r.pop("straight")
+    for route in r:
+        for name in ASK:
+            got, want, where = r[route][0][name], run[0][name], "%s, at once, %s" % (route, name)
+            assert got == "refused" or all(v != v for v in got) or H.off(got, want) <= 1.0e-10 or \
+                H.lines(H.between(text, where), "WARNING", NO_STEP), \
+                "%s: `%s` answers %s for %s, without a word" % (route, name, got[:3], want[:3])
+        _as_the_run(r, text, route, run, 1)
+
+
+@pytest.mark.parametrize("failed", [0, 1], ids=["at once", "after a step that fails"])
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_an_elastic_material_has_its_tangent_at_once(solver, failed, tmp_path):
+    """It is a constant: nothing is refused, and nothing is said."""
+    r, text = _child("not_saved", tmp_path, material="ElasticIsotropic", solver=solver, failed=failed)
+    run = r.pop("straight")
+    for route in r:
+        for name in ("tangent", "pencil"):
+            where = "%s, at once, %s" % (route, name)
+            assert r[route][0][name] != "refused", where
+            assert H.off(r[route][0][name], run[0][name]) <= 1.0e-10, where
+            assert not H.lines(H.between(text, where), "WARNING"), H.between(text, where)
+
+
+#: material, stage of the save, solver
+SOILS = [("LadrunoHS", 0, "assembled"), ("LadrunoHS", 1, "assembled"), ("LadrunoSANISAND", 1, "assembled"),
+         ("LadrunoHS", 1, "explicit"), ("LadrunoSANISAND", 1, "explicit")]
+
+
+def _soil_column(ops, material, solver):
+    """A column under its growing weight, elastic at first. Units kN, m, t."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    if material == "LadrunoHS":
+        ops.nDMaterial("LadrunoHS", 1, 35.0e3, 35.0e3, 105.0e3, 0.5, 10.0, 38.0, 8.0, "-nu", 0.2, "-pref", 100.0,
+                       "-Rf", 0.9, "-OCR", 1.5, "-stage", 0)
+    else:
+        ops.nDMaterial("LadrunoSANISAND", 1, 264.32, 0.3129, 0.6944, 1.3309, 0.71, 0.027, 0.83, 0.45, 101.0, 0.005,
+                       1.3, 0.968, 3.5, 0.05, 5.75, 12.5, 1100.0, 2.0, 2, 2, 1, 1.0e-7, 1.0e-7,
+                       "-Presidual", 0.0, "-Pmin", 1.01e-2)
+    ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.25, "-cells", 5, 9, "-basis", "bspline2")
+    ops.mpm("mode", "explicit" if solver == "explicit" else "quasiStatic")
+    ops.mpm("body", 1, "box", 0.0, 0.0, 1.25, 2.0, "-ppc", 2, "-mat", 1, "-rho", 2.0)
+    for face, held in (("xmin", "x"), ("xmax", "x"), ("ymin", "xy")):
+        ops.mpm("fix", face, held)
+    ops.mpm("gravity", 0.0, -9.81)
+    if solver != "explicit":
+        ops.timeSeries("Linear", 1)
+        ops.mpm("timeSeries", 1)
+
+
+def deck_soil_tangent(ops, tmp, material, stage, solver):
+    def analysis():
+        if solver != "explicit":
+            ops.wipeAnalysis()
+            ops.constraints("Transformation")
+            ops.numberer("RCM")
+            ops.system("UmfPack")
+            ops.test("NormDispIncr", 1.0e-10, 40)
+            ops.algorithm("Newton")
+            ops.integrator("LoadControl", 0.05)
+            ops.analysis("Static")
+
+    def go(n):
+        if ops.mpm("analyze", *((20 * n, 2.0e-4) if solver == "explicit" else (n, 0.05))) != 0:
+            raise RuntimeError("mpm analyze failed")
+
+    out = {}
+    for route in ("straight", "in place", "wipe"):
+        _soil_column(ops, material, solver)
+        analysis()
+        go(2)
+        if stage:
+            ops.mpm("stage", 1, 1)
+            go(1)
+        db = tmp / route.replace(" ", "_")
+        ops.database("File", str(db))
+        ops.save(1)
+        if route != "straight":
+            _restore(ops, route, db, 1)
+            analysis()
+        out[route] = [_ask(ops, route + ", at once")]
+        go(1)
+        out[route].append(_ask(ops, route + ", after a step"))
+    return out
+
+
+@pytest.mark.parametrize("material, stage, solver", SOILS)
+def test_the_tangent_that_a_soil_does_not_save(material, stage, solver, tmp_path):
+    """These two bring their stress back and not their tangent: the pencil answered for the elastic one, 10 % too large for
+    LadrunoHS in stage 0 and half of the right one in stage 1."""
+    r, text = _child("soil_tangent", tmp_path, material=material, stage=stage, solver=solver)
+    run = r.pop("straight")
+    for route in r:
+        now = r[route][0]
+        assert now["pencil"] == "refused", \
+            "%s: the drained pencil answers %s for %s" % (route, now["pencil"], run[0]["pencil"])
+        assert NO_STEP in H.between(text, route + ", at once, pencil"), H.between(text, route + ", at once, pencil")
+        assert H.lines(H.between(text, route + ", at once, tangent"), "WARNING", "particleResponse", NO_STEP), \
+            "%s: `particleResponse tangent` answers %s for %s, without a word" % (
+                route, max(now["tangent"]), max(run[0]["tangent"]))
+        for name in ("stress", "sigZZ"):                   # these are right at once, and nothing else is said
+            assert H.off(now[name], run[0][name]) <= 1.0e-10, name
+            assert not H.lines(H.between(text, "%s, at once, %s" % (route, name)), "WARNING"), name
+        _as_the_run(r, text, route, run, 1)
+
+
+def deck_chain(ops, tmp, step):
+    """A run in three processes as the guide asks for it: restore, the Parameter of the soil stage again, on, save."""
+    def analysis():
+        ops.wipeAnalysis()
+        ops.constraints("Transformation")
+        ops.numberer("RCM")
+        ops.system("UmfPack")
+        ops.test("NormDispIncr", 1.0e-10, 40)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 0.05)
+        ops.analysis("Static")
+
+    def parameter():
+        ops.parameter(5, "loadPattern", ops.getPatterns()[0], "materialState", 1)
+
+    def go(n):
+        if ops.mpm("analyze", n, 0.05) != 0:
+            raise RuntimeError("mpm analyze failed")
+
+    out = {}
+    for k in ((1, 2, 3) if step == "straight" else (step,)):
+        if step == "straight" and k > 1:
+            pass
+        elif k == 1:
+            _soil_column(ops, "LadrunoHS", "assembled")
+            analysis()
+            parameter()
+        else:
+            H.fresh(ops, tmp / "a")
+            H.mark("restore")
+            if not H.ok(ops.restore, k - 1):
+                return "refused"
+            H.mark("on")
+            out["tags"] = ops.getParamTags()
+            analysis()
+            parameter()
+        if k == 2:
+            ops.updateParameter(5, 1.0)
+        go(3 - k // 2)
+        if step != "straight":
+            if k == 1:
+                ops.database("File", str(tmp / "a"))
+            ops.save(k)
+    return {**out, "state": _state(ops)}
+
+
+def test_a_chain_of_restarts_with_a_parameter(tmp_path):
+    """#1252. A Parameter came back with the tag 0 and nothing in it, went into the next save beside the user's own, and that
+    save could not be opened: a chain of restarts lost every save from the second process on."""
+    want, _ = _child("chain", tmp_path, step="straight")
+    tags = []
+    for step in (1, 2, 3):
+        got, text = _child("chain", tmp_path, step=step)
+        assert got != "refused", "process %d cannot go on:\n%s" % (step, H.between(text, "restore"))
+        tags += got.get("tags", [])
+    assert tags == [], "a restore made the Parameters %s" % tags
+    assert _same(got["state"], want["state"]) <= 1.0e-9
+
+
+def deck_route_s(ops, tmp, load):
+    """Route S asks for the drained pencil itself, for the limit of its step."""
+    out = {}
+    for route in ("straight", "in place", "wipe"):
+        _pushed_block(ops, "DruckerPrager", "explicit")
+        if load == "traction":
+            ops.mpm("traction", "t", "xmin", 0.0, 0.0, 0.0, 1.0, 5000.0, 0.0)
+        else:
+            ops.mpm(*TWO_PHASE)
+            ops.mpm("pfix", "ymax", 0.0)
+        db = tmp / route.replace(" ", "_")
+        if ops.mpm("analyze", 60, 1.0e-3) != 0:
+            raise RuntimeError("mpm analyze failed")
+        ops.database("File", str(db))
+        ops.save(1)
+        if route != "straight":
+            _restore(ops, route, db, 1)
+        out[route] = _state(ops) if H.ok(ops.mpm, "analyze", 20, 1.0e-3) else "refused"
+    return out
+
+
+@pytest.mark.parametrize("load", ["traction", "two-phase"])
+def test_the_step_limit_of_route_s_after_a_restore(load, tmp_path):
+    """The first step after a restore cannot wait for a pencil that waits for the first step."""
+    r, _ = _child("route_s", tmp_path, load=load)
+    for route in ("in place", "wipe"):
+        assert r[route] != "refused", "%s: the run cannot go on" % route
+        assert _same(r[route], r["straight"]) <= 1.0e-10, route
+
+
+def deck_lost_element(ops, tmp, route):
+    """A particle element is removed by hand, then the save: a restore cannot give this host its materials."""
+    _model(ops)
+    _analysis(ops)
+    _step(ops, 2)
+    lost = _point(ops)
+    ops.remove("element", lost)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    if route == "reopened":
+        ops.database("File", str(tmp / "a"))
+    _restore(ops, route, tmp / "a", 1)
+    _analysis(ops)
+    out = {}
+    for name, command in {"criticalTimeStep": lambda: ops.mpm("criticalTimeStep"),
+                          "pencil": lambda: ops.mpm("criticalTimeStep", "drainedPencil"),
+                          "save": lambda: ops.save(2), "analyze": lambda: ops.mpm("analyze", 1, DT)}.items():
+        H.mark(name)
+        out[name] = H.ok(command)
+    H.mark("end")
+    return [lost, out]
+
+
+@pytest.mark.parametrize("route", ["in place", "reopened", "wipe"])
+def test_a_host_that_lost_a_particle_element(route, tmp_path):
+    """Refused, with a reason: `criticalTimeStep` had read a material that is not there and ended the process. `save` tries
+    to put host and elements together once more, and must not write a host that is not whole."""
+    (lost, r), text = _child("lost_element", tmp_path, route=route)
+    assert r == {name: False for name in r}, r
+    assert H.lines(H.between(text, "criticalTimeStep"), "materials are incomplete"), H.between(text, "criticalTimeStep")
+    for name in ("save", "analyze"):
+        assert H.lines(H.between(text, name), "ERROR", "particle element %d is missing" % lost), H.between(text, name)
+
+
+# --------------------------------------------------------------------------- #
 #  Saves that are refused, and the same number again (#1577)                  #
 # --------------------------------------------------------------------------- #
 
