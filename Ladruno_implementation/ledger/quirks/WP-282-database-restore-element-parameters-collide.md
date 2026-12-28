@@ -3,7 +3,7 @@ wp: WP-282
 title: "A File database that holds two or more element parameters fails to restore: ElementParameter sends under dbTag 0, so they all come back with one tag"
 pr: "#1237"
 date: 2026-12-09
-status: "open, #1252 (vanilla ElementParameter / FileDatastore; worked around in the WP-282 G06 test)"
+status: "fixed-by WP-1505"
 ---
 ### `restore` fails with "parameter with tag N already exists" when the saved domain had several `parameter ... element` objects
 - **Symptom:** a cube with `parameter 2 element 1 Msf`, `parameter 3 element 1 phi`,
@@ -24,3 +24,15 @@ status: "open, #1252 (vanilla ElementParameter / FileDatastore; worked around in
 - **Rule:** remove the `parameter` objects (`remove parameter <tag>`) before `save`, and declare
   them again after `restore`. The material state does not depend on them. A fix belongs in vanilla
   (own dbTags per parameter, argv through a Vector/ID): not done in WP-282.
+
+#### Follow-up (WP-1505): a database holds no Parameters (#1252)
+
+Nothing useful ever came back from a database, so `Domain` now stores 0 Parameters there and reads none, also from a database
+of an older build. The rule above is no longer needed:
+
+- You need not remove a Parameter before `save`. Saves of an older build that could not be opened come back.
+- **A restore in place keeps your Parameters**: tag, value and what they act on. Before, they all got the tag of the last one, and
+  the next `save` or `wipe` could end the process.
+- **After `wipe` or in a new process there are none.** Give them again. `updateParameter` on a tag that is not there is an error in
+  Python; classic Tcl prints two WARNINGs and goes on.
+- Between processes (MPI) nothing changed: the faults of `ElementParameter::sendSelf` are still there.

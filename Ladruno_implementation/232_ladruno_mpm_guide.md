@@ -128,7 +128,8 @@ A value equal to the default is not a setting.
 ¹ These also depend on where the material is: next list.
 ² It has limits that no message reports: see "Multi-body contact in mode F". The run warns once per
 epoch only where a `fix` face takes the friction away.
-³ On single-phase bodies with no plate.
+³ On single-phase bodies with no plate and no traction. A plate is refused; with one `mpm traction` the F-bar is off
+without a message, and `mpm info antiLockingCounts` stops counting (#1614).
 ⁴ On single-phase bodies: a two-phase particle takes no initial stress, in route S or implicit.
 ⁵ With `start`, `track`, `translate` or `profile` the box is accepted, and warned about once.
 ⁶ Damping changes a dynamic run, so a dynamic driver that lacks it refuses. A static step has no rates
@@ -457,7 +458,8 @@ mode-A step), then `restore <n>` — in the same process after `wipe` and `model
 new one — rebuild your analysis and continue. Without `wipe`, `mpm analyze` and plain `analyze` can go on
 with the analysis you have: they give the same bits as a new one (#1512, #1540; before, a kept analysis gave
 wrong answers or ended the process), and you can change one part of it, `integrator` alone too. After
-`mpm reset`, `integrator` alone can still end the process: build the whole analysis again there. A restore
+`mpm reset`, `integrator` alone and `printA` can still end the process before the next step, and `printA` after a change of
+the model by hand too (#1618): build the whole analysis again there. A restore
 without `wipe` right after the save, with no step in between, gives the run without a restore bit for bit
 (#1539; before, the old grid conditions stayed beside the new ones, and the answer was wrong without a message
 where a `gridvel` moved or ended). The particle state, the elements and their
@@ -467,9 +469,18 @@ materials, the grid nodes and the counters come back; re-issue `mpm output`.
 and `save` included (#1578, #1465; before, some ended the process and `save` was refused). A few answers are
 not there yet, because no database holds them: `eleForce` and `reactions` on particle elements give 0 without a
 message after `wipe`, and `eigen` gives no usable value; `mpm debug seam` returns zeros and `nodeReaction` of a
-tied node is 0 (a call of `reactions` then gives the node's other forces, without the tie's). With DruckerPrager
-or LadrunoJ2 `mpm particleResponse stress` says in a WARNING that it reads 0, `mpm particleData sigZZ` is NaN and
-the drained pencil refuses. The next step puts all of them right. In both modes, a database older than pack
+tied node is 0 (a call of `reactions` then gives the node's other forces, without the tie's).
+
+Two things are said, in every mode and with every solver, until a step is complete. A step that is refused or fails does
+not count.
+
+- **No material saves its tangent.** `mpm criticalTimeStep drainedPencil` and `undrainedPencil` refuse, and `mpm
+  particleResponse tangent` answers the elastic one with a WARNING. An elastic material has its tangent at once.
+  Route S takes the limit of its first step from the elastic tangent, without a message: it could not start otherwise.
+- **DruckerPrager and LadrunoJ2 do not save their stress either.** `mpm particleResponse stress` reads 0 with a WARNING,
+  and in plane strain `mpm particleData sigZZ` is NaN. `mpm particleData sig` has the stress.
+
+The next step puts all of them right. In both modes, a database older than pack
 version 11 whose DruckerPrager has `H` not 0 and `theta` below 1 carries a back stress of the wrong sign
 (#1457): one WARNING says so, at the restore or, for the assembled solver, where the state is first used
 (`mpm analyze`, `mpm debug assemble`, a new save), and where the material has yielded the run must be done
@@ -482,19 +493,30 @@ before the new one is whole, so **alternate two numbers** in a long run: `save 1
 databases restore as before; when a number was saved again after a refused save in an older build, a WARNING says
 that its state can be wrong. A build before WP-1505 cannot read a new database.
 
+**Parameters and recorders are not in a database.** After a restore in a new process, or after `wipe`, there are none:
+give them again. `updateParameter` on a tag that is not there says so (in Python it is an error). You need not remove a
+Parameter before a save any more (#1252): an older build could not open a save that was made with two of them, and in a
+chain of restarts every save from the second process on was lost. Those old saves open now. A Parameter that you give
+after a save is a change of the model: a restore of that save makes the model anew and deletes the Parameter, with a
+WARNING that names it.
+
+A recorder that stays alive over a `save`, or over a restore that keeps the model, can lose rows: `recorder mpco`, and
+those with `-T nsteps` or `-dT` (#1617). Take save numbers above the number of steps so far, and after a restore give new
+recorders with new file names.
+
 **Restart in mode F (WP-301).** The same commands, between `mpm analyze` calls, before the first
 step too; there is no analysis to rebuild. The particles, their materials (the host sends them
 itself), the `mpm contact` rows and every `mpm debug contact` tally, the anti-locking record, the
 grid conditions, the stage records and the time series come back, and the run continues bit for
 bit, at any `ladrunoThreads` count (set it again in a new process). Not restored, in either mode:
-the particle writer (re-issue `mpm output`), Parameters (re-issue `parameter … loadPattern <tag>
+the particle writer (re-issue `mpm output`), Parameters (above: re-issue `parameter … loadPattern <tag>
 …`), and the last step's contact dumps and route-S grid pressure. A restore without `wipe` is
 admitted and replaces the live host's state (reuse the datastore the save opened; with only the
 host in the Domain, OpenSees rebuilds the host instead, with the same result). A record that
 fails to restore leaves no partial materials: `mpm analyze` and `criticalTimeStep` refuse, and
 a restore that failed after it began to overwrite the host also refuses `mpm reset`, until a
-restore succeeds. When a restore without `wipe` reaches the live host (Domain unchanged since
-the save, same datastore) the Parameters stay usable (a stage Parameter points at the host; material Parameters are registered again with the restored materials; one no restored
+restore succeeds. When a restore without `wipe` reaches the live host (same datastore, and nothing changed the
+Domain since the save: neither its components nor its change stamp, which `domainChange` raises too) the Parameters stay usable (a stage Parameter points at the host; material Parameters are registered again with the restored materials; one no restored
 material answers is named in a WARNING: `remove parameter <t>` and issue it again). Otherwise
 (a mode-A step since the save, a host-only Domain) OpenSees rebuilds the whole Domain: the run
 equals `wipe` + restore, and recorders and Parameters must be re-issued as after `wipe`; that
@@ -831,8 +853,10 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
   (`mpm criticalTimeStep drainedPencil`) and s is `mpm safety`.
   - s defaults to 0.5. Values in (0.5, 0.7] run with a warning once per epoch, and s > 0.7 is
     refused (T7's measured USL limit: gimp 0.7×, bspline2 0.8×).
-  - Δt_d is computed once per epoch and refreshed when a particle changes cell, on a stage walk
-    or a parameter update, and at least every 100 steps.
+  - Δt_d is computed once per epoch and refreshed when a particle changes cell, on a stage walk,
+    and at least every 100 steps. Not on `updateParameter` of a material: a stiffness raised in the run keeps the old
+    limit until then, and steps above the new one are accepted (#1615). Ask `mpm criticalTimeStep drainedPencil`
+    after such an update and set your step by it.
   - `mpm criticalTimeStep undrainedPencil` reports the undrained limit. Route S is not bound by it,
     but at the default cap it runs below it anyway: on the gated soil (T2's), Δt_d / Δt_u = 1.414,
     so s 0.5 admits 0.707 × the undrained pencil.

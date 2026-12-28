@@ -329,7 +329,9 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
 - **The database** (WP-1505; not MPM's, and the same for every model). `<db>.save.<k>` holds `unfinished` from the
   first record of save k to its last file, then `finished`. `restore k` refuses an unfinished number before the
   Domain is touched, and any file that is cut; both name the file. A number without the file is a save of an older
-  build and is read as before. The Domain is restored in place only when its components are the ones of the save.
+  build and is read as before. The Domain is restored in place only when its components are the ones of the save **and**
+  its change stamp is the saved one: a `domainChange()` between the save and the restore leads to a rebuild, on purpose,
+  also when the components are the same (`ladrunoActivate`, #1514).
 - **A record that fails** (a material that does not arrive, a broker miss, a particle with no
   material: corrupt in mode F) makes `restore` return an error, and the host keeps no partial
   material block: `mpm analyze` and `mpm criticalTimeStep` then refuse instead of reading a
@@ -392,9 +394,10 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
 - **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the
-  drained pencil is recomputed); Parameters (`Parameter::sendSelf` is a no-op in OpenSees:
-  after `wipe`, or a restore that rebuilt the Domain, re-issue `parameter … loadPattern <tag> …`;
-  on the live path they stay, above). `ladrunoThreads` is a process knob: set it after a
+  drained pencil is recomputed); Parameters (a database holds none, WP-1505, #1252: `Domain` sends 0 of them to a
+  datastore and reads none, whatever an old database says; after `wipe`, a restore in a new process or one that rebuilt
+  the Domain, re-issue `parameter … loadPattern <tag> …`; on the live path they stay, above, and need not be removed
+  before a save). `ladrunoThreads` is a process knob: set it after a
   restore in a fresh process (the threaded engine keeps no state between steps).
 - **The two-level preconditioner's record** (WP-1483, #1483; it has no version of its own, and follows the
   blocks of whatever version from 7 on is written, today 11). With `mpm solver
@@ -409,9 +412,11 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   uninterrupted run's, bit for bit; the material-derived ones (`particleData sigZZ`,
   `particleResponse`) equal it after every continued step (some vanilla materials restore their
   committed state but not their stress or tangent caches, e.g. DruckerPrager's `mSigma` / `mCep`;
-  the next step recomputes them). In assembled mode A with DruckerPrager or LadrunoJ2 that is said until the next
-  step (WP-1505): `particleResponse` answers with a WARNING, `particleData sigZZ` is NaN, and `criticalTimeStep
-  drainedPencil` is refused. `eleForce`, `reactions` and `eigen` on particle elements are not usable there, the
+  the next step recomputes them). Every mode and solver says so until a step is complete; one that is refused or fails
+  does not count (WP-1505). `particleResponse` answers with a WARNING: any response of DruckerPrager and LadrunoJ2, and
+  `tangent` of every material but `ElasticIsotropic`, because no material saves its tangent. `particleData sigZZ` is NaN
+  in plane strain for the first two. `criticalTimeStep drainedPencil` and `undrainedPencil` are refused for every
+  material but `ElasticIsotropic`; route S's own step limit is not, or it could take no first step. `eleForce`, `reactions` and `eigen` on particle elements are not usable there, the
   first two without a message. `mpm reset` after a restore returns to the state at the first
   `mpm analyze` (the snapshot is in the pack); the Domain clock is the user's (`setTime`).
 

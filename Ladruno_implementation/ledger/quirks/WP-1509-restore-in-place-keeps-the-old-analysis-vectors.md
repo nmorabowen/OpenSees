@@ -36,6 +36,9 @@ status: "fixed-by WP-1505"
 - **Objects made anew:** both drop their pointers at once, so `integrator`, `algorithm`, `eigen` and `analyze` are safe.
   `printA`, `printB` and `ladrunoTrialResidualNorm` read the set-up without a step, so they refuse until the next `analyze`.
 - **No step since the save:** nothing is set up again, because that alone would change the next step of CentralDifference.
+  `setNodeDisp`, `setNodeVel` and `setNodeAccel` with `-commit`, and `setNodePressure`, count as a step here: they change the
+  committed state without `Domain::commit()`. A new command that does the same has to call `Domain::ladrunoStateChanged()`, or
+  a kept analysis goes on from the values it has set (0.159 for 0.0017 in one mass on a spring).
 
 A kept analysis gives the same bits as one that is built again, and the run without a restore for every integrator that needs no
 more than the state at t. **What no database holds:** the last steps of a multistep integrator (`TRBDF2`, `Houbolt`,
