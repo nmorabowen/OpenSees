@@ -40,10 +40,10 @@ doubles and, where rounding decides, in double-double arithmetic. ``SkippedRows`
 a numerical proof skips only when it looks like the identity 0 = 0. A breakdown after the documents are read is a refusal
 record, and ``gate_failures`` applies every form rule to a record, its checker's version included (19.6.5).
 
-Version 0.3.2 changes the cost of a check and no rule. A sparse factorisation takes the better of two elimination orders
-(``elimination_order``). kappa_eq is proved for the scales of the candidate, which a Lower keeps to the end, and for an
-Upper also for those of the final field. It is no longer proved for those of the interior field of a repair, which
-``InteriorSolver`` projects and the residuals judge.
+Version 0.3.2 changes the cost of a check and no rule, so the gate takes the records of 0.3.1 as well. A sparse factorisation
+takes the better of two elimination orders (``elimination_order``). kappa_eq is proved for the scales of the candidate, which
+a Lower keeps to the end, and for an Upper also for those of the final field. It is no longer proved for those of the interior
+field of a repair, which ``InteriorSolver`` projects and the residuals judge.
 
 Uses the standard library, numpy and scipy. ``tests/test_limit_certificate.py`` cross-checks every table held
 here against the contract test.
@@ -61,6 +61,8 @@ import scipy.sparse.linalg as spla
 
 CHECKER_NAME = "ladruno-limit-checker"
 CHECKER_VERSION = "0.3.2"
+# The versions that share the rules of this file: a record of any of them counts for a gate, and in a bracket beside any other.
+VERSIONS_WITH_THESE_RULES = ("0.3.1", CHECKER_VERSION)
 # Interface 15.6, amendment 6 item K: every record that names one of these is invalid.
 WITHDRAWN_CHECKERS = (("ladruno-limit-checker", "0.1.0"), ("ladruno-limit-checker", "0.2.0"), ("ladruno-limit-checker", "0.3.0"))
 SCHEMA_FIXTURE_CHECKER = "schema-fixture"
@@ -3698,8 +3700,8 @@ def _record_failures(document, kind, keys, bound):
     failures = []
     if (checker["name"], checker["version"]) in WITHDRAWN_CHECKERS:
         failures.append("checker_withdrawn")
-    elif checker["name"] == CHECKER_NAME and checker["version"] != CHECKER_VERSION:
-        failures.append("checker_version")          # this file knows the rules of its own version only
+    elif checker["name"] == CHECKER_NAME and checker["version"] not in VERSIONS_WITH_THESE_RULES:
+        failures.append("checker_version")          # a version whose rules this file does not know
     if document["tolerances"] != TOLERANCES:
         failures.append("tolerances")
     if bound not in ("lower", "upper") or document["formulation"] not in ADMITTED[bound]:

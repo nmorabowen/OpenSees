@@ -3308,6 +3308,91 @@ def test_gate_reader_refuses_a_withdrawn_version_on_disk(tmp_path):
     assert ("ladruno-limit-checker", "0.3.1") not in ct.WITHDRAWN_CHECKERS, "0.3.2 changes no rule: records of 0.3.1 stay valid"
 
 
+# What version 0.3.1 wrote for two results of the fixture vm_plate_shear: every number that a run computes, the hash that it gave
+# the certificate, and the hash of its whole method report.
+WRITTEN_BY_0_3_1 = {
+    ct.LOWER_ID: (
+        {"value_certified": 0.9999999997690292, "floor": 5.287763178843129e-10},
+        {"rho_div": 0.0, "rho_jump": 0.0, "rho_bc": 0.0, "rho_resultant": 0.0, "projection_move": 0.0, "omega_eq": 0.0,
+         "kappa_eq": 36.14019886344053, "tau_eq": 7.105427357601002e-15, "rho_cone": -2.3097079804301757e-10,
+         "repair_mu": 2.3097083796350591e-10, "straightness_max": 0.0, "move_bound": 5.7242384219477597e-11,
+         "rho_defect": 5.287763180064447e-10, "reference_stress": 1.0, "load_defect": 5.287763180064447e-10},
+        {"kappa": {"method": "dense_svd", "sigma_max_upper": 3.7599119923675, "sigma_min_lower": 0.10403683738915535,
+                   "kappa_upper": 36.14019886344053, "perturbation_bound": 5.14278794505177e-13, "residual": None, "completeness": None},
+         "dependent_rows": {"n_rows": 150, "n_unknowns": 77, "rank": 69,
+                            "proofs": [{"route": "shape_forced_zeros", "count": 76, "residual_bound": None},
+                                       {"route": "dense_svd_blocks", "count": 5, "residual_bound": 5.14278794505177e-13}],
+                            "consistency": {"stress": 4.652943991503945e-15, "coefficient_error": 6.313531961924189e-13, "dead_load": 0.0,
+                                            "identity_ratio": 0.2534269756291889, "reference_load": 1.3822751804279339e-15}},
+         "move_bound": {"route": "double", "eta": 7.919489380201511e-13, "eta_double": 7.919489380201511e-13,
+                        "load_defect_double": 5.287763180064447e-10, "refinement_steps": 0}},
+        "66bb5c5517d52e3a772d15aa80d0ddfb71074f300c2920f6c34ae5cf9bc69d99",
+        "ca8e04df178cd18f9378af851c68e24cfd7c6c5d7d02d84d410a2f538435315c"),
+    ct.CONTROL_ID: (
+        {"value_certified": 1.0, "floor": 2.6337501080102776e-09},
+        {"rho_bc": 0.0, "projection_move": 0.0, "omega_eq": 0.0, "kappa_eq": 51.84032007369309, "tau_eq": 7.105427357601002e-15,
+         "repair_mu": 0.0, "straightness_max": 0.0, "rho_flow": 0.0, "work_reference": 1.0, "rho_defect": 2.6337501080102776e-09,
+         "reference_stress": 1.0, "speed_ratio": 6.0},
+        {"kappa": {"method": "dense_svd", "sigma_max_upper": 3.471038191132314, "sigma_min_lower": 0.06695634182424222,
+                   "kappa_upper": 51.84032007369309, "perturbation_bound": 3.6994814583820215e-13, "residual": None, "completeness": None},
+         "dependent_rows": {"n_rows": 78, "n_unknowns": 60, "rank": 47,
+                            "proofs": [{"route": "shape_forced_zeros", "count": 27, "residual_bound": None},
+                                       {"route": "dense_svd_blocks", "count": 4, "residual_bound": 3.6994814583820215e-13}],
+                            "consistency": None},
+         "move_bound": None},
+        "66c032d439b39405b17e45f982aada68a4cbda00db95002dd015fd96f2f4a01c",
+        "476d83d25ed0b6c3d2b00601bd75eb27d786b37a0a025abf6c312eac63a2f268"),
+}
+
+
+def record_of_0_3_1(outcome):
+    """The certificate and the method report that version 0.3.1 wrote for the result of ``outcome``, rebuilt from its numbers.
+    What no run computes, such as the keys, the identities and the tolerances, is taken from ``outcome``, a record of this
+    version. The two hashes show that every byte is the one that 0.3.1 wrote."""
+    numbers, checks, report, sha, report_sha = WRITTEN_BY_0_3_1[outcome.certificate["formulation"]]
+    checker = {"name": lc.CHECKER_NAME, "version": "0.3.1"}
+    certificate = dict(outcome.certificate, checker=checker, checks={**dict.fromkeys(lc.CHECK_KEYS), **checks}, **numbers)
+    method = dict(outcome.method, checker=checker, certificate_sha256=sha, **report)
+    assert lc.certificate_hash(certificate) == sha and lc.certificate_hash(method) == report_sha
+    return certificate, method
+
+
+def test_gate_takes_the_records_of_a_version_with_the_same_rules(tmp_path):
+    """0.3.2 (15.6): what 0.3.1 wrote passes the gate, from disk too, and forms a bracket with a partner of either version. Every
+    other version is refused, as before. The test shows that the reader takes two records of the dense route. It does not show
+    that the two versions have the same rules, because a second checker cannot be imported here."""
+    assert lc.CHECKER_VERSION in lc.VERSIONS_WITH_THESE_RULES
+    assert not {(lc.CHECKER_NAME, version) for version in lc.VERSIONS_WITH_THESE_RULES} & set(lc.WITHDRAWN_CHECKERS)
+    records = {}
+    for formulation in (ct.LOWER_ID, ct.CONTROL_ID):
+        problem, arrays, result, fields = stored("vm_plate_shear", formulation)
+        outcome = certified(problem, arrays, result, fields)
+        certificate, method = record_of_0_3_1(outcome)
+        ct.validate_certificate(certificate, problem, arrays, result)
+        ct.validate_method_report(method, certificate, problem, result, fields, arrays)
+        assert lc.gate_failures(certificate, "ray", method, fields, result) == [] == lc.gate_failures(certificate, "ray", method)
+        path = lc.write_outcome(tmp_path, result, lc.Outcome(certificate, method, {}))
+        assert lc.read_gate_certificate(path) == (certificate, method)
+        records[formulation] = (certificate, method), (outcome.certificate, outcome.method)
+    for low, low_method in records[ct.LOWER_ID]:
+        for high, high_method in records[ct.CONTROL_ID]:
+            made = lc.bracket(low, high, low_method, high_method)
+            ct.validate_bracket(made, low, high, low_method, high_method)
+            assert made["status"] == "bracket" and made["lower"] == low["value_certified"] and made["upper"] == high["value_certified"]
+    (low, low_method), (high, high_method) = records[ct.LOWER_ID][0], records[ct.CONTROL_ID][0]
+    for version in ("0.1.0", "0.2.0", "0.3.0", "0.3.3", "0.3", "0.3.10", "0.3.1rc1"):
+        code = "checker_withdrawn" if (lc.CHECKER_NAME, version) in ct.WITHDRAWN_CHECKERS else "checker_version"
+        bent, report = edited(low, low_method, checker={"name": lc.CHECKER_NAME, "version": version})
+        assert lc.gate_failures(bent, "ray", report) == [code], version
+        with pytest.raises(lc.Refusal) as error:
+            lc.bracket(bent, high, report, high_method)
+        assert error.value.code == code
+    assert lc.gate_failures(low, "ray", dict(low_method, checker=records[ct.LOWER_ID][1][1]["checker"])) == ["method_identity"]
+    feasible, _ = lc.feasibility(*stored("vm_plate_shear", ct.CONTROL_ID))
+    for version, failures in (("0.3.1", []), ("0.3.2", []), ("0.3.3", ["checker_version"])):
+        assert lc.gate_failures(dict(feasible, checker={"name": lc.CHECKER_NAME, "version": version})) == failures
+
+
 @pytest.mark.parametrize("change", [
     dict(witness_projection_move=2e-6), dict(witness_work_reference=1e-13), dict(witness_work_reference=0.0), dict(footing_modes=0),
     dict(witness_omega_eq=0.4), dict(witness_omega_eq=None), dict(witness_rho_defect=1e-3), dict(witness_residual=1e-3),
