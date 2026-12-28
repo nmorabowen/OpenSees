@@ -583,6 +583,53 @@ def test_no_entry_joins_two_separated_pieces(split):
             lower, whole = factor.lower_factor().toarray(), matrix.toarray()
             error = lower @ np.diag(factor.d) @ lower.T - whole[np.ix_(factor.perm, factor.perm)]
             assert np.abs(error).max() <= 1e-12 * np.abs(whole).max() and factor.negative == 0, name
+    path, zeros = (lc.nested_dissection(symmetric_patterns()[name], 4, split) for name in ("path", "stored zeros"))
+    assert np.array_equal(path[0], zeros[0]) and path[1] == zeros[1], "a stored zero is no edge"
+
+
+def test_splitting_rules_on_graphs_drawn_by_hand(monkeypatch):
+    """0.3.2: each rule picks what its docstring says. A poorer pick would be valid too, and cost memory only."""
+    def edges(n, i, j):
+        return (graph_matrix(n, i, j) < 0.0).astype(float).tocsr()
+    # Level sets: every member of a layer is joined to the whole next layer, but for the first member of the smallest layer
+    # of the middle third, unless it is the only one. It does not touch the far side and stays out of the separator.
+    for widths, smallest in (((1, 2, 5, 4, 3, 4, 2, 1), 4), ((1, 1, 1), 1), ((1, 6, 4), 1)):
+        layer = np.repeat(np.arange(len(widths)), widths)
+        touches = layer == smallest
+        touches[np.argmax(touches)] = widths[smallest] == 1
+        joined = (layer[:, None] + 1 == layer) & (touches | (layer != smallest))[:, None]
+        separator, far = lc.level_split(edges(len(layer), *np.nonzero(joined)))
+        assert np.array_equal(separator, touches) and np.array_equal(far, layer > smallest), widths
+    # Smallest cut: a path 0 .. 20 with a side branch at 4. The branch and the vertex 15 are pairs with one closed
+    # neighbourhood each. By "hops from one end minus hops from the other" the branch stands beside 4, although it is
+    # further from both ends. A vertex on the boundary of a quarter of the 24 belongs to it.
+    path, twins = np.arange(20), [(14, 21), (21, 16), (15, 21), (4, 22), (4, 23), (22, 23)]
+    seen, real = [], lc.smallest_cut
+    monkeypatch.setattr(lc, "smallest_cut", lambda *args: seen.append(args[1:]) or real(*args))
+    separator, _ = lc.cut_split(edges(24, *np.concatenate([np.column_stack([path, path + 1]), twins]).T))
+    (weight, near, far), = seen
+    assert weight.tolist() == [1] * 15 + [2] + [1] * 5 + [2], "21 is one with 15, and the branch is the last vertex"
+    assert np.nonzero(near)[0].tolist() == [0, 1, 2, 3, 4, 21] and np.nonzero(far)[0].tolist() == [15, 16, 17, 18, 19, 20]
+    assert separator.sum() == 1 and 4 < np.nonzero(separator)[0][0] < 15
+    # Balance: a cut that leaves more than 95 % of the piece on one side is refused, and the piece stays one front.
+    line = graph_matrix(100, np.arange(99), np.arange(1, 100))
+    for at, nodes in ((95, 3), (96, 1), (4, 3), (3, 1)):
+        _, tree = lc.nested_dissection(line, 96, lambda piece: (np.arange(100) == at, np.arange(100) > at))
+        assert len(tree) == nodes, at
+
+
+def test_predicted_peak_counted_by_hand():
+    """0.3.2: the number that chooses the order and that the memory guard reads. During the fronts it is 8 bytes for each number
+    of the factor so far, of the updates that wait, and of three squares of the front; at the end 8 for each number of the
+    factor and 12 more for each of the largest height."""
+    def peak(matrix, tree):
+        return lc.symbolic_pass(lc.sp.csc_matrix(matrix), (np.arange(len(matrix)), tree))[-1]
+    assert peak(np.ones((150, 150)), [(0, 150, -1)]) == 8 * 3 * 150 ** 2
+    # Two leaves of 2 rows under a root of 4. Each leaf is a front of 6: it leaves 2 x 6 numbers and an update of 4 x 4.
+    fork = np.ones((8, 8))
+    fork[:2, 2:4] = fork[2:4, :2] = 0.0
+    assert peak(fork, [(0, 2, 2), (2, 4, 2), (4, 8, -1)]) == 8 * (2 * 6 + 4 * 4 + 3 * 6 ** 2), "at the second leaf"
+    assert peak(np.eye(10), [(k, k + 1, -1) for k in range(10)]) == 8 * 10 + 12 * 10, "one height holds all"
 
 
 def test_smallest_cut_is_the_lightest_that_separates():
@@ -5650,10 +5697,11 @@ def test_a_repair_takes_one_proof_and_one_more_factorisation(name, monkeypatch):
     """0.3.2 (17.3 step 5, 17.4 step 4): the interior field is projected and tested, and its scales need no kappa_eq. The proof
     is made once, for the candidate, and the certificate describes it. The interior field costs one factorisation for all its
     sweeps, or none by columns. No factor is alive when the next one is built, also when the final scales of an Upper need a
-    proof of their own."""
+    proof of their own. Each of the two fields is projected in its own scales."""
     import weakref
-    proofs, factors, projected, alive = [], [], [], weakref.WeakSet()
+    proofs, factors, projected, alive, orders, svds = [], [], [], weakref.WeakSet(), [], []
     real_proof, real_factor, real_project = lc.Conditioning.__init__, lc.FrontalLDL.__init__, lc.project
+    real_order, real_svd = lc.elimination_order, lc.scipy.linalg.svd
 
     def proved(self, *args, **kwargs):
         real_proof(self, *args, **kwargs)
@@ -5667,14 +5715,24 @@ def test_a_repair_takes_one_proof_and_one_more_factorisation(name, monkeypatch):
 
     def project(system, scale, x, zero, solver):
         assert solver is proofs[0] or (proofs[0]._dense is None and proofs[0]._lu is None), "nor the decomposition of the dense route"
+        own = system.scales(x) if data[2]["bound"] == "upper" else system.scales(
+            lc._reference_stress(system.model, system.query, system.value(x), system.sigma(x), system.resultants(x)), system.value(x))
+        assert np.allclose(scale, own, rtol=1e-12, atol=0.0) and np.array_equal(solver.scale, scale[solver.cols])
+        orders.clear(), svds.clear()
         out = real_project(system, scale, x, zero, solver)
         projected.append((type(solver), out[2], len(factors)))
+        if solver is not proofs[0]:
+            route = proofs[0].method
+            assert not np.array_equal(scale, proofs[0].kept_scale), "a fixture that tells the two scales apart"
+            assert (len(svds), len(orders)) == (int(route == "dense_svd"), int(route == "eigen_normal_rows")), "once for all sweeps"
         return out
     make, method, dependent, count, sweeps = REPAIRS[name]
     data = make()
     monkeypatch.setattr(lc.Conditioning, "__init__", proved)
     monkeypatch.setattr(lc.FrontalLDL, "__init__", factorised)
     monkeypatch.setattr(lc, "project", project)
+    monkeypatch.setattr(lc, "elimination_order", lambda matrix: orders.append(1) or real_order(matrix))
+    monkeypatch.setattr(lc.scipy.linalg, "svd", lambda *args, **kwargs: svds.append(1) or real_svd(*args, **kwargs))
     dense = certified(*data)
     assert len(proofs) == 1 and len(projected) == 2 and not factors and dense.method["kappa"]["method"] == "dense_svd"
     proofs.clear(), projected.clear()
@@ -5693,6 +5751,22 @@ def test_a_repair_takes_one_proof_and_one_more_factorisation(name, monkeypatch):
         monkeypatch.setattr(lc.Conditioning, "for_scales", lambda self, scale: None)
         again = certified(*data, dense_entries_max=0)
         assert len(proofs) == 2 and len(factors) == count + one + 2 and again.certificate["checks"]["kappa_eq"] == proofs[1].kappa
+
+
+@pytest.mark.parametrize("options", [{}, {"dense_entries_max": 0}])
+def test_first_solver_is_released_after_its_last_correction(options, monkeypatch):
+    """0.3.2: the choice of the residual (19.6.3) can correct the projected field again, with the solver of the first proof. The
+    solver is released after that. Released before, it would solve by LSMR, or factorise once more, and say nothing."""
+    problem, arrays = ct.build_case_problem(ct.parse_case_text(ct.SLIP_BLOCK_CASE)["vm_slip_block"], 0)
+    sigma = np.zeros((len(arrays["tets"]), 4, 6))
+    sigma[..., :3], sigma[..., 3] = -1e9, 0.9
+    data = offered("vm_slip_block", problem, arrays, ct.LOWER_ID, {"sigma": sigma, "resultant": ct.fixture_resultant(problem, arrays, sigma)}, 1.2)
+    calls, real_correction, real_release = [], lc._correction, lc.MinimumNorm.release
+    monkeypatch.setattr(lc, "_correction", lambda *args: calls.append("correct") or real_correction(*args))
+    monkeypatch.setattr(lc.MinimumNorm, "release", lambda self: calls.append("release") or real_release(self))
+    outcome = lc.check(problem, arrays, *data, **options)
+    assert outcome.method["move_bound"]["refinement_steps"] > 0, "the field was corrected after its projection"
+    assert calls.count("release") == 1 and calls[-1] == "release"
 
 
 @pytest.mark.parametrize("name,formulation,options,method,dependent", [
@@ -5789,11 +5863,17 @@ def test_interior_field_needs_no_proof_in_its_own_scales():
 
 @pytest.mark.parametrize("fault,kind", [(MemoryError("no room"), "capacity"), (RuntimeError("zero pivot"), "conditioning"),
                                         (np.linalg.LinAlgError("no convergence"), "conditioning")])
+@pytest.mark.parametrize("name", ["layer", "rollers"])
 @pytest.mark.parametrize("options", [{}, {"dense_entries_max": 0}])
-def test_interior_solver_that_cannot_be_built_is_a_refusal(options, fault, kind, monkeypatch):
+def test_interior_solver_that_cannot_be_built_is_a_refusal(options, name, fault, kind, monkeypatch):
     """0.3.2 (15.8): the proof of the candidate stands and the solver for the interior field fails: a refusal at the stage
-    ``projection`` that says so, never an estimate."""
-    data, real = weighed_layer(1e-9), lc.MinimumNorm.minimum_norm
+    ``projection`` that says so, never an estimate. Its resources are those of the reduced system: every row, every unknown
+    that is no literal zero, in a row or not, and the entries in these."""
+    data, real = REPAIRS[name][0](), lc.MinimumNorm.minimum_norm
+    model = lc.Model(*data[:2])
+    query = lc.Query(model, data[0]["queries"][0])
+    system = lc.LowerSystem(model, query) if data[2]["bound"] == "lower" else lc.UpperSystem(model, query, data[2]["formulation"])
+    reduced = system.enforced.toarray()[:, ~lc.literal_zeros(system.enforced, system.rhs)] != 0.0
     rows = certified(*data).method["dependent_rows"]
 
     def fails(*args, **kwargs):
@@ -5812,7 +5892,9 @@ def test_interior_solver_that_cannot_be_built_is_a_refusal(options, fault, kind,
     assert outcome.certificate is None and (outcome.refusal["kind"], outcome.refusal["stage"]) == (kind, "projection")
     assert "of the interior field failed" in outcome.refusal["detail"] and str(fault) in outcome.refusal["detail"]
     ct.validate_refusal(outcome.refusal, data[0], data[2])
-    assert {key: outcome.refusal["resources"][key] for key in ("n_rows", "n_unknowns")} == {key: rows[key] for key in ("n_rows", "n_unknowns")}
+    assert outcome.refusal["resources"] == dict(zip(("n_rows", "n_unknowns", "nnz"), (*reduced.shape, reduced.sum())))
+    assert reduced.shape == (rows["n_rows"], rows["n_unknowns"])
+    assert reduced.any(axis=0).all() == (name == "layer"), "the velocities of the free nodes are in no row"
 
 
 def scaled_shear(strength):

@@ -41,8 +41,9 @@ a numerical proof skips only when it looks like the identity 0 = 0. A breakdown 
 record, and ``gate_failures`` applies every form rule to a record, its checker's version included (19.6.5).
 
 Version 0.3.2 changes the cost of a check and no rule. A sparse factorisation takes the better of two elimination orders
-(``elimination_order``). kappa_eq is proved for the scales of the candidate and of the final field, not for those of the
-interior field of a repair, which ``InteriorSolver`` projects and the residuals judge.
+(``elimination_order``). kappa_eq is proved for the scales of the candidate, which a Lower keeps to the end, and for an
+Upper also for those of the final field. It is no longer proved for those of the interior field of a repair, which
+``InteriorSolver`` projects and the residuals judge.
 
 Uses the standard library, numpy and scipy. ``tests/test_limit_certificate.py`` cross-checks every table held
 here against the contract test.
@@ -2253,8 +2254,10 @@ class InteriorSolver(MinimumNorm):
     field is judged by its omega over every row, its move and its admissibility, and the blend by the recheck.
 
     From ``proof``, the Conditioning of the field to repair, it takes the rows that are combinations of the others: scaling
-    the unknowns does not change which they are. A row left out wrongly keeps its residual, and omega shows it. The route is
-    that of the proof:
+    the unknowns does not change which they are. A row left out wrongly keeps its residual, and omega shows it. The other way
+    round, rows that the proof kept can be dependent to rounding in these scales, when the stresses of the interior field are
+    many powers of ten above the strength. The factorisation then stops, a refusal at the stage ``projection``, or omega stays
+    too large, ``interior_field_invalid``: a bound is lost, and none is certified wrongly. The route is that of the proof:
 
     * dense: a decomposition of its own, without the singular values at or below TOL_RANK of the largest;
     * by rows: one factorisation of A_K A_K^T, with K the rows that the proof kept, or all of them;
@@ -2413,9 +2416,9 @@ def nested_dissection(pattern, leaf=ND_LEAF, split=cut_split):
     """
     from scipy.sparse.csgraph import connected_components
     graph = sp.csr_matrix(pattern, copy=True)
-    graph.data = np.ones_like(graph.data)
     graph.setdiag(0.0)
-    graph.eliminate_zeros()
+    graph.eliminate_zeros()         # neither the diagonal nor a stored zero is an edge
+    graph.data = np.ones_like(graph.data)
     nodes, parents, children = [], [], []
     # Dense vertices (degree far above the rest: footing-resultant rows, rows sharing the footing unknowns) collapse the
     # BFS levels, so they are set aside as one root node, ordered last, above every other piece (AMD's dense rows).
@@ -2494,7 +2497,9 @@ def symbolic_pass(matrix, order):
     """What a multifrontal factorisation of ``matrix`` in this order will hold, before anything is allocated for it.
 
     Returns (P K P^T, children of each node, height of each node, rows below the pivots of each front, peak bytes). The peak is
-    the number the memory guard compares with its limit, and the number by which ``elimination_order`` chooses."""
+    the number the memory guard compares with its limit, and the number by which ``elimination_order`` chooses. It is an
+    estimate and no bound: it holds up to the last front, but batching takes more than the 12 bytes an entry counted here
+    (about 20, measured), so a small system can hold 1.5 times the peak and one of 100,000 rows 1.35 times."""
     perm, tree = order
     k = matrix[perm][:, perm].tocsc()
     k.eliminate_zeros()             # stored zeros (exact cancellations) are not edges of the order's graph
@@ -2522,7 +2527,7 @@ def symbolic_pass(matrix, order):
             batched[height[t]] += size * p
         if len(struct):
             live[t] = float(len(struct)) ** 2
-    # Batching one height holds its fronts twice for a moment: dense, and as sparse entries of 12 bytes.
+    # Batching one height holds its fronts twice for a moment: dense, and as sparse entries, counted as 12 bytes each.
     return k, children, height, structs, max(peak, 8.0 * stored + 12.0 * float(batched.max(initial=0.0)))
 
 
