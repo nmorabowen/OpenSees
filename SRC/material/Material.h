@@ -84,6 +84,7 @@ class Material : public TaggedObject, public MovableObject
     // at the first setParameter. False for a material that reads something else when it is asked: LadrunoHS and the multi-yield soils
     // pick up a stage set on another instance, LinearElasticGGmax divides by the live ops_Dt. Default false: a
     // material nobody has read is asked every time.
+    // Ladruno WP-1499: true also says that getInitialTangent is one constant until a parameter or recvSelf changes it.
     virtual bool ladrunoResponseStored(void) const { return false; }
 
   protected:

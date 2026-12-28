@@ -279,6 +279,13 @@ const Matrix& J2PlaneStress :: getInitialTangent( )
   tangent_matrix(1,2) = initialTangent [1][1] [0][1] ;
   tangent_matrix(2,1) = initialTangent [0][1] [1][1] ;
 
+  // Ladruno WP-1499 (#1580): of the plane stress state, as getTangent()
+  const double c = initialTangent [0][0] [2][2] * initialTangent [2][2] [0][0] / initialTangent [2][2] [2][2] ;
+  tangent_matrix(0,0) -= c ;
+  tangent_matrix(1,1) -= c ;
+  tangent_matrix(0,1) -= c ;
+  tangent_matrix(1,0) -= c ;
+
   return tangent_matrix ;
 } 
 
