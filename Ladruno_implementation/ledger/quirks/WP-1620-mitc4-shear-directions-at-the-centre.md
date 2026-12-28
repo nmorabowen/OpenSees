@@ -2,6 +2,7 @@
 wp: WP-1620
 title: "MITC4 shells turned the transverse shear with the axes of the element centre: distorted meshes did not converge"
 date: 2026-12-27
+pr: "#1633"
 ---
 ### Transverse shear of `ASDShellQ4` and `ShellMITC4` on distorted quads was wrong before #1620
 
