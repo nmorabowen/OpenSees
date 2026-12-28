@@ -19,3 +19,17 @@ date: 2026-10-22
 - **Fix/status:** use `-increment` (WP-207): trial = committed + sign·u_k, update,
   record, no commit; `responseSpectrumAnalysis -revert` to return to gravity.
   Without it, re-run gravity before any later `eigen`. Learned 2026-10-22.
+
+#### Follow-up (WP-1651): the forces of `-increment` are not linear in the mode with P-Delta members
+
+- **Bites:** forces recorded after `-mode k -increment` less the committed ones
+  hold `dP·dΔ/L` with `geomTransf PDelta` (ledger quirk WP-223): quadratic in the
+  spectrum and with the same sign for `+u` and `-u`. Two equal columns that carry
+  588.60 each read 592.43 and 584.77. The recorded state is right; the difference
+  is not a mode's force.
+- **Fix:** `-increment -sign both` records two rows per mode, `+u` then `-u`; half
+  their difference is the odd part, in any recorder. The default is unchanged.
+- **Traps:** both rows have the committed time, so a recorder with `-dT` drops the
+  second one in silence. Do not drop the update of the revert between the two
+  signs to save time: the stresses that a default `ASDShellQ4` records depend on
+  the sequence of updates (#1587). Learned 2026-12-28.
