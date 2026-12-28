@@ -656,10 +656,8 @@ InertiaTruss::sendSelf(int commitTag, Channel &theChannel)
   data(1) = dimension;
   data(2) = numDOF;
   data(3) = mass; 
-  if (initialDisp != 0) {
-    for (int i=0; i<dimension; i++) {
-      data[4+i] = initialDisp[i];
-    }
+  for (int i=0; i<dimension; i++) {
+    data[4+i] = (initialDisp != 0) ? initialDisp[i] : 0.0;   // Ladruno #1505: the Vector is static, it had those of another element
   }
 
   res = theChannel.sendVector(dataTag, commitTag, data);

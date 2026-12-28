@@ -40,6 +40,7 @@
 // What: "@(#) FE_Datastore.h, revA"
 
 #include <Channel.h>
+#include <ID.h>        // Ladruno #1541: sameAsStored
 
 class Domain;
 class FEM_ObjectBroker;
@@ -82,6 +83,9 @@ class FE_Datastore: public Channel
 			
   protected:
     FEM_ObjectBroker *getObjectBroker(void);
+    Domain *getDomain(void) {return theDomain;}                            // Ladruno #1541: FileDatastore tells it that a restore failed
+    void tagInUse(int dbTag) {if (dbTag > lastDbTag) lastDbTag = dbTag;}   // Ladruno #1577: or getDbTag gives it a second time
+    virtual void lastTagLost(void) {}                                      // Ladruno #1577: the stored one could not be read
     
   private:
     FEM_ObjectBroker *theObjectBroker;
@@ -90,6 +94,21 @@ class FE_Datastore: public Channel
 
 };
 
+// Ladruno #1541. A Domain and a LoadPattern store the class tag and the database tag of each component, in the order of their iterator, as
+// one ID under dbTag. True when the live components are the ones of that list: only then can they receive their states in place.
+template <class Iter> bool
+sameAsStored(Iter &theIter, int num, int dbTag, int listTag, Channel &theChannel)
+{
+  ID stored(2*num);
+  if (num != 0 && theChannel.recvID(dbTag, listTag, stored) < 0)
+    return false;
+  for (int i=0; i<num; i++) {
+    auto *theComponent = theIter();
+    if (theComponent == 0 || theComponent->getClassTag() != stored(2*i) || theComponent->getDbTag() != stored(2*i+1))
+      return false;
+  }
+  return theIter() == 0;
+}
 
 #endif
 

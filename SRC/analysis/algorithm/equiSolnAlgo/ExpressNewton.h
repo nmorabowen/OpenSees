@@ -51,6 +51,7 @@ class ExpressNewton: public EquiSolnAlgo
     ~ExpressNewton();
 
     int solveCurrentStep(void);
+    void ladrunoDomainRestored(void) {if (factorOnce == 2) factorOnce = 1;}   // Ladruno #1540: that set-up empties the matrix
     int setConvergenceTest(ConvergenceTest *theNewTest);
     
     virtual int sendSelf(int commitTag, Channel &theChannel);

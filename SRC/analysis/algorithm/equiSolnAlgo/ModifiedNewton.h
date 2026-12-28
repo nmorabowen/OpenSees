@@ -53,6 +53,7 @@ class ModifiedNewton: public EquiSolnAlgo
   ~ModifiedNewton();
 
     int solveCurrentStep(void);    
+    void ladrunoDomainRestored(void) {if (factorOnce == 2) factorOnce = 1;}   // Ladruno #1540: that set-up empties the matrix
     int getNumIterations(void);
 
     virtual int sendSelf(int commitTag, Channel &theChannel);
