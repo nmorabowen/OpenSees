@@ -2,6 +2,7 @@
 wp: WP-1650
 title: "VariableTransient can repeat a failed step without end"
 date: 2026-12-28
+pr: "#1658"
 status: "open"
 ---
 ### `VariableTransient` can repeat a failed step without end

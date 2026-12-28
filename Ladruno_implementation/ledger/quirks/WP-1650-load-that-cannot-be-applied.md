@@ -2,6 +2,7 @@
 wp: WP-1650
 title: "A load that cannot be applied has no way to say so: Load::applyLoad is void"
 date: 2026-12-28
+pr: "#1658"
 ---
 ### A load that cannot be applied has no way to say so: `Load::applyLoad` is void
 

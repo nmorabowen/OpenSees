@@ -2,6 +2,7 @@
 wp: WP-1650
 title: "updateParameter ignores the code an object returns; an object that refuses a value returns LADRUNO_PARAMETER_REFUSED"
 date: 2026-12-28
+pr: "#1658"
 ---
 ### `updateParameter` ignores the code an object returns
 
