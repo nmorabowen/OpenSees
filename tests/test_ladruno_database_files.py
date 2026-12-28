@@ -1126,6 +1126,45 @@ def test_a_part_of_a_model_is_not_saved(tmp_path):
     assert r["restore, file back"] and r["save of the whole"] and r["save after wipe"], r
 
 
+def deck_part_of_the_present_state(ops, tmp, how):
+    """`restore` of the number that was just saved. The analysis has nothing to learn from it; the model can lose its loads."""
+    _bars(ops)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    ops.save(2)
+    lists, whole = tmp / "a.IDs.2.1", tmp / "a.IDs.19.2"
+    if how in ("half way", "half way, then refused"):
+        lists.write_bytes(lists.read_bytes()[:-12])        # the last record: the nodal loads of the pattern
+    elif how == "a file is cut":
+        whole.write_bytes(whole.read_bytes()[:-8])         # the first file that a restore reads
+    elif how == "not finished":
+        (tmp / "a.save.2").write_bytes(b"unfinished\n")
+    number = {"half way": 1, "never saved": 7}.get(how, 2)
+    if how == "half way, then refused":
+        H.ok(ops.restore, 1)
+        number = 7
+    H.mark("restore")
+    out = {"restore": H.ok(ops.restore, number)}
+    H.mark("end")
+    out["save"] = H.ok(ops.save, 3)
+    _analysis(ops, "LoadControl", 1.0)
+    _steps(ops, 1)
+    return {**out, "u": ops.nodeDisp(2, 1)}
+
+
+@pytest.mark.parametrize("how, part, says", [
+    ("half way", True, True), ("half way, then refused", True, False),
+    ("never saved", False, False), ("not finished", False, False), ("a file is cut", False, False)])
+def test_a_restore_of_the_present_state_that_fails(how, part, says, tmp_path):
+    """Half way: the load is gone and the next step runs, so the message has to say it. Refused before it begins: nothing has changed."""
+    r, text = _child("part_of_the_present_state", tmp_path, how=how)
+    assert not r["restore"]
+    assert r["u"] == pytest.approx(0.0 if part else 1.0, abs=1.0e-12), "the deck is not the one that it says"
+    assert r["save"] is not part
+    said = H.lines(H.between(text, "restore"), "ERROR restore", "part of the save")
+    assert len(said) == says, H.between(text, "restore")
+
+
 def deck_contact(ops, tmp, when):
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)

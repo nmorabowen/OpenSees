@@ -430,6 +430,24 @@ def test_a_restore_without_a_step_since_the_save_changes_nothing(tmp_path):
     assert not H.lines(text, "WARNING restore")
 
 
+def deck_restored_at_once(ops, tmp, name):
+    static, linear, analysis = _build(ops, name)
+    _chain(ops, static, linear)
+    analysis()
+    _step(ops, 3, static)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    H.mark("restore")
+    ops.restore(1)
+    H.mark("end")
+
+
+def test_a_restore_at_once_says_nothing(tmp_path):
+    """The analysis is not set up again here, so nothing is lost. OpenSeesMP does it, and says so: test_ladruno_restore_mp.py."""
+    _, text = _child("restored_at_once", tmp_path, name="CentralDifferenceNoDamping")
+    assert H.between(text, "restore").strip() == ""
+
+
 def deck_a_step_that_failed(ops, tmp, name):
     """`save 1`, a step that does not converge, `restore 1`: the state is the saved one, the integrator is not."""
     out = {}

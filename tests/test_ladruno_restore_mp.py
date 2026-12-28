@@ -203,6 +203,24 @@ def test_mpi_diagonal_says_that_a_kept_analysis_cannot_go_on(change, tmp_path):
     assert not _said(text), "this one can be set up again"
 
 
+@pytest.mark.parametrize("integrator, change, restores, says", [
+    ("CentralDifferenceNoDamping", "", 1, 1),
+    ("CentralDifferenceNoDamping", "", 2, 2),
+    ("CentralDifferenceNoDamping", "if {$pid == 1} { element truss 99 8 9 1.0e-6 1 }", 1, 1),
+    ("CentralDifferenceNoDamping", "analyze 5 0.001", 1, 1),
+    ("CentralDifferenceLadruno", "", 1, 0),
+], ids=["restored at once", "twice at once", "made anew on rank 1", "after steps", "another integrator"])
+def test_the_velocity_at_half_a_step_is_lost_on_every_rank(integrator, change, restores, says, tmp_path):
+    """Every rank sets up again, also where its restore changed nothing, so each one has lost it and says so, once in a restore."""
+    deck = EXPLICIT.replace("CentralDifferenceLadruno", integrator) % {
+        "system": "Mumps", "between": change + "\nlogFile said$pid.txt" + "\nrestore 1" * restores}
+    _two_ranks(tmp_path, "restored", deck)
+    for rank in (0, 1):
+        text = (tmp_path / "restored" / ("said%d.txt" % rank)).read_text(encoding="utf-8", errors="replace")
+        said = [s for s in text.splitlines() if "WARNING restore" in s and "velocity at half a step" in s]
+        assert len(said) == says, "rank %d says it %d times in %d restores\n%s" % (rank, len(said), restores, text)
+
+
 def test_another_system_goes_on_after_steps(tmp_path):
     want, _ = _two_ranks(tmp_path, "straight", EXPLICIT % {"system": "Mumps", "between": ""})
     got, _ = _two_ranks(tmp_path, "restored", EXPLICIT % {"system": "Mumps", "between": "analyze 5 0.001\nrestore 1"})

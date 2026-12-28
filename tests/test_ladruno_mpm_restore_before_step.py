@@ -752,7 +752,7 @@ def test_a_soil_that_has_its_stress_at_once(material, kind, solver, plastic, tmp
 
 def test_the_implex_error_of_a_soil_is_not_in_the_save(tmp_path):
     """LadrunoSANISAND answers its stress at once, but the error of its last extrapolation reads 0 until the next step."""
-    names = ["implexError", "implexDetail"]
+    names = ["implexError", "implexDetail", "ImplexError", "ImplexDetail"]           # the material takes both spellings
     r, text = _child("soil_responses", tmp_path, material="LadrunoSANISAND", solver="assembled", names=names,
                      more=["-implex", "-maxSubsteps", 1000], plastic=1)
     run = r.pop("straight")
