@@ -843,7 +843,8 @@ CorotCrdTransfWarping2d::sendSelf(int cTag, Channel &theChannel)
         data(14) = 0.0;
     }
     
-    if (theChannel.sendVector(this->getTag(), cTag, data) < 0) {
+    // Ladruno #1541: was getTag(), which the copies of all elements share: each record went over the last one
+    if (theChannel.sendVector(this->getDbTag(), cTag, data) < 0) {
         opserr << " CorotCrdTransfWarping2d::sendSelf() - data could not be sent\n" ;
         return -1;
     }
@@ -855,7 +856,7 @@ int
 CorotCrdTransfWarping2d::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 {
     Vector data(15);
-    if (theChannel.recvVector(this->getTag(), cTag, data) < 0) {
+    if (theChannel.recvVector(this->getDbTag(), cTag, data) < 0) {   // Ladruno #1541
         opserr << " CorotCrdTransfWarping2d::recvSelf() - data could not be received\n" ;
         return -1;
     }
@@ -890,7 +891,7 @@ CorotCrdTransfWarping2d::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroke
             if (flag == 1) {
                 if (nodeJInitialDisp == 0)
                     nodeJInitialDisp = new double [3];
-                for (i=10, j=0; i<=13; i++, j++)
+                for (i=12, j=0; i<=14; i++, j++)      // Ladruno #1541: was 10 to 13, four numbers into three places
                     nodeJInitialDisp[j] = data(i);
             }
             

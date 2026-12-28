@@ -998,7 +998,7 @@ HystereticSMMaterial::HystereticSMMaterial() :
     mom4n(0.0), rot4n(0.0), mom5n(0.0), rot5n(0.0), mom6n(0.0), rot6n(0.0), mom7n(0.0), rot7n(0.0)
 
 {
-
+    damfc1Mag = -1.0;   // Ladruno #1505: nothing received yet, see recvSelf
 }
 
 
@@ -1735,6 +1735,33 @@ HystereticSMMaterial::recvSelf(int commitTag, Channel& theChannel,
         TloadIndicator = CloadIndicator;
         Tstress = Cstress;
         Tstrain = Cstrain;
+
+        // Ladruno #1505: these are not in the record, and an object that the broker made had whatever was in its memory. A live object keeps
+        // its own. The peak of the damage and the envelope before the damage do not follow from the record: the values here are those of a
+        // material without damage (damfc1 = damfc2 = 0)
+        if (damfc1Mag < 0.0) {
+            KeP = mom1p / (rotYp > 0 ? rotYp : rot1p);
+            KeN = mom1n / (rotYn < 0 ? rotYn : rot1n);
+            CdamfcPeak = TdamfcPeak = 0.0;
+            rot1p_ref = rot1p;  rot1n_ref = rot1n;
+            mom2p_ref = mom2p;  rot2p_ref = rot2p;
+            mom3p_ref = mom3p;  rot3p_ref = rot3p;
+            mom4p_ref = mom4p;  rot4p_ref = rot4p;
+            mom5p_ref = mom5p;  rot5p_ref = rot5p;
+            mom6p_ref = mom6p;  rot6p_ref = rot6p;
+            mom7p_ref = mom7p;  rot7p_ref = rot7p;
+            mom2n_ref = mom2n;  rot2n_ref = rot2n;
+            mom3n_ref = mom3n;  rot3n_ref = rot3n;
+            mom4n_ref = mom4n;  rot4n_ref = rot4n;
+            mom5n_ref = mom5n;  rot5n_ref = rot5n;
+            mom6n_ref = mom6n;  rot6n_ref = rot6n;
+            mom7n_ref = mom7n;  rot7n_ref = rot7n;
+        }
+        damfc1Mag = fabs(damfc1);
+        ductBothSides = (damfc1 < 0.0);
+        // of these two only what is beyond CrotMax or CrotMin is used, and nothing is: both only grow
+        CrotMaxDuctUsed = TrotMaxDuctUsed = rot1p;
+        CrotMinDuctUsed = TrotMinDuctUsed = rot1n;
     }
 
     // Set envelope slopes

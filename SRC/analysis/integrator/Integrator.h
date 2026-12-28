@@ -54,6 +54,10 @@ public:
     virtual ~Integrator();
     
     virtual int domainChanged(void);
+
+    // Ladruno #1540: a restore gave the model another state; domainChanged() comes at the next step. An integrator that keeps a past through
+    // domainChanged() drops it here.
+    virtual void ladrunoDomainRestored(void) {ladrunoAfterRestore = true;}
     
     virtual int formEleTangent(FE_Element *theEle) =0;
     virtual int formNodTangent(DOF_Group *theDof) =0;    
@@ -85,6 +89,7 @@ public:
      ///////////////////////////////Abbas//////////////////
 
 protected:
+    bool ladrunoAfterRestore = false;    // Ladruno #1540: read and reset by domainChanged() of the _TP integrators
 private:
 
 

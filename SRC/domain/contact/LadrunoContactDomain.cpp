@@ -1028,10 +1028,10 @@ LadrunoContactDomain::sendSelf(int commitTag, Channel &theChannel, int dbTag)
 int
 LadrunoContactDomain::recvSelf(int commitTag, Channel &theChannel, int dbTag, int packedSize)
 {
-    if (packedSize <= 0)
+    if (packedSize <= 0 && this->defsPackedSize() == 0)
         return 0;
-    Vector v(packedSize);
-    if (theChannel.recvVector(dbTag, commitTag, v) < 0) {
+    Vector v(packedSize);      // Ladruno #1541: 0 slots when all the live contact was defined after the save
+    if (packedSize > 0 && theChannel.recvVector(dbTag, commitTag, v) < 0) {
         opserr << "WARNING LadrunoContactDomain::recvSelf() - channel failed to recv "
                   "the definitions Vector (" << packedSize << " slots)\n";
         return -1;

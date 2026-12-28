@@ -4172,6 +4172,7 @@ int OPS_setNodePressure()
     Pressure_Constraint* thePC = theDomain->getPressure_Constraint(tag);
     if(thePC != 0) {
          thePC->setPressure(pressure);
+         theDomain->ladrunoStateChanged();   // Ladruno #1540: it commits the velocity of the pressure node
     }
 
     return 0;

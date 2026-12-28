@@ -2141,7 +2141,7 @@ read. NairnMPM is all rights reserved: papers only. The others are GPL or LGPL: 
 - **C++ worker 232m-C: opus · high.** The per-body nodal fields, the contact step, the commands, refusals, restart, threads and the harness.
 - **Verification worker 232m-V: opus · high, a different agent.** It extends the numpy oracle `tests/mpm_reference.py` with the multi-velocity step from `tests/mpm_contact_interface.md` alone, and sets up the closed forms and the FE references. It never reads the MPM C++.
 - **Ready-flip critic: fable · high, plus `/code-review high`.** This is the review of record.
-- **Runs:** esmeralda for anything over 10 minutes, with `--exclude=node1,node2,node12,node13` and a fresh clone under `~/ladruno_build_test/OpenSees_232m`. The orchestrator launches every build and every long run.
+- **Runs:** esmeralda for anything over 10 minutes, with `--exclude=gpu01,gpu02` and a fresh clone under `~/ladruno_build_test/OpenSees_232m`. The orchestrator launches every build and every long run.
 
 **Decisions fixed at kickoff.** A worker may object in its Round-1 report; the orchestrator rules
 before any contact number.
@@ -2370,7 +2370,7 @@ owner, never into the code.
   refusal, so there is no independent reference to build. The gates' teeth come from G1's mutants.
 - **Ready-flip critic: fable · high, plus `/code-review high`.** The review of record.
 - **Runs:** the desktop for everything; esmeralda only if a G1 8-thread run cannot run here
-  (`--exclude=node1,node2,node12,node13`, `--mem=50G` with `--exclusive`). The orchestrator
+  (`--exclude=gpu01,gpu02`, `--mem=50G` with `--exclusive`). The orchestrator
   launches every build and every long run.
 
 **The decisions (owner, 2026-12-14), as the worker implements them.**
@@ -2744,7 +2744,7 @@ They rest on the owner's rulings Q1–Q6 (all option 1, 2026-12-16).
 | Ready-flip critic | **fable · high**, plus `/code-review high` | review of record; ask the owner at ready-flip about the out-of-family verdict (ADR-87 D4) |
 | Solver-stack read | the **NeDo** session | Round-1 interface and the N12 cost row: the per-step rebuild now numbers persistent FE DOFs beside fresh grid DOFs, and wall 2 |
 
-Runs over 10 minutes go to esmeralda with `--exclude=node1,node2,node12,node13`; no PARDISO there,
+Runs over 10 minutes go to esmeralda with `--exclude=gpu01,gpu02`; no PARDISO there,
 so mode-A rows use UmfPack (`LADRUNO_MPM_BENCH_SOLVER_A`). On the nmb box, builds and heavy tests
 run one at a time, launched by the orchestrator.
 

@@ -452,7 +452,7 @@ PathSeries::sendSelf(int commitTag, Channel &theChannel)
     data(3) = otherDbTag;
   }
 
-  if ((lastSendCommitTag == -1) && (theChannel.isDatastore() == 1)) {
+  if (theChannel.isDatastore() == 1) {      // Ladruno #1541, #1577: with every save, so that no save needs the files of another
     lastSendCommitTag = commitTag;
   }
 

@@ -98,6 +98,9 @@ class LadrunoHS : public NDMaterial {
   // refuses -sig0/-sig03 at particles (D6) and admits a symmetric system only under
   // -implex without small strain (D15, amended by WP-268: implexTangentIsSymmetric below).
   bool usesImplex(void) const { return implex_; }
+  // Ladruno #1578: a step was committed that ran on the extrapolated stress. getStress() answers that one until the
+  // next step, but the record has the corrected stress: after a restore the two differ.
+  bool implexStressCommitted(void) const { return implex_ && stage1Committed_; }
   // WP-268: under -implex the tangent is the exact derivative of the extrapolated map. For
   // HS it is C_e(Gur s_n), symmetric; for HSsmall (G0_ref > Gur_ref) it is C_e(G_sec) +
   // (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps, UNSYMMETRIC (the MPM host reads this,
