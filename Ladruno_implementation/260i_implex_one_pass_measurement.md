@@ -2,7 +2,7 @@
 title: "WP-260i: one pass per step under IMPL-EX, the measurement"
 project: Ladruno
 type: measurement note (no code; nothing under SRC/ is changed)
-status: "draft, measuring"
+status: "draft; recommendation written, to be confirmed on 0997e3845"
 program_issue: "#1156"
 updated: 2026-12-27
 related:
@@ -20,13 +20,31 @@ solve and one residual check could be enough. Before any code is written, this n
 2. What makes the wall building iterate?
 3. What would one pass save, as a share of the step and of the whole run?
 
+## Recommendation to the owner
+
+**Stop: do not write a one-pass algorithm. Go: change two settings of the building.** The settings give 1.26x per step on the production push, with the same displacements to 7e-9. A new algorithm would add nothing there,
+because one pass per step under load already exists (`algorithm Linear`), and its error, 3e-3, comes from the hinges, which no algorithm of this kind can follow.
+
+| Case | Settings alone, ms per step | Gain per step | Gain of the whole run | What new code would add |
+|---|---:|---:|---:|---|
+| **Building, production push** (ramp, `-drillingNL`, 96 steps of 1/400), 16 threads | 918 to 730 | **1.26x [M]** | **1.17x [M]** | nothing: the push is not under displacement control |
+| Building, the same ramp with steps of 1/100, 16 threads | 1,072 to 766 | 1.40x [M] | 1.15x [M] | nothing |
+| the same, 1 thread | 4,255 to 3,058 | 1.39x [M] | 1.22x [M] | nothing |
+| Building, static push, 1 thread (linear drilling, build with #1498) | 4,734 to 3,095 | 1.53x [M] | 1.30x [M] | nothing under load. If it were pushed under displacement control: 1.31x to 1.51x per step [E] |
+| L wall, displacement control, 1 / 16 threads | 496 to 448 / 125 to 103 | 1.11x / 1.22x [M] | not measured | 1.45x / 1.36x per step, when one iteration is enough [E] |
+
+- **The two settings:** `test NormUnbalance 1e3` in place of `EnergyIncr 1e-9`, and for a static push `Newmark` without mass in place of `LoadControl`. "Whole run" includes the model, the gravity and the modes, but not the recorder.
+- **What is left for new code is small and separate:** `DisplacementControl` forms and factorizes one tangent per step for nothing under `-implex` (section 3). That is a change of an existing integrator, not a one-pass
+  algorithm. By the estimate it passes the rule below, so it deserves its own small package **only if** `-implex` models are to be pushed under displacement control.
+- **Before the settings go into the model,** they have to be confirmed on the present `ladruno`: these runs use a build from before #1570, which changes `-drillingNL`. One job is prepared.
+
 **Rule of the program:** go on only if the share is at least 10 % and the projected gain of the whole run is at least 1.10x.
 The owner decides go or stop at the end.
 
 Every figure is marked **[M]** measured, **[E]** estimated from measurements, or **[C]** read from the code.
 
 **Build.** Every run of this note uses `685818f8d` (`ladruno` with #1538), so that all numbers compare. #1570, merged later as `0997e3845`, is not
-in it. It changes default shells after a refused step and with `betaK0`, and `-drillingNL`, so rows with `-drillingNL` can come out differently on
+in it: see the limits of section 2 for what that does to the building with linear drilling. It changes default shells after a refused step and with `betaK0`, and `-drillingNL`, so rows with `-drillingNL` can come out differently on
 the present `ladruno`. No run of this note has a refused step or `betaK0`.
 
 ## 1. Convergence tests at equal error
@@ -200,7 +218,7 @@ Iterations in 24 steps with `NormUnbalance` 100:
 | Test, tolerance | Ramp: iterations | Error | Static: iterations | Error |
 |---|---:|---:|---:|---:|
 | `EnergyIncr` 1e-9 (the model) | 61 | 4e-9 | 82 | 1.3e-10 |
-| `EnergyIncr` 1e-3 | | not measured | | not measured |
+| `EnergyIncr` 1e-3 | 49 | 4e-9 | 60 | 0 |
 | `EnergyIncr` 1 | 40 | 0 | 59 | **8.1e-7** |
 | `NormUnbalance` 100 | 40 | reference | 60 | reference |
 | `NormUnbalance` 1e4 | 40 | 0 | 60 | 0 |
@@ -243,7 +261,28 @@ Iterations in 24 steps with `NormUnbalance` 100:
 
 ## 3. What one pass would save
 
-The comparison is with the best that exists today: `Newton` with `NormUnbalance`, and `Newmark` without mass in place of `LoadControl`. The building is not timed yet.
+The comparison is with the best that exists today: `Newton` with `NormUnbalance`, and `Newmark` without mass in place of `LoadControl`.
+
+**The building.** One exclusive node (16 cores), one run at a time, steps from the second on, profiler off **[M]**. At 16 threads: median of 3 runs (production push: 2), spread 1.4 % or less. At 1 thread: one run.
+
+| Push | Threads | Setting | Solves | ms per step | Whole run, s |
+|---|---:|---|---:|---:|---:|
+| production: ramp, `-drillingNL`, 96 steps of 1/400 | 16 | as it is | 198 to 200 | 918 | 122 |
+| | | `NormUnbalance` 1e3 | 144 | **730** | **105** |
+| ramp, `-drillingNL`, 24 steps of 1/100 | 16 | as it is | 59 to 60 | 1,072 | 57 |
+| | | `NormUnbalance` 1e3 | 38 | 766 | 50 |
+| | 1 | as it is | 60 | 4,255 | 164 |
+| | | `NormUnbalance` 1e3 | 38 | 3,058 | 135 |
+| ramp, linear drilling (build with #1498) | 1 | as it is | 59 | 4,249 | 166 |
+| | | `NormUnbalance` 1e3 | 40 | 3,209 | 140 |
+| | | `Linear` (error 3.0e-3) | 24 | 2,046 | 113 |
+| static, linear drilling (build with #1498) | 1 | as it is | 82 | 4,734 | 177 |
+| | | `Newmark` without mass, `NormUnbalance` 1e3 | 45 | 3,095 | 136 |
+| | | `LoadControl`, `Linear`: the least work a step can have (wrong result) | 24 | 1,475 | 100 |
+
+- **On the production push the new test changes no displacement by more than 7e-9**, against 5e-9 between two runs of the model as it is, in all 96 steps. Half of these steps still need a second solve, because hinges change branch.
+  The gap for the tolerance is there too: no accepted residual above 13, no rejected one below 8e5.
+- With linear drilling the building could not be timed at 16 threads: the build with #1498 does not pass its gravity there.
 
 **Under load, or in a transient, new code would save almost nothing.** `algorithm Linear` driven by `Newmark` already is one pass per step: law, tangent, residual, one solve,
 update. On the L wall with `-implex` bars it takes 272 ms per step against 298 at 1 thread, and 64 against 70 at 16: **1.10x and 1.09x [M]**. The difference is the residual that
@@ -262,6 +301,9 @@ the step that this removes, from the profiles of the walls when `Newton` takes o
 
 The first gain assumes that evaluating the law costs a whole update. The second one assumes that it costs nothing, so it is the upper limit. At 16 threads the profile does not
 separate the tangent of `newStep` from its update; there I used the time of the tangent of the iteration.
+
+**The same estimate for the building,** from the profile of its static push at 1 thread: a step with one solve takes 1.90 s, and the superfluous tangent, factorization and solve 0.96 s. If the building were pushed under
+displacement control, removing them would give 1.51x when one iteration is enough, and 1.31x with the 1.9 iterations per step that its hinges ask for **[E]**. It is not pushed that way today.
 
 ## 4. What one pass would need from the element (#1573)
 
