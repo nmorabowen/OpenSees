@@ -29,7 +29,6 @@
 #include <OPS_Globals.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 
 // upstream defines these two in DispBeamColumn[23]dWithSensitivity.cpp only
@@ -240,20 +239,13 @@ const DroppedLoad theDroppedLoads[] = {
 const int maxErrorLines = 10;   // of ladrunoCheckElementLoad and ladrunoCheckLoadSpan
 
 // Far above the round-off of dividing or adding up lengths (1e-16 to 1e-13), far below
-// a position someone means: 1e-8 m on a 10 m member. Moving an end by this much changes
-// a uniform load by 1e-9 of its full-span resultant.
+// a position someone means: 1e-8 m on a 10 m member. Cutting this much off a uniform
+// load changes it by 1e-9 of its full-span resultant.
 const double spanTolerance = 1.0e-9;
 
 bool onMember(double x)   // false for a NaN
 {
   return x >= -spanTolerance && x <= 1.0 + spanTolerance;
-}
-
-double snapToEnds(double x)
-{
-  if (std::fabs(x) <= spanTolerance)
-    return 0.0;
-  return std::fabs(x - 1.0) <= spanTolerance ? 1.0 : x;
 }
 
 const DroppedLoad *findLoad(int loadClassTag)
@@ -353,13 +345,11 @@ ladrunoSnapLoadSpan(double &aOverL, double &bOverL)
 
   double a = std::min(std::max(aOverL, 0.0), 1.0);
   double b = std::max(std::min(std::max(bOverL, 0.0), 1.0), a);
-  // A load shorter than the tolerance at one end of the member keeps its length
-  if (snapToEnds(a) < snapToEnds(b)) {
-    a = snapToEnds(a);
-    b = snapToEnds(b);
-  }
-  aOverL = a;
-  bOverL = b;
+  // Measured against the load, not the member: a fixed distance would stretch a short
+  // load next to the end, and its resultant with it
+  const double reach = spanTolerance * (b - a);
+  aOverL = a <= reach ? 0.0 : a;
+  bOverL = 1.0 - b <= reach ? 1.0 : b;
   return 0;
 }
 

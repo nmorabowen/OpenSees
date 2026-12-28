@@ -100,6 +100,14 @@ foreach ndm {3 2} {
             check [expr {$rc == 1 && $left == 0}] "$ndm-D $type refuses $a to $b: rc $rc, left $left"
         }
     }
+    # a short load next to the end, 15 kN in all: moving its near end to 0 gives 165 kN
+    cantilever $ndm elasticBeamColumn
+    set w [expr {-15.0 / ((1.1e-9 - 1.0e-9) * 3.0)}]
+    pattern Plain 1 1 {
+        eval eleLoad -ele 1 -type -beamUniform [lreplace [values $ndm 1.0e-9 1.1e-9] 0 0 $w]
+    }
+    set V [lindex [clamp $ndm] 0]
+    check [expr {abs($V - 15.0) < 1.0e-6}] "$ndm-D short load next to the end: $V"
     # -beamPoint always refused it
     cantilever $ndm elasticBeamColumn
     set rc 0
@@ -111,7 +119,7 @@ foreach ndm {3 2} {
     check [expr {$rc == 1 && $left == 0}] "$ndm-D -beamPoint at 1.1: rc $rc, left $left"
 }
 
-if {$nFail == 0 && $nCheck == 74} {
+if {$nFail == 0 && $nCheck == 76} {
     puts "WP1619_PARTIAL_LOAD_POSITION: PASS"
 } else {
     puts "WP1619_PARTIAL_LOAD_POSITION: FAIL ($nFail of $nCheck checks)"

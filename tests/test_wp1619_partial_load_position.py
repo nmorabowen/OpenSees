@@ -175,6 +175,17 @@ def test_other_positions_are_not_moved(family):
     assert _clamp()[1] == pytest.approx(_statics(ndm, HALF, 0.5, b)[1], rel=1e-10)
 
 
+@pytest.mark.parametrize("a, b", [(1.0e-9, 1.001e-9), (1.0e-9, 1.1e-9), (1.0e-9, 1.0e-6),
+                                  (1.0 - 1.1e-9, 1.0 - 9.0e-10), (1.0 - 1.0e-6, 1.0 - 9.0e-10)])
+@pytest.mark.parametrize("family", ISSUE)
+def test_a_short_load_near_the_end_is_not_stretched(family, a, b):
+    """Both ends are on the member: moving one to its end would add load, up to 1000 times."""
+    w = -15.0 / ((b - a) * L)
+    ndm = _cantilever(family)
+    _load(ndm, ((0.0, w, 0.0), (0.0, w, 0.0)), a, b)
+    assert _clamp()[1] == pytest.approx(15.0, rel=1e-5)
+
+
 @pytest.mark.parametrize("a, b", [(1.0 - 1.0e-10, 1.0), (0.0, 1.0e-10), (1.0 - 1.0e-10, UP)])
 @pytest.mark.parametrize("family", ["ElasticBeam2d", "ElasticBeam3d"])
 def test_a_short_load_at_the_end_is_not_snapped_away(family, a, b):
@@ -186,9 +197,10 @@ def test_a_short_load_at_the_end_is_not_snapped_away(family, a, b):
 
 
 # --------------------------------------------------------------------------
-# no length: accepted, carries nothing
+# no length on the member: accepted, carries nothing
 # --------------------------------------------------------------------------
-@pytest.mark.parametrize("a, b", [(0.4, 0.4), (1.0, 1.0), (0.0, 0.0), (0.4 + 1.0e-16, 0.4)])
+@pytest.mark.parametrize("a, b", [(0.4, 0.4), (1.0, 1.0), (0.0, 0.0), (0.4 + 1.0e-16, 0.4),
+                                  (1.0, UP), (-1.0e-17, 0.0), (1.0 + 1.0e-10, 1.0 + 5.0e-10)])
 @pytest.mark.parametrize("family", ["ElasticBeam2d", "ElasticBeam3d", "ForceBeamColumn3d"])
 def test_a_load_of_no_length_carries_nothing(family, a, b):
     ndm = _cantilever(family)
@@ -266,11 +278,12 @@ def test_an_element_that_does_not_exist_yet():
     assert _classes() == [PARTIAL]
 
 
-def test_full_span_within_round_off_is_a_uniform_load():
+@pytest.mark.parametrize("a, b", [(-1.0e-16, UP), (1.0e-17, DOWN)])
+def test_full_span_within_round_off_is_a_uniform_load(a, b):
     """An element that only knows the uniform load takes it, as it does for 0 and 1."""
     make, ndf = E.DROPPERS["MixedBeamColumn3d"]
     E._model(make, ndf=ndf)
-    ops.eleLoad("-ele", 1, "-type", "-beamUniform", *E.W, -1.0e-16, UP)
+    ops.eleLoad("-ele", 1, "-type", "-beamUniform", *E.W, a, b)
     assert _classes() == [UNIFORM]
     assert E._resultant() == pytest.approx(E.UNIFORM_EXACT, rel=1e-8)
 
@@ -319,3 +332,14 @@ def test_every_maker_checks_the_positions():
         "modelbuilder/tcl/TclModelBuilder.cpp": True,
         "element/ladrunoMembrane/LadrunoMembrane.cpp": True,
     }
+
+
+def test_the_membrane_fails_the_step_on_a_bad_position():
+    """Its kernel clamps the positions, so no model reaches this: read the source instead."""
+    code = E._code(E.REPO / "SRC/element/ladrunoMembrane/LadrunoMembrane.cpp")
+    add_load = code[code.index("LadrunoMembrane::addLoad("):]
+    before = add_load[:re.search(r"make_unique<Beam[23]dPartialUniformLoad>", add_load).start()]
+    guard = before[before.index("ladrunoSnapLoadSpan(seg.aOverL, seg.bOverL) == 0"):]
+    # good positions skip the rest of the loop; for the others the step fails
+    assert re.match(r"[^{}]*\{\s*continue;\s*\}", guard)
+    assert re.search(r"\n    refused = true;\s*\}\s*if \(refused\) \{\s*return -1;\s*\}", guard)

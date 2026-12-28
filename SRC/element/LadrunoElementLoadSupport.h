@@ -72,11 +72,13 @@ bool ladrunoElementDropsLoad(Domain &theDomain, int eleTag, int loadClassTag);
 // then how many more); returns 0 when there is none, -1 otherwise.
 int ladrunoCheckElementLoad(Domain &theDomain, const ID &eleTags, int loadClassTag);
 
-// The ends of a partial beam load, as fractions of the member's length. An end
-// within 1e-9 of 0 or 1 becomes exactly 0 or 1, unless that would leave the load
-// without length. aOverL == bOverL (or reversed by no more than 1e-9, which becomes
-// equal) is accepted: such a load carries nothing. Returns -1, and changes nothing,
-// when an end is outside [0, 1], the ends are reversed or one is not finite.
+// The ends of a partial beam load, as fractions of the member's length. An end that
+// passes 0 or 1 by up to 1e-9 becomes 0 or 1: what lies off the member is cut off, even
+// when that is the whole load. An end on the member becomes 0 or 1 only when that makes
+// the load longer by no more than 1e-9 of its own length. aOverL == bOverL (or reversed
+// by no more than 1e-9, which becomes equal) is accepted: such a load carries nothing.
+// Returns -1, and changes nothing, when an end is farther outside [0, 1], the ends are
+// reversed or one is not finite.
 int ladrunoSnapLoadSpan(double &aOverL, double &bOverL);
 
 // "aOverL = 0.5, bOverL = 1.1", for messages (opserr would round 1.0000001 to 1)
