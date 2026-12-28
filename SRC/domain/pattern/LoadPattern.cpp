@@ -574,7 +574,7 @@ LoadPattern::sendSelf(int cTag, Channel &theChannel)
       }    
 
       // now send the ID
-      if (theChannel.sendID(listKey*dbNod, listTag, nodeData) < 0) {
+      if (theChannel.sendID(listKey*dbNod, listTag, nodeData) < 0) {   // Ladruno #1541
 	opserr << "LoadPattern::sendSelf - channel failed to send the NodalLoads ID\n";
 	return -4;
       }
@@ -603,7 +603,7 @@ LoadPattern::sendSelf(int cTag, Channel &theChannel)
       }
 
       // now send the ID
-      if (theChannel.sendID(listKey*dbEle, listTag, elementData) < 0) {
+      if (theChannel.sendID(listKey*dbEle, listTag, elementData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the element ID\n";
 	return -5;
       }
@@ -631,7 +631,7 @@ LoadPattern::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(listKey*dbSPs, listTag, spData) < 0) {
+      if (theChannel.sendID(listKey*dbSPs, listTag, spData) < 0) {   // Ladruno #1541
 	opserr << "LoadPAttern::sendSelf - channel failed sending SP_Constraint ID\n";
 	return -6;
       }
@@ -774,7 +774,7 @@ LoadPattern::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker
       ID nodeData(2*numNod);
 
       // now receive the ID about the nodes, class tag and dbTags
-      if (theChannel.recvID(listKey*dbNod, listTag, nodeData) < 0) {
+      if (theChannel.recvID(listKey*dbNod, listTag, nodeData) < 0) {   // Ladruno #1541
 	opserr << "LoadPAttern::recvSelf - channel failed to recv the NodalLoad ID\n";
 	return -2;
       }
@@ -819,7 +819,7 @@ LoadPattern::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker
     if (numEle != 0) {
       ID eleData(2*numEle);
       
-      if (theChannel.recvID(listKey*dbEle, listTag, eleData) < 0) {
+      if (theChannel.recvID(listKey*dbEle, listTag, eleData) < 0) {   // Ladruno #1541
 	opserr << "LoadPattern::recvSelf - channel failed to recv the EleLoad ID\n";
 	return -2;
       }
@@ -858,7 +858,7 @@ LoadPattern::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker
     if (numSPs != 0) {
       ID spData(2*numSPs);
 
-      if (theChannel.recvID(listKey*dbSPs, listTag, spData) < 0) {
+      if (theChannel.recvID(listKey*dbSPs, listTag, spData) < 0) {   // Ladruno #1541
 	opserr << "LoadPattern::recvSelf - channel failed to recv the SP_Constraints ID\n";
 	return -2;
       }

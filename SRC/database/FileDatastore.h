@@ -41,8 +41,8 @@
 
 #include <fstream>
 #include <map>
-#include <string>
-#include <unordered_map>
+#include <string>          // Ladruno #1505
+#include <unordered_map>   // Ladruno #1505
 using std::fstream;
 using std::map;
 
@@ -135,6 +135,7 @@ class FileDatastore: public FE_Datastore
     // Private methods
     int resizeInt(int newSize);
     int resizeDouble(int newSize);
+    // Ladruno #1505, #1577: from here to writeMark (resetFilePointers returned nothing, openFile had no toWrite)
     int resetFilePointers(void);
     int closeFiles(MAP_FILES &theFiles);
     int openFile(char *fileName, FileDatastoreOutputFile *, int dataSize, bool toWrite);
@@ -163,11 +164,11 @@ class FileDatastore: public FE_Datastore
     DoubleData theDoubleData;
 
     int stateTag;           // Ladruno #1577: the number commitState or restoreState is at
-    enum {NO_SAVE, SAVE_ASKED, SAVE_BEGUN} saveStage;
+    enum {NO_SAVE, SAVE_ASKED, SAVE_BEGUN} saveStage;     // Ladruno #1577
     bool fileError;         // Ladruno #1505: a file failed since commitState or restoreState began
-    bool saidTwice, saidNoMark;     // one warning in a restore
-    int maxTagSeen;         // the largest database tag in the files this restore opened
-    // `where` of the files this restore has read and closed: in a database of an older build it goes to and fro between two numbers
+    bool saidTwice, saidNoMark;     // Ladruno #1577: one warning in a restore
+    int maxTagSeen;         // Ladruno #1577: the largest database tag in the files this restore opened
+    // Ladruno #1577: `where` of the files this restore has read and closed: in a database of an older build it goes to and fro between two numbers
     map<std::string, std::unordered_map<int, STREAM_POSITION_TYPE> > readBefore;
 
     int currentMaxInt;

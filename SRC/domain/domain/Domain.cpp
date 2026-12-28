@@ -3792,7 +3792,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
       }    
 
       // now send the ID
-      if (theChannel.sendID(listKey*dbNod, listTag, nodeData) < 0) {
+      if (theChannel.sendID(listKey*dbNod, listTag, nodeData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the node ID\n";
 	return -2;
       }
@@ -3822,7 +3822,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
       }
 
       // now send the ID
-      if (theChannel.sendID(listKey*dbEle, listTag, elementData) < 0) {
+      if (theChannel.sendID(listKey*dbEle, listTag, elementData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the element ID\n";
 	return -3;
       }
@@ -3851,7 +3851,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(listKey*dbSPs, listTag, spData) < 0) {
+      if (theChannel.sendID(listKey*dbSPs, listTag, spData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the SP_Constraint ID\n";
 	return -4;
       }
@@ -3880,7 +3880,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
             loc+=2;
         }    
         
-        if (theChannel.sendID(listKey*dbPCs, listTag, pData) < 0) {
+        if (theChannel.sendID(listKey*dbPCs, listTag, pData) < 0) {   // Ladruno #1541
             opserr << "Domain::send - channel failed to send the Pressure_Constraint ID\n";
             return -4;
         }
@@ -3909,7 +3909,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(listKey*dbMPs, listTag, mpData) < 0) {
+      if (theChannel.sendID(listKey*dbMPs, listTag, mpData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the MP_Constraint ID\n";
 	return -5;
       }
@@ -3938,7 +3938,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(listKey*dbEQs, listTag, eqData) < 0) {
+      if (theChannel.sendID(listKey*dbEQs, listTag, eqData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the EQ_Constraint ID\n";
 	return -5;
       }
@@ -3968,7 +3968,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(listKey*dbLPs, listTag, lpData) < 0) {
+      if (theChannel.sendID(listKey*dbLPs, listTag, lpData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the LoadPattern ID\n";
 	return -6;
       }    
@@ -3994,7 +3994,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(listKey*dbParam, listTag, paramData) < 0) {
+      if (theChannel.sendID(listKey*dbParam, listTag, paramData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the Parameter ID\n";
 	return -7;
       }    
@@ -4246,7 +4246,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
       ID nodeData(2*numNod);
 
       // now receive the ID about the nodes, class tag and dbTags
-      if (theChannel.recvID(listKey*dbNod, geoTag, nodeData) < 0) {
+      if (theChannel.recvID(listKey*dbNod, geoTag, nodeData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the node ID\n";
 	return -2;
       }
@@ -4292,7 +4292,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numEle != 0) {
       ID eleData(2*numEle);
 
-      if (theChannel.recvID(listKey*dbEle, geoTag, eleData) < 0) {
+      if (theChannel.recvID(listKey*dbEle, geoTag, eleData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the Ele ID\n";
 	return -2;
       }
@@ -4332,7 +4332,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numSPs != 0) {
       ID spData(2*numSPs);
 
-      if (theChannel.recvID(listKey*dbSPs, geoTag, spData) < 0) {
+      if (theChannel.recvID(listKey*dbSPs, geoTag, spData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the SP_Constraints ID\n";
 	return -2;
       }
@@ -4373,7 +4373,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numPCs != 0) {
       ID pData(2*numPCs);
 
-      if (theChannel.recvID(listKey*dbPCs, geoTag, pData) < 0) {
+      if (theChannel.recvID(listKey*dbPCs, geoTag, pData) < 0) {   // Ladruno #1541
           opserr << "Domain::recv - channel failed to recv the Pressure_Constraints ID\n";
           return -2;
       }
@@ -4414,7 +4414,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numMPs != 0) {
       ID mpData(2*numMPs);
 
-      if (theChannel.recvID(listKey*dbMPs, geoTag, mpData) < 0) {
+      if (theChannel.recvID(listKey*dbMPs, geoTag, mpData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the MP_Constraints ID\n";
 	return -2;
       }
@@ -4455,7 +4455,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numEQs != 0) {
       ID eqData(2*numEQs);
 
-      if (theChannel.recvID(listKey*dbEQs, geoTag, eqData) < 0) {
+      if (theChannel.recvID(listKey*dbEQs, geoTag, eqData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the EQ_Constraints ID\n";
 	return -2;
       }
@@ -4496,7 +4496,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numLPs != 0) {
       ID lpData(2*numLPs);
       
-      if (theChannel.recvID(listKey*dbLPs, geoTag, lpData) < 0) {
+      if (theChannel.recvID(listKey*dbLPs, geoTag, lpData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the LoadPatterns ID\n";
 	return -2;
       }
@@ -4534,7 +4534,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numParameters != 0) {
       ID paramData(2*numParameters);
       
-      if (theChannel.recvID(listKey*dbParameters, geoTag, paramData) < 0) {
+      if (theChannel.recvID(listKey*dbParameters, geoTag, paramData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the Parameters ID\n";
 	return -2;
       }

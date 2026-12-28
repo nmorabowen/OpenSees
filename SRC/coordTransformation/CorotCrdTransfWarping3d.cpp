@@ -2081,7 +2081,7 @@ int
 CorotCrdTransfWarping3d::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 {
     Vector data(46);
-    if (theChannel.recvVector(this->getDbTag(), cTag, data) < 0) {
+    if (theChannel.recvVector(this->getDbTag(), cTag, data) < 0) {   // Ladruno #1541
         opserr << " CorotCrdTransf2d::recvSelf() - data could not be received\n" ;
         return -1;
     }

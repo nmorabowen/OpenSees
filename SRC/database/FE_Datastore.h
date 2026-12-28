@@ -40,7 +40,7 @@
 // What: "@(#) FE_Datastore.h, revA"
 
 #include <Channel.h>
-#include <ID.h>
+#include <ID.h>        // Ladruno #1541: sameAsStored
 
 class Domain;
 class FEM_ObjectBroker;
@@ -83,7 +83,7 @@ class FE_Datastore: public Channel
 			
   protected:
     FEM_ObjectBroker *getObjectBroker(void);
-    Domain *getDomain(void) {return theDomain;}
+    Domain *getDomain(void) {return theDomain;}                            // Ladruno #1541: FileDatastore tells it that a restore failed
     void tagInUse(int dbTag) {if (dbTag > lastDbTag) lastDbTag = dbTag;}   // Ladruno #1577: or getDbTag gives it a second time
     virtual void lastTagLost(void) {}                                      // Ladruno #1577: the stored one could not be read
     
