@@ -264,13 +264,12 @@ No positional argument. Validated by the CDL-1…10 battery
 boundary at $\omega\Delta t = 2$, damped decay, wave speed $\sqrt{E/\rho}$,
 rigid-body momentum, first-step correctness, βK collapse, ~1% energy closure.
 
-**Mass scaling.** `CentralDifferenceSMS dtTarget` is this integrator with selective mass scaling: it adds mass to the nodes of
-the elements whose own step is below `dtTarget` (`ExplicitBatheSMS` and `ExplicitBathe -sms` do the same on § 4). The added
-mass is on the nodes from the first step until the integrator is gone, so `nodeMass` and `eigen` see it in between, but a
-database does not: `save` writes the masses of the model, and `restore` works in the run, under a new analysis and in a new
-process. A `mass` command in the run gives the mass of the model, without the added part: do not compute it from `nodeMass`.
-A database that a build before #1648 wrote in mid run has the added mass in it, and a new analysis on it scales twice: write
-the save again.
+**Mass scaling.** `CentralDifferenceSMS dtTarget` is this integrator with mass added to the nodes of the elements whose own step
+is below `dtTarget` (`ExplicitBatheSMS` and `ExplicitBathe -sms`: the same on § 4). `nodeMass` and `eigen` see the added mass,
+also after a `restore` that keeps the analysis: give `wipeAnalysis` before `eigen`. A database holds the masses of the model only.
+`mass` in the run gives the mass of the model (do not compute it from `nodeMass`) and acts at the next set-up: give `domainChange`
+after it. A database that a build before #1648 wrote in mid run has the added mass in it, and a new analysis adds it once more:
+write the save again.
 
 ---
 
