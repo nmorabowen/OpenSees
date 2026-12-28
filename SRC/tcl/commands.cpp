@@ -9335,8 +9335,10 @@ setNodeVel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
       vel(dof) = value;
       theNode->setTrialVel(vel);
     }
-    if (commit)
+    if (commit) {
       theNode->commitState();
+      theDomain.ladrunoStateChanged();   // Ladruno #1540
+    }
 	
     return TCL_OK;
 }
@@ -9387,8 +9389,10 @@ setNodeDisp(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv
       vel(dof) = value;
       theNode->setTrialDisp(vel);
     }
-    if (commit)
+    if (commit) {
       theNode->commitState();
+      theDomain.ladrunoStateChanged();   // Ladruno #1540
+    }
 
     return TCL_OK;
 }
@@ -9439,8 +9443,10 @@ setNodeAccel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
       vel(dof) = value;
       theNode->setTrialAccel(vel);
     }
-    if (commit)
+    if (commit) {
       theNode->commitState();
+      theDomain.ladrunoStateChanged();   // Ladruno #1540
+    }
 	
     return TCL_OK;
 }

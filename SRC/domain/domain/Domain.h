@@ -281,6 +281,7 @@ class Domain
     // another state. 2: components were deleted and made anew. Asked once by the `restore` command, which tells the analyses; 0 after that.
     int ladrunoTakeRestored(void) {const int what = ladrunoRestored; ladrunoRestored = 0; return what;}
     void ladrunoPatternRebuilt(void) {ladrunoRestored = 2;}   // LoadPattern::recvSelf: it deleted SP_Constraints
+    void ladrunoStateChanged(void) {ladrunoStateTag = -1;}    // a command changed a committed state without commit(): setNodeVel -commit
     // Ladruno #1541: the datastore met an error that no component reported. The model is a part of a save
     void ladrunoRestoreFailed(void) {ladrunoPartOfSave = true; ladrunoStateTag = -1; if (ladrunoRestored == 0) ladrunoRestored = 1;}
 
