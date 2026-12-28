@@ -166,10 +166,29 @@ ops.model("basic", "-ndm", 3, "-ndf", 3)
 if use_dp:
     E, nu = 1.0e7, 0.3
     K = E / (3.0 * (1.0 - 2.0 * nu)); G = E / (2.0 * (1.0 + nu))
-    ops.nDMaterial("DruckerPrager", 1, K, G, 2.0e4, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1900.0)
+    rho_bar = 0.25 if use_pardiso and mat_type != 0 else 0.0
+    ops.nDMaterial("DruckerPrager", 1, K, G, 2.0e4, 0.25, rho_bar, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1900.0)
 else:
     ops.nDMaterial("ElasticIsotropic", 1, 1.0e7, 0.3)
 
+def yielding_brick():
+    # #1509: `mpm analyze` refuses a non-associated particle material on a symmetric storage. The unsymmetric
+    # matrix that must reach symGuard comes from one finite element beside the grid, loaded past its yield; the
+    # particles are associated there.
+    ops.nDMaterial("DruckerPrager", 2, K, G, 2.0e4, 0.25, 0.1, 0.0, 0.0, 0.0, 0.0, 1.0e7, 1.0, 0.0)
+    for i in range(8):
+        x, y = ((0, 0), (1, 0), (1, 1), (0, 1))[i % 4]
+        ops.node(i + 1, 10.0 + x, float(y), float(i // 4))
+        if i < 4:
+            ops.fix(i + 1, 1, 1, 1)
+    ops.element("LadrunoBrick", 1, *range(1, 9), 2)
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 2, 1)
+    for i in range(5, 9):
+        ops.load(i, 5.0e3, 0.0, -2.0e3)
+
+if use_dp and use_pardiso and mat_type != 0:
+    yielding_brick()
 nx, ny, nz = 5, 5, 3
 h = 0.5
 Lx, Ly, Lz = nx * h, ny * h, nz * h
@@ -325,7 +344,7 @@ def test_r7_b3c_r7_4_graph_memcmp_mode_a_mpm(numberer, tmp_path):
 def test_r7_2_r7_3_r7_5_pardiso_threaded_csr_and_symguard():
     """Verify 0-ULP CSR memcmp + state parity at 1T & 4T (Pardiso -deterministic),
     forced hash collision, symmetric half-store (-matrixType 2) elastic parity,
-    and symGuard asymmetry latch parity on non-associated DP (R7-2, R7-3, R7-5)."""
+    and symGuard asymmetry latch parity on an unsymmetric matrix (R7-2, R7-3, R7-5)."""
     # 1. Threaded 4T unsymmetric DP: kill-switch 0/0 vs 1/1 vs forced collision
     r_base = _run_child(
         _MPM_MODEA_SCRIPT,
@@ -363,7 +382,8 @@ def test_r7_2_r7_3_r7_5_pardiso_threaded_csr_and_symguard():
     assert r_s1["csr_hash"] == r_s0["csr_hash"]
     assert r_s1["state_hash"] == r_s0["state_hash"]
 
-    # 3. Half-stored symmetric (-matrixType 2) on non-associated DP: symGuard MUST latch identically (R7-5)
+    # 3. Half-stored symmetric (-matrixType 2) with an unsymmetric FE beside associated particles: symGuard MUST
+    # latch identically (R7-5)
     r_a0 = _run_child(
         _MPM_MODEA_SCRIPT,
         {"TEST_NT": "1", "TEST_MAT_TYPE": "2", "TEST_USE_DP": "1", "LADRUNO_FAST_SCATTER": "0"},
@@ -375,6 +395,7 @@ def test_r7_2_r7_3_r7_5_pardiso_threaded_csr_and_symguard():
     assert r_a1["csr_hash"] == r_a0["csr_hash"]
     assert r_a1["state_hash"] == r_a0["state_hash"]
     assert r_a1["sym_guard"] == r_a0["sym_guard"]
+    assert r_a1["sym_guard"][0] == 1, r_a1["sym_guard"]
 
 
     # 4. R9-1 / R10-2 memory cap fallback (LADRUNO_FAST_SCATTER_MAX_MB=1):

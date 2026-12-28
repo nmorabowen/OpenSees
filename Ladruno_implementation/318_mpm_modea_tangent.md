@@ -193,6 +193,8 @@ setting cuts a step, the two runs take different steps and their answers differ:
   FullGeneral or `system Pardiso` (matType 0), or `mpm tangent reduced` (the matrix used before WP-318; the converged
   answer is the same for the same accepted steps, see `mpm info dtHistory`) ``. Mumps left this list and that of the older
   reasons with Amendment 3.
+- **Since #1509** (owner, 2026-12-25) the soil reason includes a `DruckerPrager` particle with ρ̄ different from ρ. Such a deck
+  is refused under `reduced` and `mpm kinematics small` as well, where this work package had admitted it.
 
 A deck that names no system gets ProfileSPD from the analysis command, so it is refused too.
 

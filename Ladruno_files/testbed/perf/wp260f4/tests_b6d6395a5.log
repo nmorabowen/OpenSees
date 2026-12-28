@@ -1,0 +1,160 @@
+ci_run_pytest: engine C:\Users\nmora\Documents\Github\OpenSees_ladruno\.claude\worktrees\hinge-state-response-d1ec0c\dist\bin\opensees.pyd  ladrunoBuild b6d6395a5702041487928a55854bdb35ea35bbc8
+.......................................................F................ [ 13%]
+.................FF..................................................... [ 27%]
+........................................................................ [ 40%]
+........................................................................ [ 54%]
+........................................................................ [ 68%]
+........................................................................ [ 81%]
+........................................................................ [ 95%]
+..................x....                                                  [100%]
+================================== FAILURES ===================================
+___ test_ladruno_imk_beam_3d_simultaneous_biaxial_and_shear_hinge_softening ___
+
+    def test_ladruno_imk_beam_3d_simultaneous_biaxial_and_shear_hinge_softening():
+        """Verify 3D `LadrunoIMKBeam` with softening `-hingeBiaxial` (`LadrunoCohesiveHingeBiaxial`)
+        and softening `-shearHingeY` / `-shearHingeZ` (`LadrunoCohesiveHinge`) pushed
+        simultaneously into the post-peak softening regime converges and its condensed
+        `basicStiffness` matches central finite differences.
+        """
+        L = 3.0
+        A, E, G, Jx, Iy, Iz = 0.04, 2.0e11, 8.0e10, 2.0e-4, 1.2e-4, 1.6e-4
+    
+        def eval_softening_imk3d(tip):
+            ops.wipe()
+            ops.model("basic", "-ndm", 3, "-ndf", 6)
+            ops.node(1, 0.0, 0.0, 0.0)
+            ops.node(2, L, 0.0, 0.0)
+            ops.fix(1, 1, 1, 1, 1, 1, 1)
+            ops.geomTransf("Linear", 1, 0.0, 0.0, 1.0)
+            ops.nDMaterial("LadrunoCohesiveHingeBiaxial", 50, 80.0e3, 800.0, 60.0e3, 800.0, "-linear")
+            ops.uniaxialMaterial("LadrunoCohesiveHinge", 60, 45.0e3, 300.0, "-linear")
+            ops.uniaxialMaterial("LadrunoCohesiveHinge", 61, 40.0e3, 300.0, "-linear")
+            ops.element(
+                "LadrunoIMKBeam", 1, 1, 2, A, E, G, Jx, Iy, Iz, 1,
+                "-hingeBiaxial", 50, "-shearHingeY", 60, "-shearHingeZ", 61
+            )
+            ops.timeSeries("Linear", 1)
+            ops.pattern("Plain", 1, 1)
+            for dof, val in enumerate(tip, start=1):
+                ops.sp(2, dof, val)
+            ops.system("BandGeneral")
+            ops.numberer("Plain")
+            ops.constraints("Transformation")
+            ops.integrator("LoadControl", 0.25)
+            ops.test("NormDispIncr", 1.0e-12, 30)
+            ops.algorithm("Newton")
+            ops.analysis("Static")
+            for _ in range(4):
+                assert ops.analyze(1) == 0
+            return (
+                np.array(ops.eleResponse(1, "basicDeformation")),
+                np.array(ops.eleResponse(1, "basicForce")),
+                np.array(ops.eleResponse(1, "basicStiffness")).reshape(6, 6),
+            )
+    
+        base = [0.0001, -0.015, 0.012, 0.0005, 0.002, 0.002]
+        v0, q0, kb3 = eval_softening_imk3d(base)
+        eps = 1.0e-8
+        DV = np.zeros((6, 6))
+        DQ = np.zeros((6, 6))
+        for j in range(6):
+            tp = list(base)
+            tm = list(base)
+            tp[j] += eps
+            tm[j] -= eps
+            vp, qp, _ = eval_softening_imk3d(tp)
+            vm, qm, _ = eval_softening_imk3d(tm)
+            DV[:, j] = (vp - vm) / (2.0 * eps)
+            DQ[:, j] = (qp - qm) / (2.0 * eps)
+        kb3_fd = DQ @ np.linalg.inv(DV)
+>       np.testing.assert_allclose(kb3, kb3_fd, rtol=1e-4, atol=1e0)
+E       AssertionError: 
+E       Not equal to tolerance rtol=0.0001, atol=1
+E       
+E       Mismatched elements: 8 / 36 (22.2%)
+E       First 5 mismatches are at indices:
+E        [1, 3]: -4881720.524668323 (ACTUAL), -4998582.327637123 (DESIRED)
+E        [1, 4]: -116861.81385117443 (ACTUAL), 0.0 (DESIRED)
+E        [2, 3]: -107849.30377275031 (ACTUAL), -3564170.3616631944 (DESIRED)
+E        [2, 4]: -3456321.158028311 (ACTUAL), 0.0 (DESIRED)
+E        [3, 3]: 3091798.2670769095 (ACTUAL), 3438466.812117272 (DESIRED)
+E       Max absolute difference among violations: 3456321.15802831
+E       Max relative difference among violations: 3.22387022e+08
+E        ACTUAL: array([[ 2.666667e+09,  0.000000e+00,  0.000000e+00,  0.000000e+00,
+E                0.000000e+00,  0.000000e+00],
+E              [ 0.000000e+00, -3.317684e+05,  3.562495e+05, -4.881721e+06,...
+E        DESIRED: array([[ 2.666667e+09,  0.000000e+00,  0.000000e+00,  0.000000e+00,
+E                0.000000e+00,  0.000000e+00],
+E              [ 0.000000e+00, -3.317684e+05,  3.562495e+05, -4.998582e+06,...
+
+test_ladruno_force_beam_column.py:1045: AssertionError
+__________________________ test_mode_a_refuses_a_row __________________________
+
+    def test_mode_a_refuses_a_row():
+        cmds = blocks()
+        cmds.insert(4, ("mpm", ["mode", "quasiStatic"]))
+        cmds += [("constraints", ["Plain"]), ("numberer", ["RCM"]), ("system", ["UmfPack"]),
+                 ("test", ["NormDispIncr", 1.0e-10, 20]), ("algorithm", ["Newton"]),
+                 ("integrator", ["LoadControl", 0.1]), ("analysis", ["Static"]),
+                 ("mpm", ["analyze", 1, 0.1])]
+        out, steps = _child(cmds)
+        assert steps[len(cmds) - 1][0] == "EXC", out[-2000:]
+>       assert ("`mpm contact` is mode F only: implicit contact is decided with phase 8's seam"
+                " (ADR 232 §9; 232m K1)") in out, out[-2000:]
+E       AssertionError: STEP 0 OK null
+E         STEP 1 OK null
+E         STEP 2 OK null
+E         STEP 3 OK null
+E         STEP 4 OK null
+E         STEP 5 OK 256
+E         STEP 6 OK 256
+E         STEP 7 OK 256
+E         STEP 8 OK 256
+E         STEP 9 OK null
+E         STEP 10 OK null
+E         STEP 11 OK null
+E         STEP 12 OK null
+E         STEP 13 OK null
+E         STEP 14 OK null
+E         STEP 15 OK null
+E         STEP 16 OK null
+E         STEP 17 EXC
+E         ERROR mpm analyze -- `mpm contact` is mode F only: implicit contact is decided with phase 8's seam (ADR 232 \ufffd9; 232m K1)
+E         
+E       assert "`mpm contact` is mode F only: implicit contact is decided with phase 8's seam (ADR 232 \xa79; 232m K1)" in "STEP 0 OK null\\nSTEP 1 OK null\\nSTEP 2 OK null\\nSTEP 3 OK null\\nSTEP 4 OK null\\nSTEP 5 OK 256\\nSTEP 6 OK 256\\nSTEP 7 ...R mpm analyze -- `mpm contact` is mode F only: implicit contact is decided with phase 8's seam (ADR 232 \ufffd9; 232m K1)\\n"
+
+test_ladruno_mpm_contact_engine.py:215: AssertionError
+_______________________ test_matrix_free_refuses_a_row ________________________
+
+    def test_matrix_free_refuses_a_row():
+        """WP-298's matrix-free driver skips admitAnalysis; it must refuse a row too (C9')."""
+        cmds = blocks()
+        cmds.insert(4, ("mpm", ["mode", "implicit", "-matrixFree"]))
+        cmds += [("mpm", ["solver", "matrixFree", "-tol", 1.0e-10, "-newmark", 0.5, 0.25]),
+                 ("mpm", ["analyze", 1, 1.0e-3])]
+        out, steps = _child(cmds)
+        assert steps[len(cmds) - 1][0] == "EXC", out[-2000:]
+>       assert ("`mpm contact` is mode F only: implicit contact is decided with phase 8's seam"
+                " (ADR 232 §9; 232m K1)") in out, out[-2000:]
+E       AssertionError: STEP 0 OK null
+E         STEP 1 OK null
+E         STEP 2 OK null
+E         STEP 3 OK null
+E         STEP 4 OK null
+E         STEP 5 OK 256
+E         STEP 6 OK 256
+E         STEP 7 OK 256
+E         STEP 8 OK 256
+E         STEP 9 OK null
+E         STEP 10 OK null
+E         STEP 11 EXC
+E         ERROR mpm analyze (matrixFree) -- `mpm contact` is mode F only: implicit contact is decided with phase 8's seam (ADR 232 \ufffd9; 232m K1).
+E         
+E       assert "`mpm contact` is mode F only: implicit contact is decided with phase 8's seam (ADR 232 \xa79; 232m K1)" in "STEP 0 OK null\\nSTEP 1 OK null\\nSTEP 2 OK null\\nSTEP 3 OK null\\nSTEP 4 OK null\\nSTEP 5 OK 256\\nSTEP 6 OK 256\\nSTEP 7 ...(matrixFree) -- `mpm contact` is mode F only: implicit contact is decided with phase 8's seam (ADR 232 \ufffd9; 232m K1).\\n"
+
+test_ladruno_mpm_contact_engine.py:227: AssertionError
+=========================== short test summary info ===========================
+FAILED test_ladruno_force_beam_column.py::test_ladruno_imk_beam_3d_simultaneous_biaxial_and_shear_hinge_softening
+FAILED test_ladruno_mpm_contact_engine.py::test_mode_a_refuses_a_row - Assert...
+FAILED test_ladruno_mpm_contact_engine.py::test_matrix_free_refuses_a_row - A...
+3 failed, 523 passed, 1 xfailed in 2396.06s (0:39:56)

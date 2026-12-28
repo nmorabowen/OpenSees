@@ -1,0 +1,28 @@
+WP-260f4 timing, 2026-12-27. One exclusive cluster node (AMD Ryzen 9 5950X, 16 cores), GCC 11.4, oneMKL 2024.2.
+before = 4b82b4f8b (the ladruno commit in this branch); after = 16d507220. Same recipe, one run at a time.
+Profiler off, wall time of the deck's steps after one warm-up step, median of n. Order before / after / after / before.
+180 runs, none failed. Load from other processes during a run: at most 0.34 % (limit 10 %).
+
+deck                    size  threads  before s   after s   before/after   spread b/a %   n
+d5_mcft_2cld12          S     1         8.658     8.671     0.999          1.3 / 0.7      12
+d5_mcft_2cld12          S     4         8.744     2.800     3.122          0.2 / 0.5       6
+d5_mcft_2cld12          S     8         8.806     2.871     3.067          0.5 / 0.9       6
+d3a_explicit_cdl_cpml   S     1         3.250     3.233     1.005          1.0 / 0.9       6
+d3a_explicit_cdl_cpml   S     8         2.131     1.842     1.157          0.4 / 1.0       6
+d3c_explicit_sms_cons   S     1         1.063     1.024     1.038          3.4 / 0.6       6
+d3c_explicit_sms_cons   S     8         0.251     0.246     1.018          6.3 / 3.9       6
+d1a_brick_sanisand      S     1         5.926     5.866     1.010          1.0 / 0.3       6
+d1a_brick_sanisand      S     8         0.820     0.818     1.003          1.2 / 1.6       6
+d1b_brick_concrete3d    S     1         1.853     1.867     0.992          1.0 / 2.0       6
+d1b_brick_concrete3d    S     8         0.405     0.406     0.997          3.5 / 4.8       6
+d1b_brick_concrete3d    L     1        12.867    12.978     0.991          0.2 / 0.0       3
+d1b_brick_concrete3d    L     8         2.518     2.522     0.998          0.9 / 1.1       3
+d6a_shell_asdq4         S     1         1.422     1.451     0.980          0.7 / 2.2       6
+d6a_shell_asdq4         S     8         0.284     0.283     1.004          4.1 / 3.9       6
+
+run_profiles.py --full --only d5_mcft_2cld12 --threads 8 --max-load 10.0 (profiler on), wall s of 3 repeats:
+1t_coarse   before 8.701 8.674 8.661   after 8.675 8.673 8.673
+nt_coarse   before 8.813 8.805 9.134   after 2.872 2.879 2.846
+
+At 1 thread the change does nothing (ladruno_loopChunk returns the caller's chunk), so the 0.98 to 1.04 there is the
+difference between two builds. The gain of d3a at 8 threads was not predicted, and its cause has not been traced.
