@@ -486,13 +486,23 @@ not count.
 - **LadrunoHS with `-implex` saves its corrected stress**, and the run answers the extrapolated one. After steps in stage 1
   every `mpm particleResponse` has a WARNING (one two-phase deck: `stress` 2.689 for -2.329), and in plane strain `sigZZ` is
   NaN. `mpm particleData sig` has the stress of the run. LadrunoHS without `-implex` has its stress at once.
-- **LadrunoSANISAND with `-implex`** has its stress at once, but `implexError` and `implexDetail` read 0, with a WARNING. Its
-  first step can take another path than the run (#1631).
+- **LadrunoSANISAND** has its stress at once. With `-implex`, `implexError` and `implexDetail` (also written `ImplexError`,
+  `ImplexDetail`) read 0, with a WARNING.
 
-The next step puts all of these answers right. Nothing is said about these: after `wipe` and `restore`, `mpm info dtHistory` is
-empty and the counters of LadrunoSANISAND (`ladrunoSubsteps`, `implexGuards`, `avgImplexError`) start again. Nor about a save
-that was made before the first step: the tangent and the pencils then answer at once, and not always as in the run (LadrunoHS
-in stage 1: pencil 0.00104 for 0.00179). In both modes, a database older than pack
+The next step puts all of these answers right, except `dualTangent` of LadrunoSANISAND, a diagnostic answer: in mode F, with
+scheme 2, 300 of 5760 values were not those of the run six steps after the restore, without a message.
+
+Nothing is said about these:
+
+- **`mpm info dtHistory` and the counters of LadrunoSANISAND** (`ladrunoSubsteps`, `implexGuards`, `avgImplexError`) start
+  again, after `wipe`, and also when a restore without it makes the model anew (the list is below).
+- **The first step of LadrunoSANISAND** can take another path than the run (#1631), with `-implex` the stress too: 2e-5 off from
+  the second step on in one deck. Without it, `alpha_in` was up to 1 % off after the first step (scheme 2, matrix-free) and the
+  stress was the same to 1e-9. With `-reversalTol 0 -reversalRel 0` in both runs there was no such difference.
+- **A save that was made before the first step:** the tangent and the pencils then answer at once, and not always as in the run
+  (LadrunoHS in stage 1: pencil 0.00104 for 0.00179).
+
+In both modes, a database older than pack
 version 11 whose DruckerPrager has `H` not 0 and `theta` below 1 carries a back stress of the wrong sign
 (#1457): one WARNING says so, at the restore or, for the assembled solver, where the state is first used
 (`mpm analyze`, `mpm debug assemble`, a new save), and where the material has yielded the run must be done

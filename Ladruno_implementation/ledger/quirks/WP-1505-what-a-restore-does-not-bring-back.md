@@ -27,8 +27,8 @@ status: "open"
 | `20NodeBrick`, `TenNodeTetrahedron` after `wipe` or in a new process | the first ends the process, the second is refused (#1629) | a restore in place |
 | `BezierTri6`, `BezierTet10` with `J2Plasticity` | the next step does not converge, in place too (#1629) | none |
 | sensitivities (DDM) of a transient run | wrong after steps in between and after `wipe`: 36.0 and 18.9 for 27.8. The displacements are right, and so are the sensitivities of a static run | none |
-| `LadrunoSANISAND` with `-implex` | the first step can take another path; from the second on the stress is off by 2e-5 in one MPM deck (#1631) | `-reversalTol 0 -reversalRel 0` in both runs: exact in that deck |
-| a multistep integrator (`CentralDifference`, `ExplicitDifference`, `Houbolt`, `BackwardEuler`, `TRBDF2`) | starts again when anything was changed since the save | see the quirk of WP-1509 |
+| `LadrunoSANISAND`, with `-implex` the stress too | the first step can take another path (#1631). With `-implex` the stress is off by 2e-5 from the second step on in one MPM deck. Without it `alpha_in` was up to 1 % off after that step in another one, and the stress was the same to 1e-9 | `-reversalTol 0 -reversalRel 0` in both runs: the same to 1e-9 in the second deck, exact in the first |
+| a multistep integrator (`CentralDifference`, `ExplicitDifference`, `Houbolt`, `BackwardEuler`, `TRBDF2`, `TRBDF3`), `CentralDifferenceNoDamping`, `ExplicitDifferenceStatic`, and with Rayleigh damping `CentralDifferenceLadruno`, `CentralDifferenceSMS`, `CentralDifferenceSMSConsistent` | starts again when a step was made since the save, or `setNodeDisp`, `setNodeVel` or `setNodeAccel -commit`; in OpenSeesMP some do it after every restore | see the quirk of WP-1509 |
 | a database with a `save 0` whose file `<database>.IDs.1.0` is damaged | every number is refused; the message names the file | delete that file |
 | `printA` after a change of the model, before the next step | can end the process (#1618). After a `restore` it refuses and nothing ends | one step, then `printA` |
 | an element that `ladrunoActivate off` switched off | is on again (#1514) | switch it off again |

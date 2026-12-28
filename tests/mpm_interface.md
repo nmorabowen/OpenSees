@@ -392,8 +392,8 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   has to fit into what is left: `ERROR mpm restart pack -- version <v>, <n> numbers: it ends early | it has numbers
   left over (<k> read): refused as corrupt`. A version that adds fields must raise the number.
 - **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4, with a new file name: the old
-  name empties the file); after `wipe` `info dtHistory` (empty) and the counters that LadrunoSANISAND keeps
-  (`ladrunoSubsteps`, `implexGuards`, `avgImplexError`: they start again); the last step's
+  name empties the file); after `wipe`, and when the restore makes the model anew, `info dtHistory` (empty) and the
+  counters that LadrunoSANISAND keeps (`ladrunoSubsteps`, `implexGuards`, `avgImplexError`: they start again); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the
   drained pencil is recomputed, and route S computes its limit once more after the first complete step, WP-1505); Parameters (a database holds none, WP-1505, #1252: `Domain` sends 0 of them to a
@@ -416,7 +416,8 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   (`particleData sigZZ`, `particleResponse`) equal it after every continued step (some vanilla materials
   restore their committed state but not their stress or tangent caches, e.g. DruckerPrager's `mSigma` /
   `mCep`; the next step recomputes them). Two materials are not exact there: LadrunoHS with `-smallStrain`
-  (up to 2e-10 off) and LadrunoSANISAND with `-implex` (#1631).
+  (up to 2e-10 off) and LadrunoSANISAND (#1631: `alpha_in` and the reseats of the first step, with `-implex` the stress
+  too; `dualTangent`, for more than the first step).
   Every mode and solver says what is not there until a step is complete; one that is refused or fails does not
   count (WP-1505). `particleResponse` answers with a WARNING
   - for any response of DruckerPrager and LadrunoJ2;
@@ -424,7 +425,8 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
     `ElasticIsotropic`, because no material saves its tangent;
   - for any response of LadrunoHS with `-implex` after a step in stage 1: the record has the corrected stress, the run
     answers the extrapolated one;
-  - for `implexError` and `implexDetail` of LadrunoSANISAND with `-implex` in stage 1, which read 0.
+  - for `implexError` and `implexDetail` (also `ImplexError`, `ImplexDetail`) of LadrunoSANISAND with `-implex` in stage 1,
+    which read 0.
 
   `particleData sigZZ` is NaN in plane strain for DruckerPrager, LadrunoJ2 and that LadrunoHS. `criticalTimeStep
   drainedPencil` and `undrainedPencil` are refused for every material but `ElasticIsotropic`; route S's own step limit

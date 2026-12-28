@@ -11,14 +11,14 @@ files: ["`SRC/database/FileDatastore.cpp`", "`SRC/database/FileDatastore.h`", "`
 | `SRC/database/FE_Datastore.h` | `tagInUse`, `virtual void lastTagLost()` (empty), `getDomain`, and `sameAsStored`: are the live components the ones of a stored list? | |
 | `SRC/database/TclDatabaseCommands.cpp` | #1540: `restore` calls `ladrunoTclAfterRestore`, also when it failed. | |
 | `SRC/domain/domain/Domain.cpp` | #1541: in a database the lists of the components go with every save, under its number and the negative database tag; slot 0 of the header is `-1 - stamp` then, and a header of an older build is read as before. In place only when the stamp is the saved one and the live components are those of the list. #1252: a datastore gets 0 Parameters, and none is read from one. `sendSelf` refuses a model that is a part of a save. #1540: `ladrunoRestored`, and `ladrunoStateTags`: the numbers of all saves that hold the present state. The stream between processes does not change. | |
-| `SRC/domain/domain/Domain.h` | The members and `ladrunoTakeRestored`, `ladrunoPatternRebuilt`, `ladrunoRestoreFailed`, `ladrunoStateChanged`. | |
+| `SRC/domain/domain/Domain.h` | The members and `ladrunoTakeRestored`, `ladrunoTakeBegun` (had the restore that failed begun to receive the model?), `ladrunoPatternRebuilt`, `ladrunoRestoreFailed`, `ladrunoStateChanged`. | |
 | `SRC/domain/component/Parameter.cpp` | #1630: two constructors set the value to 0. A Parameter on a name that its element does not know answered what the memory held. | |
 | `SRC/domain/pattern/LoadPattern.cpp` | #1541, #1544: the same for the lists of loads and SPs; a pattern that makes its SPs anew tells the Domain (#1540). The record under `(dbTag, 0)`, which nobody read, is gone. | |
 | `SRC/domain/pattern/PathSeries.cpp` | #1541, #1577: the path goes with every save, not with the first one only. | |
 | `SRC/domain/node/Node.cpp` | #1541: velocity, acceleration, mass, load and increments that the save does not hold go to zero. #1505: three failed receives return -1; they returned the 0 of the receive before. | |
 | `SRC/analysis/analysis/StaticAnalysis.cpp` | #1540: `ladrunoDomainRestored`: drops the model of the analysis after a restore that made the objects anew; a WARNING for the path-following integrators. `ladrunoSetUpAgain`: for OpenSeesMP, a new set-up at the next step on every rank. | |
 | `SRC/analysis/analysis/StaticAnalysis.h` | Their declarations. | |
-| `SRC/analysis/analysis/DirectIntegrationAnalysis.cpp` | #1540: the same; also after a restore in place it sets itself up again at the next step, because the integrator holds the last response. `ladrunoSetUpAgain` as above. | |
+| `SRC/analysis/analysis/DirectIntegrationAnalysis.cpp` | #1540: the same; also after a restore in place it sets itself up again at the next step, because the integrator holds the last response. `ladrunoSetUpAgain` as above. A WARNING for `CentralDifferenceNoDamping`, once in a restore, from the one or the other. | |
 | `SRC/analysis/analysis/DirectIntegrationAnalysis.h` | Their declarations. | |
 | `SRC/analysis/algorithm/equiSolnAlgo/EquiSolnAlgo.h` | #1540: `virtual void ladrunoDomainRestored()`, empty. | |
 | `SRC/analysis/algorithm/equiSolnAlgo/ModifiedNewton.h` | #1540: `-factoronce` makes its factor again after a restore: the set-up empties the matrix. | |
