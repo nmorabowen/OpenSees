@@ -36,6 +36,14 @@ def _section(layers, steel=('Steel02', 420e3, 200e6, 0.02, 18.0, 0.925, 0.15)):
     elif layers == 'elastic':
         ops.nDMaterial('ElasticIsotropic', 1, 3e7, 0.2)
         pack = (1, 0.05) * 4
+    elif layers == 'orthotropic':       # x bars in the middle plane, y bars outside, a filler of 1 kN/m2 between
+        ops.uniaxialMaterial('Steel02', 1, 200e3, 200e6, 0.01, 18.0, 0.925, 0.15)
+        ops.uniaxialMaterial('Elastic', 2, 200e6)
+        ops.nDMaterial('PlateRebar', 3, 1, 0.0)
+        ops.nDMaterial('PlateRebar', 4, 2, 90.0)
+        ops.nDMaterial('ElasticIsotropic', 5, 1.0, 0.0)
+        ops.nDMaterial('PlateFiber', 6, 5)
+        pack = (4, 0.02, 6, 0.07, 3, 0.02, 6, 0.07, 4, 0.02)
     else:
         ops.nDMaterial('ASDConcrete3D', 1, 3e7, 0.2, *LAWS)
         ops.nDMaterial('PlateFromPlaneStress', 2, 1, 1.25e7)
@@ -98,9 +106,10 @@ def _apart(a, b):
     return max(abs(a[k] - b[k]).max() / abs(a[k]).max() for k in a)
 
 
-def _open_residual():
+def _open_residual(bending=0.0):
     """The residual of the internal DOFs, the integral of BQ^T N over each shell, over the same
-    integral with every term positive. BQ after the paper of AGQ6-I: area coordinates, minus its mean."""
+    integral with every term positive. BQ after the paper of AGQ6-I: area coordinates, minus its mean.
+    `bending`: the terms count the largest moment too, times this (1/m)."""
     G = 1.0 / 3.0 ** 0.5
     worst = 0.0
     for e in ops.getEleTags():
@@ -132,9 +141,11 @@ def _open_residual():
                 B[:, 2 * i:2 * i + 2] = [[nx, 0.0], [0.0, ny], [ny, nx]]
             BQ.append(B)
         mean = sum(B * a for B, a in zip(BQ, dA)) / sum(dA)
-        N = np.array(ops.eleResponse(e, 'stresses')).reshape(4, 8)[:, :3]
-        terms = [((B - mean).T * n * a) for B, n, a in zip(BQ, N, dA)]
-        worst = max(worst, abs(sum(t.sum(axis=1) for t in terms)).max() / sum(abs(t).sum(axis=1) for t in terms).max())
+        S = np.array(ops.eleResponse(e, 'stresses')).reshape(4, 8)
+        terms = [((B - mean).T * n * a) for B, n, a in zip(BQ, S[:, :3], dA)]
+        size = sum(abs(t).sum(axis=1) for t in terms)
+        size = size + bending * sum(abs(B - mean).sum(axis=0) * m * a for B, m, a in zip(BQ, abs(S[:, 3:6]).max(axis=1), dA))
+        worst = max(worst, abs(sum(t.sum(axis=1) for t in terms)).max() / size.max())
     return worst
 
 
@@ -499,6 +510,40 @@ def test_a_slab_does_not_iterate_on_round_off():
         assert ops.analyze(1) == 0
     N, M = (np.concatenate([_forces(e)[:, k:k + 3] for e in ops.getEleTags()]) for k in (0, 3))
     assert abs(N).max() < 3e-11 * abs(M).max(), abs(N).max() / abs(M).max()
+
+
+@pytest.mark.parametrize('layers', ['concrete', 'j2', 'orthotropic'])
+def test_bending_does_not_hide_the_residual(layers):
+    """Distorted shells with random displacements and rotations, far past cracking or yield. The solver ends at 1e-9 of
+    the terms of the membrane forces and of the moments, the moments times 3 / h, or up to 4 times that. The h comes
+    from the stiffness of the section in x. The orthotropic one has next to none in bending: with a limit of 400
+    times in place of 4 some of its shells are left open by 2e-7, without a limit by 6e-6."""
+    worst = []
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        ops.wipe()
+        ops.model('basic', '-ndm', 3, '-ndf', 6)
+        for n, (x, z) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1)), 1):
+            dx, dz = 0.12 * rng.uniform(-1, 1, 2)
+            ops.node(n, float(x + dx), 0.0, float(z + dz))
+        _section(layers)
+        ops.element('ASDShellQ4', 1, 1, 2, 3, 4, 10)
+        ops.timeSeries('Linear', 1)
+        ops.pattern('Plain', 1, 1)
+        for n in range(1, 5):
+            for dof, size in enumerate((2e-3, 0.0, 2e-3, 0.1, 0.0, 0.1), 1):
+                ops.sp(n, dof, float(size * rng.uniform(-1, 1)))
+        ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Transformation')
+        ops.test('NormDispIncr', 1e-12, 50, 0); ops.algorithm('Newton')
+        ops.integrator('LoadControl', 0.1); ops.analysis('Static', '-noWarnings')
+        worst.append(0.0)
+        for step in range(10):
+            assert ops.analyze(1) == 0, (seed, step)
+            worst[-1] = max(worst[-1], _open_residual(bending=4 * 3 / 0.2))
+        strains = np.array(ops.eleResponse(1, 'strains')).reshape(4, 8)
+        assert abs(strains[:, :3]).max() > 1e-3 and abs(strains[:, 3:6]).max() > 0.02, seed    # they were applied
+    print('BENT', layers, ' '.join('%.0e' % w for w in worst))
+    assert max(worst) < 5e-9
 
 
 @pytest.mark.parametrize('integrator, algorithm', [(('Newmark', 0.5, 0.25), 'Linear'), (('HHT', 0.7), 'Newton')])
