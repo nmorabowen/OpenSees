@@ -2,15 +2,15 @@
 
 ADR: Ladruno_implementation/214_ladruno_rsa_per_mode_output_adr.md, D10.
 
-Without -linear the command runs one revert / update / set / update pass per
-(direction, mode); with it, one pass per mode at the direction of largest
-|Gamma|, scaled to the others by Gamma_d / Gamma_ref, and a self-check pass
-at -1/2 the amplitude that refuses the call when the touched elements are not
-linear about the committed state.
+Without -linear the command evaluates every (direction, mode); with it, each
+mode once at the direction of largest |Gamma|, scaled to the others by
+Gamma_d / Gamma_ref, and a self-check at -1/2 the amplitude that refuses the
+call when the response does not scale. Since #1621 (D11) the response is the odd
+part, two passes; -oneSided is the one-pass increment these tests began with.
 
-  (a) flag off: byte-identical to the build before WP-223. The baseline
-      tests/data/wp223_rsa_flagoff_golden.json was recorded on ladruno
-      d56fbfc48 (no WP-223); it also stores a fingerprint of the modal input
+  (a) -oneSided: byte-identical to the default of the build before #1621. The
+      baseline tests/data/wp223_rsa_flagoff_golden.json was recorded there
+      (ladruno 0997e3845); it also stores a fingerprint of the modal input
       (eigenvalues, eigenvectors, modalProperties), and a case whose input
       differs on this platform is skipped, not compared;
   (b) flag on agrees with flag off on linear models: the shell / Timoshenko
@@ -268,29 +268,30 @@ def _golden_cases():
             ('frame_pdelta', frame_pdelta)]
 
 
-def write_golden():
-    """record the baseline on a build WITHOUT WP-223 (see the module doc)"""
+def write_golden(extra=('-oneSided',)):
+    """record the baseline (see the module doc); extra=() on a build before
+    #1621, whose default is the one-sided increment"""
     rows = {}
     for name, build in _golden_cases():
         args = build()
         fp = _fingerprint()
-        rows[name] = {'fingerprint': fp, 'out': _hex(ops.responseSpectrumPerMode(*args))}
+        rows[name] = {'fingerprint': fp, 'out': _hex(ops.responseSpectrumPerMode(*args, *extra))}
     GOLDEN.write_text(json.dumps({
-        'note': 'responseSpectrumPerMode flag-off outputs, float.hex, recorded on a build '
-                'without WP-223; tests/test_wp223_rsa_per_mode_linear.py write_golden()',
+        'note': 'responseSpectrumPerMode one-sided outputs (the default before #1621), '
+                'float.hex; tests/test_wp223_rsa_per_mode_linear.py write_golden()',
         'build': str(ops.ladrunoBuild()), 'platform': sys.platform, 'rows': rows}, indent=1))
 
 
 # --------------------------------------------------------------------------- (a)
 @pytest.mark.parametrize('name', [c[0] for c in _golden_cases()])
-def test_a_flag_off_is_byte_identical_to_the_build_before(name):
+def test_a_one_sided_is_byte_identical_to_the_default_before_1621(name):
     gold = json.loads(GOLDEN.read_text())
     row = gold['rows'][name]
     args = dict(_golden_cases())[name]()
     if _fingerprint() != row['fingerprint']:
         pytest.skip(f'{name}: the modal input differs from the {gold["platform"]} '
                     f'baseline on this platform; byte identity is checked on the same input only')
-    got = _hex(ops.responseSpectrumPerMode(*args))
+    got = _hex(ops.responseSpectrumPerMode(*args, '-oneSided'))
     assert set(got) == set(row['out'])
     for k in got:
         assert got[k] == row['out'][k], k
@@ -305,26 +306,23 @@ def test_b_shell_tower_flag_on_equals_flag_off(transf, shell):
     off = _run(*args)
     on = _run(*args, '-linear')
     err = _kind_err(on, off, 6)
-    tol = 1e-9 if transf == 'Linear' else PDELTA_TOL
-    assert max(err.values()) <= tol, err
+    assert max(err.values()) <= 1e-9, err
     for k in ('inertia:all', 'inertia:st2'):
         assert np.array_equal(on[k], off[k]), k               # inertia: same code
     _assert_scaled_exactly(on)
     assert list(on['linearCheckModes']) == [1]
     assert on['linearCheckError'][0] <= on['linearTol'][0] == 1e-6
     assert 'linearCheckError' not in off
+    # #1621: linear members (frozen -pDelta shells included) keep their forces
+    if transf == 'Linear':
+        one = _run(*args, '-oneSided')
+        assert max(_kind_err(off, one, 6).values()) <= 1e-12
 
 
-# The PDelta transformation is not linear about the committed state: it
-# multiplies the trial axial force (committed + increment) by the trial chord
-# drift, so the increment carries dP x dDelta (ledger quirk WP-223). In the
-# tower the walls carry the overturning and the tolerance holds; in a pure
-# frame it does not, see test_c_pdelta_frame...
-PDELTA_TOL = 1e-6
-
-
-def test_b_elastic_frame_flag_on_equals_flag_off():
-    args = [*SPEC, '-dir', 1, 2, *_frame3d('Linear')]
+@pytest.mark.parametrize('transf', ['Linear', 'PDelta'])
+def test_b_elastic_frame_flag_on_equals_flag_off(transf):
+    """PDelta members too since #1621: the odd part has no dP x dDelta"""
+    args = [*SPEC, '-dir', 1, 2, *_frame3d(transf)]
     off = _run(*args)
     on = _run(*args, '-linear', '-linearCheck', 'all')
     err = _kind_err(on, off, 6)
@@ -406,13 +404,14 @@ def test_c_symmetric_yielding_spring_is_refused():
         assert np.array_equal(off[k], again[k]), k
 
 
-def test_c_pdelta_frame_is_second_order_and_refused():
-    """the exact path itself is not linear in the amplitude (dP x dDelta,
-    the same for any preload P), so -linear refuses it at the default
+def test_c_one_sided_pdelta_frame_is_second_order_and_refused():
+    """the one-sided path itself is not linear in the amplitude (dP x dDelta,
+    the same for any preload P), so -linear -oneSided refuses it at the default
     tolerance; with the tolerance raised past that measured gap it agrees
-    with the exact path to about that gap"""
+    with the one-sided path to about that gap"""
     for P in (4.0e5, 1.0e5):
         args = _frame3d('PDelta', P=P)
+        args = [*args, '-oneSided']
         one = _run(*SPEC, '-dir', 1, 2, *args)
         half = _run(*SPEC, '-scale', 0.5, '-dir', 1, 2, *args)
         x, y = one['reaction:edge'][..., :3], 2.0 * half['reaction:edge'][..., :3]
@@ -507,5 +506,5 @@ def test_d_classic_tcl_parity(tmp_path):
 
 if __name__ == '__main__':
     if '--write-golden' in sys.argv:
-        write_golden()
+        write_golden(() if '--before-1621' in sys.argv else ('-oneSided',))
         print('wrote', GOLDEN)

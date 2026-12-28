@@ -29,7 +29,7 @@
 //       <-reactionSet $name $node.. <-about ..>> ...
 //       <-eleGroup $name -ele $ele.. <-cut $node..> <-about ..>> ...
 //       <-inertia $name $node.. <-about ..>> ...
-//       <-linear <-linearTol $tol> <-linearCheck ($m1 $m2 .. | all)>>
+//       <-linear <-linearTol $tol> <-linearCheck ($m1 $m2 .. | all)>> <-oneSided>
 //
 // Per mode k and direction d the amplitude is the one responseSpectrumAnalysis
 // -mode k -increment imposes (ADR 213 D3b Sa-period override included):
@@ -44,25 +44,36 @@
 //     ele:<name>       sum of the resisting forces (eleForce) of the group's
 //                      elements at its cut nodes (all nodes without -cut)
 //     inertia:<name>   sum of the modal inertia forces M phi s Gamma Sa
-// each by component (Fx Fy Fz Mx My Mz in 3D, Fx Fy Mz in 2D), as the
-// INCREMENT over the committed state, flat [dir][mode][component]. -about adds
-// r x F about the point to the moments of the group it follows.
-// The domain is left at its committed state.
+// each by component (Fx Fy Fz Mx My Mz in 3D, Fx Fy Mz in 2D), flat
+// [dir][mode][component]. -about adds r x F about the point to the moments of
+// the group it follows. The domain is left at its committed state.
+//
+// Ladruno #1621 (ADR 214 D11): a force F of mode k is the ODD part of the
+// response about the committed state c,
+//     dF = ( F(c + u_k,d) - F(c - u_k,d) ) / 2
+// A mode has no sign, so its force has to change sign with it. The one-sided
+// increment F(c + u) - F(c) also holds the even terms, e.g. the dP x dDelta of
+// geomTransf PDelta members, which no signed combination can use. The odd part
+// keeps every first-order term (P0 x dDelta, dP x Delta0). Cubic and higher odd
+// terms stay: a Corotational or yielding member still does not scale. It takes
+// two element passes per (direction, mode). -oneSided returns F(c + u) - F(c),
+// one pass, the quantity of -mode k -increment.
 //
 // Ladruno WP-223 (ADR 214 D10): -linear evaluates each mode ONCE, at the
 // direction of largest |Gamma_k,d|, and scales the element-based outputs to
 // the other directions by Gamma_k,d / Gamma_k,ref (exact zeros where
-// Gamma_k,d = 0): 2 element updates per mode instead of 2 per (direction,
-// mode). That is valid only if the touched elements respond linearly about
+// Gamma_k,d = 0): the passes of one direction, whatever their number. That is
+// valid only if the touched elements respond linearly about
 // the committed state, so the command checks it: for the -linearCheck modes
 // (default the first mode with a non-zero amplitude) it also evaluates the
 // mode at -1/2 of the reference amplitude, and refuses the call when -2 x
 // that response differs from the reference response by more than
 // -linearTol (default 1e-6) of the summed magnitude of that output
 // component's terms (floored at 1e-6 of the terms of the total forces, the
-// round-off floor over a preload). -1/2 catches both even (P-Delta, corotational) and odd
-// (symmetric yielding) nonlinearity. Inertias are exact either way. Without
-// -linear the per-(direction, mode) loop is unchanged.
+// round-off floor over a preload). The check is on the quantity returned: the
+// odd part has no even term left, so a P-Delta frame passes and -1/2 catches the
+// cubic ones (corotational, yielding); with -oneSided it catches both. Inertias
+// are exact either way.
 
 #include <ResponseSpectrumAnalysis.h>
 #include <LadrunoRitzKernel.h>
@@ -265,6 +276,7 @@ OPS_LadrunoResponseSpectrumPerMode(void)
     double linTol = 1.0e-6;
     std::vector<int> linCheck;
     bool linCheckAll = false, haveLinCheck = false, haveLinTol = false;
+    bool oneSided = false;                // #1621: F(c + u) - F(c), not the odd part
 
     while (OPS_GetNumRemainingInputArgs() > 0) {
         const char* opt = OPS_GetStringFromAll(tok, sizeof(tok));
@@ -380,6 +392,9 @@ OPS_LadrunoResponseSpectrumPerMode(void)
         }
         else if (o == "-linear") {
             linear = true;
+        }
+        else if (o == "-oneSided") {
+            oneSided = true;
         }
         else if (o == "-linearTol") {
             int one = 1;
@@ -685,20 +700,34 @@ OPS_LadrunoResponseSpectrumPerMode(void)
         opserr << CMD << ": revertDomainToLastCommit failed\n";
         return -1;
     }
-    // (the revert updated the whole domain once: F0 is the committed force)
-    std::vector<Vector> F0(touched.size()), Ft(touched.size());
-    for (size_t i = 0; i < touched.size(); ++i)
-        F0[i] = touched[i]->getResistingForce();
-    std::vector<double> R0(sup.size() * 6, 0.0), Rt(sup.size() * 6, 0.0);
-    for (size_t c = 0; c < supContrib.size(); ++c) {
-        const Contrib& b = supContrib[c];
-        for (int i = 0; i < b.ndf && i < 6; ++i)
-            R0[supOf[c] * 6 + i] += F0[b.ele](b.off + i);
+    // Every output is wDiff x (value of Ft - value of Fb): Ft at c + u and Fb at
+    // c - u, halved (#1621), or with -oneSided at c for the whole call (the
+    // revert above updated the whole domain once).
+    const double wDiff = oneSided ? 1.0 : 0.5;
+    std::vector<Vector> Ft(touched.size()), Fb(touched.size());
+    std::vector<double> Rb(sup.size() * 6, 0.0), Rt(sup.size() * 6, 0.0);
+    std::vector<std::vector<double>> Gb(eleGroups.size(), std::vector<double>(ncomp, 0.0));
+    auto sumSupports = [&](const std::vector<Vector>& F, std::vector<double>& R) {
+        std::fill(R.begin(), R.end(), 0.0);
+        for (size_t c = 0; c < supContrib.size(); ++c) {
+            const Contrib& b = supContrib[c];
+            for (int i = 0; i < b.ndf && i < 6; ++i)
+                R[supOf[c] * 6 + i] += F[b.ele](b.off + i);
+        }
+    };
+    auto sumBase = [&]() {
+        sumSupports(Fb, Rb);
+        for (size_t gi = 0; gi < eleGroups.size(); ++gi) {
+            std::fill(Gb[gi].begin(), Gb[gi].end(), 0.0);
+            for (const Contrib& b : eleContrib[gi])
+                addBlock(Gb[gi].data(), ncomp, &Fb[b.ele](b.off), b.ndf, b.node, eleGroups[gi]);
+        }
+    };
+    if (oneSided) {
+        for (size_t i = 0; i < touched.size(); ++i)
+            Fb[i] = touched[i]->getResistingForce();
+        sumBase();
     }
-    std::vector<std::vector<double>> G0(eleGroups.size(), std::vector<double>(ncomp, 0.0));
-    for (size_t gi = 0; gi < eleGroups.size(); ++gi)
-        for (const Contrib& b : eleContrib[gi])
-            addBlock(G0[gi].data(), ncomp, &F0[b.ele](b.off), b.ndf, b.node, eleGroups[gi]);
 
     // ---- outputs, flat [dir][mode][comp] -----------------------------------
     const size_t blk = (size_t)ndir * nm * ncomp;
@@ -720,9 +749,8 @@ OPS_LadrunoResponseSpectrumPerMode(void)
         for (size_t gi = 0; gi < eleGroups.size(); ++gi) dst[j++] = &outEle[gi][o];
     };
 
-    // one element pass of mode a at participation factor MPF, accumulated
-    // into the zeroed blocks dst[]
-    auto elemPass = [&](int a, double MPF) -> int {
+    // the element forces F at committed + u of mode a, participation factor MPF
+    auto trialPass = [&](int a, double MPF, std::vector<Vector>& F) -> int {
         const int k = modes[a] - 1;
         const double lambda = mp.eigenvalues()(k);
         const double mga = SaV[a];                  // the same in every direction
@@ -761,23 +789,29 @@ OPS_LadrunoResponseSpectrumPerMode(void)
                        << modes[a] << "\n";
                 return -1;
             }
-            Ft[i] = touched[i]->getResistingForce();
+            F[i] = touched[i]->getResistingForce();
+        }
+        return 0;
+    };
+
+    // the element-based outputs of mode a at participation factor MPF,
+    // accumulated into the zeroed blocks dst[]
+    auto elemPass = [&](int a, double MPF) -> int {
+        if (trialPass(a, MPF, Ft) < 0) return -1;
+        if (!oneSided) {
+            if (trialPass(a, -MPF, Fb) < 0) return -1;
+            sumBase();
         }
 
         int j = 0;
         if (needReactions) {
-            std::fill(Rt.begin(), Rt.end(), 0.0);
-            for (size_t c = 0; c < supContrib.size(); ++c) {
-                const Contrib& b = supContrib[c];
-                for (int i = 0; i < b.ndf && i < 6; ++i)
-                    Rt[supOf[c] * 6 + i] += Ft[b.ele](b.off + i);
-            }
+            sumSupports(Ft, Rt);
             auto addNode = [&](double* r, int s, const Group& g) {
                 const int nd = std::min(sup[s]->getNumberDOF(), 6);
                 // a reaction exists only on an SP-constrained DOF; at a free
                 // DOF the element sum is the mode's out-of-balance force
                 for (int i = 0; i < nd; ++i)
-                    fblk[i] = supMask[s * 6 + i] ? Rt[s * 6 + i] - R0[s * 6 + i] : 0.0;
+                    fblk[i] = supMask[s * 6 + i] ? wDiff * (Rt[s * 6 + i] - Rb[s * 6 + i]) : 0.0;
                 addBlock(r, ncomp, fblk.data(), nd, sup[s], g);
             };
             if (total) {
@@ -792,7 +826,7 @@ OPS_LadrunoResponseSpectrumPerMode(void)
             double* r = dst[j];
             for (const Contrib& b : eleContrib[gi])
                 addBlock(r, ncomp, &Ft[b.ele](b.off), b.ndf, b.node, eleGroups[gi]);
-            for (int i = 0; i < ncomp; ++i) r[i] -= G0[gi][i];
+            for (int i = 0; i < ncomp; ++i) r[i] = wDiff * (r[i] - Gb[gi][i]);
         }
         return 0;
     };
@@ -830,7 +864,7 @@ OPS_LadrunoResponseSpectrumPerMode(void)
     std::vector<double> linModes;
 
     if (!linear) {
-        // exact: one pass per (direction, mode)
+        // exact: every (direction, mode) at its own amplitude
         for (int d = 0; d < ndir && rc == 0; ++d) {
             for (int a = 0; a < nm && rc == 0; ++a) {
                 dstAt(((size_t)d * nm + a) * ncomp);
@@ -841,7 +875,7 @@ OPS_LadrunoResponseSpectrumPerMode(void)
         }
     }
     else {
-        // WP-223: one pass per mode at the direction of largest |Gamma|,
+        // WP-223: each mode once, at the direction of largest |Gamma|,
         // scaled to the others by Gamma_d / Gamma_ref
         std::vector<double> chk((size_t)nOut * ncomp);
         std::vector<double> sInc(chk.size()), sTot(chk.size());   // check term scales
@@ -854,7 +888,7 @@ OPS_LadrunoResponseSpectrumPerMode(void)
                 if (std::fabs(gamma[d * nm + a]) > gmax) { gmax = std::fabs(gamma[d * nm + a]); dRef = d; }
             return dRef;
         };
-        // the self-check of mode a: the pass at -1/2 the reference amplitude,
+        // the self-check of mode a: the response at -1/2 the reference amplitude,
         // x -2, against the reference outputs, per output component, relative
         // to the summed magnitude of its terms (a resultant that cancels by
         // equilibrium is round-off of its terms, not of itself), floored at
@@ -875,7 +909,7 @@ OPS_LadrunoResponseSpectrumPerMode(void)
                 for (size_t c = 0; c < supContrib.size(); ++c) {
                     const Contrib& b = supContrib[c];
                     for (int i = 0; i < b.ndf && i < 6; ++i) {
-                        aInc[supOf[c] * 6 + i] += std::fabs(Ft[b.ele](b.off + i) - F0[b.ele](b.off + i));
+                        aInc[supOf[c] * 6 + i] += wDiff * std::fabs(Ft[b.ele](b.off + i) - Fb[b.ele](b.off + i));
                         aTot[supOf[c] * 6 + i] += std::fabs(Ft[b.ele](b.off + i));
                     }
                 }
@@ -896,7 +930,7 @@ OPS_LadrunoResponseSpectrumPerMode(void)
             for (size_t gi = 0; gi < eleGroups.size(); ++gi, ++j)
                 for (const Contrib& b : eleContrib[gi]) {
                     for (int i = 0; i < b.ndf && i < 6; ++i)
-                        fblk[i] = std::fabs(Ft[b.ele](b.off + i) - F0[b.ele](b.off + i));
+                        fblk[i] = wDiff * std::fabs(Ft[b.ele](b.off + i) - Fb[b.ele](b.off + i));
                     addBlockAbs(&sInc[(size_t)j * ncomp], ncomp, fblk.data(), std::min(b.ndf, 6), b.node, eleGroups[gi]);
                     for (int i = 0; i < b.ndf && i < 6; ++i)
                         fblk[i] = std::fabs(Ft[b.ele](b.off + i));
@@ -917,7 +951,7 @@ OPS_LadrunoResponseSpectrumPerMode(void)
                         const std::string& key = g < 0 ? totalGroup.key
                             : g < (int)reactionSets.size() ? reactionSets[g].key
                             : eleGroups[g - reactionSets.size()].key;
-                        opserr << CMD << " -linear: the touched elements are not linear about the committed state"
+                        opserr << CMD << " -linear: the response does not scale with the mode's amplitude"
                                << " (mode " << modes[a] << ", " << key.c_str() << " component " << i + 1
                                << "): the response at -1/2 the amplitude, x -2, differs from it by " << err
                                << " of the component's terms, over -linearTol " << linTol
@@ -966,7 +1000,15 @@ OPS_LadrunoResponseSpectrumPerMode(void)
 
     // ---- publish --------------------------------------------------------------
     std::map<const char*, std::vector<double>> data;
-    std::deque<std::string> names;    // stable storage for the dynamic keys
+    // the map orders its keys by address, so the names sit in one buffer that
+    // never reallocates: the key order is the same in every call (#1621)
+    std::vector<char> names;
+    {
+        size_t len = 0;
+        for (const auto* gs : {&reactionSets, &eleGroups, &inertias})
+            for (const Group& g : *gs) len += g.key.size() + 1;
+        names.reserve(len);
+    }
     data["shape"] = {(double)ndir, (double)nm, (double)ncomp};
     for (int dd : dirs) data["dirs"].push_back(dd);
     for (int k : modes) data["modes"].push_back(k);
@@ -986,8 +1028,9 @@ OPS_LadrunoResponseSpectrumPerMode(void)
         data["linearTol"] = {linTol};
     }
     auto put = [&](const Group& g, std::vector<double>& v) {
-        names.push_back(g.key);
-        data[names.back().c_str()] = v;
+        const size_t at = names.size();
+        names.insert(names.end(), g.key.c_str(), g.key.c_str() + g.key.size() + 1);
+        data[names.data() + at] = v;
     };
     for (size_t gi = 0; gi < reactionSets.size(); ++gi) put(reactionSets[gi], outSet[gi]);
     for (size_t gi = 0; gi < eleGroups.size(); ++gi) put(eleGroups[gi], outEle[gi]);
