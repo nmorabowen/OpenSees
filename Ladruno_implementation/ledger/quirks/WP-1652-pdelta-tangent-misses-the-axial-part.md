@@ -2,6 +2,7 @@
 wp: WP-1652
 title: "geomTransf PDelta: at a lean the default tangent misses EA/L times the lean, and the whole one is unsymmetric"
 date: 2026-12-28
+pr: "#1660"
 ---
 ### `geomTransf PDelta`: one linear step from a leaning state is wrong, a mode is out of balance on its joints, Newton is linear and not quadratic
 
