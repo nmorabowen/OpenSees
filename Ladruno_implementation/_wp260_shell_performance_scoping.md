@@ -344,7 +344,7 @@ at reusing factors across steps.
 
 - One wall, monotonic push, one mesh family. Held-ratio runs exist on the laptop only. No cyclic run and no building.
 - Round-off alone moves the base shear of this wall by up to 0.5 % (issue #1415), so no comparison of two
-  builds can be tighter than that.
+  builds can be tighter than that. WP-260s found the source: the shell option `-drillingNL`, not the concrete.
 - The gains of items 3 and 4 are projections. PR #1334 was not re-timed here.
 - The evaluation counts in section 3 are read from the code, not counted at run time.
 - Scripts used (run driver, profile reader, both scratch kernels) are kept outside the repository, in

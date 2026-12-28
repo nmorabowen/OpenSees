@@ -130,7 +130,8 @@ public:
 		// regularizes the hardening curve according to the 'lch'
 		// characteristic length of the parent element, and the 'lch_ref'
 		// characteristic length of the input hardening curve
-		void regularize(double lch, double lch_ref);
+		// Ladruno WP-260s: from_storage = false if this instance still is the original law
+		void regularize(double lch, double lch_ref, bool from_storage = true);
 		// nullify previous regularization
 		void deRegularize();
 		// evaluate the hardening law at a certain strain
@@ -138,9 +139,10 @@ public:
 		// get max stress value
 		double computeMaxStress() const;
 		// serialization
-		int serializationDataSize() const;
-		void serialize(Vector& data, int& pos);
-		void deserialize(Vector& data, int& pos);
+		// Ladruno WP-260s: with_original = false leaves the copy of the original law, and the storage, out
+		int serializationDataSize(bool with_original = true) const;
+		void serialize(Vector& data, int& pos, bool with_original = true);
+		void deserialize(Vector& data, int& pos, bool with_original = true);
 		// properties
 		inline bool isValid() const { return m_valid; }
 		inline int tag()const { return m_tag; }
@@ -322,6 +324,13 @@ public:
 	// Ladruno WP-260r: -implexClock step
 	void setImplexClockStep(bool on) { implex_clock_step = on; }
 
+	// Ladruno WP-260s: -nativePlaneStress. getCopy("PlaneStress") returns a LadrunoASDConcretePS, not the generic wrapper
+	void setNativePlaneStress(bool on) { native_ps = on; }
+	// Ladruno WP-260s: the process-wide IMPL-EX error (maximum or average), which both classes feed and report
+	static void ladrunoAddImplexError(double x);
+	static double ladrunoImplexError(bool average);
+	static void ladrunoSetImplexError(bool average, double x);
+
 	// info
 	const char* getClassType(void) const { return "ASDConcrete3DMaterial"; };
 
@@ -371,6 +380,7 @@ public:
 	int getResponse(int responseID, Information& matInformation);
 
 private:
+	friend class LadrunoASDConcretePS;   // Ladruno WP-260s: reads the options when a plane-stress copy is made
 	// internal computation
 	int compute(bool do_implex, bool do_tangent);
 	double lublinerCriterion(double s1, double s2, double s3, double ft, double fc, double k1, double scale) const;
@@ -460,6 +470,9 @@ private:
 	// -shearRetention
 	double shear_retention = 0.0;
 	double shear_retention_eps0 = 1.0;
+	// Ladruno WP-260s: -nativePlaneStress
+	bool native_ps = false;
+	bool native_ps_warned = false;
 	Vector sr_normal = Vector(3);
 	Vector sr_normal_commit = Vector(3);
 	static void shearRetentionProjector(const double n[3], Matrix& P);

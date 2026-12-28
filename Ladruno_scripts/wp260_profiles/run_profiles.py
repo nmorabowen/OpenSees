@@ -401,6 +401,7 @@ def _run_child(args) -> int:
         "size": args.size,
         "family": cfg["family"],
         "constraints": cfg.get("constraints", "Transformation"),
+        "concrete": cfg.get("concrete"),   # options of the concrete, d6a/d6b only
         "mode": args.mode,
         "rep": args.rep,
         "threads": args.threads,
