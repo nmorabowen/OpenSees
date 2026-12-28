@@ -122,6 +122,11 @@ public:
         Matrix KQU_converged = Matrix(4, 24);
         bool at_commit = true;   // no update since the last commit
         bool reverted = false;   // the update that follows a revert, at U_converged, is due
+        // Ladruno WP-1573: KQQ_inv, KQU and KUQ are those of these nodes (local axes) and section
+        // tangents, and serve the next call that finds the same (forces and stiffness of an iteration)
+        bool condensed = false;
+        double nodes[12] = {};
+        double D[4][64];
         void keepCondensation() {
             Q_residual_converged = Q_residual;
             KQQ_inv_converged = KQQ_inv;
@@ -129,6 +134,7 @@ public:
         }
         void putBackCondensation() {
             Q_residual = Q_residual_converged;
+            condensed = false;   // Ladruno WP-1573
             KQQ_inv = KQQ_inv_converged;
             KQU = KQU_converged;
         }
@@ -225,6 +231,10 @@ private:
 
     void AGQIinitialize();
     bool AGQIupdate(const Vector& UL);   // Ladruno WP-1499: true if the condensation data stay
+    int AGQIsolve();   // Ladruno WP-1573
+    void AGQIresidual(double* R, double& scale);
+    int AGQItry(const double* q, double* R, double& scale);
+    void AGQIstiffness(double K[4][4]);
     void AGQIbeginGaussLoop(const ASDShellQ4LocalCoordinateSystem& reference_cs);
 
 private:

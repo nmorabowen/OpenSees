@@ -3,7 +3,8 @@
 The element condenses four internal DOFs. Their residual was cleared by every call of the
 element and formed only by one that asks for forces. `Newton` asks for the tangent right
 before it updates, so it corrected the internal DOFs with a residual of zero: the converged
-answer depended on the algorithm, on `betaK0`, on a refused step and on a restore.
+answer depended on the algorithm, on `betaK0`, on a refused step and on a restore. Now the
+element solves them itself in every update, at the displacements it is given.
 
 Two measures: the residual itself, integrated here from the stresses that the element reports,
 and the same analysis with other algorithms or with an interruption.
@@ -238,20 +239,21 @@ def test_an_interruption_leaves_no_trace(mesh, layers, algorithm, event, tmp_pat
     assert _apart(*states) < 1e-6
 
 
-@pytest.mark.parametrize('cells, size', [(2, 50.0), (4, 25.0)])
-def test_a_softening_bar_dissipates_its_fracture_energy(cells, size, monkeypatch):
+@pytest.mark.parametrize('cells, size, steps', [(2, 50.0, 400), (2, 50.0, 550), (4, 25.0, 200), (4, 25.0, 400)])
+def test_a_softening_bar_dissipates_its_fracture_energy(cells, size, steps, monkeypatch):
     """The bar of test_ladrunoRCConcrete_meshobj cracks in its weak end. Its energy is that of the same
     bar without the enhanced strains, which is the fracture energy that the law was given. With Newton
     the default shells gave twice that (1081 against 540): their enhanced strains stood still at a
-    residual of up to 7e-2."""
+    residual of up to 7e-2. Several numbers of steps, for the solver has to find its way out of the
+    uniform state, which balances but is not stable: one that stays there gives 884 or 1081 with some."""
     import test_ladrunoRCConcrete_meshobj as bar
     energy = []
     for options in ((), ('-noeas',)):
         element = ops.element
         with monkeypatch.context() as m:
             m.setattr(bar.ops, 'element', lambda kind, tag, *a: element(kind, tag, *a, *options))
-            _, e, steps = bar._run_bar(cells, cells // 2, size, True)
-        assert steps == 400
+            _, e, done = bar._run_bar(cells, cells // 2, size, True, nsteps=steps)
+        assert done == steps
         energy.append(e)
     assert energy[0] == pytest.approx(energy[1], rel=0.01)
 
@@ -280,3 +282,131 @@ def test_prescribed_displacements_do_not_hide_the_residual():
         assert ops.analyze(1) == 0
         worst = max(worst, _open_residual())
     assert worst < 1e-4           # open: 8e-2
+
+
+def _forces(e=1):
+    return np.array(ops.eleResponse(e, 'stresses')).reshape(4, 8)
+
+
+def test_a_uniform_shell_stays_uniform():
+    """A square shell pulled uniformly past its peak and to 90 % of damage. Uniform enhanced strains are zero, so
+    it is the shell without them. The solver must not make a crack out of round-off."""
+    answers = []
+    for options in ((), ('-noeas',)):
+        ops.wipe()
+        ops.model('basic', '-ndm', 3, '-ndf', 6)
+        for n, (x, z) in enumerate(((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)), 1):
+            ops.node(n, x, 0.0, z)
+        _section('concrete')
+        ops.element('ASDShellQ4', 1, 1, 2, 3, 4, 10, *options)
+        ops.timeSeries('Linear', 1)
+        ops.pattern('Plain', 1, 1)
+        for n in (1, 2, 3, 4):
+            for dof in range(1, 7):
+                ops.sp(n, dof, 3e-3 if dof == 3 and n > 2 else 0.0)
+        ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Transformation')
+        ops.test('NormDispIncr', 1e-9, 50); ops.algorithm('Newton')
+        ops.integrator('LoadControl', 0.02); ops.analysis('Static')
+        path = []
+        for _ in range(50):
+            assert ops.analyze(1) == 0
+            path.append(_forces())
+        answers.append(np.array(path))
+    with_eas, without = answers
+    size = abs(without).max()
+    assert abs(with_eas - with_eas[:, :1, :]).max() < 1e-9 * size
+    assert abs(with_eas - without).max() < 1e-9 * size
+
+
+def _cyclic_wall(algorithm, crack_planes, monkeypatch):
+    """The wall of test_wp308_asdshellq4_layered_cache, +-4 mm and 7 mm in steps of 1 mm: base shear of every step."""
+    import test_wp308_asdshellq4_layered_cache as deck
+    material = ops.nDMaterial
+
+    def law(kind, tag, *a):
+        if '-crackPlanes' in a and not crack_planes:
+            a = a[:a.index('-crackPlanes')] + a[a.index('-crackPlanes') + 4:]
+        return material(kind, tag, *a)
+
+    with monkeypatch.context() as m:
+        m.setattr(deck.ops, 'nDMaterial', law)
+        top = deck._build(nx=deck.TNX, nz=deck.TNZ)
+    ops.timeSeries('Linear', 1)
+    ops.pattern('Plain', 1, 1)
+    for n in top:
+        ops.load(n, 1.0, 0, 0, 0, 0, 0)
+    ops.system('UmfPack'); ops.numberer('RCM'); ops.constraints('Plain')
+    ops.test('NormDispIncr', 1e-5, 50, 0); ops.algorithm(algorithm)
+    shear = []
+    for steps, du in ((4, 1e-3), (8, -1e-3), (11, 1e-3)):
+        ops.integrator('DisplacementControl', top[0], 1, du)
+        ops.analysis('Static', '-noWarnings')
+        for _ in range(steps):
+            assert ops.analyze(1) == 0, (algorithm, len(shear) + 1)
+            shear.append(ops.getTime())
+    return np.array(shear)
+
+
+def test_a_cyclic_wall_does_not_depend_on_the_algorithm(monkeypatch):
+    """The end shear was 2.8 % apart, 216.5 kN with Newton and 210.6 with KrylovNewton."""
+    a, b = (_cyclic_wall(algorithm, False, monkeypatch) for algorithm in ('Newton', 'KrylovNewton'))
+    assert abs(a - b).max() < 0.005 * abs(a).max()
+
+
+def test_a_law_that_jumps_does_not_stop_the_wall(monkeypatch):
+    """With `-crackPlanes` the stress of ASDConcrete3D jumps where the nearest crack plane changes (#1623). No
+    enhanced strain balances a shell there. The element stays before the jump, and the wall goes on."""
+    shear = _cyclic_wall('KrylovNewton', True, monkeypatch)
+    assert len(shear) == 23 and np.isfinite(shear).all()
+
+
+def test_the_axes_of_the_section_do_not_matter():
+    """`-local` turns the axes of the section. With isotropic layers nothing else may change."""
+    states = []
+    for options in ((), ('-local', 0.6, 0.0, 0.8)):
+        _wall('distorted', 'j2', options)
+        state = _state(_push('j2', STEPS['j2']))
+        states.append({k: state[k] for k in ('path', 'disp')})
+    assert _apart(*states) < 1e-8
+
+
+def test_the_threads_give_the_same_bits():
+    """The update asks the sections for their forces and tangents now, and it runs on the threads."""
+    if ops.ladrunoThreads(4) < 4:
+        ops.ladrunoThreads(1)
+        pytest.skip('fewer than 4 threads')
+    states = []
+    try:
+        for threads in (1, 4):
+            _wall('distorted', 'concrete')
+            ops.ladrunoThreads(threads)
+            states.append(_state(_push('concrete', STEPS['concrete'])))
+    finally:
+        ops.ladrunoThreads(1)
+    assert _apart(*states) == 0.0
+
+
+@pytest.mark.parametrize('between', ['nothing', 'reactions'])
+def test_the_stiffness_follows_a_new_modulus(between):
+    """The element keeps its condensation matrices while the section tangents are the same. A modulus that changes
+    between two calls, with no update in between, must reach the next stiffness."""
+    def step(modulus, change=None):
+        _wall('distorted', 'elastic')
+        for e in ops.getEleTags():
+            ops.parameter(e, 'element', e, 'E')
+            ops.updateParameter(e, modulus)
+        _analysis(('LoadControl', 100.0), 'Linear')
+        assert ops.analyze(1) == 0
+        if change:
+            ops.reactions()
+            for e in ops.getEleTags():
+                ops.updateParameter(e, change)
+            if between == 'reactions':
+                ops.reactions()
+            ops.integrator('LoadControl', 0.0)
+            assert ops.analyze(1) == 0
+        return np.array([ops.nodeDisp(n) for n in ops.getNodeTags()])
+
+    old, new, changed = step(3e7), step(1e7), step(3e7, 1e7)
+    assert abs(old - new).max() > 0.5 * abs(new).max()
+    assert abs(changed - new).max() < 1e-9 * abs(new).max()
