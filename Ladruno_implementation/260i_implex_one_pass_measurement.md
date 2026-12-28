@@ -160,62 +160,76 @@ at most 2.3 %, except `RelativeNormUnbalance` at 16 threads: 17 %, because its i
 
 ## 2. What makes the wall building iterate
 
-**The concrete is not the cause.** With `-implex` in the concrete, in the bars and in the hinges, one solve per step gives the converged answer in all 24 steps of
-the ramp. As modelled, three things add solves: the energy test, `LoadControl`, and the `Hysteretic` hinges when they change branch.
+**The concrete is not the cause.** With `-implex` in the concrete, in the bars and in the hinges, one solve per step gives the converged answer in all 24 steps.
+As modelled, three things add solves: the energy test, `LoadControl`, and the `Hysteretic` hinges when they change branch.
 
-Model: 21,234 shells, 7,008 `LadrunoIMKBeam`, 24 steps to a roof displacement of about 1 m (3.1 m in the static push with `-drillingNL`), 1 thread, reproducible MKL **[M]**. "Ramp" is a transient push, "static" is
-`LoadControl`, "static by `Newmark`" is the same static push driven by `Newmark` without mass. Iterations are read from the saved norm of every iteration. The residual
-norm mixes N and N mm (as in section 1), and the energy is in N mm.
+**Setting for the model as it is:** `test NormUnbalance 1e3`, and for a static push `Newmark` without mass in place of `LoadControl`. It gives the converged displacements with 40 solves instead of 61 in
+the ramp and 45 instead of 82 in the static push. The times follow in section 3.
 
-**Separate causes, steps 1 to 11** (up to 200 mm of roof displacement), iterations until the residual norm is below 100, one change at a time:
+Model: 21,234 shells, 7,008 `LadrunoIMKBeam`, 24 steps to a roof displacement of about 1 m, 1 thread, reproducible MKL **[M]**. "Ramp" is a transient push, "static" is
+`LoadControl`, "static by `Newmark`" is the same static push driven by `Newmark` without mass. One step is 1/100 of the load, 4 times the step of the production run (400).
+Errors are the largest over the steps of the largest difference of **all nodes**, divided by the largest movement in that step, against `NormUnbalance` 100. Two such references with a preload
+changed by 1e-10 differ by 3e-9 (ramp) and 3e-10 (static). The residual norm mixes N and N mm (as in section 1), and the energy is in N mm.
+
+### Causes, one change at a time
+
+Iterations in 24 steps with `NormUnbalance` 100:
 
 | Change to the model | Ramp | Static | Static by `Newmark` |
 |---|---:|---:|---:|
-| none (bars `-implex`, hinges `Hysteretic`, linear drilling) | 11 | **22** | 11 |
-| `-drillingNL` in the core, as in production | 11 | 23 | |
-| hinges `-implex` | 11 | 22 | 11 |
-| bars elastic | 11 | | |
-| **bars implicit** (`ASDSteel1D` without `-implex`) | **43** | | |
-| `-noeas` also outside the core | 11 | 22 | |
-| enhanced strains in the core (with hinges `-implex`) | 11 | | |
+| none (bars `-implex`, hinges `Hysteretic`, linear drilling) | 40 | **60** | 45 |
+| `-drillingNL` in the core, as in production | 38 | 68 | |
+| **hinges `-implex`** | **24** | 48 | **24** |
+| hinges elastic | 24 | | |
+| hinges `-implex` and `-drillingNL` | 24 | | |
+| bars elastic | 39 | | |
+| **bars implicit** (`ASDSteel1D` without `-implex`) | **219** (up to 33 per step) | | |
+| `-noeas` also outside the core | 40 | | |
+| enhanced strains in the core | 41 | | |
 
-**All 24 steps**, iterations until the energy is below the tolerance:
+- **The hinges add 16 solves in the ramp, all from step 13 on** (about 200 mm). When some of them change branch, the residual after one solve jumps from below 10 to above 1e7.
+- **`LoadControl` adds one solve to nearly every step**, for the reason given in section 1: the first solve uses the tangent of the old law. With `-implex` hinges it is exactly 2 against 1. The push by `Newmark`
+  gives the same displacements to 7e-9.
+- **Implicit bars would multiply the solves by five.** The model already uses `-implex` bars.
+- **Drilling and enhanced strains add none, or one or two.** They change the answer, though: see the limits below.
 
-| Model | 1e-9 (the model's test) | 1 | Steps 1 to 12 / 13 to 24 at 1 |
-|---|---:|---:|---:|
-| ramp, linear drilling | 61 | 40 | 12 / 28 |
-| ramp, `-drillingNL` | 59 | 38 | 13 / 25 |
-| ramp, hinges `-implex`, `-noeas` outside the core | at least 2 per step | **24** | 12 / 12 |
-| static, linear drilling | 82 | 59 | 24 / 35 |
-| static, `-drillingNL` | 88 | 68 | 26 / 42 |
+### Tests and tolerances at equal error
 
-- **The test of the model, `EnergyIncr` 1e-9, always asks for one more solve.** One good solve leaves 4e-5 to 3e-1 N mm, which is round-off for this model but far above 1e-9.
-- **`LoadControl` adds one solve to every step**, for the reason given in section 1: the first solve uses the tangent of the old law. The same push driven by `Newmark` does not
-  need it, and the roof displacement agrees to 7e-9.
-- **The hinges add the rest, from about 200 mm on.** When some of them change branch, the residual after one solve jumps from about 1 to 5e7. With `-implex` hinges it stays at 2 or less, up to step 13, where that run stops.
-- **Implicit bars would add much more:** 4 to 6 iterations per step once the wall cracks. The model already uses `-implex` bars.
-- **Drilling and enhanced strains do not add solves** in steps 1 to 11.
+| Test, tolerance | Ramp: iterations | Error | Static: iterations | Error |
+|---|---:|---:|---:|---:|
+| `EnergyIncr` 1e-9 (the model) | 61 | 4e-9 | 82 | 1.3e-10 |
+| `EnergyIncr` 1e-3 | | not measured | | not measured |
+| `EnergyIncr` 1 | 40 | 0 | 59 | **8.1e-7** |
+| `NormUnbalance` 100 | 40 | reference | 60 | reference |
+| `NormUnbalance` 1e4 | 40 | 0 | 60 | 0 |
+| `algorithm Linear` | 24 | 3.0e-3 | 24 | 8.0e-2 (by `Newmark`: 1.1e-2) |
 
-**What one solve per step costs in accuracy today.** `algorithm Linear` against the converged run, roof displacement **[M]**. Two converged runs that differ by 1e-10 in the
-preload agree to 2e-9:
+- **The model's test always asks for one more solve.** One good solve leaves 4e-5 to 3e-1 N mm, which is round-off for this model but far above 1e-9.
+- **`NormUnbalance` has a wide gap to work in.** In all runs with `-implex` bars, the accepted residuals are 17 or less, and the smallest rejected one is 1e5. Every tolerance between them gives the same run, bit for bit.
+  1e3 is in the middle. With implicit bars there is no such gap.
+- **`EnergyIncr` 1 is good too, but nearer to its edge:** in one static step it accepts a solve early, hence the 8.1e-7.
+- **The value belongs to this model**, its units and its step. Another model needs its own look at the norms.
+
+### What one solve per step costs in accuracy
+
+`algorithm Linear` against the converged run, all nodes:
 
 | Push | Worst of 24 steps | Last step |
 |---|---:|---:|
 | ramp | 3.0e-3 | 3.0e-3 |
-| ramp, hinges `-implex` | **1.7e-9** | 6e-10 |
-| static by `Newmark` | 1.1e-2 | 3.3e-4 |
-| static, `LoadControl` | 8.1e-2 | 1.7e-2 |
+| static by `Newmark` | 1.1e-2 | 1.7e-3 |
+| static, `LoadControl` | 8.0e-2 | 1.9e-2 |
+| ramp, hinges `-implex` | **2.7e-9** | 3e-10 |
+| static by `Newmark`, hinges `-implex` | **4.8e-9** | 3e-10 |
 
-- **The first three rows show the size of the error a one-pass algorithm would have**: it cannot follow a hinge that changes branch inside the step.
-- **`-implex` hinges are not free.** Up to 200 mm they change the roof displacement by 1.3e-5, but at the last step by 16 %. These 24 steps are coarse (production uses 400), and
-  the error of the extrapolation falls with the step. How fast was not measured.
+- **The first two rows show the size of the error a one-pass algorithm would have** in the model as it is: it cannot follow a hinge that changes branch inside the step.
+- **`-implex` hinges are not free.** They change the roof displacement at the last step by 16 % in the ramp (809 against 960 mm) and by 24 % in the static push. The error of the extrapolation falls with the
+  step, and production uses a step 4 times smaller. How much is left there was not measured.
 
 **Limits of this section.**
 
-- The first job lost its displacement histories, so the errors above are of the roof only. Its tight tolerance, 1, is below the round-off of the building past 200 mm. Those runs stopped
-  between steps 11 and 14, which is why the first table ends at step 11. A repeat with a tolerance of 100 is prepared.
+- `-drillingNL` changes the answer itself: the roof is at 1,288 mm instead of 960 at the last step of the ramp. #1570 has changed that option since. Enhanced strains in the core give 1,297 mm, but #1573 is open there.
 - In the static push, the residual after the first solve of step 1 is 3e9 with linear drilling and 8e5 with `-drillingNL`. I do not know why. Both need the second solve.
-- `-drillingNL` changes the answer itself: 11 % within the first 11 steps and 34 % at the last one, in the ramp. #1570 has changed that option since.
 
 ## 3. What one pass would save
 
