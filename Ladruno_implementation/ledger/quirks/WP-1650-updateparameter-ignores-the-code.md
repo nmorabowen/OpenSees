@@ -16,5 +16,7 @@ date: 2026-12-28
   gradient and Hessian stop. Do not add it to other codes: it is `INT_MIN`.
 - **Limit:** a parameter with several objects of which only some refuse is not undone in the others. The loads of one
   parameter name all judge the value alike, so they agree.
+- **OpenSeesSP on several ranks:** update before the first `analyze`. On 3 ranks an update of `aOverL` after it returned
+  without an error and did not reach the load.
 - **A pair of parameters** (`aOverL`, `bOverL`) is updated one at a time and can be reversed in between. Judge the pair
   where it is used, not in `updateParameter`.
