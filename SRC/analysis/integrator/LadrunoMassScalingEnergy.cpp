@@ -84,11 +84,12 @@ MassScalingEnergyRegistry::clearNodal(const void *o)
 }
 
 void
-MassScalingEnergyRegistry::endNodalMass()
+MassScalingEnergyRegistry::endMassScaling()
 {
     if (theNodalMass != 0)
         theNodalMass->takeOff();
     this->clearNodal(nodalOwner);
+    this->clear(owner);
 }
 
 AddedNodeMass *
