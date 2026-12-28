@@ -128,7 +128,8 @@ FE_Datastore::commitState(int commitTag)
     ID maxlastDbTag(1);
     maxlastDbTag(0) = lastDbTag;
     if (this->sendID(0,0,maxlastDbTag) < 0) {
-      opserr << "FE_Datastore::commitState - failed to get max lastDbTag data from database - problems may ariise\n";
+      opserr << "FE_Datastore::commitState - failed to store the max lastDbTag\n";   // Ladruno #1505
+      return -1;                         // Ladruno #1505: a save without it is not whole
     }
   }
   
@@ -150,8 +151,9 @@ FE_Datastore::restoreState(int commitTag)
     ID maxlastDbTag(1);
     if (this->recvID(0,0,maxlastDbTag) < 0) {
       opserr << "FE_Datastore::restoreState - failed to get max lastDbTag data from database - problems may ariise\n";
+      this->lastTagLost();                // Ladruno #1577
     } else
-      lastDbTag = maxlastDbTag(0);
+      this->tagInUse(maxlastDbTag(0));    // Ladruno #1577: never down
 
   }
     

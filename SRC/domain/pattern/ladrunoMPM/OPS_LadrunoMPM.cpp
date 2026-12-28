@@ -1431,7 +1431,7 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
     if (a.size() > 1 && (a[1] == "drainedPencil" || a[1] == "undrainedPencil")) {
       std::string err;
       if (refuseLeftover(a, 2) < 0) return -1;
-      const double v = h->pencilTimeStep(a[1] == "undrainedPencil", err);
+      const double v = h->pencilTimeStep(a[1] == "undrainedPencil", err, true);
       if (!err.empty()) return fail("criticalTimeStep " + a[1] + " -- " + err);
       out.assign(1, v);
       return 1;

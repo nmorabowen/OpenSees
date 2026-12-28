@@ -40,3 +40,9 @@ a test, delete `<db>.VECs.<LWX_SIZE>.<tag>` after the save (there is no switch i
 growing that census grows `LWX_SIZE` and renames the file (WP-286: 12 → 14 slots, 69 → 71).
 A database saved before the change then restores the pre-WP-301 way, with no refusal; a pin of
 the size in a test (`SAN_EXT_SIZE`, `tests/test_ladruno_mpm_modef_restart.py`) must move with it.
+
+#### Follow-up (WP-1505)
+
+A read no longer makes a file, and the line of the expected miss names it: `FileDatastore::recvVector() - failed: file
+<db>.VECs.<LWX_SIZE>.<commitTag> is missing or damaged`. For such a record it is still no error: a file that is not there is
+refused only by the object that needs it. A file that is there and is cut makes the whole restore fail.

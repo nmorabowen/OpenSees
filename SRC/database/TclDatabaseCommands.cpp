@@ -77,6 +77,7 @@ int
 restore(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv);
 
 extern FE_Datastore *theDatabase;
+extern void ladrunoTclAfterRestore(bool failed);     // Ladruno #1540: tcl/commands.cpp
 
 int
 TclAddDatabase(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv, 
@@ -231,7 +232,9 @@ restore(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
       return TCL_OK;	
     }	
 
-    if (theDatabase->restoreState(commitTag) < 0) {
+    const int result = theDatabase->restoreState(commitTag);
+    ladrunoTclAfterRestore(result < 0);              // Ladruno #1540
+    if (result < 0) {
       opserr << "WARNING - database failed to restoreState \n";
       return TCL_ERROR;
     }

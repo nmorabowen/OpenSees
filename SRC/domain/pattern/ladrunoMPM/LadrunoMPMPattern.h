@@ -121,6 +121,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   ~LadrunoMPMPattern();
 
   // ---- LoadPattern overrides -----------------------------------------------
+  void         setDomain(Domain *theDomain);      // #1578: a restored host links its particle elements here
   void         applyLoad(double pseudoTime = 0.0);
   void         setTimeSeries(TimeSeries *theSeries);
   double       getLoadFactor(void);
@@ -575,7 +576,9 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int         routeSConstants(ladruno_mpm::UPStep &u, std::string &err);
   void        routeSLoads(ladruno_mpm::UPStep &u);
  public:
-  double      pencilTimeStep(bool undrained, std::string &err);   // `criticalTimeStep drainedPencil`
+  // `criticalTimeStep drainedPencil`. asked: the command asks, and gets no answer from a tangent that did not come
+  // back (#1578); route S asks for its own step limit, and must be able to take the first step after a restore
+  double      pencilTimeStep(bool undrained, std::string &err, bool asked = false);
   const std::vector<double> &gridPressure(void) const { return lastGridP; }
  private:
   struct PSup;
@@ -644,7 +647,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    seamNextTag(void);
   int    prepareStep(double h, std::string &err);
   int    createElements(std::string &err);
-  int    relinkElements(std::string &err, bool say = true);   // say = false: the host goes away, no warning
+  int    relinkElements(std::string &err);
   void   removeHostSPs(void);
   void   retireNode(long ext);
   void   teardownModeA(void);
@@ -652,6 +655,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // prepareStep and the analysis: a stamp that reads the same although the Domain changed is raised once more
   void   freshDomainStamp(int analysisStamp);
   bool   restoredSinceStep = false;         // #1512: recvSelf ran since the last call of freshDomainStamp
+  bool   noStepSinceRestore = false;        // #1578: ... and no step is complete since then (a failed one is none)
   // #1510: the mode-A debug hooks make particle elements and grid nodes. An assembled host keeps them for its next
   // step. A matrix-free host has none, and `save` refuses it with some: for the time of one hook this object
   // lends it copies of its materials, and then puts back everything the hook touched
@@ -721,6 +725,10 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int  restoreCount = 0;                // WP-301 (round 4): restoreProbe
   int  restoreReleased = -1;            // WP-301 (round 4): restoreProbe
   bool restoreRefusedFlag = false;      // WP-301 round 5: a restore failed after it began to write
+  void linkRestored(void);                  // #1578
+  bool stressNotBack(const NDMaterial *m) const;                    // #1578
+  bool stressCorrected(const NDMaterial *m) const;                  // #1578: LadrunoHS -implex
+  bool tangentNotBack(const NDMaterial *m) const;                   // #1578: every material but the elastic ones
   int  recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker, bool &began);
   // WP-232k (D9, D10, D13)
   struct StageReg { int matTag; bool intPath; };

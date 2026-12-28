@@ -70,6 +70,9 @@ class StaticAnalysis: public Analysis
     // Ladruno WP-215: the domain stamp this analysis last numbered at, so a
     // command that stands in for eigen (ritzVectors) renumbers only when it moved
     int ladrunoDomainStamp(void) const { return domainStamp; }
+    // Ladruno #1540: after a restore; what: Domain::ladrunoTakeRestored
+    void ladrunoDomainRestored(int what);
+    void ladrunoSetUpAgain(void);     // Ladruno #1540: at the next step, as after `domainChange`
 
     int setNumberer(DOF_Numberer &theNumberer);
     int setAlgorithm(EquiSolnAlgo &theAlgorithm);

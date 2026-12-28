@@ -22,3 +22,9 @@ date: 2026-11-18
   `-implex` boundary-value leg (K0p column, mode A gimp) passes on particle stress at 0.01862
   ρgl0 against 0.02, because after a hold the implex error is small. Test:
   `tests/test_ladruno_mpm_soil_options.py::test_option_implex_material_equals_scheme1`.
+
+#### Follow-up (WP-1505)
+
+This is about SANISAND. **LadrunoHS with `-implex` answers the extrapolated stress in `mpm particleResponse stress` too**, the same
+numbers as `sigHat`. Its corrected stress is only in the record of a `save`: after a restore and before the next step the
+response is that one, with a WARNING.
