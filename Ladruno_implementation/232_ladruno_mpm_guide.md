@@ -817,6 +817,9 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
   naming K0. Mode A is admitted on every basis (A 0.99 gimp, 1.06 bspline2), on quasi-static runs
   only. The admitted K0 passes engaged no SANISAND plasticity (alpha never moved); the plastic
   meter is K0p.
+- **A stiffness changed in the run** (`parameter … loadPattern <mpm> refShearModulus <tag>` and `updateParameter`) counts
+  from the next step on, in every mode and in the step limit of mode F. The permeability and the fluid's stiffness
+  cannot change in a run.
 - **Add all bodies before `mpm stage`.** A SANISAND or HS particle added after its tag was staged to
   a non-zero stage would miss the walk, and is refused. `mpm stage` takes 0 or 1 for SANISAND and HS
   (DruckerPrager 0/1/2). Restart packs older than 4 are refused with soil particles.
@@ -888,12 +891,14 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
   (`mpm criticalTimeStep drainedPencil`) and s is `mpm safety`.
   - s defaults to 0.5. Values in (0.5, 0.7] run with a warning once per epoch, and s > 0.7 is
     refused (T7's measured USL limit: gimp 0.7×, bspline2 0.8×).
-  - Δt_d is computed once per epoch and refreshed when a particle changes cell, on a stage walk,
-    and at least every 100 steps. Not on `updateParameter` of a material: a stiffness raised in the run keeps the old
-    limit until then, and steps above the new one are accepted (#1615). After such an update choose your step from the plain
-    `mpm criticalTimeStep`, or make one very small step and then ask `drainedPencil`. Asked at once, `drainedPencil`
-    still answers with the tangent of the last step for every material but the elastic one (DruckerPrager, all
-    stiffnesses times 16: 0.00684 at once, 0.00181 after a tiny step).
+  - Δt_d is computed once per epoch and refreshed when a particle changes cell, on a stage walk, at least every
+    100 steps, and in the first step after an `updateParameter` that changed a stiffness (#1615, December 2026; before,
+    the old limit stayed and a run could go far above the new one without a message). A refused step says how many
+    particles the Parameter reached.
+  - That first step takes the elastic tangent with the new numbers. Where the soil yields, this limit is lower than the
+    one of the next step: 0.4 to 0.6 of it with LadrunoHS, 0.3 in the worst case measured (3D, small strain). So the step
+    after an update can be refused, also after a lower stiffness. Take one smaller step (ask
+    `mpm criticalTimeStep drainedPencil`), and go on with the old one.
   - `mpm criticalTimeStep undrainedPencil` reports the undrained limit. Route S is not bound by it,
     but at the default cap it runs below it anyway: on the gated soil (T2's), Δt_d / Δt_u = 1.414,
     so s 0.5 admits 0.707 × the undrained pencil.

@@ -724,6 +724,19 @@ particles; ruling 9064acca3 (2) is amended accordingly).**
 - **Δt_d is computed once per epoch** (the first route-S step after `mpm reset`, or the first ever).
   It is recomputed only when the particle-to-cell map changes. That map gives, for every particle,
   the grid cell that holds its centre: floor((x − x₀)/h) per axis. The refusal text of 7c (3) stands.
+- *Amended (2026-12-28, #1615):* it is also recomputed after a stage walk, in the first step after a restore and in the
+  one that follows, when it is 100 steps old, and in the first step after an `updateParameter` that changed an elastic
+  stiffness of a particle.
+  - In that step a particle with a changed stiffness enters K_d with its elastic tangent and the new numbers: `getTangent()`
+    still answers the last step. So the limit is at most the right one, and lower where the particle yields. The step
+    after it computes Δt_d again from the current tangents.
+  - When the 200 iterations do not end with λ > 0 (tangents with much softening), K_d is made once more from the elastic
+    tangents of all particles. Only if that has no λ > 0 either, there is no limit, as before.
+  - The refusal text has a third part then: `(route S: the drained pencil, interface §7c; a Parameter changed the elastic
+    stiffness of <n> of <N> particles since the last step, and the limit is already the new one)`. Routes F and FC say the
+    same after their limit. A strength counts when it is a part of the stiffness (c and phi of LadrunoHS).
+  - A restored LadrunoSANISAND enters with the elastic tangent of its record when that differs from its current one by
+    more than 1 % in D(0,0), either way.
 
 ### 7c (1), corrected after the ready-flip review (2026-11-19; wp-briefs "232l", "Ready-flip review of record on d77caf8fd")
 

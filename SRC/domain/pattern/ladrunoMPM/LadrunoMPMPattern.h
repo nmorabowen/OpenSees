@@ -554,7 +554,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
  public:
   // `criticalTimeStep drainedPencil`. asked: the command asks, and gets no answer from a tangent that did not come
   // back (#1578); route S asks for its own step limit, and must be able to take the first step after a restore
-  double      pencilTimeStep(bool undrained, std::string &err, bool asked = false);
+  double      pencilTimeStep(bool undrained, std::string &err, bool asked = false, bool elastic = false);
   const std::vector<double> &gridPressure(void) const { return lastGridP; }
  private:
   struct PSup;
@@ -695,6 +695,16 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::vector<ParamRef>   paramRefs;       // Parameters that hold our materials (F2)
   std::vector<ParamRef>   paramsToRebind;  // WP-301 round 5: material-bound, cleaned by a restore
 
+  // #1615: a Parameter changes the particle materials without the host. The host is in it before them, so an update
+  // comes here first: stiffBefore keeps the stiffness from before the first update since the last complete step (per
+  // particle D(0,0) and D(0,1) of the elastic tangent; empty: no update)
+  static constexpr int    MATERIAL_PARAM = 999999;      // below the stage ids
+  std::vector<double>     stiffBefore;
+  int  bindMaterials(const char **argv, int argc, Parameter &param, Domain *dom);
+  static const Matrix &elasticTangent(NDMaterial *m);
+  void stiffnessNow(std::vector<double> &k) const;
+  int  updatedStiffness(std::vector<char> &changed) const;     // how many particles; changed[p] = 1
+  std::string updatedText(void) const;                         // for a refused step: "" or why the limit is new
   void detachParameters(void);
   void detachMaterialParameters(void);  // WP-301 round 5: material-bound only -> paramsToRebind
   void rebindParameters(void);          // WP-301 round 5: after a restore read cleanly

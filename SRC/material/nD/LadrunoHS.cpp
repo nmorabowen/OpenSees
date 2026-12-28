@@ -1472,6 +1472,18 @@ const Matrix& LadrunoHS::getInitialTangent(void) {
   return initTangentOut_;
 }
 
+const Matrix& LadrunoHS::ladrunoElasticTangentNow(void) {     // Ladruno #1615
+  this->syncStageFromRegistry();
+  if (stage_ != 0) return this->getInitialTangent();
+  const double nu = std::max(params_.nu_ur, std::min(0.49, params_.K0nc / (1.0 + params_.K0nc)));   // integrate3D, stage 0
+  double Kt[6][6];
+  build_isotropic_elastic_tangent(params_.Gur_ref * (2.0 * (1.0 + nu)) / (3.0 * (1.0 - 2.0 * nu)), params_.Gur_ref, Kt);
+  if (condense_) this->condenseTangent(Kt);
+  for (int a = 0; a < ncomp_; ++a)
+    for (int b = 0; b < ncomp_; ++b) initTangentOut_(a, b) = Kt[vmap_[a]][vmap_[b]];
+  return initTangentOut_;
+}
+
 const char* LadrunoHS::getType(void) const {
   switch (dim_) {
     case DIM_PSTRAIN:    return "PlaneStrain";

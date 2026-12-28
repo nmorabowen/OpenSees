@@ -79,6 +79,9 @@ class LadrunoHS : public NDMaterial {
 
   const Matrix& getTangent(void) override;
   const Matrix& getInitialTangent(void) override;
+  // Ladruno #1615: the elastic tangent that the next update starts from. In stage 1 it is getInitialTangent(); stage 0
+  // is linear elastic with its own Poisson ratio (integrate3D), which getInitialTangent() does not use.
+  const Matrix& ladrunoElasticTangentNow(void);
   const Vector& getStress(void) override;
   const Vector& getStrain(void) override;
   double getStressZZ(void) override;

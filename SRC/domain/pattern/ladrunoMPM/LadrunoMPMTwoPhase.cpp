@@ -1249,8 +1249,11 @@ LadrunoMPMPattern::routeSLoads(ladruno_mpm::UPStep &u)
 // tangent is no stiffness there: the floor of an open point gives too long a step, and the closing tangent grows as
 // g_n / v^2 and gives too short a one. The water part keeps V. After a restore the kind follows from the gap alone, and
 // a received DruckerPrager has its elastic tangent, which is the initial one: the same matrix.
+// #1615: getTangent() is the tangent of the last step. A particle whose stiffness a Parameter has changed since then
+// takes its elastic tangent with the new numbers, until the next step is complete. When the tangents of the last step
+// have so much softening that the power iteration does not end above zero, all particles take theirs (`elastic`).
 double
-LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err, bool asked)
+LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err, bool asked, bool elastic)
 {
   const ladruno_mpm::Grid &G = eng.grid;
   const ladruno_mpm::Particles &P = eng.P;
@@ -1330,6 +1333,8 @@ LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err, bool asked)
   for (int f = 0; f < 2 * nd; f++) if (eng.fc.plateOn[f] && mass[nd * nl + f] > 0.0) freeC[nd * nl + f] = 1;
   // the particles' tangents (plane strain 3 x 3 / 3D 6 x 6), undrained term added
   std::vector<double> D((size_t)N * nvv * nvv, 0.0);
+  std::vector<char> changed;
+  updatedStiffness(changed);
   for (int p = 0; p < N; p++) {
     NDMaterial *m = (p < (int)mats.size()) ? mats[p] : 0;
     if (m == 0) { err = "particle " + std::to_string(p) + " has no material"; return -1.0; }
@@ -1345,7 +1350,16 @@ LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err, bool asked)
       gap = this->particleOpening(p);
       opened = gap > 0.0 || o[1] >= 2.0;
     }
-    const Matrix &T = opened ? m->getInitialTangent() : m->getTangent();
+    // ... and a restored LadrunoSANISAND answers an elastic tangent at the stress of its last commit, while its record
+    // also has the one that the last step used. An update is in both. Without one they differ under a load that rises
+    // quickly, and the second is nearer: the limit came out at 0.94 to 1.00 of the one of the run that was saved, and
+    // with the first at 0.93 to 0.99
+    bool updated = elastic || changed[p] != 0;
+    if (!updated && noStepSinceRestore && isSanisandTag(m->getClassTag())) {
+      const double k0 = m->getInitialTangent()(0, 0), k1 = m->getTangent()(0, 0);
+      updated = k0 > 1.01 * k1 || k1 > 1.01 * k0;
+    }
+    const Matrix &T = opened ? m->getInitialTangent() : updated ? elasticTangent(m) : m->getTangent();
     if (T.noRows() != nvv || T.noCols() != nvv) { err = "a particle tangent is not " + std::to_string(nvv) + " x " +
                                                        std::to_string(nvv); return -1.0; }
     for (int a = 0; a < nvv; a++) for (int b = 0; b < nvv; b++) D[((size_t)p * nvv + a) * nvv + b] = T(a, b);
@@ -1408,6 +1422,7 @@ LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err, bool asked)
     lam = num / den;
     for (int r = 0; r < nu; r++) x[r] /= nrm;
   }
+  if (!(lam > 0.0) && !elastic) return pencilTimeStep(undrained, err, asked, true);      // #1615
   if (!(lam > 0.0)) return std::numeric_limits<double>::infinity();
   return 2.0 / std::sqrt(lam);
 }

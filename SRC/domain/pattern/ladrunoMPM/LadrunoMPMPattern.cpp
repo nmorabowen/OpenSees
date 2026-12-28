@@ -431,11 +431,7 @@ LadrunoMPMPattern::rebindParameters(void)
     if (p == 0 || p != r.param) continue;          // removed by the user meanwhile
     std::vector<const char *> argv;
     for (const std::string &s : r.args) argv.push_back(s.c_str());
-    int res = -1;
-    for (NDMaterial *m : mats)
-      if (m != 0 && m->setParameter(argv.data(), (int)argv.size(), *p) >= 0) res = 0;
-    if (res >= 0) paramRefs.push_back(r);
-    else lost.push_back(r.tag);
+    if (bindMaterials(argv.data(), (int)argv.size(), *p, r.domain) < 0) lost.push_back(r.tag);
   }
   paramsToRebind.clear();
   if (!lost.empty()) {
@@ -801,6 +797,7 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
     mfCfg = ladruno_mpm::MFConfig();
   }
   rebindParameters();     // WP-301 round 5: the Parameters that held the replaced materials
+  stiffBefore.clear();    // #1615: the restored materials bring their own stiffness
   // a restore without `wipe`: the live host's caches of the last step are not the restored ones
   pencilDt = -1.0;
   pencilAge = 0;
@@ -851,7 +848,7 @@ LadrunoMPMPattern::getCopy(void)
 
 // `parameter <t> loadPattern <tag> <args...>`: forwarded to every particle
 // material that answers (W12). Each answering material registers itself with
-// the Parameter, so `updateParameter` reaches it directly.
+// the Parameter, so `updateParameter` reaches it directly, and the host just before them (bindMaterials).
 int
 LadrunoMPMPattern::setParameter(const char **argv, int argc, Parameter &param)
 {
@@ -880,23 +877,79 @@ LadrunoMPMPattern::setParameter(const char **argv, int argc, Parameter &param)
       }
     }
   }
-  int res = -1;
-  for (NDMaterial *m : mats)
-    if (m != 0 && m->setParameter(argv, argc, param) >= 0) res = 0;
-  if (res >= 0) {
-    std::vector<std::string> args;                 // WP-301 round 5: kept for rebindParameters
-    for (int i = 0; i < argc; i++) args.push_back(argv[i] != 0 ? argv[i] : "");
-    paramRefs.push_back(ParamRef{this->getDomain(), param.getTag(), &param, false, args});
-  }
+  const int res = bindMaterials(argv, argc, param, this->getDomain());
   if (res < 0)
     opserr << "WARNING LadrunoMPMPattern " << this->getTag()
            << " -- no particle material answers parameter '" << (argc > 0 ? argv[0] : "") << "'\n";
   return res;
 }
 
+// The host first (#1615), then every particle material that answers. The ParamRef is kept also when none answers: the
+// host is in the Parameter then, and detachParameters must take it out. Such a one stays over a restore (host = true).
+int
+LadrunoMPMPattern::bindMaterials(const char **argv, int argc, Parameter &param, Domain *dom)
+{
+  param.addObject(MATERIAL_PARAM, this);
+  int res = -1;
+  for (NDMaterial *m : mats)
+    if (m != 0 && m->setParameter(argv, argc, param) >= 0) res = 0;
+  std::vector<std::string> args;                   // WP-301 round 5: kept for rebindParameters
+  for (int i = 0; i < argc; i++) args.push_back(argv[i] != 0 ? argv[i] : "");
+  paramRefs.push_back(ParamRef{dom, param.getTag(), &param, res < 0, args});
+  return res;
+}
+
+// #1615: the elastic tangent with the parameters as they are now. LadrunoHS in stage 0 has its own Poisson ratio, which
+// getInitialTangent() does not know: 1.2 (phi 38) to 2.2 times (phi 20) too soft there
+const Matrix &
+LadrunoMPMPattern::elasticTangent(NDMaterial *m)
+{
+  return isHSTag(m->getClassTag()) ? static_cast<LadrunoHS *>(m)->ladrunoElasticTangentNow() : m->getInitialTangent();
+}
+
+void
+LadrunoMPMPattern::stiffnessNow(std::vector<double> &k) const
+{
+  k.assign(2 * mats.size(), 0.0);
+  for (size_t p = 0; p < mats.size(); p++) {
+    NDMaterial *m = mats[p];
+    if (m == 0) continue;
+    const Matrix &D = elasticTangent(m);           // isotropic in every admitted material: two numbers
+    k[2 * p] = D(0, 0);
+    k[2 * p + 1] = D(0, 1);
+  }
+}
+
+int
+LadrunoMPMPattern::updatedStiffness(std::vector<char> &changed) const
+{
+  changed.assign(mats.size(), 0);
+  if (stiffBefore.empty()) return 0;               // no update since the last complete step
+  std::vector<double> now;
+  stiffnessNow(now);
+  int n = 0;
+  for (size_t i = 0; i < now.size() && i < stiffBefore.size(); i++)
+    if (now[i] != stiffBefore[i] && !changed[i / 2]) { changed[i / 2] = 1; n++; }
+  return n;
+}
+
+std::string
+LadrunoMPMPattern::updatedText(void) const
+{
+  std::vector<char> changed;
+  const int n = updatedStiffness(changed);
+  if (n == 0) return "";
+  return "; a Parameter changed the elastic stiffness of " + std::to_string(n) + " of " +
+         std::to_string((int)mats.size()) + " particles since the last step, and the limit is already the new one";
+}
+
 int
 LadrunoMPMPattern::updateParameter(int parameterID, Information &info)
 {
+  if (parameterID == MATERIAL_PARAM) {             // #1615: the materials get the new value after this call
+    if (stiffBefore.empty()) stiffnessNow(stiffBefore);
+    return 0;
+  }
   pencilDt = -1.0;                 // WP-232l review of record: route S's cached pencil is stale
   // WP-232k (D9): a stage registration made by setParameter (double path) or handed over
   // by a particle element from MaterialStageParameter (int path, mpmStageParameter)
@@ -1471,6 +1524,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
     ops_TheActiveElement = 0;                          // W9 (activeElementGuard restores)
     HostQuiet hostQuiet(splitPath);
     // ---- 1. admissibility and the critical time step ----------------------
+    bool newStiffness = false;                         // #1615
     int bad;
     { OPS_PROFILE_SCOPE("mpm.f.admissible");          // WP-253 §2
       bad = eng.firstInadmissible(); }
@@ -1525,9 +1579,10 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
           cells[p] = c;
         }
         // ... and after a stage walk or the first step after a restore (they reset pencilDt), and at least
-        // every 100 steps (review of record). Not after `updateParameter` of a material parameter: the
-        // materials answer it themselves, and nothing here hears of it (#1615)
-        if (pencilDt < 0.0 || cells != pencilCell || pencilAge >= 100) {
+        // every 100 steps (review of record), and when a Parameter changed a stiffness since the last step (#1615)
+        std::vector<char> changed;
+        newStiffness = !stiffBefore.empty() && updatedStiffness(changed) > 0;
+        if (newStiffness || pencilDt < 0.0 || cells != pencilCell || pencilAge >= 100) {
           pencilAge = 0;
           std::string perr;
           pencilDt = pencilTimeStep(false, perr);
@@ -1554,7 +1609,8 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
       if (!routeSLimitOff && dt > eng.par.safety * dtd) {
         opserr << "ERROR mpm analyze -- dt = " << dt << " exceeds s * dt_pencil = " << eng.par.safety
                << " * " << dtd << " = " << eng.par.safety * dtd
-               << " (route S: the drained pencil, interface §7c); step refused, nothing changed\n";
+               << " (route S: the drained pencil, interface §7c" << updatedText().c_str()
+               << "); step refused, nothing changed\n";
         rc = -1;
         break;
       }
@@ -1567,7 +1623,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
     if (dt > eng.par.safety * dtc) {
       opserr << "ERROR mpm analyze -- dt = " << dt << " exceeds s * dt_crit = "
              << eng.par.safety << " * " << dtc << " = " << eng.par.safety * dtc
-             << "; step refused, nothing changed (ADR 232 §5.2 step 1)\n";
+             << updatedText().c_str() << "; step refused, nothing changed (ADR 232 §5.2 step 1)\n";
       rc = -1;
       break;
     }
@@ -1663,8 +1719,9 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
       break;
     }
     stepped = true;
-    if (noStepSinceRestore) pencilDt = -1.0;                  // route S: that limit came from the elastic tangent
+    if (noStepSinceRestore || newStiffness) pencilDt = -1.0;  // route S: that limit came from the elastic tangent
     noStepSinceRestore = false;                               // #1578
+    stiffBefore.clear();                                      // #1615
     // ---- 8. Domain::commit: committed time, commit tag, recorders ----------
     { OPS_PROFILE_SCOPE("commit");
       if (dom->commit() < 0) {
@@ -2014,6 +2071,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       // Accepted sub-step: update host counters, condForce, Domain::commit, output
       stepped = true;
       noStepSinceRestore = false;                             // #1578
+      stiffBefore.clear();                                    // #1615
       nAccepted++;
       nG2P++;
       epochSteps++;
@@ -2150,6 +2208,7 @@ LadrunoMPMPattern::reset(void)
   routeSLimitOffWarned = false;
   pencilAge = 0;
   pencilDt = -1.0;                  // 7c amendment: the pencil is recomputed in the next epoch
+  stiffBefore.clear();              // #1615: revertToStart below starts with the stiffness as it is now
   pencilCell.clear();
   pendValid = pendFirst = false;    // Fable audit finding 2: nothing pending
   pendPiPerp.clear();
