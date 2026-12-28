@@ -27,8 +27,8 @@ Every figure is marked **[M]** measured, **[E]** estimated from measurements, or
 
 ## 1. Convergence tests at equal error
 
-**A residual test removes the extra iteration, and no new code is needed for that.** Iterations and errors are measured; the times
-are still missing, so no gain is claimed here yet.
+**A residual test removes the extra iteration, and no new code is needed for that.** On the L wall `Newton` then takes 27 % less time per
+step at 1 and at 16 threads. Against the deck as it is, with its cheaper `KrylovNewton` iterations, the gain is 1.11x and 1.22x, with a smaller error.
 
 Walls of the profiling deck `d6a`, 400 (S) and 3,360 (L) shells, 17 steps of 0.25 mm under `DisplacementControl`, with
 `-implexClock step` and `-nativePlaneStress`, build `685818f8d`, 1 thread, MKL in its reproducible mode. The error is the largest
@@ -64,7 +64,8 @@ An error of 0 means the same iterates as the reference, so the same digits.
   bars yield. Nothing reports that.
 - **A relative residual test can fail for a good reason.** It divides by the residual that the predictor of `DisplacementControl` leaves. Before
   cracking that is already round-off and cannot fall by 1e-6 again, so the run stops at step 2. Use an absolute tolerance.
-- **`KrylovNewton` with factor reuse does not suit this problem.** It takes more iterations than `Newton` with either test.
+- **`KrylovNewton` with factor reuse** takes more iterations than `Newton` with either test, but cheaper ones: with the displacement test it is the
+  faster of the two (see the times below). With a residual test it takes 31 iterations; that was not timed.
 
 **Default shells and `-drillingNL`** **[M]**, `Newton`, iterations with `NormDispIncr` 1e-3 mm and `NormUnbalance` 1e2 N:
 
@@ -122,7 +123,35 @@ predicted velocity, which has the wrong sign, and **the motion grows instead of 
 So `Linear`, and any one-pass algorithm that does not check the residual, must not be used with `modalDamping` there. `Newton` with a residual test
 is right: it takes the further iteration that the missing term needs. The models of this note have no modal damping; the ramp of the building has Rayleigh damping.
 
-**Not measured yet:** times per step at 1 and 16 threads.
+### Times
+
+One exclusive node (16 cores), one run at a time, median of 3 runs in alternating order, steps 2 to 17, profiler off **[M]**. The spread of the 3 runs is
+at most 2.3 %, except `RelativeNormUnbalance` at 16 threads: 17 %, because its iteration count changes between runs. ms per step:
+
+| Wall and bars | Control | Algorithm, test | Iterations per step | 1 thread | 16 threads |
+|---|---|---|---:|---:|---:|
+| L, `Hysteretic` | displacement | `KrylovNewton`, `NormDispIncr` 1e-5 (the deck) | 3.1 to 3.2 | 496 | 125 |
+| | | `Newton`, `NormDispIncr` 1e-3 | 2.4 | 614 | 141 |
+| | | `Newton`, `RelativeNormUnbalance` 1e-4 | 1.5 to 1.9 | 458 | 108 |
+| | | `Newton`, `EnergyIncr` 1e-1 | 1.4 | 446 | 102 |
+| | | **`Newton`, `NormUnbalance` 1e2** | 1.4 | **448** | **103** |
+| | | `Linear` (error 1.8e-3) | 1 | 350 | 80 |
+| L, `ASDSteel1D -implex` | displacement | `Newton`, `NormUnbalance` 1e2 | 1 | 436 | 98 |
+| | | `Linear` | 1 | 413 | 92 |
+| | load | `LoadControl`, `Newton`, `NormUnbalance` 1e2 | 1.6 | 377 | 87 |
+| | | **`Newmark` without mass, `Newton`, `NormUnbalance` 1e2** | 1 | **298** | **70** |
+| | | `Newmark` without mass, `Linear` | 1 | 272 | 64 |
+| | | `LoadControl`, `Linear`: the least work a step can have (wrong result) | 1 | 232 | 56 |
+| S, `Hysteretic` | displacement | the deck | 1.9 | 31.0 | 10.2 |
+| | | `Newton`, `NormDispIncr` 1e-3 | 1.9 | 39.7 | 12.8 |
+| | | `Newton`, `NormUnbalance` 1e2 | 1 | 27.5 | 8.8 |
+| S, default shells | displacement | the deck | 2.3 | 44.7 | 11.8 |
+| | | `Newton`, `NormDispIncr` 1e-3 | 2.1 | 54.6 | 14.4 |
+| | | `Newton`, `NormUnbalance` 1e2 | 1.2 | 39.0 | 10.3 |
+
+- **The same static load push is 1.26x faster at 1 thread and 1.23x at 16 when `Newmark` without mass drives it** instead of `LoadControl`. Both exist today.
+- **Work that is left for new code.** `LoadControl` with `Linear` runs one residual, one tangent, one factorization, one solve and one update. Its result is wrong,
+  but its time is the floor of any one-pass algorithm. Under displacement control the best run of today is well above it; section 3 takes that up.
 
 ## 2. What makes the wall building iterate
 
