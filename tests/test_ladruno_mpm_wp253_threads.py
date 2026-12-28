@@ -13,7 +13,7 @@ EXACTLY equal (float64 ==, no tolerance) at 2 and 4 threads to the 1-thread run,
   elastic material is NOT Form-safe -- class-wide statics -- so its calls stay serial);
 * DruckerPrager (allowlisted since WP-258: threaded material calls);
 * LadrunoJ2 (not allowlisted: the split path -- serial material calls, threaded transfer);
-* FLIP < 1 with local damping; `mpm gridvel`; a particle body force;
+* FLIP < 1 with local damping; `mpm gridvel`; a particle body force; a base acceleration (#1639);
 * the 3D column with its particles added in a shuffled order (spatially incoherent storage:
   the transpose's windowed per-block histograms at their widest);
 * failure paths: A7 (a particle carried out of the grid) and a commit refusal (W17) print the
@@ -203,6 +203,13 @@ def _body_force(ops):
     ops.mpm("particleBodyForce", *bf)
 
 
+def _shaken(ops):
+    """#1639: a record along x and another one along y"""
+    ops.timeSeries("Trig", 1639, 0.0, 10.0, 0.05, "-factor", 4.0)
+    ops.mpm("baseAcceleration", "x", 1639)
+    ops.mpm("baseAcceleration", "y", 1639, "-factor", -0.7, "-start", 0.002)
+
+
 def steps_at_quarter_dtcrit(ops, k):
     """k single steps, each at 0.25 x the dt_crit of its own start (the particles accelerate,
     so a dt fixed at step 0 can exceed s x dt_crit later). The same dt sequence at every thread
@@ -255,6 +262,7 @@ CASES = {
     "3d_body_force": dict(cmds=lambda: col3d("bspline2"), both=True, post=_body_force),
     "3d_gimp_elastic_fbar": dict(cmds=lambda: col3d("gimp", antilocking="fbar"), both=True),
     "3d_small_kinematics": dict(cmds=lambda: col3d("gimp", small=True), both=True),
+    "3d_base_acceleration": dict(cmds=lambda: col3d("gimp"), both=True, post=_shaken),       # #1639
     # incoherent storage order: the transpose's per-block histogram windows span many owners
     "3d_shuffled_particles": dict(cmds=col3d_shuffled, both=True),
     # the -deep profiler: threaded material calls fold their walls per particle (afterParallel)

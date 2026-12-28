@@ -445,6 +445,8 @@ def test_a7_the_row_of_an_axis_is_replaced_and_removed(ops):
     ops.mpm("baseAcceleration", "x", 8, "-factor", 2.0)
     ops.mpm("analyze", 4, dt)
     assert _info(ops) == ([2.0, 1.0], [8.0 * dt, 4.0 * dt])
+    ops.mpm("baseAcceleration", "x", 8, "-start", 1.0)   # not begun yet: nothing of the older row is left
+    assert _info(ops)[0] == [0.0, 1.0]
     ops.mpm("baseAcceleration", "off")
     assert _info(ops) == ([0.0, 0.0], [8.0 * dt, 4.0 * dt])
     ops.mpm("analyze", 4, dt)
