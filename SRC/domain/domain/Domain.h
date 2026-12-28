@@ -277,18 +277,8 @@ class Domain
     virtual bool getDomainChangeFlag(void);    
     virtual void domainChange(void);    
     virtual void setDomainChangeStamp(int newStamp);
-    // Ladruno (WP-1528 R3): database list key getters/setters for debug hooks
-    // that save and restore the Domain stamp around temporary grid objects.
-    int getDbGeoTag(void) const { return dbGeoTag; }
-    void setDbGeoTag(int newTag) { dbGeoTag = newTag; }
     // Ladruno (WP-1528 R4): monotonic object-addition serial counter (survives wipe/restore)
     unsigned long long getLadrunoNextSerial(void) const { return ladrunoNextSerial; }
-    // Ladruno (WP-1528 R2/R3): shared three-group post-revertToStart helper for
-    // `reset` and `InitialStateAnalysis off`, plus `restore` kept-analysis warning.
-    void ladrunoAfterRevertToStart(int transientIntegratorClassTag,
-                                   const char *cmdName = "reset",
-                                   bool integratorReverted = true);
-    void ladrunoWarnRestoreIntegrator(int transientIntegratorClassTag);
 
     // Ladruno #1540: what the last restore did to the things an analysis holds. 0: nothing. 1: the components are the same objects and have
     // another state. 2: components were deleted and made anew. Asked once by the `restore` command, which tells the analyses; 0 after that.
@@ -385,10 +375,8 @@ class Domain
     double committedTime;             // the committed pseudo time
     double dT;                        // difference between committed and current time
     int	   currentGeoTag;             // an integer used to mark if domain has changed
-    int    dbGeoTag = 0;              // Ladruno (WP-1528 R3): database list key (stays at restored key until currentGeoTag moves)
     unsigned long long ladrunoNextSerial = 1ULL; // Ladruno (WP-1528 R4): monotonic serial across wipe/restore (0 = never added)
     bool   hasDomainChangedFlag;      // a bool flag used to indicate if GeoTag needs to be ++
-    bool   hasDbListChangedFlag = false; // Ladruno (WP-1528 R3): true only when Domain lists changed (not reset/ISA-only announcement)
     int    theDbTag;                   // the Domains unique database tag == 0
     int    lastGeoSendTag;            // the value of currentGeoTag when sendSelf was last invoked
     int dbEle, dbNod, dbSPs, dbPCs, dbMPs, dbEQs, dbLPs, dbParam; // database tags for storing info

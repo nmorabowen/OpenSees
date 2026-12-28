@@ -365,8 +365,9 @@ int CentralDifferenceLadruno::domainChanged()
     const bool parallelSOE = cdl_isParallelSOE(theLinSOE);
     const double savedDtOld = dtOld;
     const bool tryPreserve =
-        (!parallelSOE && hasLastCommitted && savedDtOld > 0.0 && eqnTableCoversAll &&
+        (!parallelSOE && !ladrunoAfterRestore && hasLastCommitted && savedDtOld > 0.0 && eqnTableCoversAll &&
          Ut != 0 && Vfull != 0 && Vhalf != 0 && Aprev != 0);
+    ladrunoAfterRestore = false;
     Vector oldUt, oldVfull, oldVhalf, oldAprev;
     if (tryPreserve) {
         oldUt    = *Ut;
@@ -753,6 +754,23 @@ int CentralDifferenceLadruno::revertToStart(void)
     massBuilt = false;
     massTangentValid = false;
     return 0;
+}
+
+// Ladruno (WP-1528 R1): after `restore`, `reset`, or `InitialStateAnalysis off`,
+// the next setup must start anew via the first-step starter (never keeping the
+// prior run's half-step velocity). Clearing firstStep and hasLastCommitted here
+// also closes `restore -> initialize -> analyze`, where `initialize` calls
+// commit() before any newStep(). Inherited by CentralDifferenceSMS and
+// CentralDifferenceSMSConsistent.
+void CentralDifferenceLadruno::ladrunoDomainRestored(void)
+{
+    this->TransientIntegrator::ladrunoDomainRestored();
+    firstStep = true;
+    dtOld = 0.0;
+    hasLastCommitted = false;
+    cflWarnPending = false;
+    eqnByNode.clear();
+    eqnTableCoversAll = false;
 }
 
 int CentralDifferenceLadruno::newStep(double _deltaT)

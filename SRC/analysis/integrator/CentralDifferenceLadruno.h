@@ -179,6 +179,7 @@ public:
     // full-step v_n instead of the lagged v_{n+1/2}).
     int revertToLastStep(void);
     int revertToStart(void) override;   // Ladruno (WP-1528 R1/R2): drop cached half-step state on reset
+    void ladrunoDomainRestored(void) override;   // Ladruno (WP-1528 R1): next setup starts anew after restore/reset/ISA off
 
     // Modal-damping hook: returns the LAGGED half-step velocity (ADR C5).
     const Vector &getVel(void);

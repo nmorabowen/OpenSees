@@ -2605,16 +2605,17 @@ int OPS_eigenAnalysis()
     return 0;
 }
 
-// Ladruno (WP-1528 R2): expose active transient integrator classTag to
-// OpenSeesMiscCommands.cpp (OPS_InitialStateAnalysis) without widening headers.
-// Only reports a tag when NO static analysis is active (the transient integrator
-// pointer stays set after `analysis Static` without wipeAnalysis).
-int OPS_LadrunoGetTransientIntegratorClassTag()
+// Ladruno (WP-1528 R2): signal a kept transient analysis after `reset` or
+// `InitialStateAnalysis off` (shared with OpenSeesMiscCommands.cpp without
+// widening headers). Nothing for a static analysis.
+void OPS_LadrunoAfterRevertToStart(void)
 {
-    if (cmds == 0) return -1;
-    if (cmds->getStaticAnalysis() != 0) return -1;
-    TransientIntegrator* ti = cmds->getTransientIntegrator();
-    return (ti != 0) ? ti->getClassTag() : -1;
+    if (cmds == 0) return;
+    if (cmds->getStaticAnalysis() != 0) return;
+    DirectIntegrationAnalysis* theTransientAnalysis = cmds->getTransientAnalysis();
+    if (theTransientAnalysis != 0) {
+	theTransientAnalysis->ladrunoDomainRestored(1, false);
+    }
 }
 
 int OPS_resetModel()
@@ -2628,12 +2629,8 @@ int OPS_resetModel()
     if (theTransientIntegrator != 0) {
 	theTransientIntegrator->revertToStart();
     }
-    // Ladruno (WP-1528 R2): three-group post-revertToStart dispatch when no
-    // static analysis is in use.
-    if (theDomain != 0) {
-	theDomain->ladrunoAfterRevertToStart(
-	    OPS_LadrunoGetTransientIntegratorClassTag(), "reset", true);
-    }
+    // Ladruno (WP-1528 R2): tell a kept transient analysis after revertToStart().
+    OPS_LadrunoAfterRevertToStart();
 
     return 0;
 }
@@ -3833,14 +3830,6 @@ int OPS_restore()
     if (result < 0) {
 	opserr << "WARNING - database failed to restore state \n";
 	return -1;
-    }
-
-    // Ladruno (WP-1528 R3): warn when restore runs with a kept transient
-    // analysis whose integrator domainChange() does not repair.
-    Domain* theDomain = OPS_GetDomain();
-    if (theDomain != 0 && cmds->getStaticAnalysis() == 0 &&
-	(cmds->getTransientAnalysis() != 0 || cmds->getVariableAnalysis() != 0)) {
-	theDomain->ladrunoWarnRestoreIntegrator(OPS_LadrunoGetTransientIntegratorClassTag());
     }
 
     return 0;

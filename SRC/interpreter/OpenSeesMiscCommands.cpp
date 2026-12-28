@@ -1392,7 +1392,7 @@ int OPS_convertTextToBinary()
     return textToBinary(inputFile, outputFile);
 }
 
-extern int OPS_LadrunoGetTransientIntegratorClassTag();   // Ladruno (WP-1528 R2)
+extern void OPS_LadrunoAfterRevertToStart(void);   // Ladruno (WP-1528 R2)
 
 int OPS_InitialStateAnalysis()
 {
@@ -1433,9 +1433,8 @@ int OPS_InitialStateAnalysis()
 	InitialStateParameter theP(false);
 	theP.setDomain(theDomain);
 
-	// Ladruno (WP-1528 R2): three-group dispatch when no static analysis is in use.
-	theDomain->ladrunoAfterRevertToStart(
-	    OPS_LadrunoGetTransientIntegratorClassTag(), "InitialStateAnalysis off", false);
+	// Ladruno (WP-1528 R2): tell a kept transient analysis after revertToStart().
+	OPS_LadrunoAfterRevertToStart();
 
 	return 0;
 

@@ -1,32 +1,22 @@
 """
 tests/test_model_change_state.py — Engine repairs for state over model changes (WP-1528).
 
-Covers rules R1 to R5 (plain OpenSees models where no AEM is needed, plus AEM wall
-coverage where specified):
+Covers rules R1, R2, R4, and R5 (plain OpenSees models where no AEM is needed,
+plus AEM wall coverage where specified; save-and-restore itself is owned by WP-1505):
   - R1: CentralDifferenceLadruno (and SMS subclasses) preserves half-step velocity,
         acceleration, dt_old, -divergence running-max KE, and -recompute step count
         across model changes when committed free-DOF (u, v) match bit for bit;
         works under Plain, Transformation, and LadrunoProjection (equalDOF) and
         is independent of numberer; starts anew on setNodeVel, new node, removed fix,
-        reset, restore, or failed step.
-  - R2: `reset` and `InitialStateAnalysis off` (Python and Tcl) split transient
-        integrators into three groups when no static analysis is active: no-op
-        after `reset` (and `domainChange` after `InitialStateAnalysis off`, which
-        does not call `integrator->revertToStart()`) for Newmark, LadrunoHHT,
-        LadrunoGeneralizedAlpha, and KRAlphaExplicit; a one-line command-named
-        warning without domainChange for the thirteen multistep / TP integrators
-        (TRBDF2, TRBDF3, BackwardEuler, Houbolt, ParkLMS3, HHT_TP,
-        HHTGeneralized_TP, AlphaOS_TP, AlphaOSGeneralized_TP,
-        HHTGeneralizedExplicit_TP, HHTHSIncrReduct_TP, HHTHSIncrLimit_TP,
-        HHTHSFixedNumIter_TP); HHTExplicit_TP both announces and warns;
-        domainChange for all others. `restore` with a kept analysis prints the
-        same warning for those fourteen integrators. ModifiedNewton and
-        ExpressNewton implement domainChanged() for -factorOnce.
-  - R3: Database `restore` advances currentGeoTag to max(old, restored) + 1 while
-        keeping a dedicated dbGeoTag for database model lists (#1540 kept analysis,
-        #1541 within one run for Domain lists, repeated restores without rebuild,
-        cross-process static gravity reuse, failed-restore recovery, reset/ISA-off
-        not bumping dbGeoTag, and MPM debug hook dbGeoTag preservation).
+        reset, restore (including restore -> initialize -> analyze), or failed step.
+  - R2: `reset` and `InitialStateAnalysis off` (Python and Tcl), when a transient
+        analysis is active, call DirectIntegrationAnalysis::ladrunoDomainRestored(1, false)
+        (after the integrator's own revertToStart() for `reset`), with no Domain
+        counter bump, no extra MPCO stage, and no warning printed. Nothing is done
+        for a static analysis or when no transient analysis is active. Every
+        transient integrator offered by Python and Tcl repeats the first run bit
+        for bit. ModifiedNewton and ExpressNewton implement domainChanged() for
+        -factorOnce.
   - R4: Domain monotonic serial counter (survives wipe and restore, stamped in
         Domain, PartitionedDomain::addElement/addSubdomain, and Subdomain) drives
         LadrunoRecorder::topologyFingerprint() and EnergyBalanceRecorder hourglass
@@ -812,7 +802,7 @@ def test_r1_cdl_starts_anew_on_set_node_vel_new_node_unfix_and_failed_step():
         ops.wipe()
 
 
-def test_r1_a3_failed_ic_projection_does_not_corrupt_vhalf():
+def test_r1_failed_ic_projection_does_not_corrupt_vhalf():
     """R1 (#1591): if enforceIC() fails in domainChanged() (e.g. LadrunoProjection
     refusing an inconsistent equalDOF tie), removing the tie and continuing must
     start cleanly instead of mistaking the seeded full-step velocity for Vhalf."""
@@ -866,7 +856,7 @@ def test_r1_a3_failed_ic_projection_does_not_corrupt_vhalf():
         ops.wipe()
 
 
-def test_r1_g1_initialize_after_refused_step_or_reset_does_not_arm_preservation():
+def test_r1_initialize_after_refused_step_or_reset_does_not_arm_preservation():
     """R1 (#1591): `initialize` calls commit() with no step taken (firstStep is true).
     It must NOT set dtOld or hasLastCommitted, so after a refused step (-cflAbort)
     or `reset` + new node, `initialize` followed by `domainChange` starts anew
@@ -921,7 +911,7 @@ def test_r1_g1_initialize_after_refused_step_or_reset_does_not_arm_preservation(
         ops.wipe()
 
 
-def test_r1_b2_verbose_cfl_warning_after_kept_change():
+def test_r1_verbose_cfl_warning_after_kept_change():
     """R1 (#1591): stability warning rules after model changes:
     1. Without a dt_cr option (no options, or -verbose alone): 0 'expect INSTABILITY'
        lines even when dt > dt_cr and empty domainChanges run.
@@ -1030,7 +1020,7 @@ ops.element('truss', 2, 1, 2, 1.0, 2, '-rho', 2.0)
     MP_EXE is None or MPIEXEC is None,
     reason="OpenSeesMP or mpiexec not found",
 )
-def test_r1_b1_parallel_soe_starts_anew_without_hanging(tmp_path):
+def test_r1_parallel_soe_starts_anew_without_hanging(tmp_path):
     """R1 (#1591): with a parallel LinearSOE (system Mumps on 2 ranks) and uneven
     ghost nodes across ranks, an empty domainChange starts all ranks anew
     instead of letting one rank keep state while another runs the starter
@@ -1106,9 +1096,570 @@ exit
     assert by_rank[0][1] == pytest.approx(0.068624020826193302, rel=1e-10, abs=1e-12)
 
 
+@pytest.mark.parametrize("integ_name,integ_args", [
+    ("CentralDifferenceLadruno", ()),
+    ("CentralDifferenceSMS", (0.002,)),
+    ("CentralDifferenceSMSConsistent", (0.002,)),
+])
+def test_r1_cdl_restore_and_initialize_starts_anew(tmp_path, integ_name, integ_args):
+    """R1 (#1591): CentralDifferenceLadruno and its two mass-scaling subclasses
+    override ladrunoDomainRestored() so a restore starts anew even when the
+    restored committed (u, v) match the prior commit bit for bit, including when
+    `initialize` (before or after a model change) sits between `restore` and
+    `analyze`."""
+    try:
+        results = {}
+        for mode in ("fresh", "restore_only", "restore_init", "restore_chg_init", "restore_init_chg"):
+            db = str(tmp_path / f"cdl_rest_{integ_name}_{mode}")
+            ops.wipe()
+            ops.model("basic", "-ndm", 2, "-ndf", 2)
+            ops.node(1, 0.0, 0.0)
+            ops.node(2, 1.0, 0.0)
+            ops.fix(1, 1, 1)
+            ops.fix(2, 0, 1)
+            ops.mass(2, 1.0, 1.0)
+            ops.uniaxialMaterial("Elastic", 1, 1000.0)
+            ops.element("Truss", 1, 1, 2, 1.0, 1)
+            ops.timeSeries("Path", 1, "-time", 0.0, 0.001, 0.002, 1.0, "-values", 100.0, 0.0, 0.0, 0.0)
+            ops.pattern("Plain", 1, 1)
+            ops.load(2, 1.0, 0.0)
+            ops.constraints("Plain")
+            ops.numberer("Plain")
+            ops.system("Diagonal")
+            ops.algorithm("Linear")
+            ops.integrator(integ_name, *integ_args)
+            ops.analysis("Transient", "-noWarnings")
+            ops.database("File", db)
+            ops.save(1)
+            ops.setTime(0.001)
+            assert ops.analyze(1, 0.001) == 0
+            ops.restore(1)
+            if mode == "fresh":
+                ops.wipeAnalysis()
+                ops.constraints("Plain")
+                ops.numberer("Plain")
+                ops.system("Diagonal")
+                ops.algorithm("Linear")
+                ops.integrator(integ_name, *integ_args)
+                ops.analysis("Transient", "-noWarnings")
+            elif mode == "restore_init":
+                ops.initialize()
+            elif mode == "restore_chg_init":
+                ops.node(99, 9.0, 0.0)
+                ops.fix(99, 1, 1)
+                ops.initialize()
+            elif mode == "restore_init_chg":
+                ops.initialize()
+                ops.node(99, 9.0, 0.0)
+                ops.fix(99, 1, 1)
+            assert ops.analyze(5, 0.001) == 0
+            results[mode] = (ops.nodeDisp(2, 1), ops.nodeVel(2, 1), ops.nodeAccel(2, 1))
+        ref = results["fresh"]
+        assert abs(ref[0]) > 1.0e-5
+        for mode in ("restore_only", "restore_init", "restore_chg_init", "restore_init_chg"):
+            assert results[mode] == ref, f"{integ_name} ({mode}): got {results[mode]} != fresh {ref}"
+    finally:
+        ops.wipe()
+
+
 # ---------------------------------------------------------------------------
-# Test 4 (R2): reset and InitialStateAnalysis off (Python & Tcl)
+# R2: reset and InitialStateAnalysis off (Python, Tcl, and OpenSeesMP)
 # ---------------------------------------------------------------------------
+
+_ALL_TRANSIENT_INTEGRATORS = [
+    ("Newmark", ("Newmark", 0.5, 0.25), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("Newmark_ModN_f1", ("Newmark", 0.5, 0.25), True, ("ModifiedNewton", "-factorOnce"), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("Newmark_ExpN_f1", ("Newmark", 0.5, 0.25), True, ("ExpressNewton", 2, 1.0, "-initialTangent", "-factorOnce"), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("Newmark_Lin_f1", ("Newmark", 0.5, 0.25), True, ("Linear", "-factorOnce"), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("Newmark1", ("Newmark1", 0.5, 0.25), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("TRBDF2", ("TRBDF2",), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("TRBDF3", ("TRBDF3",), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("Houbolt", ("Houbolt",), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("BackwardEuler", ("BackwardEuler",), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("NewmarkExplicit", ("NewmarkExplicit", 0.5), True, ("Linear",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.0005, True),
+    ("NewmarkHSIncrLimit", ("NewmarkHSIncrLimit", 0.5, 0.25, 1.0e3), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("NewmarkHSIncrReduct", ("NewmarkHSIncrReduct", 0.5, 0.25, 0.5), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("NewmarkHSFixedNumIter", ("NewmarkHSFixedNumIter", 0.5, 0.25, "-polyOrder", 3), False, ("Newton",), "BandGeneral", ("FixedNumIter", 2), 0.002, True),
+    ("HHT", ("HHT", 0.8), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("LadrunoHHT", ("LadrunoHHT", 0.8), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("LadrunoGeneralizedAlpha", ("LadrunoGeneralizedAlpha", 0.9, 0.8), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("HHT_TP", ("HHT_TP", 0.8), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("HHTGeneralized", ("HHTGeneralized", 0.8), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("HHTGeneralized_TP", ("HHTGeneralized_TP", 0.8), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("HHTExplicit", ("HHTExplicit", 0.8), True, ("Linear",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.0005, True),
+    ("HHTExplicit_TP", ("HHTExplicit_TP", 0.8), True, ("Linear",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.0005, True),
+    ("HHTGeneralizedExplicit", ("HHTGeneralizedExplicit", 0.8, 0.6), True, ("Linear",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.0005, True),
+    ("HHTGeneralizedExplicit_TP", ("HHTGeneralizedExplicit_TP", 0.8, 0.6), True, ("Linear",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.0005, True),
+    ("HHTHSIncrLimit", ("HHTHSIncrLimit", 0.8, 1.0e3), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("HHTHSIncrLimit_TP", ("HHTHSIncrLimit_TP", 0.8, 1.0e3), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("HHTHSIncrReduct", ("HHTHSIncrReduct", 0.8, 0.5), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("HHTHSIncrReduct_TP", ("HHTHSIncrReduct_TP", 0.8, 0.5), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("HHTHSFixedNumIter", ("HHTHSFixedNumIter", 0.8, "-polyOrder", 3), False, ("Newton",), "BandGeneral", ("FixedNumIter", 2), 0.002, True),
+    ("HHTHSFixedNumIter_TP", ("HHTHSFixedNumIter_TP", 0.8), True, ("Linear",), "BandGeneral", ("FixedNumIter", 2), 0.002, True),
+    ("GeneralizedAlpha", ("GeneralizedAlpha", 0.9, 0.8), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("KRAlphaExplicit", ("KRAlphaExplicit", 0.8), True, ("Linear", "-factorOnce"), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.0005, True),
+    ("KRAlphaExplicit_TP", ("KRAlphaExplicit_TP", 0.8), True, ("Linear",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.0005, True),
+    ("AlphaOS", ("AlphaOS", 0.8), True, ("Linear",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.001, True),
+    ("AlphaOS_TP", ("AlphaOS_TP", 0.8), True, ("Linear",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.001, True),
+    ("AlphaOSGeneralized", ("AlphaOSGeneralized", 0.8), True, ("Linear",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.001, True),
+    ("AlphaOSGeneralized_TP", ("AlphaOSGeneralized_TP", 0.8), True, ("Linear",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.001, True),
+    ("Collocation", ("Collocation", 1.4), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("CollocationHSIncrReduct", ("CollocationHSIncrReduct", 1.4, 0.5), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("CollocationHSIncrLimit", ("CollocationHSIncrLimit", 1.4, 1.0e3), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("CollocationHSFixedNumIter", ("CollocationHSFixedNumIter", 1.4, "-polyOrder", 3), False, ("Newton",), "BandGeneral", ("FixedNumIter", 2), 0.002, True),
+    ("WilsonTheta", ("WilsonTheta", 1.42), False, ("Newton",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.002, True),
+    ("CentralDifference", ("CentralDifference",), True, ("Linear",), "BandGeneral", ("NormDispIncr", 1.0e-12, 50), 0.0005, True),
+    ("CentralDifferenceAlternative", ("CentralDifferenceAlternative",), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, False),
+    ("CentralDifferenceNoDamping", ("CentralDifferenceNoDamping",), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, False),
+    ("ExplicitDifference", ("ExplicitDifference",), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, False),
+    ("ExplicitBathe", ("ExplicitBathe", 0.54), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, False),
+    ("ExplicitBatheLNVD", ("ExplicitBatheLNVD", 0.54, 0.05), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, False),
+    ("CentralDifferenceLadruno", ("CentralDifferenceLadruno",), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, True),
+    ("CentralDifferenceSMS", ("CentralDifferenceSMS", 0.001), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, True),
+    ("CentralDifferenceSMSConsistent", ("CentralDifferenceSMSConsistent", 0.001), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, True),
+    ("ExplicitBatheSMS", ("ExplicitBatheSMS", 0.54, 0.001), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, False),
+    ("ExplicitBatheSMSConsistent", ("ExplicitBatheSMSConsistent", 0.54, 0.001), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, False),
+    ("ExplicitBatheLNVDSMS", ("ExplicitBatheLNVDSMS", 0.54, 0.05, 0.001), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, False),
+    ("ExplicitBatheLNVDSMSConsistent", ("ExplicitBatheLNVDSMSConsistent", 0.54, 0.05, 0.001), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, False),
+    ("LadrunoDynamicRelaxation", ("LadrunoDynamicRelaxation",), True, ("Linear",), "Diagonal", ("NormDispIncr", 1.0e-12, 50), 0.0005, False),
+]
+
+
+def test_r2_all_transient_integrators_repeat_first_run_python(tmp_path):
+    """R2 (#1592): every transient integrator offered by Python (plus -factorOnce
+    algorithms), 59 steps, both `reset` and `InitialStateAnalysis off`: repeats
+    the first run bit for bit in disp, vel, and accel, prints no restore/rebuild
+    warning, and keeps a single MPCO stage. CentralDifferenceNoDamping stays
+    silent on reset/ISA off while still warning on restore. Static analysis and
+    unused transient integrators are unaffected."""
+    mpco_dir = tmp_path / "mpco_py"
+    mpco_dir.mkdir()
+    db_cdnd = tmp_path / "db_cdnd"
+    cases_json = json.dumps(_ALL_TRANSIENT_INTEGRATORS)
+    code = f"""
+import h5py
+from pathlib import Path
+CASES = json.loads({cases_json!r})
+mpco_dir = Path({str(mpco_dir)!r})
+
+def build_model(linear, damped):
+    ops.wipe()
+    ops.model('basic', '-ndm', 2, '-ndf', 2)
+    ops.node(1, 0.0, 0.0); ops.node(2, 1.0, 0.0); ops.node(3, 2.0, 0.0)
+    ops.fix(1, 1, 1); ops.fix(2, 0, 1); ops.fix(3, 0, 1)
+    ops.mass(2, 1.0, 1.0); ops.mass(3, 1.2, 1.0)
+    if linear:
+        ops.uniaxialMaterial('Elastic', 1, 1.0e3)
+    else:
+        ops.uniaxialMaterial('Steel01', 1, 15.0, 1.0e3, 0.05)
+    ops.element('Truss', 1, 1, 2, 1.0, 1)
+    ops.element('Truss', 2, 2, 3, 1.0, 1)
+    if damped:
+        ops.rayleigh(0.05, 0.0, 0.002, 0.0)
+    ops.timeSeries('Trig', 1, 0.0, 10.0, 0.5)
+    ops.pattern('Plain', 1, 1)
+    ops.load(2, 30.0, 0.0); ops.load(3, 50.0, 0.0)
+
+def state_vec():
+    return [
+        ops.getTime(),
+        ops.nodeDisp(2, 1), ops.nodeVel(2, 1), ops.nodeAccel(2, 1),
+        ops.nodeDisp(3, 1), ops.nodeVel(3, 1), ops.nodeAccel(3, 1),
+    ]
+
+for name, iargs, lin, aargs, sysname, targs, dt, damped in CASES:
+    for cmd in ('reset', 'isa_off'):
+        build_model(True if cmd == 'isa_off' else lin, damped)
+        ops.constraints('Plain'); ops.numberer('Plain'); ops.system(sysname)
+        ops.test(*targs); ops.algorithm(*aargs); ops.integrator(*iargs)
+        ops.analysis('Transient', '-noWarnings')
+        mpco_prefix = None
+        if name in ('Newmark', 'HHT', 'TRBDF3', 'HHT_TP', 'CentralDifferenceLadruno', 'CentralDifferenceNoDamping'):
+            mpco_prefix = str(mpco_dir / f'{{name}}_{{cmd}}')
+            ops.recorder('mpco', mpco_prefix, '-N', 'displacement')
+        if cmd == 'isa_off':
+            ops.InitialStateAnalysis('on')
+        first = []
+        for _ in range(59):
+            assert ops.analyze(1, dt) == 0, (name, cmd, 'first')
+            first.append(state_vec())
+        if cmd == 'reset':
+            ops.reset()
+        else:
+            ops.InitialStateAnalysis('off')
+        ops.setTime(0.0)
+        second = []
+        for _ in range(59):
+            assert ops.analyze(1, dt) == 0, (name, cmd, 'second')
+            second.append(state_vec())
+        assert first == second, f'{{name}} ({{cmd}}) not bit-identical'
+        ops.wipe()
+        if mpco_prefix is not None:
+            with h5py.File(mpco_prefix + '.mpco', 'r') as hf:
+                stages = [k for k in hf.keys() if k.startswith('MODEL_STAGE')]
+            assert len(stages) == 1, f'{{name}} ({{cmd}}) opened {{len(stages)}} MPCO stages'
+
+# Static analysis active (even after transient integrator was constructed) and unused integrator
+build_model(True, False)
+ops.integrator('Houbolt')
+ops.reset()
+ops.InitialStateAnalysis('on'); ops.InitialStateAnalysis('off')
+ops.constraints('Plain'); ops.numberer('Plain'); ops.system('BandGeneral')
+ops.test('NormDispIncr', 1.0e-12, 20); ops.algorithm('Newton')
+ops.integrator('LoadControl', 0.1); ops.analysis('Static')
+assert ops.analyze(3) == 0
+ops.reset(); ops.setTime(0.0)
+assert ops.analyze(3) == 0
+ops.wipe()
+print('PY_ALL_OK', len(CASES))
+"""
+    res = _run_py_sub(code, timeout=180)
+    assert res.returncode == 0, f"Python all-integrators failed:\n{res.stdout}\n{res.stderr}"
+    assert f"PY_ALL_OK {len(_ALL_TRANSIENT_INTEGRATORS)}" in res.stdout
+    assert "WARNING restore" not in res.stderr, f"Unexpected restore warning:\n{res.stderr}"
+    assert "integrator remembers older steps" not in res.stderr, f"Unexpected rebuild warning:\n{res.stderr}"
+    assert "a database does not hold its velocity at half a step" not in res.stderr, (
+        f"CentralDifferenceNoDamping warned on reset/ISA off:\n{res.stderr}"
+    )
+
+    # Confirm CentralDifferenceNoDamping STILL emits its exact warning on restore
+    code_cdnd = f"""
+ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 2)
+ops.node(1, 0.0, 0.0); ops.node(2, 1.0, 0.0)
+ops.fix(1, 1, 1); ops.fix(2, 0, 1); ops.mass(2, 1.0, 1.0)
+ops.uniaxialMaterial('Elastic', 1, 1.0e3); ops.element('Truss', 1, 1, 2, 1.0, 1)
+ops.timeSeries('Constant', 1); ops.pattern('Plain', 1, 1); ops.load(2, 1.0, 0.0)
+ops.constraints('Plain'); ops.numberer('Plain'); ops.system('Diagonal')
+ops.algorithm('Linear'); ops.integrator('CentralDifferenceNoDamping')
+ops.analysis('Transient', '-noWarnings')
+assert ops.analyze(5, 0.001) == 0
+ops.database('File', {str(db_cdnd)!r}); ops.save(1)
+assert ops.analyze(5, 0.001) == 0
+ops.restore(1)
+ops.wipe()
+"""
+    res_cdnd = _run_py_sub(code_cdnd)
+    assert res_cdnd.returncode == 0, res_cdnd.stderr
+    assert (
+        "WARNING restore - CentralDifferenceNoDamping: a database does not hold its velocity at half a step."
+        " The run goes on with the committed nodal velocity in its place"
+    ) in res_cdnd.stderr
+
+
+@pytest.mark.skipif(
+    TCL_EXE is None,
+    reason="classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)",
+)
+def test_r2_all_transient_integrators_repeat_first_run_tcl(tmp_path):
+    """R2 (#1592, Tcl): every transient integrator offered by classic Tcl (plus
+    -factorOnce algorithms), 59 steps, both `reset` and `InitialStateAnalysis off`:
+    repeats the first run bit for bit in disp, vel, and accel, prints no
+    restore/rebuild warning, and keeps a single MPCO stage."""
+    mpco_dir = tmp_path / "mpco_tcl"
+    mpco_dir.mkdir()
+    lines = [
+        "proc build_model {linear damped} {",
+        "    wipe",
+        "    model basic -ndm 2 -ndf 2",
+        "    node 1 0.0 0.0; node 2 1.0 0.0; node 3 2.0 0.0",
+        "    fix 1 1 1; fix 2 0 1; fix 3 0 1",
+        "    mass 2 1.0 1.0; mass 3 1.2 1.0",
+        "    if {$linear} { uniaxialMaterial Elastic 1 1.0e3 } else { uniaxialMaterial Steel01 1 15.0 1.0e3 0.05 }",
+        "    element Truss 1 1 2 1.0 1",
+        "    element Truss 2 2 3 1.0 1",
+        "    if {$damped} { rayleigh 0.05 0.0 0.002 0.0 }",
+        "    timeSeries Trig 1 0.0 10.0 0.5",
+        "    pattern Plain 1 1 { load 2 30.0 0.0; load 3 50.0 0.0 }",
+        "}",
+        "proc state_str {} {",
+        '    return [format "%.17g %.17g %.17g %.17g %.17g %.17g %.17g" [getTime] [nodeDisp 2 1] [nodeVel 2 1] [nodeAccel 2 1] [nodeDisp 3 1] [nodeVel 3 1] [nodeAccel 3 1]]',
+        "}",
+        "proc run_case {label integ_cmd lin algo_cmd sys_cmd test_cmd dt damped mpco_base} {",
+        '    foreach cmd {reset isa_off} {',
+        '        set use_lin [expr {$cmd eq "isa_off" ? 1 : $lin}]',
+        "        build_model $use_lin $damped",
+        "        constraints Plain; numberer Plain",
+        "        eval $sys_cmd; eval $test_cmd; eval $algo_cmd; eval $integ_cmd",
+        "        analysis Transient -noWarnings",
+        '        if {$mpco_base ne ""} { recorder mpco "${mpco_base}_${cmd}" -N displacement }',
+        '        if {$cmd eq "isa_off"} { InitialStateAnalysis on }',
+        "        set first {}",
+        "        for {set k 0} {$k < 59} {incr k} {",
+        "            if {[analyze 1 $dt] != 0} { puts \"FAIL1 $label $cmd $k\"; exit 2 }",
+        "            lappend first [state_str]",
+        "        }",
+        '        if {$cmd eq "reset"} { reset } else { InitialStateAnalysis off }',
+        "        setTime 0.0",
+        "        set second {}",
+        "        for {set k 0} {$k < 59} {incr k} {",
+        "            if {[analyze 1 $dt] != 0} { puts \"FAIL2 $label $cmd $k\"; exit 3 }",
+        "            lappend second [state_str]",
+        "        }",
+        "        if {$first ne $second} {",
+        '            puts "MISMATCH $label $cmd"',
+        "            exit 4",
+        "        }",
+        "        wipe",
+        "    }",
+        "}",
+    ]
+    mpco_checked = []
+    for name, iargs, lin, aargs, sysname, targs, dt, damped in _ALL_TRANSIENT_INTEGRATORS:
+        icmd = "integrator " + " ".join(str(x) for x in iargs)
+        acmd = "algorithm " + " ".join(str(x) for x in aargs)
+        tcmd = "test " + " ".join(str(x) for x in targs)
+        scmd = f"system {sysname}"
+        mpco_base = ""
+        if name in ("Newmark", "HHT", "TRBDF3", "HHT_TP", "CentralDifferenceLadruno", "CentralDifferenceNoDamping"):
+            mpco_base = (mpco_dir / name).as_posix()
+            mpco_checked.append(name)
+        lines.append(
+            f'run_case {name} {{{icmd}}} {1 if lin else 0} {{{acmd}}} {{{scmd}}} {{{tcmd}}} {dt} {1 if damped else 0} "{mpco_base}"'
+        )
+    lines.append(f'puts "TCL_ALL_OK {len(_ALL_TRANSIENT_INTEGRATORS)}"')
+    lines.append("exit")
+
+    tcl_file = tmp_path / "r2_all_transient_tcl.tcl"
+    tcl_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    proc = subprocess.run(
+        [str(TCL_EXE), str(tcl_file)],
+        capture_output=True,
+        text=True,
+        env=_tcl_env(TCL_EXE),
+        stdin=subprocess.DEVNULL,
+        timeout=180,
+    )
+    combined = proc.stdout + "\n" + proc.stderr
+    assert proc.returncode == 0, f"Tcl all-integrators failed (rc={proc.returncode}):\n{combined}"
+    assert f"TCL_ALL_OK {len(_ALL_TRANSIENT_INTEGRATORS)}" in proc.stdout
+    assert "WARNING restore" not in combined, f"Unexpected restore warning in Tcl:\n{combined}"
+    assert "integrator remembers older steps" not in combined
+    assert "a database does not hold its velocity at half a step" not in combined
+    for name in mpco_checked:
+        for cmd in ("reset", "isa_off"):
+            with h5py.File(mpco_dir / f"{name}_{cmd}.mpco", "r") as hf:
+                stages = [k for k in hf.keys() if k.startswith("MODEL_STAGE")]
+            assert len(stages) == 1, f"Tcl {name} ({cmd}) opened {len(stages)} MPCO stages"
+
+
+def test_r2_aem_principal_after_reset_matches_fresh_model():
+    """R2 (#1592): an AEM model with -principal repeats a fresh model bit for bit
+    after `reset` without needing Domain::domainChange() or markDirty()."""
+    def run_aem(do_reset: bool):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        L = 0.2
+        t = 0.2
+        V = L * L * t
+        for n, (x, y) in {1: (0.0, 0.0), 2: (L, 0.0), 3: (0.0, L), 4: (L, L)}.items():
+            ops.node(n, x, y)
+            ops.mass(n, 2.4e-3 * V, 2.4e-3 * V, 4.0e-4 * V)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 1, 1, 1)
+        E, G = 30.0e9, 12.5e9
+        ft, fc, tau0, mu = 2.5e6, 90.0e6, 6.0e6, 0.7
+        conc = [
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, fc / E, 0.02, tau0, mu, 0.0, 0.5, 0.002,
+            "-gf", 120.0, "-gfII", 1200.0, "-principal", V, V, "-noCorot",
+        ]
+        ops.element("LadrunoAEMInterface2D", 1, 1, 2, 0.5 * L, -0.5 * L, 0.5 * L, 0.5 * L, t, 2, *conc)
+        ops.element("LadrunoAEMInterface2D", 2, 3, 4, 0.5 * L, 0.5 * L, 0.5 * L, 1.5 * L, t, 2, *conc)
+        ops.element("LadrunoAEMInterface2D", 3, 1, 3, -0.5 * L, 0.5 * L, 0.5 * L, 0.5 * L, t, 2, *conc)
+        ops.element("LadrunoAEMInterface2D", 4, 2, 4, 0.5 * L, 0.5 * L, 1.5 * L, 0.5 * L, t, 2, *conc)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(3, 2.0e4, 8.0e4, 0.0)
+        ops.load(4, 2.0e4, 8.0e4, 0.0)
+        ops.constraints("Plain")
+        ops.numberer("Plain")
+        ops.system("BandGeneral")
+        ops.test("NormDispIncr", 1.0e-10, 40)
+        ops.algorithm("Newton")
+        ops.integrator("Newmark", 0.5, 0.25)
+        ops.analysis("Transient", "-noWarnings")
+        if do_reset:
+            assert ops.analyze(10, 0.01) == 0
+            ops.reset()
+            ops.setTime(0.0)
+        hist = []
+        for _ in range(10):
+            assert ops.analyze(1, 0.01) == 0
+            hist.append((
+                ops.nodeDisp(3, 1), ops.nodeDisp(3, 2), ops.nodeDisp(4, 1), ops.nodeDisp(4, 2),
+                tuple(tuple(ops.eleResponse(e, "sigma2")) for e in (1, 2, 3, 4)),
+            ))
+        return hist
+
+    try:
+        fresh = run_aem(False)
+        after_reset = run_aem(True)
+        assert after_reset == fresh
+        assert abs(after_reset[-1][4][1][0]) > 1.0e3
+    finally:
+        ops.wipe()
+
+
+@pytest.mark.parametrize("how", ["reset", "isa"])
+@pytest.mark.parametrize("integ_kind", ["HHT", "CDL"])
+def test_r2_repeated_reset_and_isa_off_mpco_single_stage(tmp_path, how, integ_kind):
+    """R2 (#1592): 5 steps followed by `reset` (or `InitialStateAnalysis off`),
+    repeated 10 times with an MPCO recorder, keeps a single MODEL_STAGE, opens
+    cleanly in HDF5, and does not crash."""
+    mpco_prefix = str(tmp_path / f"mpco_10x_{how}_{integ_kind}")
+    is_cdl = integ_kind == "CDL"
+    dt = 2.0e-4 if is_cdl else 1.0e-3
+    ana_setup = (
+        "ops.constraints('Plain'); ops.numberer('Plain'); ops.system('Diagonal'); "
+        "ops.algorithm('Linear'); ops.integrator('CentralDifferenceLadruno'); "
+        "ops.analysis('Transient', '-noWarnings')"
+        if is_cdl
+        else
+        "ops.constraints('Plain'); ops.numberer('Plain'); ops.system('FullGeneral'); "
+        "ops.test('NormUnbalance', 1e-12, 20); ops.algorithm('Newton'); "
+        "ops.integrator('HHT', 0.9); ops.analysis('Transient', '-noWarnings')"
+    )
+    code = f"""
+ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 2)
+ops.node(1, 0.0, 0.0); ops.node(2, 1.0, 0.0)
+ops.fix(1, 1, 1); ops.fix(2, 0, 1); ops.mass(2, 1.0, 1.0)
+ops.uniaxialMaterial('Elastic', 1, 1.0e4); ops.element('Truss', 1, 1, 2, 1.0, 1)
+ops.timeSeries('Constant', 1); ops.pattern('Plain', 1, 1); ops.load(2, 10.0, 0.0)
+{ana_setup}
+ops.recorder('mpco', {mpco_prefix!r}, '-N', 'displacement')
+u_ref = None
+for k in range(10):
+    if {how!r} == 'isa':
+        ops.InitialStateAnalysis('on')
+    assert ops.analyze(5, {dt}) == 0
+    u_k = ops.nodeDisp(2, 1)
+    if u_ref is None:
+        u_ref = u_k
+    else:
+        assert u_k == u_ref, (k, u_k, u_ref)
+    if {how!r} == 'reset':
+        ops.reset()
+    else:
+        ops.InitialStateAnalysis('off')
+    ops.setTime(0.0)
+assert ops.analyze(5, {dt}) == 0
+assert ops.nodeDisp(2, 1) == u_ref
+ops.wipe()
+"""
+    res = _run_py_sub(code)
+    assert res.returncode == 0, f"10x {how} ({integ_kind}) failed:\n{res.stderr}"
+    mpco_file = Path(mpco_prefix + ".mpco")
+    assert mpco_file.exists()
+    with h5py.File(mpco_file, "r") as hf:
+        stages = [k for k in hf.keys() if k.startswith("MODEL_STAGE")]
+        assert len(stages) == 1, f"Expected 1 MODEL_STAGE after 10x {how} ({integ_kind}), got {len(stages)}: {stages}"
+        st = hf[stages[0]]
+        assert "RESULTS" in st
+
+
+# ci-coverage: local-only -- needs OpenSeesMP and mpiexec
+@pytest.mark.skipif(
+    MP_EXE is None or MPIEXEC is None or TCL_EXE is None,
+    reason="OpenSeesMP, OpenSees, or mpiexec not found",
+)
+@pytest.mark.parametrize("how", ["reset", "isa"])
+def test_r2_opensees_mp_reset_two_ranks_mumps(tmp_path, how):
+    """R2 (#1592): OpenSeesMP on 2 ranks with `system Mumps` and `reset` (or
+    `InitialStateAnalysis off`) on both ranks repeats the first run and matches
+    a single-process serial run."""
+    cmd_on = "InitialStateAnalysis on" if how == "isa" else ""
+    cmd_off = "InitialStateAnalysis off" if how == "isa" else "reset"
+    deck_body = f"""
+set np [getNP]; set pid [getPID]
+model BasicBuilder -ndm 1 -ndf 1
+set lo 1; set hi 5; set elo 1; set ehi 4
+if {{$np == 2}} {{
+    if {{$pid == 0}} {{ set hi 3; set ehi 2 }} else {{ set lo 3; set elo 3 }}
+}}
+for {{set i $lo}} {{$i <= $hi}} {{incr i}} {{ node $i [expr {{$i - 1.0}}] }}
+if {{$lo == 1}} {{ fix 1 1 }}
+foreach n {{2 3 4 5}} {{
+    set c 0.0
+    if {{$np == 1}} {{ set c 1.0 }} elseif {{$n >= $lo && $n <= $hi}} {{
+        if {{$n == 3}} {{ set c 0.5 }} else {{ set c 1.0 }}
+    }}
+    if {{$c > 0.0}} {{ mass $n $c }}
+}}
+uniaxialMaterial Elastic 1 200.0
+for {{set i $elo}} {{$i <= $ehi}} {{incr i}} {{ element truss $i $i [expr {{$i + 1}}] 1.0 1 }}
+rayleigh 0.2 0.0 0.002 0.0
+timeSeries Trig 1 0.0 10.0 0.5
+pattern Plain 1 1 {{
+    if {{$np == 1 || $pid == 1}} {{ load 5 25.0 }}
+}}
+constraints Plain
+if {{$np == 2}} {{ numberer ParallelPlain; system Mumps }} else {{ numberer Plain; system BandGeneral }}
+test NormDispIncr 1.0e-12 30
+algorithm Newton
+integrator HHT 0.8
+analysis Transient -noWarnings
+{cmd_on}
+if {{[analyze 25 0.005] != 0}} {{ exit 2 }}
+set u1 [expr {{($np == 1 || $pid == 1) ? [nodeDisp 5 1] : 0.0}}]
+set v1 [expr {{($np == 1 || $pid == 1) ? [nodeVel 5 1] : 0.0}}]
+{cmd_off}
+setTime 0.0
+if {{[analyze 25 0.005] != 0}} {{ exit 3 }}
+if {{$np == 1 || $pid == 1}} {{
+    set u2 [nodeDisp 5 1]
+    set v2 [nodeVel 5 1]
+    set a2 [nodeAccel 5 1]
+    puts "MP_RESET $np [format %.17g $u1] [format %.17g $u2] [format %.17g $v1] [format %.17g $v2] [format %.17g $a2]"
+}}
+flush stdout
+if {{$np == 2}} {{ barrier }}
+wipe
+exit
+"""
+    deck_serial = tmp_path / f"serial_{how}.tcl"
+    deck_mp = tmp_path / f"mp2_{how}.tcl"
+    # Serial OpenSees.exe has no getNP/getPID; stub them for serial run
+    deck_serial.write_text(
+        "proc getNP {} { return 1 }\nproc getPID {} { return 0 }\n" + deck_body,
+        encoding="utf-8",
+    )
+    deck_mp.write_text(deck_body, encoding="utf-8")
+
+    p_ser = subprocess.run(
+        [str(TCL_EXE), str(deck_serial)],
+        capture_output=True,
+        text=True,
+        env=_tcl_env(TCL_EXE),
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+    )
+    assert p_ser.returncode == 0, f"Serial {how} failed:\n{p_ser.stdout}\n{p_ser.stderr}"
+    ser_lines = [ln.strip() for ln in p_ser.stdout.splitlines() if ln.strip().startswith("MP_RESET ")]
+    assert len(ser_lines) == 1, p_ser.stdout
+    _, _, su1, su2, sv1, sv2, sa2 = ser_lines[0].split()
+    su1, su2, sv1, sv2, sa2 = float(su1), float(su2), float(sv1), float(sv2), float(sa2)
+    assert su2 == pytest.approx(su1, rel=1e-12, abs=1e-15)
+
+    mp_env = _tcl_env(MP_EXE)
+    mp_env["PATH"] = str(MPIEXEC.parent) + os.pathsep + mp_env.get("PATH", "")
+    rc, timed_out, out = _run_in_job(
+        [str(MPIEXEC), "-n", "2", str(MP_EXE), str(deck_mp)],
+        env=mp_env,
+        log_path=tmp_path / f"mp2_{how}.log",
+        timeout=30,
+    )
+    if timed_out:
+        pytest.fail(f"OpenSeesMP ({how}) hung (>30s):\n{out}")
+    assert rc == 0, f"OpenSeesMP ({how}) failed (rc={rc}):\n{out}"
+    mp_lines = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("MP_RESET ")]
+    assert len(mp_lines) == 1, f"Missing MP_RESET line:\n{out}"
+    _, _, mu1, mu2, mv1, mv2, ma2 = mp_lines[0].split()
+    mu1, mu2, mv1, mv2, ma2 = float(mu1), float(mu2), float(mv1), float(mv2), float(ma2)
+    assert mu2 == pytest.approx(mu1, rel=1e-12, abs=1e-15)
+    assert mu2 == pytest.approx(su2, rel=1e-12, abs=1e-15)
+    assert mv2 == pytest.approx(sv2, rel=1e-12, abs=1e-15)
+    assert ma2 == pytest.approx(sa2, rel=1e-12, abs=1e-15)
+
 
 @pytest.mark.parametrize("name,args,is_imp,n_steps,dt", [
     ("CentralDifferenceLadruno", (), False, 150, 2.0e-6),
@@ -1164,207 +1715,19 @@ def test_r2_reset_repeats_same_digits_for_repaired_transient_integrators(name, a
         ops.wipe()
 
 
-@pytest.mark.parametrize("name,args,algo,base_u1,base_u2", [
-    ("TRBDF2", (), "Newton", 0.0021865794837960784, 0.0028860054184841285),
-    ("TRBDF3", (), "Newton", 0.0022247984623628312, 0.0029041367941218064),
-    ("BackwardEuler", (), "Newton", 0.0022014640418846353, 0.0031069819870765446),
-    ("Houbolt", (), "Newton", 0.0022100183143239924, 0.0031434223406512194),
-    ("HHT_TP", (0.9,), "Newton", 0.0021852783877325515, 0.0029326272996291966),
-    ("HHTGeneralized_TP", (0.9,), "Newton", 0.002183841595834558, 0.002910747989741981),
-    ("AlphaOS_TP", (0.9,), "Linear", 0.00218527838773255, 0.002932627299629196),
-    ("AlphaOSGeneralized_TP", (0.9,), "Linear", 0.0021838415958345585, 0.002910747989741981),
-    ("HHTGeneralizedExplicit_TP", (0.9, 0.9), "Linear", 0.0021718337389453114, 0.002739336263217693),
-    ("HHTHSIncrReduct_TP", (0.9, 0.8), "Newton", 0.002183841595834179, 0.002910747989741509),
-    ("HHTHSIncrLimit_TP", (0.9, 1.0e-3), "Newton", 0.002183841595834558, 0.002910747989741981),
-    ("HHTHSFixedNumIter_TP", (0.9,), "Linear", 0.0016343471552812468, 0.00462722661969624),
-])
-def test_r2_reset_warns_and_does_not_announce_for_multistep_integrators(
-    name, args, algo, base_u1, base_u2
-):
-    """R2 (#1592): the twelve Python-reachable Group-2 integrators (out of
-    thirteen, with ParkLMS3 unreachable from Python) do not announce a domain
-    change on reset, print the one-line warning naming `reset`, match stored
-    base digits over 25 steps (not a multiple of 2 or 3), and differ from a
-    domainChange() control."""
-    args_repr = repr(args)
-    code = f"""
-def run_once(announce_dc):
-    ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 2)
-    ops.node(1, 0.0, 0.0); ops.node(2, 1.0, 0.0)
-    ops.fix(1, 1, 1); ops.fix(2, 0, 1); ops.mass(2, 1.0, 1.0)
-    ops.uniaxialMaterial('Elastic', 1, 1.0e5); ops.element('truss', 1, 1, 2, 1.0, 1)
-    ops.timeSeries('Linear', 1, '-factor', 1.0e4); ops.pattern('Plain', 1, 1); ops.load(2, 1.0, 0.0)
-    ops.constraints('Plain'); ops.numberer('Plain'); ops.system('FullGeneral')
-    ops.test('NormUnbalance', 1.0e-10, 50); ops.algorithm('{algo}')
-    ops.integrator('{name}', *{args_repr}); ops.analysis('Transient', '-noWarnings')
-    assert ops.analyze(25, 1.0e-3) == 0
-    u1 = ops.nodeDisp(2, 1)
-    ops.reset()
-    ops.setTime(0.0)
-    if announce_dc:
-        ops.domainChange()
-    assert ops.analyze(25, 1.0e-3) == 0
-    u2 = ops.nodeDisp(2, 1)
-    return u1, u2
-
-u1, u2 = run_once(False)
-_, u2_dc = run_once(True)
-print('RES', json.dumps({{'u1': u1, 'u2': u2, 'u2_dc': u2_dc}}))
-"""
-    res = _run_py_sub(code)
-    assert res.returncode == 0, res.stderr
-    assert "WARNING reset: integrator remembers older steps; build the analysis again after reset" in res.stderr, (
-        f"{name} did not print exact reset rebuild warning:\n{res.stderr}"
-    )
-    data = json.loads(res.stdout.split("RES ", 1)[1])
-    assert data["u1"] == pytest.approx(base_u1, rel=1e-12, abs=1e-15)
-    assert data["u2"] == pytest.approx(base_u2, rel=1e-12, abs=1e-15), (
-        f"{name}: u2={data['u2']} != base {base_u2}"
-    )
-    assert abs(data["u2_dc"] - data["u2"]) > 1.0e-5 * abs(data["u1"]), (
-        f"{name}: domainChange control did not differ (u2={data['u2']}, u2_dc={data['u2_dc']})"
-    )
-
-
-def test_r2_g3_hht_explicit_tp_warns_and_announces(tmp_path):
-    """R2/R3 (#1592, #1540): HHTExplicit_TP is mostly repaired by the announced change but
-    not completely, so reset and InitialStateAnalysis off both announce the change
-    AND print the rebuild warning, and kept-analysis restore prints the warning."""
-    db_path = str(tmp_path / "g3_hht_exp_tp")
-    code = f"""
-ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 2)
-ops.node(1, 0.0, 0.0); ops.node(2, 1.0, 0.0)
-ops.fix(1, 1, 1); ops.fix(2, 0, 1); ops.mass(2, 1.0, 1.0)
-ops.uniaxialMaterial('Elastic', 1, 1.0e5); ops.element('truss', 1, 1, 2, 1.0, 1)
-ops.timeSeries('Linear', 1, '-factor', 1.0e4); ops.pattern('Plain', 1, 1); ops.load(2, 1.0, 0.0)
-ops.constraints('Plain'); ops.numberer('Plain'); ops.system('FullGeneral')
-ops.test('NormUnbalance', 1.0e-10, 25); ops.algorithm('Linear')
-ops.integrator('HHTExplicit_TP', 0.9); ops.analysis('Transient', '-noWarnings')
-assert ops.analyze(25, 1.0e-3) == 0
-u1 = ops.nodeDisp(2, 1)
-ops.database('File', r'{db_path}'); ops.save(1)
-ops.reset(); ops.setTime(0.0)
-assert ops.analyze(25, 1.0e-3) == 0
-u2 = ops.nodeDisp(2, 1)
-ops.InitialStateAnalysis('on')
-assert ops.analyze(5, 1.0e-3) == 0
-ops.InitialStateAnalysis('off')
-ops.restore(1)
-ops.wipe()
-print('HHT_EXP_TP', json.dumps({{'u1': u1, 'u2': u2}}))
-"""
-    res = _run_py_sub(code)
-    assert res.returncode == 0, res.stderr
-    assert "WARNING reset: integrator remembers older steps; build the analysis again after reset" in res.stderr
-    assert (
-        "WARNING InitialStateAnalysis off: integrator remembers older steps; "
-        "build the analysis again after InitialStateAnalysis off"
-    ) in res.stderr
-    assert "WARNING restore: integrator remembers older steps; build the analysis again after restore" in res.stderr
-    data = json.loads(res.stdout.split("HHT_EXP_TP ", 1)[1])
-    # Must match the announced-change result (~u1), NOT base no-change (~0.002864)
-    assert data["u2"] == pytest.approx(data["u1"], rel=1e-12, abs=1e-15)
-
-
-def test_r2_group1_noop_static_guard_and_isa_command_name(tmp_path):
-    """R2 (#1592):
-    1. Group-1 integrators (Newmark, LadrunoHHT, LadrunoGeneralizedAlpha,
-       KRAlphaExplicit) announce no domainChange on reset (MPCO stays at 1 stage)
-       and print no warning.
-    2. Switching to Static analysis after Houbolt without wipeAnalysis does NOT
-       trigger the transient warning on reset.
-    3. InitialStateAnalysis off with Houbolt names 'InitialStateAnalysis off'
-       in its warning (not 'reset')."""
-    mpco_prefix = str(tmp_path / "grp1_newmark")
-    code = f"""
-import h5py
-for name, args, algo, sys_name in (
-    ('Newmark', (0.5, 0.25), 'Newton', 'FullGeneral'),
-    ('LadrunoHHT', (0.9,), 'Newton', 'FullGeneral'),
-    ('LadrunoGeneralizedAlpha', (1.0, 0.9), 'Newton', 'FullGeneral'),
-    ('KRAlphaExplicit', (0.9,), 'Linear', 'FullGeneral'),
-):
-    ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 2)
-    ops.node(1, 0.0, 0.0); ops.node(2, 1.0, 0.0)
-    ops.fix(1, 1, 1); ops.fix(2, 0, 1); ops.mass(2, 1.0, 1.0)
-    ops.uniaxialMaterial('Elastic', 1, 1.0e5); ops.element('truss', 1, 1, 2, 1.0, 1)
-    ops.timeSeries('Linear', 1, '-factor', 1.0e4); ops.pattern('Plain', 1, 1); ops.load(2, 1.0, 0.0)
-    ops.constraints('Plain'); ops.numberer('Plain'); ops.system(sys_name)
-    ops.test('NormUnbalance', 1.0e-10, 25); ops.algorithm(algo)
-    ops.integrator(name, *args); ops.analysis('Transient', '-noWarnings')
-    if name == 'Newmark':
-        ops.recorder('mpco', r'{mpco_prefix}', '-N', 'displacement')
-    assert ops.analyze(10, 1.0e-3) == 0
-    u1 = ops.nodeDisp(2, 1)
-    ops.reset(); ops.setTime(0.0)
-    assert ops.analyze(10, 1.0e-3) == 0
-    u2 = ops.nodeDisp(2, 1)
-    assert abs(u2 - u1) <= 1e-12 * max(abs(u1), 1.0), (name, u1, u2)
-    ops.remove('recorders')
-
-# Static analysis after Houbolt without wipeAnalysis: reset must NOT warn
-ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 2)
-ops.node(1, 0.0, 0.0); ops.node(2, 1.0, 0.0)
-ops.fix(1, 1, 1); ops.fix(2, 0, 1); ops.mass(2, 1.0, 1.0)
-ops.uniaxialMaterial('Elastic', 1, 1.0e5); ops.element('truss', 1, 1, 2, 1.0, 1)
-ops.timeSeries('Linear', 1, '-factor', 1.0e4); ops.pattern('Plain', 1, 1); ops.load(2, 1.0, 0.0)
-ops.constraints('Plain'); ops.numberer('Plain'); ops.system('FullGeneral')
-ops.test('NormUnbalance', 1.0e-10, 25); ops.algorithm('Newton')
-ops.integrator('Houbolt'); ops.analysis('Transient', '-noWarnings')
-assert ops.analyze(5, 1.0e-3) == 0
-ops.integrator('LoadControl', 0.1); ops.analysis('Static')
-ops.reset(); ops.setTime(0.0)
-assert ops.analyze(5) == 0
-ops.wipe()
-"""
-    res = _run_py_sub(code)
-    assert res.returncode == 0, res.stderr
-    assert "integrator remembers older steps" not in res.stderr, (
-        f"Unexpected warning on Group-1 / Static reset:\n{res.stderr}"
-    )
-    mpco_file = Path(mpco_prefix + ".mpco")
-    assert mpco_file.exists(), "MPCO file was not created"
-    with h5py.File(mpco_file, "r") as hf:
-        stages = [k for k in hf.keys() if k.startswith("MODEL_STAGE")]
-    assert len(stages) == 1, f"Newmark reset opened extra MPCO stage: {stages}"
-
-    # InitialStateAnalysis off with Houbolt must name 'InitialStateAnalysis off'
-    code_isa = """
-ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 2)
-ops.node(1, 0.0, 0.0); ops.node(2, 1.0, 0.0)
-ops.fix(1, 1, 1); ops.fix(2, 0, 1); ops.mass(2, 1.0, 1.0)
-ops.uniaxialMaterial('Elastic', 1, 1.0e5); ops.element('truss', 1, 1, 2, 1.0, 1)
-ops.timeSeries('Linear', 1, '-factor', 1.0e4); ops.pattern('Plain', 1, 1); ops.load(2, 1.0, 0.0)
-ops.constraints('Plain'); ops.numberer('Plain'); ops.system('FullGeneral')
-ops.test('NormUnbalance', 1.0e-10, 25); ops.algorithm('Newton')
-ops.integrator('Houbolt'); ops.analysis('Transient', '-noWarnings')
-ops.InitialStateAnalysis('on')
-assert ops.analyze(5, 1.0e-3) == 0
-ops.InitialStateAnalysis('off')
-ops.wipe()
-"""
-    res_isa = _run_py_sub(code_isa)
-    assert res_isa.returncode == 0, res_isa.stderr
-    expected = (
-        "WARNING InitialStateAnalysis off: integrator remembers older steps; "
-        "build the analysis again after InitialStateAnalysis off"
-    )
-    assert expected in res_isa.stderr, f"Wrong ISA warning:\n{res_isa.stderr}"
-
-
 @pytest.mark.parametrize("algo_name,algo_args", [
     ("ModifiedNewton", ("-factorOnce",)),
     ("ExpressNewton", (2, 1.0, "-factorOnce")),
 ])
-def test_r2_b4_modified_and_express_newton_factor_once_after_reset_and_restore(
+def test_r2_modified_and_express_newton_factor_once_after_reset_and_restore(
     tmp_path, algo_name, algo_args
 ):
-    """R2/R3 (#1592, #1540): ModifiedNewton -factorOnce and ExpressNewton -factorOnce reset
+    """R2 (#1592): ModifiedNewton -factorOnce and ExpressNewton -factorOnce reset
     factorOnce (2 -> 1) in domainChanged(), so reset (with HHT) and in-place
     restore (with Newmark) do not fail with a singular unformed matrix."""
-    db_path = str(tmp_path / f"b4_{algo_name}")
+    db_path = str(tmp_path / f"factor_once_{algo_name}")
     try:
-        # 1. reset with HHT (announces domainChange)
+        # 1. reset with HHT
         ops.wipe()
         ops.model("basic", "-ndm", 2, "-ndf", 2)
         ops.node(1, 0.0, 0.0)
@@ -1393,7 +1756,7 @@ def test_r2_b4_modified_and_express_newton_factor_once_after_reset_and_restore(
             assert ops.analyze(1, 1.0e-3) == 0
         assert ops.nodeDisp(2, 1) == pytest.approx(u1, rel=1e-12, abs=1e-15)
 
-        # 2. restore with kept Newmark analysis (announces domainChange via R3)
+        # 2. restore with kept Newmark analysis
         ops.wipe()
         ops.model("basic", "-ndm", 2, "-ndf", 2)
         ops.node(1, 0.0, 0.0)
@@ -1427,136 +1790,9 @@ def test_r2_b4_modified_and_express_newton_factor_once_after_reset_and_restore(
         ops.wipe()
 
 
-@pytest.mark.parametrize("name,args,algo", [
-    ("Newmark", (0.5, 0.25), "Newton"),
-    ("LadrunoHHT", (0.9,), "Newton"),
-    ("LadrunoGeneralizedAlpha", (1.0, 0.9), "Newton"),
-    ("KRAlphaExplicit", (0.9,), "Linear"),
-])
-def test_r2_e2_initial_state_analysis_off_group1_python(name, args, algo):
-    """R2 (#1592): InitialStateAnalysis off does not call integrator->revertToStart(),
-    so the four Group-1 integrators (Newmark, LadrunoHHT, LadrunoGeneralizedAlpha,
-    KRAlphaExplicit) must receive domainChange() and repeat the exact digits."""
-    try:
-        ops.wipe()
-        ops.model("basic", "-ndm", 2, "-ndf", 2)
-        ops.node(1, 0.0, 0.0)
-        ops.node(2, 1.0, 0.0)
-        ops.node(3, 2.0, 0.0)
-        ops.fix(1, 1, 1)
-        ops.fix(2, 0, 1)
-        ops.fix(3, 0, 1)
-        ops.mass(2, 1.0, 1.0)
-        ops.mass(3, 1.0, 1.0)
-        ops.uniaxialMaterial("Elastic", 1, 1.0e5)
-        ops.element("truss", 1, 1, 2, 1.0, 1)
-        ops.element("truss", 2, 2, 3, 1.0, 1)
-        ops.rayleigh(5.0, 0.0, 0.0, 0.0)
-        ops.timeSeries("Linear", 1, "-factor", 1.0e4)
-        ops.pattern("Plain", 1, 1)
-        ops.load(3, 1.0, 0.0)
-        ops.constraints("Plain")
-        ops.numberer("Plain")
-        ops.system("FullGeneral")
-        ops.test("NormUnbalance", 1.0e-10, 25)
-        ops.algorithm(algo)
-        ops.integrator(name, *args)
-        ops.analysis("Transient", "-noWarnings")
-        ops.InitialStateAnalysis("on")
-        assert ops.analyze(25, 1.0e-3) == 0
-        u1 = (ops.nodeDisp(2, 1), ops.nodeDisp(3, 1))
-        assert abs(u1[1]) > 1.0e-6
-        ops.InitialStateAnalysis("off")
-        ops.setTime(0.0)
-        assert ops.analyze(25, 1.0e-3) == 0
-        u2 = (ops.nodeDisp(2, 1), ops.nodeDisp(3, 1))
-        assert u2[0] == pytest.approx(u1[0], rel=1e-12, abs=1e-15), f"{name}: node 2 {u2[0]} != {u1[0]}"
-        assert u2[1] == pytest.approx(u1[1], rel=1e-12, abs=1e-15), f"{name}: node 3 {u2[1]} != {u1[1]}"
-    finally:
-        ops.wipe()
-
-
-@pytest.mark.skipif(
-    TCL_EXE is None,
-    reason="classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)",
-)
-def test_r2_e2_initial_state_analysis_off_group1_tcl(tmp_path):
-    """R2 (#1592, Tcl): InitialStateAnalysis off reproduces exact digits for all
-    four Group-1 integrators (Newmark, LadrunoHHT, LadrunoGeneralizedAlpha,
-    KRAlphaExplicit) in classic Tcl."""
-    tcl_script = """
-proc run_isa_case {label integ_cmd algo_cmd} {
-    wipe
-    model basic -ndm 2 -ndf 2
-    node 1 0.0 0.0
-    node 2 1.0 0.0
-    node 3 2.0 0.0
-    fix 1 1 1
-    fix 2 0 1
-    fix 3 0 1
-    mass 2 1.0 1.0
-    mass 3 1.0 1.0
-    uniaxialMaterial Elastic 1 1.0e5
-    element truss 1 1 2 1.0 1
-    element truss 2 2 3 1.0 1
-    rayleigh 5.0 0.0 0.0 0.0
-    timeSeries Linear 1 -factor 1.0e4
-    pattern Plain 1 1 { load 3 1.0 0.0 }
-    constraints Plain
-    numberer Plain
-    system FullGeneral
-    test NormUnbalance 1.0e-10 25
-    eval $algo_cmd
-    eval $integ_cmd
-    analysis Transient -noWarnings
-    InitialStateAnalysis on
-    analyze 25 1.0e-3
-    set u1 [nodeDisp 3 1]
-    InitialStateAnalysis off
-    setTime 0.0
-    analyze 25 1.0e-3
-    set u2 [nodeDisp 3 1]
-    puts "E2_TCL $label [format %.17g $u1] [format %.17g $u2]"
-}
-
-run_isa_case Newmark {integrator Newmark 0.5 0.25} {algorithm Newton}
-run_isa_case LadrunoHHT {integrator LadrunoHHT 0.9} {algorithm Newton}
-run_isa_case LadrunoGeneralizedAlpha {integrator LadrunoGeneralizedAlpha 1.0 0.9} {algorithm Newton}
-run_isa_case KRAlphaExplicit {integrator KRAlphaExplicit 0.9} {algorithm Linear}
-wipe
-exit
-"""
-    tcl_file = tmp_path / "r2_e2_group1_isa.tcl"
-    tcl_file.write_text(tcl_script, encoding="utf-8")
-    proc = subprocess.run(
-        [str(TCL_EXE), str(tcl_file)],
-        capture_output=True,
-        text=True,
-        env=_tcl_env(TCL_EXE),
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-    )
-    out = proc.stdout + "\n" + proc.stderr
-    assert proc.returncode == 0, f"Tcl ISA-off check failed:\n{out}"
-    seen = {}
-    for ln in out.splitlines():
-        if ln.strip().startswith("E2_TCL "):
-            _, lbl, s1, s2 = ln.strip().split()
-            seen[lbl] = (float(s1), float(s2))
-    assert set(seen.keys()) == {
-        "Newmark",
-        "LadrunoHHT",
-        "LadrunoGeneralizedAlpha",
-        "KRAlphaExplicit",
-    }, f"Missing ISA-off Tcl results:\n{out}"
-    for lbl, (u1, u2) in seen.items():
-        assert abs(u1) > 1.0e-6
-        assert u2 == pytest.approx(u1, rel=1e-12, abs=1e-15), f"Tcl {lbl}: u2={u2} != u1={u1}"
-
-
 def test_r2_initial_state_analysis_off_python():
-    """R2: InitialStateAnalysis off (Python) announces a change for transient
-    integrators in Group 3 (CentralDifferenceLadruno)."""
+    """R2 (#1592): InitialStateAnalysis off (Python) with CentralDifferenceLadruno
+    repeats the first run."""
     try:
         ops.wipe()
         ops.model("basic", "-ndm", 2, "-ndf", 2)
@@ -1588,106 +1824,8 @@ def test_r2_initial_state_analysis_off_python():
         ops.wipe()
 
 
-@pytest.mark.skipif(
-    TCL_EXE is None,
-    reason="classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)",
-)
-def test_r2_tcl_reset_isa_and_restore_warnings(tmp_path):
-    """R2/R3 (#1592, #1540): Tcl reset, InitialStateAnalysis off, and kept-analysis
-    restore warnings for Group-2 integrators."""
-    db_tcl = str((tmp_path / "tcl_b5_db").as_posix())
-    tcl_script = f"""
-model basic -ndm 2 -ndf 2
-node 1 0.0 0.0
-node 2 1.0 0.0
-fix 1 1 1
-fix 2 0 1
-mass 2 1.0 1.0
-uniaxialMaterial Elastic 1 1.0e7
-element truss 1 1 2 1.0 1
-rayleigh 50.0 0.0 0.0 0.0
-timeSeries Linear 1 -factor 1.0e5
-pattern Plain 1 1 {{ load 2 1.0 0.0 }}
-constraints Plain
-numberer Plain
-system Diagonal
-algorithm Linear
-integrator CentralDifferenceLadruno
-analysis Transient -noWarnings
-analyze 100 2.0e-6
-set u1 [nodeDisp 2 1]
-reset
-setTime 0.0
-analyze 100 2.0e-6
-set u2 [nodeDisp 2 1]
-InitialStateAnalysis on
-reset
-setTime 0.0
-analyze 100 2.0e-6
-InitialStateAnalysis off
-setTime 0.0
-analyze 100 2.0e-6
-set u3 [nodeDisp 2 1]
-puts "TCL_RES $u1 $u2 $u3"
-wipe
-
-model basic -ndm 2 -ndf 2
-node 1 0.0 0.0
-node 2 1.0 0.0
-fix 1 1 1
-fix 2 0 1
-mass 2 1.0 1.0
-uniaxialMaterial Elastic 1 1.0e5
-element truss 1 1 2 1.0 1
-timeSeries Linear 1 -factor 1.0e4
-pattern Plain 1 1 {{ load 2 1.0 0.0 }}
-constraints Plain
-numberer Plain
-system FullGeneral
-test NormUnbalance 1.0e-10 25
-algorithm Newton
-integrator Houbolt
-analysis Transient -noWarnings
-analyze 5 1.0e-3
-database File "{db_tcl}"
-save 1
-analyze 5 1.0e-3
-restore 1
-reset
-InitialStateAnalysis on
-analyze 2 1.0e-3
-InitialStateAnalysis off
-wipe
-"""
-    tcl_file = tmp_path / "r2_reset_isa_restore.tcl"
-    tcl_file.write_text(tcl_script, encoding="utf-8")
-    proc = subprocess.run(
-        [str(TCL_EXE), str(tcl_file)],
-        capture_output=True,
-        text=True,
-        env=_tcl_env(TCL_EXE),
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-    )
-    assert proc.returncode == 0, f"Tcl failed:\n{proc.stdout}\n{proc.stderr}"
-    combined = (proc.stdout + "\n" + proc.stderr)
-    lines = [ln for ln in combined.splitlines() if ln.strip().startswith("TCL_RES ")]
-    assert lines, f"Missing TCL_RES in output:\n{combined}"
-    u1, u2, u3 = [float(x) for x in lines[0].split()[1:4]]
-    assert abs(u1) > 1.0e-10
-    assert u2 == pytest.approx(u1, rel=1e-12, abs=1e-15)
-    assert u3 == pytest.approx(u1, rel=1e-12, abs=1e-15)
-    assert "WARNING restore: integrator remembers older steps; build the analysis again after restore" in combined
-    assert "WARNING reset: integrator remembers older steps; build the analysis again after reset" in combined
-    assert (
-        "WARNING InitialStateAnalysis off: integrator remembers older steps; "
-        "build the analysis again after InitialStateAnalysis off"
-    ) in combined
-
-
 # ---------------------------------------------------------------------------
-# Test 5 & Test 6 (R3): restore without wipe (#1540 kept analysis, #1541,
-# repeated restore without rebuild, save after restore)
+# Restore integration checks (save/restore behavior is owned by WP-1505)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("n_changes_apart", [0, 1, 2, 3])
@@ -1924,16 +2062,10 @@ print('OUT2', json.dumps({{'nodes': ops.getNodeTags(), 'eles': ops.getEleTags(),
         ops.wipe()
 
 
-def test_r3_a1_cross_process_static_gravity_and_pattern_saves(tmp_path):
-    """R3 (#1540, #1541): after a rebuilding restore in a new process, lastChannel stays 0
-    so subsequent restores rebuild cleanly:
-    1. Static gravity save -> another process restores 3x, runs same motion,
-       removes pattern -> identical peak displacement all 3 times.
-    2. Static gravity save -> another process restores 3x, adds a new motion
-       without removing the previous one -> all 3 restores succeed.
-    3. Process 1 save(1) -> Process 2 restore(1) + add pattern 5 + save(2) ->
-       Process 3 restore(2) -> pattern 5 present and matching displacement."""
-    db_grav = str(tmp_path / "a1_grav")
+def test_restore_cross_process_static_gravity_and_pattern_saves(tmp_path):
+    """Save/restore integration (#1540, #1541): cross-process static gravity reuse
+    and multi-process load-pattern saves."""
+    db_grav = str(tmp_path / "cross_grav")
     # Process 1: static gravity save
     p1 = _run_py_sub(f"""
 ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 2)
@@ -2017,7 +2149,7 @@ ops.wipe()
 
     # Case 3: Process 1 save(1) -> Process 2 restore(1) + add pattern 5 + save(2) ->
     # Process 3 restore(2)
-    db_pat = str(tmp_path / "a1_pat")
+    db_pat = str(tmp_path / "cross_pat")
     q1 = _run_py_sub(f"""
 ops.wipe(); ops.model('basic', '-ndm', 1, '-ndf', 1)
 ops.uniaxialMaterial('Elastic', 1, 2000.0)
@@ -2070,117 +2202,12 @@ ops.wipe()
     assert q3_data["u_after"] == pytest.approx(q2_data["u_after"], rel=1e-12, abs=1e-15)
 
 
-@pytest.mark.parametrize("how", ["rebuilt", "kept"])
-def test_r3_a2_failed_restore_followed_by_good_restore(tmp_path, how):
-    """R3 (#1540, #1541): after a restore fails mid-rebuild, currentGeoTag >= max(old, restored)+1
-    and lastChannel/dbGeoTag stay 0, so a subsequent good restore rebuilds cleanly
-    with all patterns intact and does not crash a kept analysis."""
-    db_path = str(tmp_path / f"a2_{how}")
-    code = f"""
-def ana():
-    ops.wipeAnalysis()
-    ops.constraints('Plain'); ops.numberer('RCM'); ops.system('BandGeneral')
-    ops.test('NormDispIncr', 1e-12, 30, 0); ops.algorithm('Newton')
-    ops.integrator('Newmark', 0.5, 0.25); ops.analysis('Transient', '-noWarnings')
-
-ops.wipe(); ops.model('basic', '-ndm', 1, '-ndf', 1)
-ops.uniaxialMaterial('Elastic', 1, 2000.0)
-for i in range(3): ops.node(i, float(i)); ops.mass(i, 1.0)
-ops.fix(0, 1); ops.element('Truss', 1, 0, 1, 1.0, 1); ops.element('Truss', 2, 1, 2, 1.0, 1)
-ops.timeSeries('Constant', 1); ops.pattern('Plain', 1, 1); ops.load(2, 1.0)
-ana(); assert ops.analyze(5, 0.01) == 0
-ops.database('File', r'{db_path}'); ops.save(1)
-assert ops.analyze(5, 0.01) == 0
-u_ref = ops.nodeDisp(2, 1)
-ops.timeSeries('Constant', 5); ops.pattern('Plain', 5, 5); ops.load(1, 1.0)
-ops.save(2)
-ops.element('Truss', 9, 0, 2, 1.0, 1)
-if '{how}' == 'kept':
-    assert ops.analyze(1, 0.01) == 0
-failed_2 = False
-try:
-    ops.restore(2)
-except Exception:
-    failed_2 = True
-assert failed_2, 'Expected restore(2) to fail'
-ops.restore(1)
-pats = ops.getPatterns()
-eles = ops.getEleTags()
-if '{how}' == 'rebuilt':
-    ana()
-assert ops.analyze(5, 0.01) == 0
-u_got = ops.nodeDisp(2, 1)
-print('FAIL_RESTORE', json.dumps({{'pats': pats, 'eles': eles, 'u_ref': u_ref, 'u_got': u_got}}))
-ops.wipe()
-"""
-    res = _run_py_sub(code)
-    assert res.returncode == 0, res.stderr
-    data = json.loads(res.stdout.split("FAIL_RESTORE ", 1)[1])
-    assert data["pats"] == [1], f"Missing pattern after good restore: {data}"
-    assert sorted(data["eles"]) == [1, 2]
-    assert data["u_got"] == pytest.approx(data["u_ref"], rel=1e-12, abs=1e-15)
-
-
-@pytest.mark.parametrize("name,args", [
-    ("Houbolt", ()),
-    ("TRBDF3", ()),
-    ("HHT_TP", (0.9,)),
-])
-def test_r3_b5_restore_warns_for_multistep_kept_analysis(tmp_path, name, args):
-    """R3 (#1540): restore with a kept Group-2 transient analysis prints the
-    one-line rebuild warning naming `restore`, and stays silent when a Static
-    analysis is active."""
-    db_path = str(tmp_path / f"b5_{name}")
-    code = f"""
-ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 2)
-ops.node(1, 0.0, 0.0); ops.node(2, 1.0, 0.0)
-ops.fix(1, 1, 1); ops.fix(2, 0, 1); ops.mass(2, 1.0, 1.0)
-ops.uniaxialMaterial('Elastic', 1, 1.0e5); ops.element('truss', 1, 1, 2, 1.0, 1)
-ops.timeSeries('Linear', 1, '-factor', 1.0e4); ops.pattern('Plain', 1, 1); ops.load(2, 1.0, 0.0)
-ops.constraints('Plain'); ops.numberer('Plain'); ops.system('FullGeneral')
-ops.test('NormUnbalance', 1.0e-10, 25); ops.algorithm('Newton')
-ops.integrator('{name}', *{repr(args)}); ops.analysis('Transient', '-noWarnings')
-assert ops.analyze(5, 1.0e-3) == 0
-ops.database('File', r'{db_path}'); ops.save(1)
-assert ops.analyze(5, 1.0e-3) == 0
-ops.restore(1)
-ops.wipe()
-"""
-    res = _run_py_sub(code)
-    assert res.returncode == 0, res.stderr
-    assert "WARNING restore: integrator remembers older steps; build the analysis again after restore" in res.stderr, (
-        f"Missing restore warning for {name}:\n{res.stderr}"
-    )
-
-    if name == "Houbolt":
-        # Static analysis active after Houbolt must NOT print the transient warning
-        code_st = f"""
-ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 2)
-ops.node(1, 0.0, 0.0); ops.node(2, 1.0, 0.0)
-ops.fix(1, 1, 1); ops.fix(2, 0, 1); ops.mass(2, 1.0, 1.0)
-ops.uniaxialMaterial('Elastic', 1, 1.0e5); ops.element('truss', 1, 1, 2, 1.0, 1)
-ops.timeSeries('Linear', 1, '-factor', 1.0e4); ops.pattern('Plain', 1, 1); ops.load(2, 1.0, 0.0)
-ops.constraints('Plain'); ops.numberer('Plain'); ops.system('FullGeneral')
-ops.test('NormUnbalance', 1.0e-10, 25); ops.algorithm('Newton')
-ops.integrator('Houbolt'); ops.analysis('Transient', '-noWarnings')
-assert ops.analyze(2, 1.0e-3) == 0
-ops.integrator('LoadControl', 0.1); ops.analysis('Static')
-ops.database('File', r'{db_path}_st'); ops.save(1)
-assert ops.analyze(2) == 0
-ops.restore(1)
-ops.wipe()
-"""
-        res_st = _run_py_sub(code_st)
-        assert res_st.returncode == 0, res_st.stderr
-        assert "integrator remembers older steps" not in res_st.stderr
-
-
-def test_r3_b7_mpm_debug_hook_keeps_db_geo_tag_across_restore(tmp_path):
-    """R3 (#1540, #1541): MPM matrix-free debug hook (tangentCheck) restores both
-    currentGeoTag and dbGeoTag, so save -> restore -> hook -> restore stays
-    in place without rebuilding the Domain or losing recorder rows."""
-    db_path = str(tmp_path / "b7_mpm")
-    rec_file = str(tmp_path / "b7_mpm_rec.out")
+def test_mpm_debug_hook_stays_in_place_across_restore(tmp_path):
+    """MPM matrix-free debug hook (tangentCheck) restores the Domain stamp, so
+    save -> restore -> hook -> restore stays in place without rebuilding the
+    Domain or losing recorder rows."""
+    db_path = str(tmp_path / "hook_mpm")
+    rec_file = str(tmp_path / "hook_mpm_rec.out")
     code = f"""
 ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 2)
 ops.node(900, 50.0, 50.0); ops.fix(900, 1, 1)
@@ -2205,7 +2232,7 @@ ops.wipe()
     res = _run_py_sub(code, timeout=120)
     assert res.returncode == 0, res.stderr
     assert "rebuilds the domain" not in res.stderr.lower(), (
-        f"MPM hook disturbed dbGeoTag and caused Domain rebuild:\n{res.stderr}"
+        f"MPM hook caused unexpected Domain rebuild:\n{res.stderr}"
     )
     n_rows = sum(1 for _ in open(rec_file, "r", encoding="utf-8"))
     assert n_rows == 6, f"Expected 6 recorder rows (3 + 3), got {n_rows}"
@@ -2213,15 +2240,17 @@ ops.wipe()
 
 @pytest.mark.parametrize("how", ["reset", "isa"])
 @pytest.mark.parametrize("integ_kind", ["HHT", "CDL"])
-def test_r3_g4_reset_and_isa_off_do_not_rebuild_domain_on_later_restore(
-    tmp_path, how, integ_kind
+@pytest.mark.parametrize("keep_analysis", [True, False], ids=["kept", "rebuilt"])
+def test_r2_save_reset_or_isa_off_then_restore_stays_in_place(
+    tmp_path, how, integ_kind, keep_analysis
 ):
-    """R3 (#1540, #1541): `reset` and `InitialStateAnalysis off` announce an analysis
-    change without moving dbGeoTag, so save -> reset/ISA-off -> restore stays in
-    place (no Domain rebuild warning, Parameter survives, all recorder rows kept).
-    A real change (adding an element) before OR after `reset` still moves dbGeoTag."""
-    db_path = str(tmp_path / f"g4_{how}_{integ_kind}")
-    rec_file = str(tmp_path / f"g4_{how}_{integ_kind}.out")
+    """R2 (#1592): `reset` and `InitialStateAnalysis off` do not bump the Domain
+    stamp, so save -> reset/ISA-off -> restore stays in place (recorders keep
+    writing, Parameters survive, no rebuild message) with either a kept or a
+    rebuilt analysis. A real change (adding an element) before or after `reset`
+    still causes a rebuild."""
+    db_path = str(tmp_path / f"inplace_{how}_{integ_kind}_{keep_analysis}")
+    rec_file = str(tmp_path / f"inplace_{how}_{integ_kind}_{keep_analysis}.out")
     is_cdl = integ_kind == "CDL"
     dt = 2.0e-4 if is_cdl else 1.0e-3
     ana_setup = (
@@ -2234,6 +2263,7 @@ def test_r3_g4_reset_and_isa_off_do_not_rebuild_domain_on_later_restore(
         "ops.system('FullGeneral'); ops.test('NormUnbalance', 1e-12, 20); ops.algorithm('Newton'); "
         "ops.integrator('HHT', 0.9); ops.analysis('Transient', '-noWarnings')"
     )
+    rebuild_line = "" if keep_analysis else ana_setup
     code = f"""
 ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 2)
 ops.node(1, 0.0, 0.0); ops.node(2, 1.0, 0.0)
@@ -2255,10 +2285,10 @@ if '{how}' == 'reset':
 else:
     ops.InitialStateAnalysis('on')
     ops.InitialStateAnalysis('off')
-{ana_setup}
+{rebuild_line}
 assert ops.analyze(4, {dt}) == 0
 ops.restore(1)
-{ana_setup}
+{rebuild_line}
 assert ops.analyze(10, {dt}) == 0
 u_after = ops.nodeDisp(2, 1)
 p2 = ops.getParamTags()
@@ -2268,7 +2298,10 @@ print('INPLACE', json.dumps({{'u_ref': u_ref, 'u_after': u_after, 'p1': p1, 'p2'
     res = _run_py_sub(code)
     assert res.returncode == 0, res.stderr
     assert "rebuilds the domain" not in res.stderr.lower(), (
-        f"in-place restore ({how}, {integ_kind}) needlessly rebuilt Domain:\n{res.stderr}"
+        f"in-place restore ({how}, {integ_kind}, kept={keep_analysis}) rebuilt Domain:\n{res.stderr}"
+    )
+    assert "warning domain::recvself" not in res.stderr.lower(), (
+        f"in-place restore warned:\n{res.stderr}"
     )
     data = json.loads(res.stdout.split("INPLACE ", 1)[1])
     assert data["p1"] == [7] and data["p2"] == [7], f"Parameter lost: {data}"
@@ -2276,10 +2309,10 @@ print('INPLACE', json.dumps({{'u_ref': u_ref, 'u_after': u_after, 'p1': p1, 'p2'
     n_rows = sum(1 for _ in open(rec_file, "r", encoding="utf-8"))
     assert n_rows == 34, f"Expected 34 recorder rows (10+10+4+10), got {n_rows}"
 
-    # Verify real change + reset (both orders) still moves dbGeoTag so save(2)/restore(1) rebuilds
-    if how == "reset" and integ_kind == "HHT":
+    # Real change + reset (both orders) still moves Domain stamp so save(2)/restore(1) rebuilds
+    if how == "reset" and integ_kind == "HHT" and keep_analysis:
         for order in ("ele_then_reset", "reset_then_ele"):
-            db2 = str(tmp_path / f"g4_{order}")
+            db2 = str(tmp_path / f"realchg_{order}")
             try:
                 ops.wipe()
                 ops.model("basic", "-ndm", 2, "-ndf", 2)
@@ -2460,7 +2493,7 @@ ops.wipe()
     SP_EXE is None or MPIEXEC is None,
     reason="OpenSeesSP or mpiexec not found",
 )
-def test_r4_a4_opensees_sp_same_tag_replacement_and_hourglass(tmp_path):
+def test_r4_opensees_sp_same_tag_replacement_and_hourglass(tmp_path):
     """R4 (#1595): PartitionedDomain::addElement stamps serial numbers so OpenSeesSP
     handles same-tag element replacement under recorder ladruno and
     EnergyBalance -v2 without crashing or losing stages."""
@@ -2602,12 +2635,12 @@ exit
     SP_EXE is None or MPIEXEC is None,
     reason="OpenSeesSP or mpiexec not found",
 )
-def test_r4_g5_opensees_sp_two_processes_fix_keeps_single_stage(tmp_path):
+def test_r4_opensees_sp_two_processes_fix_keeps_single_stage(tmp_path):
     """R4 (#1595): PartitionedDomain::addSubdomain stamps the subdomain serial so
     2-process OpenSeesSP does not open a needless MODEL_STAGE in process 0's
     .ladruno file when a fix is added mid-run."""
-    rec_base = (tmp_path / "sp2_g5").as_posix()
-    deck = tmp_path / "sp2_g5.tcl"
+    rec_base = (tmp_path / "sp2_fix").as_posix()
+    deck = tmp_path / "sp2_fix.tcl"
     deck.write_text(
         f"""
 model basic -ndm 2 -ndf 2
@@ -2647,7 +2680,7 @@ exit
     )
     sp_env = _tcl_env(SP_EXE)
     sp_env["PATH"] = str(MPIEXEC.parent) + os.pathsep + str(SP_EXE.parent) + os.pathsep + sp_env.get("PATH", "")
-    log_path = tmp_path / "sp2_g5.log"
+    log_path = tmp_path / "sp2_fix.log"
     rc, timed_out, out = _run_in_job(
         [str(MPIEXEC), "-n", "2", str(SP_EXE), str(deck)],
         env=sp_env,
@@ -2657,9 +2690,9 @@ exit
     if timed_out:
         pytest.fail(f"2-process OpenSeesSP hung (>30s):\n{out}")
     assert rc == 0, f"2-process OpenSeesSP failed (rc={rc}):\n{out}"
-    p0_candidates = sorted(tmp_path.glob("sp2_g5*.ladruno"))
+    p0_candidates = sorted(tmp_path.glob("sp2_fix*.ladruno"))
     assert p0_candidates, f"No .ladruno output created:\n{out}"
-    p0_file = next((p for p in p0_candidates if "part-0" in p.name or p.name == "sp2_g5.ladruno"), p0_candidates[0])
+    p0_file = next((p for p in p0_candidates if "part-0" in p.name or p.name == "sp2_fix.ladruno"), p0_candidates[0])
     with h5py.File(p0_file, "r") as hf:
         stages = [k for k in hf.keys() if k.startswith("MODEL_STAGE")]
     assert len(stages) == 1, f"Expected 1 MODEL_STAGE in {p0_file.name} after fix, got {len(stages)}: {stages}"
