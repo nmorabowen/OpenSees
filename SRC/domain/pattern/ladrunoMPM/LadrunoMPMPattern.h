@@ -472,6 +472,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   long                    mfMatVecsTotal = 0, mfFdFallbackTotal = 0, mfNonMonotoneTotal = 0;
   long                    mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;
   int                     mfLastActiveNodes = 0;
+  void                    addMatrixFreeWork(const ladruno_mpm::MFStats &m);   // #1590: of one attempt, accepted or not
   bool                    tangentFull = TANGENT_FULL_DEFAULT;   // WP-318: `mpm tangent`
   bool                    masscutUser;     // `mpm massCutoff` given: wins in both modes
   double                  ghostGamma;      // < 0 exclude (phase 1), else ghost spring factor γ

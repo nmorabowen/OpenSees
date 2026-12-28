@@ -334,6 +334,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   using Clock = std::chrono::steady_clock;
   const auto tStart = Clock::now();
   stats = MFStats{};
+  // #1590: the host adds up the work of a failed attempt too, so the early returns report their time as well
+  auto stampP2G = [&]() { stats.wallP2GS = std::chrono::duration<double>(Clock::now() - tStart).count(); };
 
   const int N = P.size(), nd = grid.ndm, nvv = nv(), nn = nd * nd;
   if (N == 0) return 0;
@@ -593,6 +595,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       if (blkBad[b] >= 0) {
         err = "particle " + std::to_string((long long)P.id[blkBad[b]]) +
               " has no active support node (the summed weights are below the cutoff everywhere)";
+        stampP2G();
         return -1;
       }
     }
@@ -601,6 +604,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       if (!filterParticle(p)) {
         err = "particle " + std::to_string((long long)P.id[p]) +
               " has no active support node (the summed weights are below the cutoff everywhere)";
+        stampP2G();
         return -1;
       }
     }
@@ -777,6 +781,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       if (std::fabs(uPresc[dof] - pd.dispVal) > 1e-12 ||
           std::fabs(vPresc[dof] - vWant) > 1e-12) {
         err = "gridvel and another condition (fix face or gridvel) prescribe different values on one active node component";
+        stampP2G();
         return -3;
       }
       continue;
