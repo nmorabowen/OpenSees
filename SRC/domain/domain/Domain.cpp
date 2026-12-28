@@ -4227,7 +4227,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     ladrunoRestored = 2;   // Ladruno #1540
     this->clearAll();
     this->domainChange();  // Ladruno #1540: if the rest fails, no analysis takes the part that is here for the model it has set up
-    ladrunoPartOfSave = true;   // Ladruno #1541: until the end of this method
+    ladrunoPartOfSave = ladrunoRestoreBegun = true;   // Ladruno #1541: until the end of this method
 
     currentTime = domainTime(0);
     committedTime = currentTime;
@@ -4584,7 +4584,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     else if (ladrunoRestored == 0)
       ladrunoRestored = 1;
     ladrunoStateTags.clear();   // until the end of this method, like the next one
-    ladrunoPartOfSave = true;   // Ladruno #1541
+    ladrunoPartOfSave = ladrunoRestoreBegun = true;   // Ladruno #1541
 
     Node *theNode;
     NodeIter &theNodes = this->getNodes();
@@ -4684,7 +4684,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
   lastGeoSendTag = currentGeoTag;
   sameState.insert(cTag);
   ladrunoStateTags.swap(sameState);   // Ladruno #1540
-  ladrunoPartOfSave = false;   // Ladruno #1541
+  ladrunoPartOfSave = ladrunoRestoreBegun = false;   // Ladruno #1541
 
   // if get here we were successful
   return 0;

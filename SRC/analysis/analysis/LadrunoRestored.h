@@ -38,6 +38,7 @@ ladrunoAfterRestore(bool failed, Domain &theDomain, StaticAnalysis *theStatic, D
 		    LinearSOE *theSOE, AnalysisModel *theModel, int &numEigen)
 {
   const int what = theDomain.ladrunoTakeRestored();
+  const bool begun = theDomain.ladrunoTakeBegun();
 
   if (theStatic != 0)
     theStatic->ladrunoDomainRestored(what);
@@ -70,7 +71,7 @@ ladrunoAfterRestore(bool failed, Domain &theDomain, StaticAnalysis *theStatic, D
     numEigen = 0;             // the nodes that had the eigenvectors are gone: `modalDamping` asks for a new `eigen`
   }
 
-  if (failed && what != 0)
+  if (failed && (what != 0 || begun))
     opserr << "ERROR restore - the model in memory is now a part of the save: `wipe`, or restore a save that is complete, before `analyze`\n";
 }
 
