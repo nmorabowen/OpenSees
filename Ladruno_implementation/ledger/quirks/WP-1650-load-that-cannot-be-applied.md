@@ -12,3 +12,5 @@ date: 2026-12-28
   when the call returns true: the revert after the failed step applies the loads again.
 - **Do not use** `ladrunoNoteCommitRefusal()` there: that revert would leave a refusal pending for the next good step.
 - **A load factor of zero or a load of zero intensity loses nothing:** do not fail the step for it.
+- **An analysis that retries a failed step** asks `Domain::ladrunoIsLoadMissing()` before it reverts, and stops: a
+  shorter step does not repair the load. `VariableTransient` retried without end.

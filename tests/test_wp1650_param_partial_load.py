@@ -12,12 +12,14 @@ moment of the load on [a L, b L], whatever the element.
 import math
 import os
 import subprocess
+import threading
 
 import pytest
 
 import test_eleload_refuse_dropped_partial as E
 import test_wp1619_partial_load_position as S
 from _testbed import ops
+from _testbed.subprocess_run import pinned_child
 
 pytestmark = [pytest.mark.zone_a]
 
@@ -185,6 +187,67 @@ def test_transient_drivers(integrator, bad, capfd):
     assert bool(_lines(capfd, NOT_APPLIED)) is bad
 
 
+VARIABLE = """
+import sys
+from _testbed import ops
+integrator, jd, bad = sys.argv[1], int(sys.argv[2]), sys.argv[3] == "bad"
+ops.model("basic", "-ndm", 2, "-ndf", 3)
+ops.node(1, 0.0, 0.0)
+ops.node(2, 3.0, 0.0)
+ops.fix(1, 1, 1, 1)
+ops.mass(2, 1.0, 1.0, 1.0)
+ops.geomTransf("Linear", 1)
+ops.element("elasticBeamColumn", 1, 1, 2, 0.09, 2.5e7, 6.75e-4, 1)
+ops.timeSeries("Constant", 1)
+ops.pattern("Plain", 1, 1)
+ops.eleLoad("-ele", 1, "-type", "-beamUniform", -10.0, 0.0, 0.2, 0.4)
+ops.parameter(1, "loadPattern", 1, "elementLoad", 1, "aOverL")
+ops.constraints("Plain")
+ops.numberer("Plain")
+ops.system("FullGeneral")
+ops.test("NormUnbalance", 1.0e-6, 30, 0)
+ops.algorithm("Linear")
+ops.integrator(integrator, *((0.5, 0.25) if integrator == "Newmark" else ()))
+ops.analysis("VariableTransient", "-noWarnings")
+step = (2, 1.0e-6, 1.0e-7, 1.0e-6, jd)
+assert ops.analyze(*step) == 0
+before = ops.getTime(), ops.nodeDisp(2)
+if bad:
+    ops.updateParameter(1, 0.6)
+    assert ops.analyze(*step) != 0
+    assert (ops.getTime(), ops.nodeDisp(2)) == before
+    ops.updateParameter(1, 0.3)
+assert ops.analyze(*step) == 0
+assert ops.getTime() > before[0]
+print("DONE", flush=True)
+"""
+
+
+@pytest.mark.parametrize("state", ["bad", "control"])
+@pytest.mark.parametrize("jd", [1, 5, 30])
+@pytest.mark.parametrize("integrator", ["Newmark", "CentralDifferenceNoDamping"])
+def test_variable_time_step(integrator, jd, state):
+    """A shorter step does not repair the load, so there is one try. This analysis used to retry without end.
+
+    In a child whose output is read up to a limit, because the endless loop also printed without end.
+    """
+    argv, env = pinned_child(["-u", "-c", VARIABLE, integrator, str(jd), state],
+                             dict(os.environ, LADRUNO_OPENSEES_QUIET="1"))
+    proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT)
+    timer = threading.Timer(120, proc.kill)
+    timer.start()
+    try:
+        out = proc.stdout.read(50000).decode("utf-8", "replace")
+    finally:
+        timer.cancel()
+        proc.kill()
+        proc.stdout.close()
+        proc.wait()
+    assert "DONE" in out, out[-2000:]
+    assert out.count(NOT_APPLIED) == (state == "bad"), out
+
+
 def test_threaded_update(capfd):
     """Domain::update has a threaded loop with its own error code."""
     S._cantilever("ForceBeamColumn3d")
@@ -193,18 +256,21 @@ def test_threaded_update(capfd):
         ops.element("forceBeamColumn", i, 1, i, 1, 1)
     S._load(3, W, 0.2, 0.4)
     ops.parameter(A, "loadPattern", 1, "elementLoad", 1, "aOverL")
-    threads = ops.getNumThreads()
-    ops.setNumThreads(2)
+    threads = ops.ladrunoThreads()
     try:
+        ops.ladrunoThreads(2)
+        if _lines(capfd, "built WITHOUT LADRUNO_OPENMP"):
+            pytest.skip("this build has no threaded element loop")
         _static()
         assert ops.analyze(1) == 0
+        assert _lines(capfd, "element update loop THREADED on 2 threads")
         ops.updateParameter(A, 0.6)
         assert ops.analyze(1) != 0
         assert len(_lines(capfd, NOT_APPLIED)) == 1
         ops.updateParameter(A, 0.3)
         assert ops.analyze(1) == 0
     finally:
-        ops.setNumThreads(threads)
+        ops.ladrunoThreads(threads)
 
 
 def test_the_pair_goes_bad_during_the_analysis(capfd):

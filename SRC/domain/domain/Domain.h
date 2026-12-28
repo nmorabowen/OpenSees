@@ -200,6 +200,7 @@ class Domain
     // returns an error, and commit() refuses before it changes anything, for the integrators that ignore update()'s code.
     // false when the revert after the failed step applies the same loads again: the load has already said why.
     bool ladrunoLoadNotApplied(void) { ladrunoLoadMissing = true; return !ladrunoLoadReported; }
+    bool ladrunoIsLoadMissing(void) const { return ladrunoLoadMissing; }   // before the revert: true if the step failed for this
     virtual  int  initialize(void);    
     virtual  int  setRayleighDampingFactors(double alphaM, double betaK, double betaK0, double betaKc);
     // Ladruno ADR46: the factors are cascaded to elements/nodes and were never
