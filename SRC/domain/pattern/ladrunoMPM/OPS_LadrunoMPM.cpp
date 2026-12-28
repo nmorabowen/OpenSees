@@ -2023,7 +2023,8 @@ int OPS_LadrunoMPM(void)
       return outDoubles(out);
     }
     bool ok = false;
-    const long c = h->infoCounter(what, ok);
+    const long long c = h->infoCounter(what, ok);
+    if (ok && what.compare(0, 6, "mfWall") == 0) return outDouble((double)c);   // #1590: an int ends after 36 minutes
     if (ok) return outInt((int)c);
     return fail("info -- numParticles, epoch, basis, antiLocking, antiLockingCounts, opening, volume, time, summary, materials,"
                 " g2p, acceptedSteps, retries, dtHistory, domainChanges, connectivityChanges,"

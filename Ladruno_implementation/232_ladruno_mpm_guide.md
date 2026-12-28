@@ -11,6 +11,9 @@ Method engine, hosted as a `LoadPattern` (`LadrunoMPMPattern`, class tag 33027) 
 the `mpm` command in classic Tcl (`OpenSees.exe`) and Python (`opensees.pyd`). The numerics are
 frozen by `tests/mpm_interface.md` (WP-232b); this guide says how to drive them.
 
+Implicit and quasi-static runs are under "Mode A". For a large one-phase 3D model (settlement, slope stability,
+shaking) go to "Large 3D models with the matrix-free solver".
+
 ## A minimal run
 
 ```tcl
@@ -344,7 +347,10 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
   matrix-free one the cut dt holds to the end of the step that failed; the next step begins with the full
   dt, and `<maxCuts>` is for each step. The line of the matrix-free solver also says why the attempt
   failed and what it cost (#1590).
-  `mpm info dtHistory` lists the accepted steps. A failure after a commit began aborts the run
+  The answer depends on the step size, so look at `mpm info retries` before you compare two runs.
+  `mpm cut 2 0` turns a failed step into an error; `retries` then stays 0 in the matrix-free solver.
+  `mpm info dtHistory` lists the accepted steps: those of the last `mpm analyze` in the assembled solver,
+  those of all calls in the matrix-free one, where `mpm reset` does not clear it either (#1635). A failure after a commit began aborts the run
   (`mpm reset`); a material refusal at commit leaves the particles unmoved (ADR W17).
 - **Tangent.** `mpm tangent full` (the default, WP-318) assembles the derivative of the particle
   force, F-bar terms included, so Newton converges quadratically where the material does.
@@ -401,24 +407,114 @@ single-phase: no two-phase body, plate or traction. `mpm solver direct` goes bac
 
 | Option of `mpm solver matrixFree` | Default | Meaning |
 |---|---|---|
-| `-tol <t>` | 1e-9 | relative residual of Newton |
-| `-maxIter <n>` | 25 | Newton iterations |
-| `-krylov <m>`, `-restarts <r>` | 40, 4 | GMRES subspace and restarts |
+| `-tol <t>` | 1e-9 | Newton stops when the residual is below `t` times the larger of the step's first residual and the norm of the external forces |
+| `-maxIter <n>` | 25 | Newton iterations; a step that needs more is cut |
+| `-krylov <m>`, `-restarts <r>` | 40, 4 | GMRES iterations between restarts, and number of cycles. A linear solve that uses up m × r iterations is no error: Newton goes on with a rougher direction. Every iteration of a cycle keeps two vectors of the size of the grid unknowns |
 | `-newmark <γ> <β>` | your Newmark's, else 0.5 0.25 | implicit only |
-| `-jvp tangent\|fd` | `tangent` | the material tangent, or finite differences |
+| `-jvp tangent\|fd` | the tangent, checked | the derivative of the force, or finite differences. Without the option the solver checks the tangent after two slow Newton iterations and, if it is wrong, uses finite differences for the rest of the step (with `twoLevel` it returns to the tangent when they are just as slow). Writing `-jvp tangent` switches that check off: do not write it for a material with an approximate tangent (`LadrunoSANISAND`; 298 §3, item 5) |
 | `-precond block\|diag\|twoLevel` | `block` | nodal block or scalar Jacobi, or nodal blocks around a coarse grid (below) |
-| `-coarseAfter <n>` | 80 | with `twoLevel`: the iterations that one linear solve may spend on nodal blocks before the step turns to the coarse grid; 0 = from the start |
+| `-coarseAfter <n>` | 80 | with `twoLevel`: the iterations that one linear solve may spend on nodal blocks before the step turns to the coarse grid; 0 = from the start. It must be less than `-krylov` × `-restarts`, or the coarse grid is never built and no message says so (#1496) |
 | `-coarseIncrements 0\|1` | 1 | with `twoLevel`: the displacements of the last three accepted steps join the coarse grid |
+
+An option that is not named keeps the value of the earlier call, also over `mpm reset`, and the options may change
+between two `mpm analyze` calls. `-jvp tangent` and `-newmark` can only be undone with `wipe` and a new model.
 
 Its threads come from `ladrunoThreads`, as in mode F; `-openmp 1` never had an effect and is refused.
 `mpm info matrixFree` answers 1 when it is set; mode explicit does not read it, and warns.
 
 **`-precond twoLevel` (WP-1483)** changes how the linear systems are solved, not the answer. It pays where
-their iterations grow: large models, and slopes or footings that yield over a wide zone. A step that is easy
-with nodal blocks never builds the coarse grid and stays the same bit for bit. The coarse matrix is that of
+their iterations grow: large models, and slopes or footings that yield over a wide zone. With
+`-coarseAfter` above 0, a step that is easy with nodal blocks never builds the coarse grid and stays the same bit for bit. The coarse matrix is that of
 the current `mpm tangent`, F-bar and the closing gaps of `mpm opening closed` included. `mpm info
 mfCoarseBuilds|mfCoarseFallbacks|mfCoarseDofs` count the matrices, the linear solves that went back to nodal
 blocks, and the size of the last one. Measurements: `298_mpm_matrix_free_implicit.md` §3.1.
+
+**What the solver did.** `mpm info <counter>`: all count from the start or the last `mpm reset`, and since #1590 they
+include the attempts that failed, so a run with cut steps shows what it really cost.
+
+| Counter | Counts |
+|---|---|
+| `retries` | failed attempts that were cut; the assembled solver also counts the last one when the cuts run out |
+| `mfNewtonIters`, `mfKrylovIters` | Newton iterations; GMRES iterations |
+| `mfResEvals` | residuals, each one a material call on every particle |
+| `mfMatVecs` | tangent products: about one per Krylov iteration on nodal blocks, three with the coarse grid, and ten more per build |
+| `mfFdFallbacks` | times the solver left the tangent for finite differences (0 with `-jvp fd`) |
+| `mfNonMonotone` | Newton iterations accepted although the line search found no smaller residual |
+| `mfCoarseBuilds`, `mfCoarseFallbacks` | coarse matrices; linear solves that went back to nodal blocks |
+| `mfWallP2GUs`, `mfWallResUs`, `mfWallMatVecUs`, `mfWallCoarseUs` | wall time in microseconds: transfer to the grid, residuals, products, coarse grid. The products that set the damping of the coarse grid are in the last two, so do not add them |
+
+`gridNodes` (active nodes) and `mfCoarseDofs` (size of the coarse matrix, 0 if none was built) belong to the last accepted
+step. `domainChanges` and `connectivityChanges` stay 0 in this solver.
+
+### Large 3D models with the matrix-free solver
+
+Use this solver for one-phase soil when the assembled matrix gets too slow or too big: settlement, slope stability,
+shaking. Consolidation and pore pressure need the assembled `mode implicit` or the explicit engine. Start from
+
+```tcl
+ladrunoThreads 12                        ;# the default is 1
+mpm mode quasiStatic -matrixFree         ;# implicit for shaking
+mpm solver matrixFree -tol 1e-5 -maxIter 60 -krylov 200 -precond twoLevel -coarseAfter 0
+```
+
+- **Coarse grid.** `-precond twoLevel` made slopes of 65,000 to 520,000 particles 3 to 8 times faster and changed little
+  for a settlement (298 §3.1). `-coarseAfter 0` saved another quarter on the large slopes and cost 3 to 5 % in two shaken
+  cases (#1625). It was timed with `LadrunoJ2` and `DruckerPrager` only. Finite-difference solves always run on nodal
+  blocks, so expect less from it with `LadrunoSANISAND`, whose tangent is approximate; time that model and `LadrunoHS`
+  yourself.
+- **Threads.** `DruckerPrager`, `LadrunoHS` and `LadrunoSANISAND` (IntScheme 1, 2 and 129) run their material calls on all
+  threads, `LadrunoJ2` on one. One particle of a serial material makes the material calls of the whole model serial.
+- **Memory.** GMRES keeps two vectors per iteration: 300,000 unknowns with `-krylov 200` need about 1 GB.
+- **Tolerance.** `-tol 1e-5` is looser than the default 1e-9. Repeat one run with 1e-6 and compare the result you need.
+- **Cuts.** Leave `mpm cut` at its default, so that one hard step does not stop a long run; every cut prints a line. The
+  answer depends on the step size, so to compare two runs give both `mpm cut 2 0`: a failed step is then an error, and
+  `retries` stays 0.
+- **`DruckerPrager` stages.** Go from `mpm stage <tag> 0` straight to 2. Stage 1 raises K and G once, by the root of
+  1 + p/p_atm of each particle, and stage 2 keeps the raised values (#1453).
+
+**Settlement.** `mpm traction`, `mpm plate` and two-phase bodies are refused. Press a rigid footing with `mpm gridvel`,
+or load the top particles with `mpm pforce`:
+
+```tcl
+# soil surface at z = 5, h = 0.5: the box begins half a cell below the base and follows the footing
+mpm gridvel foot box 0.0 0.0 4.75 1.0 1.0 6.0 v 0.0 0.0 -0.01 start $t0 track z
+mpm analyze 10 0.1
+puts "settlement 0.01 m, force [mpm condForce foot]"
+```
+
+`$t0` is the time at which the footing starts to move, after the gravity ramp. `mpm condForce` leaves out the weight of
+the material on those nodes, so it is not the full footing load. The dt of a quasi-static run is a pseudo time.
+
+**Slope stability.** Raise gravity with `mpm timeSeries` in small steps near collapse; a cut step then halves the load
+increment too. A step that does not converge is no proof of collapse: use a criterion on the displacements, such as the
+secant ratio of `318_mpm_modea_tangent.md`, section 1. Near collapse the time of single steps varies by factors, so
+compare solver options on many strengths, not on one.
+
+**Shaking.** Ground-motion patterns are refused. Work in the frame of the base: before every step give `mpm gravity` the
+acceleration of the base at the end of that step, with its sign reversed.
+
+```tcl
+# ag: the horizontal acceleration of the base at the end of each step
+foreach a $ag {
+  mpm gravity [expr {-$a}] 0.0 -9.81
+  mpm analyze 1 $dt                      ;# a step that fails for good is a Tcl error
+}
+```
+
+Velocities and displacements are then relative to the base. The factor of `mpm timeSeries` multiplies all of `mpm gravity`,
+the horizontal part too: it must be 1 while the model shakes, and it cannot carry the record. If a step is cut, its parts
+all use the value of its end. Only Newmark is available. Damping comes from `mpm rayleigh <alphaM> 0` or from γ > 0.5
+(`-newmark 0.6 0.3025`); `mpm flip` below 1 also damps, but per step and not per second. There is no absorbing boundary
+(#1326): waves reflect from every face of the grid, so keep the sides far away.
+
+**After the run** read the counters above:
+
+| Counter | What it tells |
+|---|---|
+| `retries` | the attempts that were cut: take smaller steps or raise `-maxIter` |
+| `mfKrylovIters` / `mfNewtonIters` | 21 to 48 on slopes with the coarse grid. Far above that, for example with much loose material, compare with `-precond block` |
+| `mfFdFallbacks` | the tangent of the material is not exact, or a line search failed: expect many more material calls |
+| `mfCoarseFallbacks` | solves whose coarse matrix was unusable, for example with pieces that nothing holds. Loose material as such does not raise it |
 
 | Command | What it does |
 |---|---|
@@ -432,9 +528,9 @@ blocks, and the size of the last one. Measurements: `298_mpm_matrix_free_implici
 | `mpm tangent full\|reduced` | the particle matrix under the hypo kinematics (default `full`), above; `mpm info tangent` → 1 / 0 |
 | `mpm emptyNodes`, `mpm cut`, `mpm tagBase` | above |
 | `mpm info g2p\|acceptedSteps\|retries\|domainChanges\|connectivityChanges\|gridNodes\|mode` | counters (`g2p` counts G2P passes, one per accepted step; `retries` the failed attempts that were cut, and in the assembled solver also the last one when the cuts run out) |
-| `mpm info mfNewtonIters\|mfKrylovIters\|mfResEvals\|mfMatVecs\|mfFdFallbacks\|mfNonMonotone\|mfCoarseBuilds\|mfCoarseFallbacks`, `mpm info mfWallP2GUs\|mfWallResUs\|mfWallMatVecUs\|mfWallCoarseUs` | the work of the matrix-free solver since the start or the last `mpm reset`: counts, and times in µs. Failed attempts are included (#1590), so a run with cut steps shows what it really cost. `mfCoarseDofs`, like `gridNodes`, belongs to the last accepted step |
+| `mpm info mfNewtonIters\|mfKrylovIters\|mfResEvals\|mfMatVecs\|mfFdFallbacks\|mfNonMonotone\|mfCoarseBuilds\|mfCoarseFallbacks`, `mpm info mfWallP2GUs\|mfWallResUs\|mfWallMatVecUs\|mfWallCoarseUs` | the work of the matrix-free solver, failed attempts included: the table "What the solver did" above |
 | `mpm info dtHistory\|gridNodeTags` | lists |
-| `mpm debug failAttempt <k> [<m>] [afterTrial]` / `mpm debug reseed default\|always\|skip` / `mpm debug tangentCheck <scale> <eps>` | test hooks: fail the first m attempts of step k (`afterTrial`: after the material update, so the retry starts from a reverted trial state); the element tangent K against central differences K_FD, as [largest, mean ‖K − K_FD‖ / max(‖K‖, ‖K_FD‖), index of the largest, its ‖K‖, count, elements entering an opening or open (WP-320: left out of the first four), the largest ‖K_FD‖ / ‖K_e‖ over those, the smallest ‖K‖ / ‖K_e‖ over the others]; K is the one of the current `mpm tangent`, and a two-phase particle is checked on its displacement block (WP-318); recreate every node each step, or skip `domainChange()` on a step with no support change (wrong on purpose: W1). `tangentCheck`, `affineCheck`, `particleBlocks` and `assemble` need particle elements: under `mpm solver matrixFree` they make them for the call and leave the host as they found it (#1510) |
+| `mpm debug failAttempt <k> [<m>] [afterTrial]` / `mpm debug reseed default\|always\|skip` / `mpm debug tangentCheck <scale> <eps>` | test hooks: fail the first m attempts of step k (`afterTrial`: after the material update, so the retry starts from a reverted trial state); the element tangent K against central differences K_FD, as [largest, mean ‖K − K_FD‖ / max(‖K‖, ‖K_FD‖), index of the largest, its ‖K‖, count, elements entering an opening or open (WP-320: left out of the first four), the largest ‖K_FD‖ / ‖K_e‖ over those, the smallest ‖K‖ / ‖K_e‖ over the others]; K is the one of the current `mpm tangent`, and a two-phase particle is checked on its displacement block (WP-318); recreate every node each step, or skip `domainChange()` on a step with no support change (wrong on purpose: W1). `tangentCheck`, `affineCheck`, `particleBlocks` and `assemble` need particle elements: under `mpm solver matrixFree` they make them for the call and leave the host as they found it (#1510). `failAttempt` and `reseed` act in the assembled solver only: the matrix-free one ignores them without a message; make its step fail with `mpm debug failTrial <id>` |
 
 **Refused in mode A (loudly).** Both solvers refuse every setting that the table "Settings by mode"
 marks `refuses`. The matrix-free solver also refuses any transient integrator but Newmark, and a free FE
@@ -726,9 +822,8 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
 | `LadrunoHS` / `LadrunoHSSmall` | 3D and PlaneStrain, both modes, every basis | `-smallStrain`, `-sigmat`, `-implex`; **`-sig0` / `-sig03` refused** |
 
 - **Threads.** Both models are on the thread allowlist since WP-258 (SANISAND with IntScheme 1, 2 and
-  129), so mode F and the matrix-free solver thread their material calls. The assembled mode A runs
-  its particle elements serially, with the usual "not on the thread-safe allowlist … SERIAL"
-  warning.
+  129), so mode F, the matrix-free solver and, since WP-260f, the particle elements of the assembled
+  mode A thread their material calls (one-phase bodies).
 - **No initial stress.** Soil particles take no `mpm stress` offset (interface Q2). The geostatic
   state comes from staging: stage 0 (elastic) under the gravity ramp, then the flip.
 - **The stage switch is `mpm stage <matTag> <s>`**, both modes. It walks every particle material
@@ -889,8 +984,9 @@ thread the step runs the serial code unchanged.
 - **Failures.** They are the serial ones: the lowest failing particle is named with the serial
   message (A7, kinematic or material refusal), the materials touched are reverted, and a commit
   refusal still aborts the run (W17).
-- **Not threaded.** Route S (two-phase `advanceUP`) and the assembled mode A are unchanged by WP-253;
-  the assembled mode A's own threading is the solver's and WP-192's. The matrix-free solver uses the
+- **Not threaded.** Route S (two-phase `advanceUP`) is unchanged by WP-253. The assembled mode A threads,
+  since WP-260f, the update and the tangent of every particle element whose material is on the allowlist, if no
+  body is two-phase; the other elements run serially in their place, and the commit is serial. The matrix-free solver uses the
   same knob as mode F. The nodal reactions of the assembled mode A's particle
   elements are summed on one thread at every thread count (WP-318), so a reaction recorder on a large
   model does not use the threaded loop. A threaded request that runs serial (route S, or an MPI

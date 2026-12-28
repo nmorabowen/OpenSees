@@ -1747,7 +1747,7 @@ LadrunoMPMPattern::debugTrialStateless(int p, double scale, std::vector<double> 
 void
 LadrunoMPMPattern::addMatrixFreeWork(const ladruno_mpm::MFStats &m)
 {
-  auto us = [](double s) { return (long)std::llround(s * 1e6); };
+  auto us = [](double s) { return std::llround(s * 1e6); };
   mfNewtonTotal         += m.newtonIters;
   mfKrylovTotal         += m.krylovIters;
   mfResEvalsTotal       += m.resEvals;
@@ -1983,6 +1983,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
           cuts++;
           nRetries++;
           hStep /= cutFactor;
+          // Up to "(cut k of n)" the wording is that of analyzeImplicit: other programs read it, so change both or none
           opserr << "mpm analyze (matrixFree) -- the step failed before commit at t = " << t0
                  << "; retried with dt = " << hStep << " (cut " << cuts << " of " << maxCutCount << "): " << err.c_str()
                  << ". Work lost: " << mfStats.newtonIters << " Newton iterations, " << mfStats.krylovIters

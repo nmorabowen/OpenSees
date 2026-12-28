@@ -86,6 +86,10 @@ instructions ask). At boot, confirm the Agent tool still exposes `effort`; if it
 - Copy the WP's brief from [references/wp-briefs.md](references/wp-briefs.md), fill in the PR
   number and the last handoff's **Next**, and dispatch it with `subagent_type: general-purpose`,
   the roster's `model` and `effort`, and `isolation: "worktree"`.
+- The matrix-free solver (WP-298, 1478, 1483, 1500, 1590) has no brief in wp-briefs.md. Read
+  `Ladruno_implementation/298_mpm_matrix_free_implicit.md`, the section "Mode A, matrix-free" of
+  [references/architecture.md](references/architecture.md) and the ledger fragments. Open: #1496 (a coarse grid that stays
+  off without a message) and #1625 (the default of `-coarseAfter`, a separate PR).
 - Send independent workers in one message (parallel Agent calls). Subagents run in the background
   and notify you when done; never poll them.
 - Add `in-flight` to the WP's PR or issue.

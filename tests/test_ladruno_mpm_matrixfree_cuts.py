@@ -11,6 +11,7 @@ The exact check repeats a run with cuts one attempt at a time, each attempt in a
 from __future__ import annotations
 
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -29,8 +30,9 @@ COUNTS = ("mfNewtonIters", "mfKrylovIters", "mfResEvals", "mfMatVecs", "mfFdFall
 WALLS = ("mfWallP2GUs", "mfWallResUs", "mfWallMatVecUs", "mfWallCoarseUs")
 ACCEPTED = ("g2p", "acceptedSteps", "gridNodes", "mfCoarseDofs")     # these describe accepted steps
 NUM = r"([-+.\deE]+)"
-CUT = re.compile(rf"mpm analyze \(matrixFree\) -- the step failed before commit at t = {NUM}; retried with dt = {NUM} "
-                 r"\(cut (\d+) of (\d+)\): (.+)\. Work lost: (\d+) Newton iterations, (\d+) Krylov iterations, "
+# The part that both solvers print, and that other programs read: a change here breaks them
+HEAD = rf"-- the step failed before commit at t = {NUM}; retried with dt = {NUM} \(cut (\d+) of (\d+)\)"
+CUT = re.compile(rf"^mpm analyze \(matrixFree\) {HEAD}: (.+)\. Work lost: (\d+) Newton iterations, (\d+) Krylov iterations, "
                  rf"{NUM} s$", re.M)
 
 
@@ -175,6 +177,50 @@ def test_one_line_a_cut(ops):
     C._slope(*C.FROM_START)
     ok, _, text = _analyze(ops, 1, 48.0)
     assert ok and "retried" not in text and "Work lost" not in text
+
+
+def test_both_solvers_begin_the_line_alike(ops):
+    """The assembled solver prints the same words up to `(cut k of n)`, and nothing after them."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.nDMaterial("ElasticIsotropic", 1, 1.0e7, 0.3)
+    ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.5, "-cells", 4, 4, "-basis", "gimp")
+    ops.mpm("body", 1, "box", 0.0, 0.0, 2.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", 2000.0)
+    ops.mpm("fix", "ymin", "xy"); ops.mpm("gravity", 0.0, -10.0); ops.mpm("mode", "quasiStatic")
+    ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("UmfPack")
+    ops.test("NormUnbalance", 1e-6, 25); ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0); ops.analysis("Static")
+    ops.mpm("debug", "failAttempt", 1, 1)
+    ok, _, text = _analyze(ops, 1, 1.0)
+    assert ok and re.findall(rf"^mpm analyze {HEAD}$", text, re.M) == [("0", "0.5", "1", "4")], text
+
+    _shear(ops, HS, 10.0)
+    ops.mpm("cut", 2.0, 4)
+    ok, _, text = _analyze(ops, 1, 1.0)
+    assert ok and re.findall(rf"^mpm analyze \(matrixFree\) {HEAD}: ", text, re.M) == [("10", "0.5", "1", "4")], text
+
+
+def test_the_times_do_not_end_after_36_minutes(ops, tmp_path):
+    """2^31 microseconds are 36 minutes. The times of a saved run are raised by 3e9 in the file; the restored run
+    reports them and adds to them."""
+    C._slope(*C.FROM_START)
+    assert ops.mpm("analyze", 1, 48.0) == 0
+    walls = _info(ops, WALLS)
+    ops.database("File", str(tmp_path / "db"))
+    assert ops.save(1) in (0, None)
+    ops.wipe()
+    for run in (WALLS[:3], WALLS[3:]):                   # the two places of the pack
+        old, new = (struct.pack(f"={len(run)}d", *(walls[k] + more for k in run)) for more in (0, 3e9))
+        holds = [f for f in tmp_path.iterdir() if old in f.read_bytes()]
+        assert len(holds) == 1 and holds[0].read_bytes().count(old) == 1, (run, walls, holds)
+        holds[0].write_bytes(holds[0].read_bytes().replace(old, new))
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.database("File", str(tmp_path / "db"))
+    assert ops.restore(1) in (0, None)
+    long_run = _info(ops, WALLS)
+    assert long_run == {k: v + 3 * 10**9 for k, v in walls.items()}
+    assert ops.mpm("analyze", 1, 16.0) == 0
+    assert all(v > long_run[k] for k, v in _info(ops, WALLS).items())
 
 
 def test_a_refusing_particle_is_named(ops):

@@ -695,14 +695,16 @@ def _run_2d_sanisand_cap(jvp=()):
     ops.mpm("gridvel", "cap", "box", 0.99, 1.99, 2.01, 2.01, "v", 0.0, -0.02)
     x0 = np.array(ops.mpm("particleData", "x"), dtype=float)
     c0 = _mf_counts()
-    assert ops.mpm("analyze", 4, 0.01) == 0
+    assert ops.mpm("analyze", 2, 0.005) == 0 and ops.mpm("analyze", 3, 0.01) == 0
+    assert ops.mpm("info", "retries") == 0
     c = {k: v - c0[k] for k, v in _mf_counts().items()}
     return np.array(ops.mpm("particleData", "x"), dtype=float) - x0, c
 
 
 def test_wp1478_inexact_tangent_is_still_left():
     """WP-1478: the guard keeps its job. With a wrong tangent the default leaves the product and converges in
-    fewer Newton iterations than `-jvp tangent`, which stays on it because the user asked."""
+    fewer Newton iterations than `-jvp tangent`, which stays on it because the user asked. No step may be cut: a
+    failed line search leaves the tangent for either of them, and since #1590 the counters show it."""
     u_d, c_d = _run_2d_sanisand_cap()
     u_t, c_t = _run_2d_sanisand_cap(("-jvp", "tangent"))
     du = np.linalg.norm(u_t - u_d) / np.linalg.norm(u_d)

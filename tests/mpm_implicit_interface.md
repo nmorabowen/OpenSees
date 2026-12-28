@@ -161,6 +161,9 @@ reference scripts were not read. Decisions are numbered (D*n.m*) so a review can
 | `quasiStatic` | a static analysis | `LoadControl` (6), its Δλ set per step by the driver | DisplacementControl (7) — on a grid node by ADR §5.3, and phase 1 has no free FE node to drive (free FE DOFs stay refused); ArcLength (8), ArcLength1 (13), LadrunoArcLength (33004), every other static integrator |
 | both | — | Plain handler for homogeneous conditions | a prescribed-velocity condition under `PlainHandler`, which warns and assumes homogeneous (`PlainHandler.cpp:92`); `betaK0` / `betaKc`; ground-motion patterns; `mpm wall`, `mpm damping local` (mode F only) |
 
+> **WP-298:** the matrix-free solver needs no analysis objects. If a transient integrator exists it must be Newmark (its
+> γ and β are adopted); HHT and GeneralizedAlpha are refused.
+
 `mpm mode explicit | implicit | quasiStatic` (default `explicit`: slice 1 unchanged) is fixed at
 the first step of an epoch; changing it needs `mpm reset`. Mode F's Δt refusal does not apply to
 mode A. The free-FE-DOF check skips the host's own grid nodes.
@@ -190,6 +193,9 @@ Spellings follow `tests/mpm_implicit_cases.txt` (232f-V's grammar); its keys map
 | `mpm info g2p\|acceptedSteps\|retries\|dtHistory\|domainChanges\|connectivityChanges\|gridNodes\|gridNodeTags\|mode` | g2p = batched G2P passes (the cases' `g2p_count`; = acceptedSteps); connectivityChanges = steps in which any support changed; gridNodeTags = the live tags (the `refuse_dispcontrol_gridnode` case needs one) |
 | `mpm debug failAttempt <k> [<attempts>]` | the cases' `inject fail_attempt step k attempts m`: the first m attempts of step k (1-based in the epoch) fail before commit — every element's `update()` returns −1 |
 | `mpm debug reseed default\|always\|skip` | `default`: shipped (unconditional `domainChange()`, nodes kept while active). `always` (`force_domainchange_every_step`): also retire and recreate every grid node each step with fresh tags, so node continuity is shown not to matter. `skip` (`skip_domainchange_without_crossing`): no `domainChange()` on a step whose node set and every connectivity are unchanged (with GIMP stricter than "no cell change": the support edge is at h + l_p); P2G still writes the nodes, so the integrator keeps the last step's U, U̇, Ü — W1, made visible |
+
+The `mf*` counters of the matrix-free solver are in `298_mpm_matrix_free_implicit.md` §2 and in the guide. Its `dtHistory`
+grows over all calls of `mpm analyze`, and `mpm reset` does not clear it (#1635).
 
 ## 6. Restart (database)
 

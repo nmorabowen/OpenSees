@@ -294,7 +294,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // their support nodes (free DOFs), their trial stress, tangent ratio and apex flag.
   int    setFailDump(const std::string &path, int k);
   // `mpm info` counters (interface §5)
-  long   infoCounter(const std::string &what, bool &ok) const;
+  long long infoCounter(const std::string &what, bool &ok) const;
   const std::vector<double> &dtHistory(void) const { return dtLog; }
   void   gridNodeTags(std::vector<double> &out) const;
 
@@ -459,18 +459,20 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::unique_ptr<ladruno_mpm::MFCoarseSolver> mfCoarseSolver;   // Ladruno WP-1483: made when a step first needs it
   long                    mfCoarseBuildsTotal = 0, mfCoarseFallbackTotal = 0;
   int                     mfCoarseDofs = 0;
-  long                    mfWallCoarseUs = 0;      // forming, factoring and solving; the products inside the cycle are in mfWallMatVecUs
+  // The mfWall* times are microseconds in 64 bits: `long` has 32 on Windows, which end after 36 minutes (#1590)
+  long long               mfWallCoarseUs = 0;      // forming, factoring and solving; the products inside the cycle are in mfWallMatVecUs
   double                  mfCoarseCheck = -1.0;    // `mpm debug coarseCheck`: largest relative error of an entry
   void                    clearCoarseRecord(void)
   {
     eng.mfPrev.clear();
-    mfCoarseBuildsTotal = mfCoarseFallbackTotal = mfWallCoarseUs = 0;
+    mfCoarseBuildsTotal = mfCoarseFallbackTotal = 0;
+    mfWallCoarseUs = 0;
     mfCoarseDofs = 0;
     mfCoarseCheck = -1.0;
   }
   long                    mfNewtonTotal = 0, mfKrylovTotal = 0, mfResEvalsTotal = 0;
   long                    mfMatVecsTotal = 0, mfFdFallbackTotal = 0, mfNonMonotoneTotal = 0;
-  long                    mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;
+  long long               mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;
   int                     mfLastActiveNodes = 0;
   void                    addMatrixFreeWork(const ladruno_mpm::MFStats &m);   // #1590: of one attempt, accepted or not
   bool                    tangentFull = TANGENT_FULL_DEFAULT;   // WP-318: `mpm tangent`
