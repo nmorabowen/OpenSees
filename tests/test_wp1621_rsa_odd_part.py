@@ -18,16 +18,15 @@ golden test of tests/test_wp223_rsa_per_mode_linear.py.
 """
 import os
 import subprocess
-from pathlib import Path
 
 import numpy as np
 import pytest
 
+import test_eleload_refuse_dropped_partial as E
 from _testbed import ops
 
 pytestmark = [pytest.mark.zone_a]
 
-ROOT = Path(__file__).resolve().parent.parent
 G = 9.81
 SCALES = (1.0, 0.5, 0.01, 20.0)
 
@@ -509,10 +508,9 @@ def test_frame_equilibrium_of_every_column_joint_and_support():
 
 
 # ------------------------------------------------------------------ classic Tcl
+@pytest.mark.skipif(E.TCL_EXE is None,
+                    reason='classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)')
 def test_classic_tcl(tmp_path):
-    exe = ROOT / 'dist' / 'bin' / ('OpenSees.exe' if os.name == 'nt' else 'OpenSees')
-    if not exe.exists():
-        pytest.skip('dist/bin/OpenSees not built')
     (tmp_path / 'deck.tcl').write_text(f'''
 model basic -ndm 2 -ndf 3
 node 1 0 0; node 2 6 0; node 3 0 {L}; node 4 6 {L}
@@ -556,7 +554,7 @@ puts $out "[lindex [dict get [{{*}}$call] reactions] 0] [catch {{ {{*}}$call -li
 close $out
 ''')
     env = dict(os.environ, LADRUNO_OPENSEES_QUIET='1')
-    subprocess.run([str(exe), 'deck.tcl'], cwd=tmp_path, env=env,
+    subprocess.run([str(E.TCL_EXE), 'deck.tcl'], cwd=tmp_path, env=env,
                    stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     rows = [np.array(x.split(), float) for x in (tmp_path / 'res.txt').read_text().splitlines()]
     np.testing.assert_allclose(rows[0], M * G, rtol=1e-9)
