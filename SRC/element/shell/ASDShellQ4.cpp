@@ -183,6 +183,11 @@ namespace
     constexpr int OPT_RHS = (1 << 2);
     constexpr int OPT_LHS_IS_INITIAL = (1 << 3);
 
+    // Ladruno WP-1499 (#1415): -drillingNL reads a damage only from the strain components
+    // that carry more than this share of the elastic energy of the increment, whatever their
+    // sign: a symmetric wall answers the same to a push from either side
+    constexpr double NLDRILL_MIN_SHARE = 1.0e-6;
+
     // gauss quadrature data
     constexpr double GLOC = 0.577350269189626;
     constexpr std::array<double, 4> XI = { -GLOC, GLOC, GLOC, -GLOC };
@@ -1120,6 +1125,7 @@ int  ASDShellQ4::commitState()
     if(m_eas) {
         m_eas->U_converged = m_eas->U;
         m_eas->Q_converged = m_eas->Q;
+        m_eas->at_commit = true;   // Ladruno WP-1499
     }
 
     // damping
@@ -1141,17 +1147,21 @@ int  ASDShellQ4::revertToLastCommit()
     for (int i = 0; i < 4; i++)
         success += m_sections[i]->revertToLastCommit();
     if (m_drill_mode == DrillingDOF_NonLinear) {
-        for (int i = 0; i < 4; i++) {
-            m_nldrill->stress_comm[i] = m_sections[i]->getStressResultant();
-            m_nldrill->strain_comm[i] = m_sections[i]->getSectionDeformation();
+        // Ladruno WP-1499 (#1499): stress_comm and strain_comm are those of the commit already;
+        // the sections still hold the rejected strain here, until the next update
+        for (int i = 0; i < 4; i++)
             m_nldrill->damage[i] = m_nldrill->damage_comm[i];
-        }
     }
 
     // AGQI internal DOFs
     if (m_eas) {
         m_eas->U = m_eas->U_converged;
         m_eas->Q = m_eas->Q_converged;
+        // Ladruno WP-1499
+        if (!m_eas->at_commit)
+            m_eas->putBackCondensation();
+        m_eas->at_commit = true;
+        m_eas->reverted = true;
     }
 
     // damping
@@ -1219,7 +1229,20 @@ const Matrix& ASDShellQ4::getInitialStiff()
     // calculate
     auto& LHS = ASDShellQ4Globals::instance().LHS_initial;
     auto& RHS = ASDShellQ4Globals::instance().RHS;
+    // Ladruno WP-1499 (#1331): the next update() moves the AGQI internal DOFs with the
+    // condensation matrices of the last call; those of the initial tangent are not for it.
+    // Q_residual stays cleared, as after any call without forces (#1573)
+    static thread_local Matrix KQQ_inv(4, 4);
+    static thread_local Matrix KQU(4, 24);
+    if (m_eas) {
+        KQQ_inv = m_eas->KQQ_inv;
+        KQU = m_eas->KQU;
+    }
     calculateAll(LHS, RHS, (OPT_LHS | OPT_LHS_IS_INITIAL));
+    if (m_eas) {
+        m_eas->KQQ_inv = KQQ_inv;
+        m_eas->KQU = KQU;
+    }
     return LHS;
 }
 
@@ -1247,10 +1270,7 @@ const Matrix& ASDShellQ4::getMass()
         for (int j = 0; j < 3; j++)
             guard[4 + a * 3 + j] = crd(j);
     }
-    // Not with -noeas: its drilling term reads the Jacobian that the last call on
-    // this thread left (#1498), and the integration below is one of those calls.
-    // (A -noeas shell next to default ones can still see another Jacobian than before.)
-    if (guard_ok && m_lumped_mass_valid && m_eas) {
+    if (guard_ok && m_lumped_mass_valid) {
         bool hit = true;
         for (int k = 0; k < 16 && hit; k++)
             hit = (guard[k] == m_lumped_mass_guard[k]);
@@ -1649,8 +1669,10 @@ int  ASDShellQ4::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
         delete m_eas;
         m_eas = nullptr;
     }
-    if (use_eas)
+    if (use_eas) {
         m_eas = new EASData();
+        m_eas->reverted = true;   // Ladruno WP-1499: an update at the received state follows
+    }
 
     // create non-linear drilling
     if (m_nldrill) {
@@ -1659,6 +1681,7 @@ int  ASDShellQ4::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
     }
     if (use_nldrill)
         m_nldrill = new NLDrillingData();
+    m_drill_mode = use_nldrill ? DrillingDOF_NonLinear : DrillingDOF_Elastic;   // Ladruno WP-1499
 
     // clear local x
     if (m_local_x) {
@@ -2155,17 +2178,21 @@ int ASDShellQ4::calculateAll(Matrix& LHS, Vector& RHS, int options)
     m_transformation->calculateLocalDisplacements(local_cs, UG, UL);
 
     // Update AGQI internal DOFs
+    bool keep_condensation = false;   // Ladruno WP-1499
     if (options & OPT_UPDATE)
         if(m_eas)
-            AGQIupdate(UL);
+            keep_condensation = AGQIupdate(UL);
 
     // AGQI begin gauss loop (computes the BQ_mean correction matrix)
     if(m_eas)
         AGQIbeginGaussLoop(reference_cs);
+    if (keep_condensation)
+        m_eas->putBackCondensation();
 
     // Drilling strain-displacement matrix at center for reduced integration
     shapeFunctions(0.0, 0.0, N);
     shapeFunctionsNaturalDerivatives(0.0, 0.0, dN);
+    jac.calculate(reference_cs, dN);   // Ladruno WP-1499: it was that of the last shell on this thread
     computeBdrilling(reference_cs, 0.0, 0.0, jac, agq, N, dN, Bd0, m_eas);
     static thread_local Vector drill_dstrain(8);   // Ladruno WP-192
     static thread_local Vector drill_dstress(8);   // Ladruno WP-192
@@ -2267,17 +2294,24 @@ int ASDShellQ4::calculateAll(Matrix& LHS, Vector& RHS, int options)
             if (m_drill_mode == DrillingDOF_NonLinear) {
                 drill_dstrain = m_sections[igauss]->getSectionDeformation();
                 drill_dstrain.addVector(1.0, m_nldrill->strain_comm[igauss], -1.0);
+                m_nldrill->damage[igauss] = m_nldrill->damage_comm[igauss];   // Ladruno WP-1499 (#1415): not that of a rejected iterate
                 if (drill_dstrain.Norm() > 1.0e-10) {
                     drill_dstress = m_sections[igauss]->getStressResultant();
                     drill_dstress.addVector(1.0, m_nldrill->stress_comm[igauss], -1.0);
                     const Matrix& C0 = m_sections[igauss]->getInitialTangent();
                     drill_dstress_el.addMatrixVector(0.0, C0, drill_dstrain, 1.0);
                     double drill_damage = m_nldrill->damage_comm[igauss];
+                    // Ladruno WP-1499 (#1415): not from the ratio of two round-off errors
+                    double energy = 0.0;
+                    for (int j = 0; j < 8; ++j)
+                        energy += std::abs(drill_dstress_el(j) * drill_dstrain(j));
                     for (int j = 0; j < 8; ++j) {
-                        double dx = drill_dstrain(j);
-                        if (dx > 0.0) {
+                        double dy0 = drill_dstress_el(j);
+                        double work = dy0 * drill_dstrain(j);
+                        if (j > 2 && j < 6)
+                            work = -work;   // the section writes its bending stiffness with a minus sign
+                        if (work > NLDRILL_MIN_SHARE * energy) {
                             double dy = drill_dstress(j);
-                            double dy0 = drill_dstress_el(j);
                             drill_damage = std::max(drill_damage, 1.0 - dy / dy0);
                         }
                     }
@@ -2384,7 +2418,7 @@ int ASDShellQ4::calculateAll(Matrix& LHS, Vector& RHS, int options)
 
             // Add drilling stiffness = Bd'*Kd*Bd * dA (LHS)
             double drill_tang = m_drill_stiffness;
-            if (m_drill_mode == DrillingDOF_NonLinear) 
+            if (m_drill_mode == DrillingDOF_NonLinear && !(options & OPT_LHS_IS_INITIAL))   // Ladruno WP-1499
                 drill_tang *= (1.0 - m_nldrill->damage_comm[igauss]);
             // Ladruno WP-308: a zero Bd(i) or Bd(j) adds +-0: skip it (exact)
             for (int i = 0; i < 24; i++) {
@@ -2450,14 +2484,31 @@ void ASDShellQ4::AGQIinitialize()
     m_eas->Q_converged.Zero();
     m_eas->U = UL;
     m_eas->U_converged = UL;
+
+    // Ladruno WP-1499: nothing to correct at the start
+    m_eas->Q_residual.Zero();
+    m_eas->KQQ_inv.Zero();
+    m_eas->KQU.Zero();
+    m_eas->at_commit = true;
+    m_eas->reverted = false;
 }
 
-void ASDShellQ4::AGQIupdate(const Vector& UL)
+bool ASDShellQ4::AGQIupdate(const Vector& UL)
 {
     // Compute incremental displacements
     static thread_local Vector dUL(24);   // Ladruno WP-192
     dUL = UL;
     dUL.addVector(1.0, m_eas->U, -1.0);
+
+    // Ladruno WP-1499 (#1499): keep what the first update after a commit finds. The update
+    // that follows a revert is at the committed displacements, bit for bit: Q is committed too.
+    if (m_eas->at_commit)
+        m_eas->keepCondensation();
+    bool stay = m_eas->reverted && dUL.Norm() == 0.0;
+    m_eas->reverted = false;
+    if (stay)
+        return true;
+    m_eas->at_commit = false;
 
     // Save current trial displacements
     m_eas->U = UL;
@@ -2467,6 +2518,7 @@ void ASDShellQ4::AGQIupdate(const Vector& UL)
     temp.addMatrixVector(0.0, m_eas->KQU, dUL, 1.0);
     temp.addVector(1.0, m_eas->Q_residual, -1.0);
     m_eas->Q.addMatrixVector(1.0, m_eas->KQQ_inv, temp, -1.0);
+    return false;
 }
 
 void ASDShellQ4::AGQIbeginGaussLoop(const ASDShellQ4LocalCoordinateSystem& reference_cs)
