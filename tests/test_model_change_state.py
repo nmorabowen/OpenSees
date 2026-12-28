@@ -1431,7 +1431,7 @@ def test_r2_all_transient_integrators_repeat_first_run_tcl(tmp_path):
     )
     combined = proc.stdout + "\n" + proc.stderr
     assert proc.returncode == 0, f"Tcl all-integrators failed (rc={proc.returncode}):\n{combined}"
-    assert f"TCL_ALL_OK {len(_ALL_TRANSIENT_INTEGRATORS)}" in proc.stdout
+    assert f"TCL_ALL_OK {len(_ALL_TRANSIENT_INTEGRATORS)}" in combined
     assert "WARNING restore" not in combined, f"Unexpected restore warning in Tcl:\n{combined}"
     assert "integrator remembers older steps" not in combined
     assert "a database does not hold its velocity at half a step" not in combined
@@ -1633,9 +1633,10 @@ exit
         stdin=subprocess.DEVNULL,
         timeout=30,
     )
-    assert p_ser.returncode == 0, f"Serial {how} failed:\n{p_ser.stdout}\n{p_ser.stderr}"
-    ser_lines = [ln.strip() for ln in p_ser.stdout.splitlines() if ln.strip().startswith("MP_RESET ")]
-    assert len(ser_lines) == 1, p_ser.stdout
+    ser_out = p_ser.stdout + "\n" + p_ser.stderr
+    assert p_ser.returncode == 0, f"Serial {how} failed:\n{ser_out}"
+    ser_lines = [ln.strip() for ln in ser_out.splitlines() if ln.strip().startswith("MP_RESET ")]
+    assert len(ser_lines) == 1, ser_out
     _, _, su1, su2, sv1, sv2, sa2 = ser_lines[0].split()
     su1, su2, sv1, sv2, sa2 = float(su1), float(su2), float(sv1), float(sv2), float(sa2)
     assert su2 == pytest.approx(su1, rel=1e-12, abs=1e-15)
