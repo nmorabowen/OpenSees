@@ -163,7 +163,7 @@ at most 2.3 %, except `RelativeNormUnbalance` at 16 threads: 17 %, because its i
 **The concrete is not the cause.** With `-implex` in the concrete, in the bars and in the hinges, one solve per step gives the converged answer in all 24 steps of
 the ramp. As modelled, three things add solves: the energy test, `LoadControl`, and the `Hysteretic` hinges when they change branch.
 
-Model: 21,234 shells, 7,008 `LadrunoIMKBeam`, 24 steps to a roof displacement of about 1 m, 1 thread, reproducible MKL **[M]**. "Ramp" is a transient push, "static" is
+Model: 21,234 shells, 7,008 `LadrunoIMKBeam`, 24 steps to a roof displacement of about 1 m (3.1 m in the static push with `-drillingNL`), 1 thread, reproducible MKL **[M]**. "Ramp" is a transient push, "static" is
 `LoadControl`, "static by `Newmark`" is the same static push driven by `Newmark` without mass. Iterations are read from the saved norm of every iteration. The residual
 norm mixes N and N mm (as in section 1), and the energy is in N mm.
 
@@ -189,10 +189,10 @@ norm mixes N and N mm (as in section 1), and the energy is in N mm.
 | static, linear drilling | 82 | 59 | 24 / 35 |
 | static, `-drillingNL` | 88 | 68 | 26 / 42 |
 
-- **The test of the model, `EnergyIncr` 1e-9, always asks for one more solve.** One good solve leaves 4e-5 to 1e-1 N mm, which is round-off for this model but far above 1e-9.
+- **The test of the model, `EnergyIncr` 1e-9, always asks for one more solve.** One good solve leaves 4e-5 to 3e-1 N mm, which is round-off for this model but far above 1e-9.
 - **`LoadControl` adds one solve to every step**, for the reason given in section 1: the first solve uses the tangent of the old law. The same push driven by `Newmark` does not
   need it, and the roof displacement agrees to 7e-9.
-- **The hinges add the rest, from about 200 mm on.** When some of them change branch, the residual after one solve jumps from about 1 to 5e7. With `-implex` hinges it stays at 2 or less.
+- **The hinges add the rest, from about 200 mm on.** When some of them change branch, the residual after one solve jumps from about 1 to 5e7. With `-implex` hinges it stays at 2 or less, up to step 13, where that run stops.
 - **Implicit bars would add much more:** 4 to 6 iterations per step once the wall cracks. The model already uses `-implex` bars.
 - **Drilling and enhanced strains do not add solves** in steps 1 to 11.
 
@@ -206,7 +206,7 @@ preload agree to 2e-9:
 | static by `Newmark` | 1.1e-2 | 3.3e-4 |
 | static, `LoadControl` | 8.1e-2 | 1.7e-2 |
 
-- **The first two rows are the error a one-pass algorithm would have**: it cannot follow a hinge that changes branch inside the step.
+- **The first three rows show the size of the error a one-pass algorithm would have**: it cannot follow a hinge that changes branch inside the step.
 - **`-implex` hinges are not free.** Up to 200 mm they change the roof displacement by 1.3e-5, but at the last step by 16 %. These 24 steps are coarse (production uses 400), and
   the error of the extrapolation falls with the step. How fast was not measured.
 
@@ -219,7 +219,25 @@ preload agree to 2e-9:
 
 ## 3. What one pass would save
 
-Not measured yet.
+The comparison is with the best that exists today: `Newton` with `NormUnbalance`, and `Newmark` without mass in place of `LoadControl`. The building is not timed yet.
+
+**Under load, or in a transient, new code would save almost nothing.** `algorithm Linear` driven by `Newmark` already is one pass per step: law, tangent, residual, one solve,
+update. On the L wall with `-implex` bars it takes 272 ms per step against 298 at 1 thread, and 64 against 70 at 16: **1.10x and 1.09x [M]**. The difference is the residual that
+checks the step. New code could not do better without leaving out work that the step needs.
+
+**Under displacement control there is something to save.** `DisplacementControl::newStep` forms and factorizes a tangent for its predictor before any element has the law of the new step
+**[C]**. That tangent is the old one, so `Newton` has to form and factorize again. If the step evaluated the law first, one tangent and one factorization would do. Share of
+the step that this removes, from the profiles of the walls when `Newton` takes one iteration per step **[E]**:
+
+| Wall (L with `-implex` bars) | ms per step | One tangent, one factorization, one solve | Gain | Also one update | Gain |
+|---|---:|---:|---:|---:|---:|
+| L, 1 thread | 445.9 | 31 % | 1.45x | 39 % | 1.65x |
+| L, 16 threads | 102.0 | 26 % | 1.36x | 36 % | 1.56x |
+| S, 1 thread | 28.4 | 34 % | 1.52x | 39 % | 1.65x |
+| S, 16 threads | 9.4 | 35 % | 1.53x | 39 % | 1.64x |
+
+The first gain assumes that evaluating the law costs a whole update. The second one assumes that it costs nothing, so it is the upper limit. At 16 threads the profile does not
+separate the tangent of `newStep` from its update; there I used the time of the tangent of the iteration.
 
 ## 4. What one pass would need from the element (#1573)
 
