@@ -39,3 +39,13 @@ status: "fixed (WP-285 G07: every p_tr <= p_cut trial goes through solve_tension
   admissible set from a point to a small region, and the return there must apply the same
   complementarity test as everywhere else. Test continuity of sigma(eps) along a strain path that
   crosses the cutoff at the floored apex, with dilatancy on, not only an FD tangent deep in tension.
+
+#### Follow-up (WP-1264)
+
+This entry calls the cap-on associated wall (#1264) "regime chattering, no jump". The first half is right, the second
+is wrong. At a stress point the update does jump. The kernel accepted a failure return that lay outside the shear
+surface, next to steps that it returned to the shear + cap corner. Sand 40/16/5 from 380/100/100 kPa: along one strain
+direction sigma_1 goes from 381.99 to 400.97 kPa, and sigma_3 from 99.92 to 82.52 kPa, at the switch from regime 4 to
+regime 2. WP-1264 tests the shear surface there and the jump is gone (quirk
+`WP-1264-hs-failure-return-outside-the-shear-surface`). It is still not G07. With WP-1264 alone the T5 cap-on
+leg of #1264 (B/16) reaches its limit load: 159.2 kPa, against 159.8 for DruckerPrager. It stopped at 45.3 kPa.

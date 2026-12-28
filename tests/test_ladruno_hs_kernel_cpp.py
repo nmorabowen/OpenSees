@@ -50,6 +50,8 @@ verifies:
      (the harness exits 38 / 37), and the G13 ISO / ISOC lines of the isotropic gamma_p-virgin tension tangent, the
      one-sided limit whatever mode the root takes (owner decision Q1(a) 2026-12-12), against the oracle; the G13
      ISONV / ISOCNV lines of the same trials from a committed gamma_p > 0 (deviatoric scale 1, review round 1).
+ 14. WP-1264: a failure return is accepted only inside the shear surface (the harness exits 64). The WP1264 lines
+     (stderr) are compared with the oracle in test_wp1264_hs_dense_cap_return.py.
 """
 
 from __future__ import annotations
