@@ -204,8 +204,25 @@ def test_an_easy_step_never_builds_it():
     assert _state() == ref and _info() == c0 and c0["mfCoarseBuilds"] == 0
 
 
-@pytest.mark.parametrize("model, dt", [(_slope, 50.0), (_footing3d, 0.02)])
-def test_bit_identical_across_threads(model, dt):
+def test_a_gmres_restart_does_not_condemn_a_build():
+    """#1625: the first direction after a restart often amplifies in a sound cycle. Counted, two restarts gave an aged
+    build up (15 builds here at 6 vectors), and ten a fresh one, until the solves ran on node blocks (48 of them, and
+    14,800 iterations in place of 580, at 3 vectors)."""
+    got = {}
+    for m in (150, 6, 3):
+        _slope(*FROM_START)
+        ops.mpm("solver", "matrixFree", "-krylov", m, "-restarts", 100, "-maxIter", 60)
+        for dt in (50.0, 50.0, 25.0, 10.0, 4.0):         # close to collapse: solves of up to 40 iterations
+            assert ops.mpm("analyze", 1, dt) == 0
+        got[m] = _info()
+    print(f"[#1625 restarts] {got}")
+    assert got[6]["mfCoarseBuilds"] <= got[150]["mfCoarseBuilds"] + 1, got
+    assert got[3]["mfCoarseFallbacks"] == 0 and got[3]["mfKrylovIters"] < 2 * got[150]["mfKrylovIters"], got
+
+
+@pytest.mark.parametrize("model, steps, krylov", [(_slope, (50.0,) * 3, 150), (_footing3d, (0.02,) * 3, 40),
+                                                  (_slope, (50.0, 50.0, 25.0, 10.0), 6)])    # with restarts (#1625)
+def test_bit_identical_across_threads(model, steps, krylov):
     hw = int(ops.ladrunoThreads(1024))
     ops.ladrunoThreads(1)
     if hw < 2:
@@ -215,7 +232,9 @@ def test_bit_identical_across_threads(model, dt):
         for nt in sorted({1, 2, min(5, hw), min(12, hw)}):
             ops.ladrunoThreads(nt)
             model(*FROM_START)
-            assert ops.mpm("analyze", 3, dt) == 0
+            ops.mpm("solver", "matrixFree", "-krylov", krylov, "-restarts", 100)
+            for dt in steps:
+                assert ops.mpm("analyze", 1, dt) == 0
             out[nt] = (_state(), _info())
     finally:
         ops.ladrunoThreads(1)

@@ -1928,11 +1928,12 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           stats.krylovIters++;
           // Safeguard: a sound cycle leaves less of V[j] than there was, but for a few early ones. One that keeps
           // amplifying (31 to 58 % of the iterations with too large a damping, at most 4 % otherwise) is dropped.
-          // An aged one sooner: on a sliding slope it can amplify from the first cycle on.
+          // An aged one sooner: on a sliding slope it can amplify from the first cycle on. Not counted is the first
+          // direction after a GMRES restart (#1625): a sound cycle amplifies most of those, and no later one.
           if (cycled) {
             double left = 0.0;
             for (int dof = 0; dof < nDof; dof++) left += (V[j][dof] - w[dof]) * (V[j][dof] - w[dof]);
-            if (left > 1.0 && ++nAmplify == (coarseAge > 0 ? 2 : 10)) {
+            if (left > 1.0 && (rst == 0 || j > 0) && ++nAmplify == (coarseAge > 0 ? 2 : 10)) {
               nAmplify = 0;
               if (coarseAge > 0) holdReuse();
               dropCoarse();
