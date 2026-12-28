@@ -2,7 +2,7 @@
 title: "WP-260i: one pass per step under IMPL-EX, the measurement"
 project: Ladruno
 type: measurement note (no code; nothing under SRC/ is changed)
-status: "the owner decided to stop on 2026-12-27; the test for production is not measured there yet"
+status: "complete; the owner decided to stop on 2026-12-27"
 program_issue: "#1156"
 updated: 2026-12-28
 related:
@@ -29,47 +29,60 @@ tangent and factorization per step in `DisplacementControl`, and the building is
 
 **One solve per step without a check is not safe with this building.** The error of `Linear` is 4.0e-3 in the ramp and 6.6e-2 in the static push, with steps of 1/100 of the load and linear drilling **[M]**. It comes from hinges that change branch inside a step, which no algorithm of this kind can follow. With steps of 1/400 it was not measured.
 
-**What makes the building faster is a looser convergence test, but the gain is not measured on production yet.** The runs of this note are not the push of `launch.sh`. They differ in three points:
+**What makes the building faster is a looser convergence test: 1.27x to 1.29x per step and 1.18x to 1.21x for the whole run.** This is measured with the unchanged script of the wall building, model of 2026-12-15, in X and in Y and with both kinds of Rayleigh damping:
 
-| | The ramps of this note | `launch.sh` |
-|---|---|---|
-| Rayleigh damping | on the last committed stiffness (`betaKc`) | on the initial stiffness (`betaK0`) |
-| Concrete | with `-nativePlaneStress` | without it |
-| End, with steps of 1/400 | 96 steps, 1.78 % drift | 2 % drift (103 steps in the logged run) |
+| Ramp to 2 % drift, steps of 1/400, 16 threads, `0997e3845` **[M]** | Steps | Solves | ms per step | Gain per step | Whole run, s | Gain of the whole run | Largest difference |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| X, `betaKc`: `EnergyIncr` 1e-9, the test of the model | 100 | 216 to 218 | 1,243 | | 166 | | 4.9e-8 |
+| `NormUnbalance` 1e3 | 100 | 152 | 979 | **1.27x** | 140 | **1.18x** | 2.4e-7 |
+| `EnergyIncr` 1 | 100 | 152 | 977 | 1.27x | 140 | 1.19x | 7.5e-8 |
+| X, `betaK0`: `EnergyIncr` 1e-9 (one run) | 106 | 232 | 1,343 | | 184 | | |
+| `NormUnbalance` 1e3 | 106 | 163 | 1,056 | **1.27x** | 155 | **1.19x** | 1.1e-7 |
+| Y, `betaKc`: `EnergyIncr` 1e-9 | 105 | 237 to 238 | 1,278 | | 176 | | 3.2e-8 |
+| `NormUnbalance` 1e3 | 105 | 166 | 1,002 | **1.28x** | 148 | **1.19x** | 5.7e-7 |
+| `EnergyIncr` 1 | 105 | 166 | 1,001 | 1.28x | 148 | 1.19x | 5.9e-7 |
+| Y, `betaK0`: `EnergyIncr` 1e-9 | 112 | 253 to 258 | 1,387 | | 198 | | 1.9e-8 |
+| `NormUnbalance` 1e3 | 112 | 178 | 1,078 | **1.29x** | 163 | **1.21x** | 3.6e-8 |
 
-The damping alone changes the answer: on one build the roof is at 1,389 mm after 96 steps with `betaKc` and at 1,255 with `betaK0`, the value of the logged production run **[M]** (runs of WP-1499). #1570 moves production once more, to 1,155 mm in the same series, because `betaK0` was formed from the current stiffness before (#1331). So the numbers below say what the test does on this building, not what it will do in production. A job with the unchanged script of production is prepared.
-
-| Case | Test and driver of the model against the looser ones, ms per step | Gain per step | Gain of the whole run | What new code would add |
-|---|---:|---:|---:|---|
-| **Building, ramp with steps of 1/400,** `-drillingNL`, 96 steps, 16 threads | 924 to 729 | **1.27x [M]** | **1.17x [M]** | at most one update, see above |
-| Building, ramp with steps of 1/100, linear drilling, 16 threads | 1,076 to 819 | 1.31x [M] | 1.13x [M] | the same |
-| Building, static push with steps of 1/100: `LoadControl` with the looser test | 83 to 62 solves in 23 steps, not timed at 16 threads | | | nothing under load. Under displacement control: 1.28x to 1.45x per step [E] |
-| L wall, displacement control, 1 / 16 threads | 496 to 448 / 125 to 103 | 1.11x / 1.22x [M] | not measured | 1.45x / 1.36x per step, when one iteration is enough [E] |
-
-"Whole run" includes the model, the gravity and the modes, but not the recorder.
+ms per step is the mean over the steps from the second on, then the median of two runs, spread 1.7 % or less. The largest difference is that of any displacement of any node, over the largest movement in that step, against the first run with the test of the model. The values of 5.7e-7 and 5.9e-7 come from one of two equal runs each, in the
+last step; the other run gives 5.0e-8. "Whole run" includes the model, the gravity and the modes, but not the recorder.
 
 ### Which test: `NormUnbalance` 1e3 or `EnergyIncr` 1
 
-**In the ramp with steps of 1/400 they are equal. `NormUnbalance` 1e3 has more room, so it is my candidate for production.** All values are measured on `0997e3845` **[M]**:
+**They cost the same. I recommend `NormUnbalance` 1e3, because `EnergyIncr` 1 has no room in Y.** There a solve that had to be rejected left 1.01, against the limit of 1 **[M]**:
 
 | | `EnergyIncr` 1 | `NormUnbalance` 1e3 |
 |---|---:|---:|
-| Ramp, steps of 1/400: solves (198 to 200 with the test of the model) | 144 | 144 |
-| ms per step (924) | 727 | 729 |
-| whole run, s (122.7) | 104.5 | 104.7 |
-| largest difference from the run with the test of the model (5.1e-9 between two of those) | 7.9e-9 | 7.5e-9 |
-| largest value accepted, smallest rejected | 9.9e-3 and 4.5 | 13 and 8.5e5 |
-| The pushes with steps of 1/100: largest accepted, smallest rejected | **0.5 and 1.4** | 24 and 4.1e4 |
+| Model of 2026-12-15, steps of 1/400: largest accepted, smallest rejected | 1.4e-2 and **1.01** | 151 and 4.3e5 |
+| Variant with `-nativePlaneStress` and `betaKc`, +X, steps of 1/400 | 9.9e-3 and 4.5 | 13 and 8.5e5 |
+| The same variant, steps of 1/100 | **0.5 and 1.4** | 24 and 4.1e4 |
 | largest error there | **3.6e-5** (static) | 0 |
-| Change in the scripts of the model | `launch.sh --tol 1` | a new choice in `set_test` of `oz_run.py` |
 
-- **Where these values hold:** this building in N and mm (the norm mixes N and N mm, the energy is in N mm), `-implex` bars, a push in +X, `betaKc`, steps of 1/100 to 1/400. Read `testNorms` before using them anywhere else, also in Y or with `betaK0`.
-- `EnergyIncr` 1 has little room. With steps 4 times larger, 0.5 passed and 1.4 did not, and in one static step it accepted a solve too early.
-- `NormUnbalance` 1e3 is 40 times away from the nearest value on both sides in every push of this note.
-- `launch.sh` stays as it is until the test is measured there.
+- **Where these values hold:** the wall building, model of 2026-12-15, in N and mm (the norm mixes N and N mm, the energy is in N mm), `-implex` bars, pushes in +X and +Y, steps of 1/100 to 1/400.
+- **Read the tolerance again with `testNorms` for any other model.** This is needed for a newer model of the building with fiber columns: their bars are not IMPL-EX, so a step can need more solves, and the gap can be smaller or closed.
+
+### The damping changes the answer more than the test
+
+The base shear at the same roof drift depends on where the Rayleigh coefficient goes. Base shear over weight, and largest storey drift, at 2 % roof drift **[M]**:
+
+| | Static | `betaKc` | `betaK0` | `betaK0`, run of 2026-12-15 on an older build |
+|---|---:|---:|---:|---:|
+| X, V/W | 0.1238 | 0.1248 | 0.1449 | 0.1363 |
+| Y, V/W | 0.1242 | 0.1247 | 0.1483 | 0.1375 |
+| X, storey drift | 2.76 % | 2.76 % | 2.83 % | 2.76 % |
+| Y, storey drift | 2.61 % | 2.62 % | 2.66 % | 2.62 % |
+
+- **`betaKc` stays within 1 % of the static push, and `betaK0` is 17 % above it in X and 19 % in Y.** V is the sum of the base reactions without damping forces, as the script writes it. The damping forces in these reactions are 15 to 22 kN at the last step, against 8,000 to 9,500 kN. What the damping does higher up in the building was not measured.
+- **The older build gives less with `betaK0`,** because it formed `betaK0` from the current stiffness (#1331, fixed by #1570). In the runs of WP-1499 that fix alone moves the roof after 96 steps in X from 1,255 to 1,155 mm.
+- **The static push is a load-controlled one** with the load pattern and the load steps of the ramp (1/400). The static driver of the model, `DisplacementControl`, does not converge in its first step, because the materials are without `-implexClock step` ([[260r_asd_implex_clock]]). With that option it takes 2 iterations per step (6 steps in Y).
+  With steps of 1/200 the static push in X gives 0.1256, so the size of the step matters as much as the difference to `betaKc`.
+
+### What else follows
 
 **`Newmark` without mass in place of `LoadControl` is withdrawn as a setting for the building.** With the same test it gives the static push in 44 solves instead of 62, up to 2.9 % drift. In the last step, from 2.9 % to 4.0 % drift, `Newton`
 does not converge with it, and with `LoadControl` it does (section 2).
+
+**On the walls** the looser test gives 1.11x at 1 thread and 1.22x at 16 under displacement control, and new code 1.45x and 1.36x per step where one iteration is enough **[E]** (sections 1 and 3).
 
 **What is left, only if it is needed one day:** `DisplacementControl` forms and factorizes one tangent per step for nothing under `-implex` (section 3). That is a change of an existing integrator, not a one-pass algorithm. It is worth its own small
 package if `-implex` models are to be pushed under displacement control.
@@ -78,14 +91,17 @@ package if `-implex` models are to be pushed under displacement control.
 
 Every figure is marked **[M]** measured, **[E]** estimated from measurements, or **[C]** read from the code.
 
-**Builds.** The walls (sections 1 and 4) ran on `685818f8d` (`ladruno` with #1538). The building ran again on `0997e3845`, which has #1570, and its values here are from that build. The few that were not repeated carry a dagger (†) and come from
+**Models and builds.** The tables above are for the script of the wall building, model of 2026-12-15, with one change only where a row says so: the test, or the damping. Sections 2 and 3 use a variant of it: `betaKc`, `-nativePlaneStress` in the concrete, a push in +X, and 96 steps where the steps are 1/400 (1.78 % drift). A step of the variant
+is about a quarter shorter, 924 ms against 1,243, and the gains are the same: 1.27x and 1.17x.
+
+The walls (sections 1 and 4) ran on `685818f8d` (`ladruno` with #1538). The building ran on `0997e3845`, which has #1570. The few values that were not repeated there carry a dagger (†) and come from
 `685818f8d`. That build has #1498, which gives the building with linear drilling a wrong answer (section 2). The walls are not reached by it, because their meshes are uniform **[C]**. In the wall rows with `-drillingNL`, the scatter of 1e-3 of a model against itself was #1415; #1570 fixes it, and it is 3e-11 today
-([[260s_asd_plane_stress_kernel]], "On a wall"). No run of this note has a refused step except the static push named above and the walls with `RelativeNormUnbalance` 1e-6, and none has `betaK0`.
+([[260s_asd_plane_stress_kernel]], "On a wall"). No run of this note has a refused step except the static push by `Newmark`, the static driver named above, and the walls with `RelativeNormUnbalance` 1e-6.
 
 ## 1. Convergence tests at equal error
 
 **A residual test removes the extra iteration, and no new code is needed for that.** On the L wall `Newton` then takes 27 % less time per
-step at 1 and at 16 threads. Against the deck as it is, with its cheaper `KrylovNewton` iterations, the gain is 1.11x and 1.22x, with a smaller error.
+step at 1 and at 16 threads. Against the deck as it was, with its cheaper `KrylovNewton` iterations, the gain is 1.11x and 1.22x, with a smaller error.
 
 Walls of the profiling deck `d6a`, 400 (S) and 3,360 (L) shells, 17 steps of 0.25 mm under `DisplacementControl`, with
 `-implexClock step` and `-nativePlaneStress`, build `685818f8d`, 1 thread, MKL in its reproducible mode. The error is the largest
@@ -217,7 +233,7 @@ at most 2.3 %, except `RelativeNormUnbalance` at 16 threads: 17 %, because its i
 As modelled, three things add solves: the energy test, `LoadControl`, and the `Hysteretic` hinges when they change branch.
 
 Model: 21,234 shells, 7,008 `LadrunoIMKBeam`, build `0997e3845`, 1 thread, reproducible MKL **[M]**; † marks build `685818f8d`. "Ramp" is a transient push with Rayleigh damping on `betaKc`, "static" is `LoadControl`, "static by `Newmark`" is the same static push driven by `Newmark` without mass.
-24 steps, each 1/100 of the load, 4 times the step of `launch.sh` (1/400). The concrete has `-nativePlaneStress`. They end at 1.28 m of roof displacement in the ramp and 3.11 m in the static push.
+24 steps, each 1/100 of the load, 4 times the step of the model of 2026-12-15 (1/400). The concrete has `-nativePlaneStress`. They end at 1.28 m of roof displacement in the ramp and 3.11 m in the static push.
 Errors are the largest over the steps of the largest difference of **all nodes**, divided by the largest movement in that step, against `NormUnbalance` 100. Two such ramps with a push load
 changed by 1e-10 differ by 5e-7. Two static pushes differ by 1e-9 (the wrapper runs of the table in [[260s_asd_plane_stress_kernel]], with `EnergyIncr` 1e-9). The residual norm mixes N and N mm (as in section 1), and the energy is in N mm.
 
@@ -228,7 +244,7 @@ Iterations in 24 steps with `NormUnbalance` 100:
 | Change to the model | Ramp | Static | Static by `Newmark` |
 |---|---:|---:|---:|
 | none (bars `-implex`, hinges `Hysteretic`, linear drilling) | 42 | **66** | 44 in 23 steps, then no convergence |
-| `-drillingNL` in the core, as in production | 38 | 66 | |
+| `-drillingNL` in the core, as in the model of 2026-12-15 | 38 | 66 | |
 | **hinges `-implex`** | **24** | 48 | **24** † |
 | hinges `-implex` and `-drillingNL` | 24 | | |
 | *Not repeated, to be compared with this row:* none † | 40 | 60 | 45 |
@@ -290,7 +306,7 @@ stiffness left, and one step does not show which of the two is more robust in ge
 | static, linear drilling | 1/100 | 3,110 | 1,265 | -59 % |
 
   A step 4 times smaller only halves the error of the hinges.
-- **The step matters more than the test.** The model as it is ends the same ramp 7 % lower with 4 times larger steps (1,288 against 1,389 mm). The tests above change the ramp by 5e-7 or less. I have not separated what part of the 7 % comes from `-implex`.
+- **The step matters more than the test.** With the test of the model the same ramp ends 7 % lower with 4 times larger steps (1,288 against 1,389 mm). The tests above change the ramp by 5e-7 or less. I have not separated what part of the 7 % comes from `-implex`.
 
 ### What #1498 did to these runs
 
@@ -305,7 +321,7 @@ the runs converged and repeated themselves, but for a wrong building. With sever
 | static, hinges `-implex` | 910 | 1,265 |
 | first period, s | 1.926 | 1.984 |
 
-`-drillingNL`, which production uses, was not reached, and with the damping of these runs (`betaKc`) it shows how much the other fixes of #1570 move this building: hardly at all. With `betaK0` they do move it, by #1331 (see the first section). Old over new roof displacement with `-drillingNL` and `betaKc` **[M]**:
+`-drillingNL`, which the model of 2026-12-15 uses, was not reached, and with the damping of these runs (`betaKc`) it shows how much the other fixes of #1570 move this building: hardly at all. With `betaK0` they do move it, by #1331 (see the first section). Old over new roof displacement with `-drillingNL` and `betaKc` **[M]**:
 
 | Push | Range over the steps | Last step |
 |---|---:|---:|
@@ -332,7 +348,7 @@ So the difference with linear drilling, and its growth along the push, is that o
 
 The comparison is with what exists today: `Newton` with `NormUnbalance`, and `algorithm Linear`. For a static push it is `LoadControl`, or `Newmark` without mass as far as that converges.
 
-**The building.** One exclusive node (16 cores), one run at a time, profiler off, build `0997e3845` **[M]**: mean over the steps of a run from the second on, then the median of 2 runs in reversed order, spread 1.1 % or less. The ramps have `betaKc` and `-nativePlaneStress`; none of them is the push of `launch.sh`. The rows with † are from `685818f8d`
+**The building.** One exclusive node (16 cores), one run at a time, profiler off, build `0997e3845` **[M]**: mean over the steps of a run from the second on, then the median of 2 runs in reversed order, spread 1.1 % or less. The ramps have `betaKc` and `-nativePlaneStress`; the script of the model itself is in the first section. The rows with † are from `685818f8d`
 (16 threads: median of 3 runs, 1 thread: one run).
 
 | Push | Threads | Setting | Solves | ms per step | Whole run, s |
