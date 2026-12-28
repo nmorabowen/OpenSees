@@ -43,7 +43,8 @@ record, and ``gate_failures`` applies every form rule to a record, its checker's
 Version 0.3.2 changes the cost of a check and no rule, so the gate takes the records of 0.3.1 as well. A sparse factorisation
 takes the better of two elimination orders (``elimination_order``). kappa_eq is proved for the scales of the candidate, which
 a Lower keeps to the end, and for an Upper also for those of the final field. It is no longer proved for those of the interior
-field of a repair, which ``InteriorSolver`` projects and the residuals judge.
+field of a repair, which ``InteriorSolver`` projects and the residuals judge. A singular value decomposition that breaks down
+is tried once more, with another routine (``_svd``).
 
 Uses the standard library, numpy and scipy. ``tests/test_limit_certificate.py`` cross-checks every table held
 here against the contract test.
@@ -1670,6 +1671,20 @@ def _pairwise(terms):
     return terms[0] if terms.shape[0] else np.zeros(terms.shape[1:])
 
 
+def _svd(matrix, **options):
+    """The singular value decomposition of a dense matrix: by LAPACK's gesdd, and by gesvd when gesdd breaks down.
+
+    gesdd, divide and conquer, gives up on rare matrices ("SVD did not converge"). Whether it does depends on the rounding, so on
+    the number of threads, and a verdict must not. gesvd, by QR iteration, takes no more memory (measured). LAPACK states one
+    error bound for both, a modest function of the size times u sigma_1, and SVD_PERTURBATION is this checker's reading of it.
+    When gesvd breaks down too, its error is the caller's."""
+    try:
+        return scipy.linalg.svd(matrix, **options)
+    except np.linalg.LinAlgError:
+        pass                        # the second attempt waits for the end of this block: the error holds the arrays of the first
+    return scipy.linalg.svd(matrix, lapack_driver="gesvd", **options)
+
+
 class MinimumNorm:
     """The minimum-norm solver of a reduced, scaled system A_hat (interface 17.3 step 2), as ``project`` uses it.
 
@@ -1810,7 +1825,7 @@ class Conditioning(MinimumNorm):
         """Dense singular values of the whole of A_hat: one block, with both separation checks of 17.1."""
         # A Lower with more rows than unknowns has null vectors beyond the thin factor, and its screen needs them all.
         full = self.screen is not None and self.n_rows > self.n_cols
-        u, s, vt = scipy.linalg.svd(self.a_hat.toarray(), full_matrices=full)
+        u, s, vt = _svd(self.a_hat.toarray(), full_matrices=full)
         vt = vt[: len(s)]
         delta = SVD_PERTURBATION * max(self.a_hat.shape) * UNIT_ROUNDOFF * float(s[0])
         upper = float(s[0]) + delta
@@ -2098,7 +2113,7 @@ class Conditioning(MinimumNorm):
                 break
             dense = piece[:, cols].toarray()
             # All left singular vectors are needed, and no more of the right ones than the block has rows.
-            u, values, _ = scipy.linalg.svd(dense, full_matrices=dense.shape[0] > dense.shape[1])
+            u, values, _ = _svd(dense, full_matrices=dense.shape[0] > dense.shape[1])
             small = np.ones(len(members), dtype=bool)
             small[: len(values)] = values <= threshold
             grey.extend(float(v) for v in values[(values > threshold) & (values * values < low)])
@@ -2280,7 +2295,7 @@ class InteriorSolver(MinimumNorm):
 
     def minimum_norm(self, residual_hat):
         if self.dense and self._dense is None:          # here and not before: whatever fails is a refusal of ``_correction``
-            u, s, vt = scipy.linalg.svd(self.a_hat.toarray(), full_matrices=False)
+            u, s, vt = _svd(self.a_hat.toarray(), full_matrices=False)
             keep = s > TOLERANCES["TOL_RANK"] * s[0]
             self._dense = u[:, keep], s[keep], vt[keep]
         return super().minimum_norm(residual_hat)
@@ -4440,7 +4455,7 @@ def _admissible_basis(system, query):
     if len(rest):
         block = matrix[rest]
         touched = np.unique(block.indices)
-        u, sv, vt = scipy.linalg.svd(block[:, touched].toarray(), full_matrices=True)
+        u, sv, vt = _svd(block[:, touched].toarray(), full_matrices=True)
         rank = int(np.sum(sv > TOLERANCES["TOL_RANK"] * sv[0])) if len(sv) else 0
         local = vt[:rank].T @ ((u[:, :rank].T @ rhs[rest]) / sv[:rank])
         _require(float(np.max(np.abs(block[:, touched] @ local - rhs[rest]), initial=0.0))
@@ -4590,7 +4605,7 @@ def feasibility(problem, arrays, witness, witness_arrays, **options):
         norms = np.max(np.abs(scaled), axis=1) if n_rows else np.zeros(0)
         scaled = scaled[norms > 0.0] / norms[norms > 0.0][:, None]
         if scaled.shape[0]:
-            _, s, vt = scipy.linalg.svd(scaled, full_matrices=True)
+            _, s, vt = _svd(scaled, full_matrices=True)
             rank = int(np.sum(s > t["TOL_RANK"] * s[0]))
             kernel = vt[rank:].T
         else:
@@ -4598,7 +4613,7 @@ def feasibility(problem, arrays, witness, witness_arrays, **options):
         nullity = n_unknowns - rank
         if model.n_footings:
             part = kernel[system.nv:]
-            values = scipy.linalg.svdvals(part) if part.size else np.zeros(0)
+            values = _svd(part, compute_uv=False) if part.size else np.zeros(0)
             modes = int(np.sum(values > t["TOL_RANK"] * max(1.0, float(values[0])))) if len(values) else 0
 
     if frictional:

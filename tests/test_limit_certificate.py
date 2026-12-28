@@ -3457,8 +3457,8 @@ def test_witness_conditions_are_those_of_the_procedure(monkeypatch):
     assert record["status"] == "inconclusive" and record["witness_projection_move"] == 2e-6
     monkeypatch.setattr(lc, "check", real)
     # A kernel in which no plate moves.
-    svdvals = lc.scipy.linalg.svdvals
-    monkeypatch.setattr(lc.scipy.linalg, "svdvals", lambda part, *args, **kwargs: 0.0 * svdvals(part, *args, **kwargs))
+    svd = lc._svd
+    monkeypatch.setattr(lc, "_svd", lambda part, compute_uv=True, **options: svd(part, **options) if compute_uv else 0.0 * svd(part, compute_uv=False))
     record, _ = lc.feasibility(problem, arrays, result, fields)
     assert record["footing_modes"] == 0 and record["status"] == "inconclusive"
 
@@ -3841,6 +3841,77 @@ def test_breakdown_is_a_refusal_with_its_kind(fault, kind, options, monkeypatch)
     assert outcome.certificate is None and outcome.refusal["kind"] == kind
     ct.validate_refusal(outcome.refusal, problem, result)
     assert outcome.refusal["budget"]["exceeded"] is None or kind == "capacity"
+
+
+def test_decomposition_that_breaks_down_is_tried_with_another_routine(monkeypatch):
+    """0.3.2: gesdd gave up on a stored matrix with 3 threads and not with 1, 2, 4 or 8. Here it gives up on every matrix, and
+    gesvd answers: every decomposition of the file, on each route and in the feasibility record, ends in the same verdict."""
+    import inspect
+    import sys
+
+    def held():                             # a plate that cannot move under its load
+        with pytest.raises(lc.Refusal) as error:
+            lc.feasibility(*between_fixed_walls("ray"))
+        return error.value.code
+    assert inspect.getsource(lc).count("linalg.svd") == 2, "both in _svd, through which every decomposition goes"
+    lower, upper, layer = stored("vm_plate_shear", ct.LOWER_ID), stored("vm_plate_shear", ct.CONTROL_ID), REPAIRS["layer"][0]()
+    runs = [lambda: lc.check(*lower), lambda: lc.check(*lower, dense_entries_max=0), lambda: lc.check(*upper), lambda: lc.check(*layer),
+            lambda: lc.feasibility(*upper)[0], held]
+    before, real, asked, callers = [run() for run in runs], lc.scipy.linalg.svd, [], set()
+
+    def gives_up(matrix, **options):
+        asked.append(options.pop("lapack_driver", "gesdd"))
+        callers.add(sys._getframe(2).f_code.co_name)
+        if asked[-1] == "gesdd":
+            raise np.linalg.LinAlgError("SVD did not converge")
+        return real(matrix, lapack_driver=asked[-1], **options)
+    monkeypatch.setattr(lc.scipy.linalg, "svd", gives_up)
+    after = [run() for run in runs]
+    assert asked == ["gesdd", "gesvd"] * (len(asked) // 2)
+    assert callers == {"_factor_dense", "_dependent_rows", "minimum_norm", "_admissible_basis", "feasibility"}
+    for old, new in zip(before[:4], after[:4]):
+        assert new.certified and new.certificate["value_certified"] == pytest.approx(old.certificate["value_certified"], rel=1e-8)
+        assert lc.method_failures(new.certificate, new.method) == [] and new.method["rows_skipped"] == old.method["rows_skipped"]
+        kappa, bound = new.method["kappa"], old.method["kappa"]["perturbation_bound"]
+        for key in ("sigma_max_upper", "sigma_min_lower"):
+            assert abs(kappa[key] - old.method["kappa"][key]) <= bound, "the stated bound holds for either routine"
+    for key in ("status", "rank", "nullity", "footing_modes"):
+        assert after[4][key] == before[4][key]
+    assert after[5] == before[5] == "work_nonpositive"
+
+
+@pytest.mark.parametrize("second,kind", [(np.linalg.LinAlgError("no convergence"), "conditioning"), (MemoryError("no room"), "capacity")])
+def test_second_routine_starts_alone_and_can_fail_too(second, kind, monkeypatch):
+    """0.3.2: the arrays of the first attempt are gone when the second one starts, so one decomposition is held at a time, within
+    the limit that let the first one start. A failure of the second is the refusal that a failure of the first used to be."""
+    import weakref
+    real, first, calls = lc.scipy.linalg.svd, [], []
+
+    def breaks(matrix, **options):
+        calls.append(options)
+        if "lapack_driver" not in options:
+            workspace = np.zeros(4)
+            first.append(weakref.ref(workspace))
+            raise np.linalg.LinAlgError("SVD did not converge")
+        assert first[-1]() is None and options.pop("lapack_driver") == "gesvd" and options == calls[-2], "alone, and with the same options"
+        if len(calls) == 2:
+            return real(matrix, **options)
+        raise second
+    monkeypatch.setattr(lc.scipy.linalg, "svd", breaks)
+    matrix = np.arange(6.0).reshape(2, 3)
+    assert np.allclose(lc._svd(matrix, compute_uv=False), np.sqrt(np.linalg.eigvalsh(matrix @ matrix.T))[::-1])
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    outcome = lc.check(problem, arrays, result, fields)
+    assert outcome.certificate is None and (outcome.refusal["kind"], outcome.refusal["stage"]) == (kind, "kappa_bound") and len(calls) == 4
+    ct.validate_refusal(outcome.refusal, problem, result)
+
+    def no_room(matrix, **options):
+        calls.append(options)
+        raise MemoryError("no room")
+    monkeypatch.setattr(lc.scipy.linalg, "svd", no_room)
+    with pytest.raises(MemoryError):
+        lc._svd(matrix)
+    assert len(calls) == 5, "a lack of memory is no breakdown of the routine, and is not tried again"
 
 
 @pytest.mark.parametrize("fault,kind", [(MemoryError("no room"), "capacity"), (FloatingPointError("overflow"), "conditioning"),
@@ -6039,7 +6110,7 @@ def test_interior_solver_that_cannot_be_built_is_a_refusal(options, name, fault,
     if options:
         monkeypatch.setattr(lc.MinimumNorm, "minimum_norm", second)
     else:
-        monkeypatch.setattr(lc.scipy.linalg, "svd", lambda *args, **kwargs: calls.append(1) or (fails() if len(calls) == 2 else svd(*args, **kwargs)))
+        monkeypatch.setattr(lc.scipy.linalg, "svd", lambda *args, **kwargs: calls.append(1) or (fails() if len(calls) >= 2 else svd(*args, **kwargs)))
     outcome = lc.check(*data, **options)
     assert outcome.certificate is None and (outcome.refusal["kind"], outcome.refusal["stage"]) == (kind, "projection")
     assert "of the interior field failed" in outcome.refusal["detail"] and str(fault) in outcome.refusal["detail"]
