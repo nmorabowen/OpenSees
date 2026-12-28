@@ -188,7 +188,7 @@ Iterations in 24 steps with `NormUnbalance` 100:
 | enhanced strains in the core | 41 | | |
 
 - **The hinges add 16 solves in the ramp, all from step 13 on** (about 200 mm). When some of them change branch, the residual after one solve jumps from below 10 to above 1e7.
-- **`LoadControl` adds one solve to nearly every step**, for the reason given in section 1: the first solve uses the tangent of the old law. With `-implex` hinges it is exactly 2 against 1. The push by `Newmark`
+- **`LoadControl` adds one solve to 15 of the 24 steps**, to all of the first 11, for the reason given in section 1: the first solve uses the tangent of the old law. Once hinges change branch, their extra solves partly cover it. With `-implex` hinges it is 2 against 1 in every step. The push by `Newmark`
   gives the same displacements to 7e-9.
 - **Implicit bars would multiply the solves by five.** The model already uses `-implex` bars.
 - **Drilling and enhanced strains add none, or one or two.** They change the answer, though: see the limits below.
