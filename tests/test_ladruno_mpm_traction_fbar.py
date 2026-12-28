@@ -1,0 +1,512 @@
+"""#1614: `mpm traction` beside `mpm antiLocking fbar` in assembled mode A.
+
+Until #1614 one traction, also one of 0 Pa, took a single-phase model from the step path that has the F-bar to the one
+that has none, without a message. Now a traction adds nodal forces and nothing else. The rows:
+
+* a traction of 0 changes no bit of a run with the F-bar, under every setting (T1, T9), after a mid-run start (T6),
+  a restart (T7), a reset and a failed attempt (T8); the counts say that the F-bar was on;
+* the load itself: linear in t (T2), the stress patch (T3), the impulse of a free block (T3b), the forces of the base
+  and of the loaded row, the load factor (T9), a two-phase body and a plate, which stay on the general path (T12);
+* the answer: a strip load on a nearly incompressible block against a numpy solution (T4), the tangent (T5);
+* a pack written by a build that left the F-bar off says so once (T10); what stays refused, and the words (T11).
+
+Most rows run in both drivers, in 2D and 3D, on the GIMP and the linear basis. The file takes about a minute.
+"""
+from __future__ import annotations
+
+import itertools
+import re
+import struct
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mpm_traction_reference as R  # noqa: E402
+
+pytestmark = pytest.mark.zone_a
+
+H, RHO, G = 0.25, 1700.0, 9.81
+DT = {"implicit": 0.005, "quasiStatic": 0.2}
+FIELDS = ("x", "v", "a", "F", "sig", "sigHat", "V", "epsHat", "sigZZ")
+BASES = ("gimp", "linear")
+ALL = list(itertools.product(("implicit", "quasiStatic"), (2, 3), BASES))
+IDS = ["%s-%dd-%s" % k for k in ALL]
+every = pytest.mark.parametrize("mode,nd,basis", ALL, ids=IDS)
+SPACE = list(itertools.product((2, 3), BASES))
+space = pytest.mark.parametrize("nd,basis", SPACE, ids=["%dd-%s" % k for k in SPACE])
+
+
+@pytest.fixture(scope="module")
+def ops():
+    from _testbed import ops as o
+    if not hasattr(o, "mpm"):
+        pytest.skip("this opensees build has no `mpm` command")
+    yield o
+    o.wipe()
+
+
+# --------------------------------------------------------------------------- #
+#  The deck: a block of 1 m on a floor (or free), 2 particles per axis         #
+# --------------------------------------------------------------------------- #
+def lst(v):
+    return [float(q) for q in v] if hasattr(v, "__len__") else [float(v)]
+
+
+def traction(ops, nd, t, name="q", face="xmin", lo=None, hi=None):
+    ops.mpm("traction", name, face, *(lo or [0.0] * nd), *(hi or [1.0] * nd),
+            *(t if hasattr(t, "__len__") else [t] + [0.0] * (nd - 1)))
+
+
+def analysis(ops, mode, dt=None, tol=1e-6, handler=("Transformation",), integ=("Newmark", .5, .25)):
+    ops.constraints(*handler)
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormUnbalance", tol, 40)
+    ops.algorithm("Newton")
+    if mode == "quasiStatic":
+        ops.integrator("LoadControl", dt or DT[mode])
+        ops.analysis("Static", "-noWarnings")
+    else:
+        ops.integrator(*integ)
+        ops.analysis("Transient", "-noWarnings")
+
+
+def build(ops, mode, nd, basis, fbar=True, t=None, nu=.49, mat="elastic", cells=None, box=None, before=(), fix=True,
+          gravity=True, more=(), **k):
+    ops.wipe()
+    ops.model("basic", "-ndm", nd, "-ndf", nd)
+    E = 2.0e6
+    if mat == "elastic":
+        ops.nDMaterial("ElasticIsotropic", 1, E, nu)
+    elif mat == "j2":
+        ops.nDMaterial("LadrunoJ2", 1, E / (3 * (1 - 2 * nu)), E / (2 * (1 + nu)), "-iso", "voce", 1.5e4, 0., 0., 1e5)
+    else:
+        ops.nDMaterial("DruckerPrager", 1, E / (3 * (1 - 2 * nu)), E / (2 * (1 + nu)), 1.3e4, .21, .063, 0., 0., 0., 0.,
+                       1.0 if mat == "dp" else 0.0, 0., 1.7)
+    ops.timeSeries("Linear", 7)
+    ops.timeSeries("Constant", 8)
+    ops.mpm("grid", 1, "-origin", *[0.] * nd, "-h", H, "-cells", *(cells or ([6, 6] if nd == 2 else [5, 5, 5])),
+            "-basis", basis)
+    ops.mpm("mode", mode)
+    ops.mpm("body", 1, "box", *(box or [0.] * nd + [1.] * nd), "-ppc", 2, "-mat", 1, "-rho", RHO)
+    for a in before:
+        ops.mpm(*a)
+    if fix:
+        ops.mpm("fix", "ymin" if nd == 2 else "zmin", "xyz"[:nd])
+    if gravity:
+        ops.mpm("gravity", *[0.] * (nd - 1), -G)
+    ops.mpm("timeSeries", 7 if mode == "quasiStatic" else 8)
+    if fbar:
+        ops.mpm("antiLocking", "fbar")
+    for a in more:
+        ops.mpm(*a)
+    if t is not None:
+        traction(ops, nd, t)
+    analysis(ops, mode, **k)
+
+
+def go(ops, mode, n, dt=None):
+    for _ in range(n):
+        assert ops.mpm("analyze", 1, dt or DT[mode]) == 0
+
+
+def state(ops):
+    return {f: lst(ops.mpm("particleData", f)) for f in FIELDS}
+
+
+def bits(ops):
+    s = state(ops)
+    return {f: struct.pack("%dd" % len(s[f]), *s[f]) for f in s}
+
+
+def run(ops, n, mode, nd, basis, **k):
+    build(ops, mode, nd, basis, **k)
+    go(ops, mode, n)
+    return bits(ops)
+
+
+def counts(ops):
+    return lst(ops.mpm("info", "antiLockingCounts"))
+
+
+def changed(a, b):
+    return [f for f in a if a[f] != b[f]]
+
+
+def data(ops, field, width):
+    return np.array(lst(ops.mpm("particleData", field))).reshape(-1, width)
+
+
+# --------------------------------------------------------------------------- #
+#  A traction adds a load and changes nothing else                             #
+# --------------------------------------------------------------------------- #
+@every
+def test_t1_a_traction_of_zero_changes_no_bit(ops, mode, nd, basis):
+    a = run(ops, 4, mode, nd, basis)
+    n = counts(ops)
+    assert n == [4 * 8 ** nd, 0]
+    assert changed(a, run(ops, 4, mode, nd, basis, t=0.0)) == [] and counts(ops) == n
+
+
+@every
+def test_t2_the_answer_is_linear_in_a_small_traction(ops, mode, nd, basis):
+    s = []
+    for t in (None, 5.0, 10.0):
+        run(ops, 3, mode, nd, basis, t=t, tol=1e-7)
+        s.append((data(ops, "x", nd), data(ops, "sig", 1)))
+    d1, d2 = s[1][0] - s[0][0], s[2][0] - s[0][0]
+    assert d1[:, 0].mean() > 0.0
+    assert abs(d2 - 2 * d1).max() < 1e-5 * abs(d2).max()
+    assert abs(s[1][1] - s[0][1]).max() < 1e-3 * abs(s[0][1]).max()          # the old jump: 0.54 to 0.78
+
+
+@pytest.mark.parametrize("fbar", [False, True], ids=["off", "fbar"])
+@space
+def test_t3_patch(ops, nd, basis, fbar):
+    """A block that fills the grid on rollers, normal tractions on the other faces, one static step to 3.5 % (2D) and
+    5.6 % (3D): the first Piola stress is t in every particle."""
+    t = [-1.0e5, -2.0e5, -0.5e5][:nd]
+    roll = [("fix", f, a) for f, a in zip(("xmin", "ymin", "zmin"), "xyz")][:nd]
+    load = [("traction", "t%d" % d, ("xmax", "ymax", "zmax")[d], *[0.] * nd, *[1.] * nd,
+             *[t[d] if a == d else 0. for a in range(nd)]) for d in range(nd)]
+    build(ops, "quasiStatic", nd, basis, fbar=fbar, cells=[4] * nd, fix=False, gravity=False, more=roll + load, dt=1.,
+          tol=1e-5)
+    go(ops, "quasiStatic", 1, 1.0)
+    F, q = data(ops, "F", nd * nd).reshape(-1, nd, nd), data(ops, "sig", nd + len(R.SHEAR[nd]))
+    S = np.zeros_like(F)
+    for d in range(nd):
+        S[:, d, d] = q[:, d]
+    for k, (i, j) in enumerate(R.SHEAR[nd]):
+        S[:, i, j] = S[:, j, i] = q[:, nd + k]
+    P = np.linalg.det(F)[:, None, None] * S @ np.linalg.inv(F).transpose(0, 2, 1)
+    assert abs(P - np.diag(t)).max() < 1e-9 * max(map(abs, t))
+    assert min(F[0].diagonal()) < 0.97 and counts(ops) == [8 ** nd if fbar else 0, 0]
+
+
+@pytest.mark.parametrize("fbar", [False, True], ids=["off", "fbar"])
+@space
+def test_t3b_impulse_of_a_free_block(ops, nd, basis, fbar):
+    """sum m v = t A (T - dt/2): Newmark 1/2 starts from a = 0. The F-bar's forces add nothing."""
+    run(ops, 10, "implicit", nd, basis, fbar=fbar, fix=False, gravity=False, t=2.0e4, cells=[8] + [4] * (nd - 1))
+    mv = data(ops, "v", nd).sum(0) * RHO * (H / 2) ** nd
+    want = 2.0e4 * (10 - .5) * DT["implicit"]
+    assert abs(mv[0] / want - 1) < 1e-12 and abs(mv[1:]).max() < 1e-12 * want
+    assert counts(ops) == [10 * 8 ** nd if fbar else 0, 0]
+
+
+# --------------------------------------------------------------------------- #
+#  The answer: against numpy, and the tangent                                  #
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("fbar", [False, True], ids=["off", "fbar"])
+@space
+def test_t4_strip_load_against_numpy(ops, nd, basis, fbar):
+    """nu 0.499, one static step. The block is narrower than the grid and moved along the surface, so that GIMP is
+    not the linear basis. The driver with the F-bar gives the solution with the strain of the cell centre, and is far
+    from the one without it (before #1614 it gave that one)."""
+    n, body, off = (([6, 4], [4, 4], [.04, 0.]) if nd == 2 else ([5, 5, 3], [3, 3, 3], [.04, .09, 0.]))
+    top, q, nu = nd - 1, 10.0, .499
+    force = [.3 * q] + [0.] * (nd - 2) + [-q]
+    load = {}
+    for x in itertools.product(*[range(k + 1) for k in n]):
+        f = np.prod([R.hat(x[e] * H, H, .25, .5) for e in range(nd - 1)]) if x[top] == n[top] else 0.
+        if f:
+            load[x] = [f * c for c in force]
+    ref = {bar: R.solve(nd, n, H, 2, 2.0e6, nu, basis, bar, load, lambda x, a: x[top] <= 0, body, off)
+           for bar in (False, True)}
+    face = ("traction", "q", "ymax" if nd == 2 else "zmax", *[.25] * (nd - 1), 0., *[.5] * (nd - 1), n[top] * H, *force)
+    build(ops, "quasiStatic", nd, basis, fbar=fbar, nu=nu, cells=n, box=[0.] * nd + [k * H for k in body], gravity=False,
+          before=[("massCutoff", 1e-9), ("shift", 1, *off)], more=[face], dt=1.)
+    x0 = data(ops, "x", nd)
+    go(ops, "quasiStatic", 1, 1.0)
+    s = data(ops, "sig", nd + len(R.SHEAR[nd]))
+    r = {bar: np.array([ref[bar][tuple(np.round(x, 9))] for x in x0]) for bar in ref}
+    assert abs(s - r[fbar]).max() < 1e-5 * abs(r[fbar]).max()
+    assert abs(s - r[not fbar]).max() > 0.5 * abs(r[fbar]).max()
+    assert counts(ops) == [len(x0) if fbar else 0, 0]
+
+
+@every
+def test_t5_tangent(ops, mode, nd, basis):
+    N = 8 ** nd
+    build(ops, mode, nd, basis, t=2.0e4)
+    its = []
+    for _ in range(3):
+        go(ops, mode, 1)
+        its.append(ops.testIter())
+    assert max(its) <= 3 and counts(ops) == [3 * N, 0]
+    full = lst(ops.mpm("debug", "tangentCheck", 1e-4, 1e-7))
+    ops.mpm("tangent", "reduced")
+    reduced = lst(ops.mpm("debug", "tangentCheck", 1e-4, 1e-7))
+    assert full[0] < 1e-8 < 1e-4 < reduced[0]                                 # reduced has no F-bar terms
+    A = [1e-3, 2e-3, -1e-3, 3e-3] if nd == 2 else [1e-3, 2e-3, 0., -1e-3, 3e-3, 0., 1e-3, 0., -2e-3]
+    assert lst(ops.mpm("debug", "affineCheck", *A, *[0.] * nd))[2] == N       # every element has the F-bar path
+
+
+# --------------------------------------------------------------------------- #
+#  Mid-run start, restart, reset, a failed attempt                             #
+# --------------------------------------------------------------------------- #
+@every
+def test_t6_a_traction_that_comes_in_the_run(ops, mode, nd, basis):
+    N = 8 ** nd
+    run(ops, 3, mode, nd, basis)
+    traction(ops, nd, 2000.)
+    go(ops, mode, 3)
+    late = bits(ops)
+    assert counts(ops) == [6 * N, 0] and set(lst(ops.mpm("particleData", "antiLocking"))) == {1.0}
+    run(ops, 3, mode, nd, basis, t=0.0)                                       # on this path from the start
+    traction(ops, nd, 2000., name="q2")
+    go(ops, mode, 3)
+    assert changed(late, bits(ops)) == []
+
+
+def reopen(ops, folder, nd, mode):
+    ops.wipe()
+    ops.model("basic", "-ndm", nd, "-ndf", nd)
+    ops.database("File", str(folder))
+    ops.restore(1)
+    analysis(ops, mode)
+
+
+@every
+def test_t7_restart(ops, tmp_path, mode, nd, basis):
+    ref = run(ops, 6, mode, nd, basis, t=2000.)
+    n = counts(ops)
+    assert n == [6 * 8 ** nd, 0]
+    run(ops, 3, mode, nd, basis, t=2000.)
+    ops.database("File", str(tmp_path / "db"))
+    ops.save(1)
+    go(ops, mode, 2)
+    ops.restore(1)
+    go(ops, mode, 3)
+    assert changed(ref, bits(ops)) == [] and counts(ops) == n
+    reopen(ops, tmp_path / "db", nd, mode)
+    go(ops, mode, 3)
+    assert changed(ref, bits(ops)) == [] and counts(ops) == n
+
+
+@every
+def test_t8_reset_and_a_failed_attempt(ops, mode, nd, basis):
+    ref = run(ops, 3, mode, nd, basis, t=2000.)
+    n = counts(ops)
+    assert n == [3 * 8 ** nd, 0]
+    ops.mpm("reset")
+    ops.setTime(0.0)
+    go(ops, mode, 3)
+    assert changed(ref, bits(ops)) == [] and counts(ops) == n
+    build(ops, mode, nd, basis, t=2000.)
+    ops.mpm("debug", "failAttempt", 2, 1, "afterTrial")
+    go(ops, mode, 2)                                                          # the second step is cut in two
+    assert ops.mpm("info", "retries") == 1 and counts(ops) == [ops.mpm("info", "acceptedSteps") * 8 ** nd, 0] == n
+
+
+# --------------------------------------------------------------------------- #
+#  The other settings, and the forces                                          #
+# --------------------------------------------------------------------------- #
+def lid(nd):
+    return ("gridvel", "lid", "box", *([-.1, .99, .55, 1.01] if nd == 2 else [-.1, -.1, .99, .55, 1.1, 1.01]), "v",
+            *[0.] * (nd - 1), -.05)
+
+
+SETTINGS = {
+    "tangent-reduced": lambda nd: dict(more=[("tangent", "reduced")]),
+    "kinematics-small": lambda nd: dict(more=[("kinematics", "small")]),
+    "emptyNodes-exclude": lambda nd: dict(more=[("emptyNodes", "exclude")]),
+    "emptyNodes-ghost": lambda nd: dict(more=[("emptyNodes", "ghost", 1e-3)]),
+    "penalty": lambda nd: dict(handler=("Penalty", 1e9, 1e9)),
+    "gridvel": lambda nd: dict(more=[lid(nd)]),
+    "J2": lambda nd: dict(mat="j2"),
+    "DruckerPrager": lambda nd: dict(mat="dp"),
+    "opening": lambda nd: dict(mat="dp0", more=[("opening", "closed")]),
+    "failed-attempt": lambda nd: dict(more=[("debug", "failAttempt", 2, 1, "afterTrial")]),
+    "HHT": lambda nd: dict(integ=("HHT", .9)),
+    "GeneralizedAlpha": lambda nd: dict(integ=("GeneralizedAlpha", 1., .8)),
+    "rayleigh": lambda nd: dict(more=[("rayleigh", 2., 1e-4)]),
+    "flip": lambda nd: dict(more=[("flip", .9)]),
+}
+DYNAMIC = ("HHT", "GeneralizedAlpha", "rayleigh", "flip")
+ROWS = [(m, nd, s) for m in DT for nd in (2, 3) for s in SETTINGS if m == "implicit" or s not in DYNAMIC]
+
+
+@pytest.mark.parametrize("mode,nd,setting", ROWS, ids=["%s-%dd-%s" % r for r in ROWS])
+def test_t9_a_traction_of_zero_under_every_setting(ops, mode, nd, setting):
+    k = dict(cells=[6, 4] if nd == 2 else [5, 5, 4], tol=1e-5, **SETTINGS[setting](nd))
+    a = run(ops, 3, mode, nd, "gimp", **k)
+    n = counts(ops)
+    assert n[0] > 0
+    assert changed(a, run(ops, 3, mode, nd, "gimp", t=0.0, **k)) == [] and counts(ops) == n
+
+
+def base_force(ops, nd):
+    """The sum of the reactions of the floor, and of the free nodes of the row x = 0 (there: the traction itself)."""
+    ops.reactions()
+    tags = ops.getNodeTags()
+    r = np.array([[ops.nodeReaction(q, a + 1) for a in range(nd)] for q in tags])
+    x = np.array([ops.nodeCoord(q) for q in tags])
+    floor = abs(x[:, -1]) < 1e-9
+    return r[floor].sum(0), r[~floor & (abs(x[:, 0]) < 1e-9)].sum(0)
+
+
+@space
+def test_t9_forces_and_load_factor(ops, nd, basis):
+    """The floor's node of the loaded row takes its share t A h/2 directly, so the row and the floor hold 1 - h/2."""
+    T, W = 2.0e4, RHO * G
+    run(ops, 2, "quasiStatic", nd, basis, t=T, tol=1e-7)
+    lam = ops.getTime()
+    floor, row = base_force(ops, nd)
+    assert lam == pytest.approx(.4)
+    assert floor[0] == pytest.approx(-lam * T * (1 - H / 2), rel=1e-10) and row[0] == pytest.approx(-floor[0], rel=1e-10)
+    assert floor[-1] == pytest.approx(lam * W, rel=1e-10)
+    out = []
+    for t, dl in ((T / 2, .2), (T, .1)):
+        build(ops, "quasiStatic", nd, basis, t=t, tol=1e-7, gravity=False, dt=dl)
+        go(ops, "quasiStatic", 1, dl)
+        out.append(bits(ops))
+    assert changed(*out) == []
+
+
+GENERAL = [("implicit", True, False), ("implicit", True, True), ("implicit", False, True), ("quasiStatic", False, True)]
+
+
+@pytest.mark.parametrize("mode,two,plate", GENERAL, ids=["two-phase", "two-phase-plate", "plate", "plate-quasiStatic"])
+@space
+def test_t12_the_general_path_carries_the_traction(ops, nd, basis, mode, two, plate):
+    """A two-phase body and a plate stay on the general step path, whose grid nodes have a pressure too. The sum of the
+    floor's forces is the traction (as above), the weight and the plate's force. `implicit` with one very long step of
+    backward differences is the static answer."""
+    T, F, W = 2.0e4, 500., RHO * G
+    more = [("twoPhase", 1, "-Kf", 2.2e7, "-poro", .4, "-rhoF", 1000., "-perm", *[1e-6] * nd)] if two else []
+    more += [("plate", "ymax" if nd == 2 else "zmax", F)] if plate else []
+    build(ops, mode, nd, basis, fbar=False, nu=.3, t=T, more=more, cells=[6, 4] if nd == 2 else [5, 5, 4],
+          integ=("Newmark", 1., .5), dt=1.)
+    go(ops, mode, 1, 1.0 if mode == "quasiStatic" else 1e4)
+    floor, _ = base_force(ops, nd)
+    assert floor[0] == pytest.approx(-T * (1 - H / 2), rel=1e-9)
+    assert floor[-1] == pytest.approx(W + (F if plate else 0.), rel=1e-9)
+
+
+# --------------------------------------------------------------------------- #
+#  Old packs                                                                   #
+# --------------------------------------------------------------------------- #
+ODD = 1.2345678901234e-9            # the last particle body force: the pack's next number is the F-bar switch
+
+
+def fbar_on_in_the_pack(folder):
+    """An old build ran F-bar and a traction with the F-bar off, and saved the switch as on. The same state comes from
+    a run without F-bar, once its switch is turned in the record."""
+    hits = 0
+    for f in folder.glob("db.VECs.*"):
+        raw = bytearray(f.read_bytes())
+        at = raw.find(struct.pack("d", ODD))
+        if at < 0:
+            continue
+        assert struct.unpack_from("d", raw, at + 8) == (0.0,) and raw.count(struct.pack("d", ODD)) == 1
+        struct.pack_into("d", raw, at + 8, 1.0)
+        f.write_bytes(raw)
+        hits += 1
+    assert hits == 1
+
+
+def pack(ops, folder, mode, fbar, t, old=False, version=None, late=False):
+    force = [0.] * (2 * 64 - 1) + [ODD]
+    build(ops, mode, 2, "gimp", fbar=fbar, t=t, more=[("particleBodyForce", *force)] if old else [])
+    go(ops, mode, 3)
+    if late:
+        traction(ops, 2, 2000.)
+        go(ops, mode, 1)
+    if version:
+        ops.mpm("debug", "packVersion", version)
+    ops.database("File", str(folder / "db"))
+    ops.save(1)
+    if old:
+        fbar_on_in_the_pack(folder)
+
+
+def warned(capfd):
+    return len(re.findall(r"WARNING mpm restart pack -- [^\n]*#1614", capfd.readouterr().err))
+
+
+@pytest.mark.parametrize("mode", list(DT))
+def test_t10_a_pack_of_a_build_without_the_fbar_warns_once(ops, capfd, tmp_path, mode):
+    pack(ops, tmp_path, mode, False, 2000., old=True)
+    reopen(ops, tmp_path / "db", 2, mode)
+    assert warned(capfd) == 0 and ops.mpm("info", "antiLocking") == 1
+    go(ops, mode, 1)
+    assert warned(capfd) == 1
+    go(ops, mode, 1)
+    assert warned(capfd) == 0 and counts(ops) == [2 * 64, 0]
+
+
+def test_t10_debug_assemble_first_warns_too(ops, capfd, tmp_path):
+    pack(ops, tmp_path, "implicit", False, 2000., old=True)
+    reopen(ops, tmp_path / "db", 2, "implicit")
+    warned(capfd)
+    ops.mpm("debug", "assemble", str(tmp_path / "k.txt"), DT["implicit"])
+    assert warned(capfd) == 1
+    go(ops, "implicit", 2)
+    assert warned(capfd) == 0
+
+
+QUIET = {"both": dict(fbar=True, t=2000.), "fbar-only": dict(fbar=True, t=None), "traction-only": dict(fbar=False, t=2000.),
+         "traction-late": dict(fbar=True, t=None, late=True), "version-6": dict(fbar=True, t=2000., version=6),
+         "version-5": dict(fbar=True, t=2000., version=5)}         # 5: such a pack has no flags, so nothing is said
+
+
+@pytest.mark.parametrize("case", list(QUIET))
+def test_t10_no_warning_for_the_packs_of_this_build(ops, capfd, tmp_path, case):
+    pack(ops, tmp_path, "quasiStatic", **QUIET[case])
+    reopen(ops, tmp_path / "db", 2, "quasiStatic")
+    go(ops, "quasiStatic", 2)
+    assert warned(capfd) == 0
+
+
+# --------------------------------------------------------------------------- #
+#  What stays refused                                                          #
+# --------------------------------------------------------------------------- #
+def refused(ops, capfd, mode, words, dt=None):
+    before = bits(ops)
+    capfd.readouterr()
+    with pytest.raises(Exception):
+        ops.mpm("analyze", 1, dt or DT[mode])
+    text = " ".join(capfd.readouterr().err.split())
+    assert words in text, text
+    assert changed(before, bits(ops)) == []
+
+
+TWO = ("twoPhase", 1, "-Kf", 2.2e7, "-poro", .4, "-rhoF", 1000., "-perm", 1e-6, 1e-6)
+REFUSED = {
+    "plate": ("quasiStatic", ("plate", "ymax", 100.),
+              "`mpm antiLocking fbar` is refused with a two-phase body or a plate (no tested composition with the u-p"
+              " coupling"),
+    "two-phase": ("implicit", TWO, "`mpm antiLocking fbar` is refused with a two-phase body or a plate"),
+    "route-S": ("explicit", ("flip", 1.0),
+                "`mpm antiLocking fbar` is refused with a two-phase body, a plate, pfix or a traction in route S"),
+    "matrix-free": ("quasiStatic", ("solver", "matrixFree"), "`mpm traction`: the matrix-free step has no traction"),
+}
+
+
+@pytest.mark.parametrize("case", list(REFUSED))
+def test_t11_refusals(ops, capfd, case):
+    mode, setting, words = REFUSED[case]
+    build(ops, "implicit" if mode == "explicit" else mode, 2, "gimp", t=2000., nu=.3, more=[setting], cells=[6, 4])
+    if mode == "explicit":
+        ops.wipeAnalysis()
+        ops.mpm("mode", "explicit")
+    refused(ops, capfd, mode, words, 1e-5 if mode == "explicit" else None)
+
+
+@pytest.mark.parametrize("tie", [True, False], ids=["seam-row", "free-FE-DOF"])
+def test_t11_no_traction_beside_free_fe_dofs(ops, capfd, tie):
+    """A choice until a test holds it: the reason is no longer another step path."""
+    build(ops, "quasiStatic", 2, "gimp", t=2000.)
+    ops.node(9001, .55, .65)
+    if tie:
+        ops.mpm("seam", "s", "-nodes", 9001)
+    else:                                                 # a spring keeps the node, so that only its DOFs are the reason
+        ops.node(9002, .55, .65)
+        ops.fix(9002, 1, 1)
+        ops.uniaxialMaterial("Elastic", 5, 1e3)
+        ops.element("zeroLength", 1, 9002, 9001, "-mat", 5, 5, "-dir", 1, 2)
+    refused(ops, capfd, "quasiStatic", "no test holds it with a traction")

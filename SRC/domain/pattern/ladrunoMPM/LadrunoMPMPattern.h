@@ -503,6 +503,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   bool                    elementsRestored; // restored with elements in the Domain: relink first
   double                  stepT0;          // Domain time at the start of the attempt
   int                     failNow;         // 0, 1 fail before the trial, 2 after it (review item 13)
+  bool                    loadLost = false;   // #1614: applyLoad could not place a nodal force in this attempt
   bool                    failAfterTrial;
   bool                    armedWindow;     // inside `mpm analyze` / tangentCheck (review item 1)
   std::unordered_set<int> liveTags;        // the live grid node tags (review item 10)
@@ -565,6 +566,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   void   clearPiState(void);                       // A' re-arms (reset, p set by command)
   void   twoPhaseAfterStep(void);                  // commit: p <- q + pi(current x, drive)
   int    prepareStepUP(double h, std::string &err);   // a two-phase epoch or a plate (§2, §3)
+  void   assembleTractions(const std::set<long> &want, int ndfN);   // P10b: fills tractionLoads
   int    tagOfExt(long ext) const;                     // a lattice id or plateId(f) -> live tag
   void   retirePlates(void);
   std::string twoPhaseAdmission(const LadrunoMPMAnalysisRefs &A) const;
@@ -737,6 +739,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   bool         anyDruckerPrager(void) const;
   int          restoreOpenings(std::string &err);
   void         warnOldBackStress(void) const;   // #1457: a pack below 11 with kinematic hardening
+  void         warnFbarWasOff(void) const;      // #1614: a pack whose steps had no F-bar
   std::vector<double> restoredGap;     // the pack's gaps until restoreOpenings() hands them over (else empty)
   bool domainHasFreeDOF(std::string &which);
   bool isGridNode(int tag) const;

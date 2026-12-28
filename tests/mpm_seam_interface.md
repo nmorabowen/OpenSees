@@ -924,3 +924,9 @@ A correction of the text. The seam block, its version (8) and the messages' firs
    version 11, and says
    `WARNING mpm restart pack -- version <v> was requested, but seam rows need version 8: writing version 11`.
    The number at the end is the engine's current version. §5.3 quotes 8 there and §14 says 10.
+
+## 16. Amendment, a traction beside free FE DOFs (2026-12-28, #1614)
+
+The refusals of `mpm traction` with a tie row, with a free FE DOF and in `mpm debug seamCheck` stay. Their reason changed:
+a traction is on the single-phase step path now, and what is missing is a test of the seam with a traction. The first two
+messages say `runs on the single-phase step path only, and no test holds it with a traction`.

@@ -131,9 +131,9 @@ A value equal to the default is not a setting.
 ¹ These also depend on where the material is: next list.
 ² It has limits that no message reports: see "Multi-body contact in mode F". The run warns once per
 epoch only where a `fix` face takes the friction away.
-³ On single-phase bodies with no plate and no traction. A plate is refused; with one `mpm traction` the F-bar is off
-without a message (#1614). `mpm info antiLockingCounts` is no sure sign of it: it stops counting, but when the traction
-comes in the middle of a run it goes on.
+³ On single-phase bodies with no plate. Before #1614 (December 2026) an `mpm traction` switched the F-bar off without a
+message, also one of 0 Pa: run such a deck again, its answer changes by a lot. A database that such a run wrote says so
+at the first step after `restore`, unless the traction came in the middle of the run.
 ⁴ On single-phase bodies: a two-phase particle takes no initial stress, in route S or implicit.
 ⁵ With `start`, `track`, `translate` or `profile` the box is accepted, and warned about once.
 ⁶ Damping changes a dynamic run, so a dynamic driver that lacks it refuses. A static step has no rates
@@ -574,8 +574,9 @@ kinematics, and under every setting with a DruckerPrager particle whose `rhoBar`
 `DisplacementControl` (WP-232n: never on a grid node, never with a moving gridvel) — every
 arc-length; a prescribed velocity under the Plain handler; `betaK0` / `betaKc` Rayleigh on particles
 (they name the stiffness of an earlier support); free FE DOFs with a two-phase body, a plate or a
-traction; element loads on particles. Free FE DOFs on the single-phase path are admitted since WP-232n
-and checked at each step (the FE–MPM seam section below).
+traction (the traction only because no test holds the two together yet); element loads on particles.
+Free FE DOFs on the single-phase path are admitted since WP-232n and checked at each step (the FE–MPM
+seam section below).
 
 **Recorders.** No stock recorder and no `recorder ladruno` may watch grid nodes or particle
 elements: their tags start above yours and churn every step (ADR W4, amendment 232f), and
@@ -799,9 +800,9 @@ averaging). `mpm particleData antiLocking` (0 off / 1 averaged / 2 fallback, las
 `mpm info antiLockingCounts` (averaged, fallback particle-steps this epoch) report it.
 
 **Mode A.** The corners of a particle's cell always lie in its own support, so the particle
-elements keep their node sets, sizes and memory (about 0.4 kB more per element, on or off). The
-tangent gains the anti-locking terms: their exact derivative under `mpm tangent full`, WP-232j's
-first-order ones under `reduced`. Both are **unsymmetric in general** (`reduced` is symmetric for
+elements keep their node sets, sizes and memory (about 0.4 kB more per element, on or off). A surface
+load (`mpm traction`) adds nodal forces and leaves the F-bar on. The tangent gains the anti-locking
+terms: their exact derivative under `mpm tangent full`, WP-232j's first-order ones under `reduced`. Both are **unsymmetric in general** (`reduced` is symmetric for
 small-strain elasticity), so `mpm tangent reduced` does not lift the refusal below: use an unsymmetric system (UmfPack,
 SparseGEN, FullGeneral, `system Pardiso` with matType 0).
 `mpm analyze` refuses every symmetric-storage system with `fbar`: `BandSPD`, `ProfileSPD`,
@@ -1248,7 +1249,8 @@ mpm seam pile -remove
   `fix`, an MP or a nodal load). The step changes nothing; `mpm debug seam` counts the refusal.
   Fully fixed FE nodes are never refused.
 - **Refused at `mpm analyze`:** a seam row in mode F or with the matrix-free solver; a tie row
-  with a two-phase body, a plate, a traction or `mpm emptyNodes exclude|ghost`. The tie itself is
+  with a two-phase body, a plate, a traction (no test holds the two together yet) or
+  `mpm emptyNodes exclude|ghost`. The tie itself is
   symmetric, but `mpm tangent full` (the default) is not, so a seam deck needs an unsymmetric system
   as any other hypo deck does.
   `DisplacementControl` on an FE node runs exactly `nSteps` steps of your increment and never
