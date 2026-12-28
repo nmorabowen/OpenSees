@@ -5726,15 +5726,15 @@ def test_support_lower_is_repaired_by_an_interior_field_of_its_own(monkeypatch):
     assert len(calls) == 2
 
 
-def inclined_rollers(formulation, noise=0.0):
+def inclined_rollers(formulation, noise=0.0, turn=None):
     """The block between two rollers of ``vm_roller_tension``, of a frictional soil and turned in space, so that each roller row
     has three entries. The velocity stretches the block and lies 1e-7 outside its flow cone; the interior field dilates it.
     Without friction every element would add rows; with it the rows of the rollers are the whole system."""
+    turn = np.linalg.qr(np.random.default_rng(5).standard_normal((3, 3)))[0] if turn is None else np.array(turn)
     problem, arrays, _, _ = stored("vm_roller_tension", ct.LOWER_ID)
     problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
     problem["regions"][0].update(criterion="drucker_prager", alpha=0.2)
-    x, turn = arrays["nodes"].copy(), np.linalg.qr(np.random.default_rng(5).standard_normal((3, 3)))[0]
-    turn *= np.linalg.det(turn)
+    x, turn = arrays["nodes"].copy(), turn * np.linalg.det(turn)
     arrays["nodes"], arrays["t1"] = x @ turn.T, arrays["t1"] @ turn.T
     ct.rehashed_problem(problem, arrays)
     widening = 0.0
@@ -5903,6 +5903,49 @@ def test_interior_projection_is_the_one_a_proof_of_its_own_would_make(name, form
             lc.InteriorSolver(system.enforced, scales[1], proof).minimum_norm(np.ones(proof.n_rows))
     other, _, _ = lc.project(system, scales[0], start, zero, lc.Conditioning(system.enforced, system.rhs, scales[0], zero))
     assert (system.move(other, own, scales[1]) > 1e-10) == (name != "apex face"), "which depends on the scales, unless all are equal"
+
+
+def one_rounding_off(problem, arrays, result, fields):
+    """The same result for the body with every vertex moved by a rounding, so that some coefficients are rounding only."""
+    problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+    nodes, tets = arrays["nodes"], arrays["tets"]
+    nodes += np.random.default_rng(4).choice([-1, 0, 1], nodes.shape) * np.spacing(1.0)
+    for edge, (a, b) in enumerate(ct.EDGES):
+        nodes[tets[:, 4 + edge]] = 0.5 * (nodes[tets[:, a]] + nodes[tets[:, b]])
+    ct.rehashed_problem(problem, arrays)
+    ct.validate_problem(problem, arrays)
+    result = dict(result, problem_sha256=problem["problem_sha256"])
+    result["result_sha256"] = ct.document_hash(result, fields, "result_sha256")
+    return problem, arrays, result, fields
+
+
+@pytest.mark.parametrize("options", [{}, {"dense_entries_max": 0}])
+@pytest.mark.parametrize("name", ["layer", "press", "rollers", "rollers, jumps"])
+def test_interior_field_is_projected_by_the_enforced_rows(name, options, monkeypatch):
+    """0.3.2 (17.1, 17.3 step 5, 17.4 step 4): the enforced rows define the projection of the interior field too. What they leave
+    out is at most 64 u of its row, too little to change a verdict, so the rows of the solver themselves are read here."""
+    import scipy.sparse as sp
+    if name.startswith("rollers"):
+        # The third entry of the rows of the two rollers is a rounding, and the face y = 0, at rest in both fields, is a roller
+        # too: where they meet, its rows hold the unknown of that entry.
+        data = inclined_rollers(ct.JUMP_ID if "jumps" in name else ct.CONTROL_ID, turn=[[0.8, -0.48, 0.36], [0.6, 0.64, -0.48], [0.0, 0.6, 0.8]])
+        data[0]["boundary_sets"][2]["kind"] = "symmetry"
+    else:
+        data = REPAIRS[name][0]()
+    data, real, solvers = one_rounding_off(*data), lc.InteriorSolver.__init__, []
+    monkeypatch.setattr(lc.InteriorSolver, "__init__", lambda self, *args: real(self, *args) or solvers.append(self))
+    outcome = certified(*data, **options)
+    assert outcome.certificate["checks"]["repair_mu"] > 0.0 and outcome.method["interior_field"]["source"] == "result"
+    solver, = solvers
+    model = lc.Model(*data[:2])
+    query = lc.Query(model, data[0]["queries"][0])
+    system = lc.LowerSystem(model, query) if data[2]["bound"] == "lower" else lc.UpperSystem(model, query, data[2]["formulation"])
+
+    def scaled(matrix):
+        rows = (matrix[solver.rows][:, solver.cols] @ sp.diags(solver.scale)).toarray()
+        return rows / np.abs(rows).max(axis=1)[:, None]
+    assert np.allclose(solver.a_hat.toarray(), scaled(system.enforced), rtol=1e-14, atol=0.0)
+    assert np.count_nonzero(scaled(system.matrix)) > np.count_nonzero(scaled(system.enforced)), "a fixture that tells the two apart"
 
 
 def test_row_left_out_wrongly_keeps_its_residual(monkeypatch):
