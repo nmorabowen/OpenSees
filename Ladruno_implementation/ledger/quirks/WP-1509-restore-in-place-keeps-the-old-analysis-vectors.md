@@ -36,18 +36,32 @@ status: "fixed-by WP-1505"
 - **Objects made anew:** both drop their pointers at once, so `integrator`, `algorithm`, `eigen` and `analyze` are safe.
   `printA`, `printB` and `ladrunoTrialResidualNorm` read the set-up without a step, so they refuse until the next `analyze`.
 - **No step since the save:** nothing is set up again, because that alone would change the next step of CentralDifference.
+  The Domain keeps the numbers of all saves that hold the present state, so `save 1; save 2; restore 1` changes nothing either.
   `setNodeDisp`, `setNodeVel` and `setNodeAccel` with `-commit`, and `setNodePressure`, count as a step here: they change the
   committed state without `Domain::commit()`. A new command that does the same has to call `Domain::ladrunoStateChanged()`, or
   a kept analysis goes on from the values it has set (0.159 for 0.0017 in one mass on a spring).
 
 A kept analysis gives the same bits as one that is built again, and the run without a restore for every integrator that needs no
-more than the state at t. **What no database holds:** the last steps of a multistep integrator (`TRBDF2`, `Houbolt`,
-`BackwardEuler`: they start again), the direction of a path-following one and the half-step velocity of
+more than the state at t. **What no database holds:** the last steps of a multistep integrator (`CentralDifference`,
+`ExplicitDifference`, `Houbolt`, `BackwardEuler`, `TRBDF2`), the direction of a path-following one and the half-step velocity of
 `CentralDifferenceNoDamping` (a WARNING), and the step size that `LoadControl` had adapted (3 % off in one deck, no message, open).
+
+**The five multistep integrators start again** after a restore when a step was made since the save, and also when only
+`setNodeDisp`, `setNodeVel` or `setNodeAccel -commit` or a new `integrator` came in between. One mass on a spring, five steps after
+the restore: 44 % off with `CentralDifference`, 7 % `ExplicitDifference`, 3 % `Houbolt`, 0.9 % `BackwardEuler`, 0.2 % `TRBDF2`. The
+first two print `assuming Ut-1 = Ut`, the others nothing.
 
 **For a new integrator or algorithm:** if it keeps something through `domainChanged()` (a last step, a matrix that is
 factored once), override `ladrunoDomainRestored()` and drop it there. Eight `_TP` integrators did. The same eight still go on
 from a wrong state when the analysis is built again in mid run, with a restore or without one; that is open.
 
-**With OpenSeesMP** every rank has to restore the same way: if one rank opens the database again and another restores in place, a
-static analysis is set up on one rank only and the run hangs (it ended with a segmentation fault before).
+**With OpenSeesMP** the analysis of every rank sets itself up again after a `restore`, whatever the restore did there. The set-up
+has collective calls, so a rank that restored in place and one that made its model anew have to enter it together.
+
+- `CentralDifference` and `ExplicitDifference` start again there even when nothing was changed since the save (0.000149 and
+  0.000193 for 0.000180 in one bar). The others keep their digits.
+- **`system MPIDiagonal` can be set up only once (#950, #1161).** When something was changed since the save, a kept analysis gives
+  a wrong answer (7.9e-5 for 6.0e-4) or the process ends, and `restore` says so in a WARNING on the ranks where it changed
+  something. Do `wipeAnalysis` and build the analysis again on **all** ranks. When nothing was changed the restore leaves the
+  analysis as it is, and the answer is right.
+- Not of a restore, and older: when only one rank changes its model, the run hangs at the next step. Call `domainChange` on every rank.

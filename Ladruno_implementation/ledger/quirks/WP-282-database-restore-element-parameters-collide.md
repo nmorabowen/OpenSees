@@ -31,8 +31,11 @@ Nothing useful ever came back from a database, so `Domain` now stores 0 Paramete
 of an older build. The rule above is no longer needed:
 
 - You need not remove a Parameter before `save`. Saves of an older build that could not be opened come back.
-- **A restore in place keeps your Parameters**: tag, value and what they act on. Before, they all got the tag of the last one, and
-  the next `save` or `wipe` could end the process.
+- **A restore in place keeps your Parameters**: the tag and what they act on, also of one that you gave after the save. Before,
+  they all got the tag of the last one, and the next `save` or `wipe` could end the process. `getParamValue` shows the last value
+  that you gave, but the model has the one of the save. A Parameter on an object that such a restore makes anew has to be
+  removed and given again: the quirk of WP-1505 on what a restore does not bring back has the list.
 - **After `wipe` or in a new process there are none.** Give them again. `updateParameter` on a tag that is not there is an error in
-  Python; classic Tcl prints two WARNINGs and goes on.
+  Python; classic Tcl prints two WARNINGs and goes on. `getParamValue` is an error in both; in classic Tcl it ended the process
+  (#1630), and also with a value of more than 39 characters, such as 1e25.
 - Between processes (MPI) nothing changed: the faults of `ElementParameter::sendSelf` are still there.

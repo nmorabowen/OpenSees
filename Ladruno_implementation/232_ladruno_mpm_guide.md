@@ -129,7 +129,8 @@ A value equal to the default is not a setting.
 ² It has limits that no message reports: see "Multi-body contact in mode F". The run warns once per
 epoch only where a `fix` face takes the friction away.
 ³ On single-phase bodies with no plate and no traction. A plate is refused; with one `mpm traction` the F-bar is off
-without a message, and `mpm info antiLockingCounts` stops counting (#1614).
+without a message (#1614). `mpm info antiLockingCounts` is no sure sign of it: it stops counting, but when the traction
+comes in the middle of a run it goes on.
 ⁴ On single-phase bodies: a two-phase particle takes no initial stress, in route S or implicit.
 ⁵ With `start`, `track`, `translate` or `profile` the box is accepted, and warned about once.
 ⁶ Damping changes a dynamic run, so a dynamic driver that lacks it refuses. A static step has no rates
@@ -463,7 +464,8 @@ the model by hand too (#1618): build the whole analysis again there. A restore
 without `wipe` right after the save, with no step in between, gives the run without a restore bit for bit
 (#1539; before, the old grid conditions stayed beside the new ones, and the answer was wrong without a message
 where a `gridvel` moved or ended). The particle state, the elements and their
-materials, the grid nodes and the counters come back; re-issue `mpm output`.
+materials, the grid nodes and the counters come back; re-issue `mpm output` with a new file name, because the old name
+empties the file.
 
 *Between a restore and the next step* every command works, `parameter`, `mpm rayleigh`, `criticalTimeStep`
 and `save` included (#1578, #1465; before, some ended the process and `save` was refused). A few answers are
@@ -471,16 +473,26 @@ not there yet, because no database holds them: `eleForce` and `reactions` on par
 message after `wipe`, and `eigen` gives no usable value; `mpm debug seam` returns zeros and `nodeReaction` of a
 tied node is 0 (a call of `reactions` then gives the node's other forces, without the tie's).
 
-Two things are said, in every mode and with every solver, until a step is complete. A step that is refused or fails does
+Some things are said, in every mode and with every solver, until a step is complete. A step that is refused or fails does
 not count.
 
-- **No material saves its tangent.** `mpm criticalTimeStep drainedPencil` and `undrainedPencil` refuse, and `mpm
-  particleResponse tangent` answers the elastic one with a WARNING. An elastic material has its tangent at once.
-  Route S takes the limit of its first step from the elastic tangent, without a message: it could not start otherwise.
+- **No material saves its tangent.** `mpm criticalTimeStep drainedPencil` and `undrainedPencil` refuse, and every tangent
+  that `mpm particleResponse` answers (`tangent`, `consistentTangent`, …) reads as elastic or 0, with a WARNING. An
+  elastic material has its tangent at once. Route S takes the limit of its first step from the elastic tangent, without a
+  message: it could not start otherwise. With LadrunoHS in stage 1 and with DruckerPrager that limit is too small: a step
+  that the run takes can be refused. Make one small step first. The limit of the second step is that of the run.
 - **DruckerPrager and LadrunoJ2 do not save their stress either.** `mpm particleResponse stress` reads 0 with a WARNING,
   and in plane strain `mpm particleData sigZZ` is NaN. `mpm particleData sig` has the stress.
+- **LadrunoHS with `-implex` saves its corrected stress**, and the run answers the extrapolated one. After steps in stage 1
+  every `mpm particleResponse` has a WARNING (one two-phase deck: `stress` 2.689 for -2.329), and in plane strain `sigZZ` is
+  NaN. `mpm particleData sig` has the stress of the run. LadrunoHS without `-implex` has its stress at once.
+- **LadrunoSANISAND with `-implex`** has its stress at once, but `implexError` and `implexDetail` read 0, with a WARNING. Its
+  first step can take another path than the run (#1631).
 
-The next step puts all of them right. In both modes, a database older than pack
+The next step puts all of these answers right. Nothing is said about these: after `wipe` and `restore`, `mpm info dtHistory` is
+empty and the counters of LadrunoSANISAND (`ladrunoSubsteps`, `implexGuards`, `avgImplexError`) start again. Nor about a save
+that was made before the first step: the tangent and the pencils then answer at once, and not always as in the run (LadrunoHS
+in stage 1: pencil 0.00104 for 0.00179). In both modes, a database older than pack
 version 11 whose DruckerPrager has `H` not 0 and `theta` below 1 carries a back stress of the wrong sign
 (#1457): one WARNING says so, at the restore or, for the assembled solver, where the state is first used
 (`mpm analyze`, `mpm debug assemble`, a new save), and where the material has yielded the run must be done
@@ -491,25 +503,37 @@ number that was not (a full disk, a killed process, a refused save) and any file
 the file. Keep that file with the others when you copy a save. A save over an old number destroys the old state
 before the new one is whole, so **alternate two numbers** in a long run: `save 1`, `save 2`, `save 1`, … Older
 databases restore as before; when a number was saved again after a refused save in an older build, a WARNING says
-that its state can be wrong. A build before WP-1505 cannot read a new database.
+that its state can be wrong. A build before WP-1505 cannot read a new database. If every number of a database that has a
+`save 0` is refused and the message names `<name>.IDs.1.0`, delete that file: the other files have what is needed.
 
 **Parameters and recorders are not in a database.** After a restore in a new process, or after `wipe`, there are none:
 give them again. `updateParameter` on a tag that is not there says so (in Python it is an error). You need not remove a
 Parameter before a save any more (#1252): an older build could not open a save that was made with two of them, and in a
-chain of restarts every save from the second process on was lost. Those old saves open now. A Parameter that you give
-after a save is a change of the model: a restore of that save makes the model anew and deletes the Parameter, with a
-WARNING that names it.
+chain of restarts every save from the second process on was lost. Those old saves open now.
+
+Without `wipe`, a restore that keeps the model keeps the Parameters, also one that you gave after the save. One that makes the
+model anew deletes them, with a WARNING that names them:
+
+- with the host alone in the Domain, in mode F and with the matrix-free solver;
+- in the assembled mode A, when a step was made since the save;
+- when the last restore made the model anew and there was no `save` in this process since then.
+
+What a kept Parameter keeps is its tag and what it acts on. The model has the value of the save again, but `getParamValue` still
+shows the last one that you gave. In a plain finite element model some objects are made anew although the model is kept:
+the materials of `LadrunoUP`, `Parallel3D` and `Series3D`, and the loads of a pattern that got another load since the save. A
+Parameter on one of these acts on a deleted object, without a message: `remove parameter <tag>` and give it again.
 
 A recorder that stays alive over a `save`, or over a restore that keeps the model, can lose rows: `recorder mpco`, and
 those with `-T nsteps` or `-dT` (#1617). Take save numbers above the number of steps so far, and after a restore give new
-recorders with new file names.
+recorders with new file names. A text recorder with `-dT` also writes nothing after `loadConst -time 0` until the time has
+passed its last row: give a new one there too.
 
 **Restart in mode F (WP-301).** The same commands, between `mpm analyze` calls, before the first
 step too; there is no analysis to rebuild. The particles, their materials (the host sends them
 itself), the `mpm contact` rows and every `mpm debug contact` tally, the anti-locking record, the
 grid conditions, the stage records and the time series come back, and the run continues bit for
 bit, at any `ladrunoThreads` count (set it again in a new process). Not restored, in either mode:
-the particle writer (re-issue `mpm output`), Parameters (above: re-issue `parameter … loadPattern <tag>
+the particle writer (re-issue `mpm output`, with a new file name), Parameters (above: re-issue `parameter … loadPattern <tag>
 …`), and the last step's contact dumps and route-S grid pressure. A restore without `wipe` is
 admitted and replaces the live host's state (reuse the datastore the save opened; with only the
 host in the Domain, OpenSees rebuilds the host instead, with the same result). A record that
@@ -800,8 +824,8 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
 - **Particle stress under `-implex` is the trial stress.** `particleData sig` / `sigHat` keep the
   extrapolated stress the step was equilibrated with, not the material's committed (corrected)
   stress. In the S1 one-point legs the gap is 0.035–0.233 relative from the first plastic step.
-  Read the committed stress with `mpm particleResponse stress` (quirk
-  `WP-232k-implex-particle-stress-is-trial`).
+  Read the committed stress of SANISAND with `mpm particleResponse stress` (quirk
+  `WP-232k-implex-particle-stress-is-trial`). LadrunoHS answers the extrapolated stress there too.
 - **Restart** (mode A, and mode F since WP-301): the restored host re-asserts SANISAND's stage flag
   (pack v4).
 - **Cost** (M0b upper bounds): a SANISAND plastic call 0.6–1.2 ms; serial.
@@ -855,8 +879,10 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
     refused (T7's measured USL limit: gimp 0.7×, bspline2 0.8×).
   - Δt_d is computed once per epoch and refreshed when a particle changes cell, on a stage walk,
     and at least every 100 steps. Not on `updateParameter` of a material: a stiffness raised in the run keeps the old
-    limit until then, and steps above the new one are accepted (#1615). Ask `mpm criticalTimeStep drainedPencil`
-    after such an update and set your step by it.
+    limit until then, and steps above the new one are accepted (#1615). After such an update choose your step from the plain
+    `mpm criticalTimeStep`, or make one very small step and then ask `drainedPencil`. Asked at once, `drainedPencil`
+    still answers with the tangent of the last step for every material but the elastic one (DruckerPrager, all
+    stiffnesses times 16: 0.00684 at once, 0.00181 after a tiny step).
   - `mpm criticalTimeStep undrainedPencil` reports the undrained limit. Route S is not bound by it,
     but at the default cap it runs below it anyway: on the gated soil (T2's), Δt_d / Δt_u = 1.414,
     so s 0.5 admits 0.707 × the undrained pencil.
