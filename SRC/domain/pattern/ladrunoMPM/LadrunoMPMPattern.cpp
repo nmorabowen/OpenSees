@@ -1513,8 +1513,9 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
           }
           cells[p] = c;
         }
-        // ... and on a stage walk or a parameter update (they reset pencilDt), and at least
-        // every 100 steps (review of record)
+        // ... and after a stage walk or the first step after a restore (they reset pencilDt), and at least
+        // every 100 steps (review of record). Not after `updateParameter` of a material parameter: the
+        // materials answer it themselves, and nothing here hears of it (#1615)
         if (pencilDt < 0.0 || cells != pencilCell || pencilAge >= 100) {
           pencilAge = 0;
           std::string perr;
