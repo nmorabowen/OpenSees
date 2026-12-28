@@ -193,7 +193,7 @@ Iterations in 24 steps with `NormUnbalance` 100:
 - **`LoadControl` adds one solve to 15 of the 24 steps**, to all of the first 11, for the reason given in section 1: the first solve uses the tangent of the old law. Once hinges change branch, their extra solves partly cover it. With `-implex` hinges it is 2 against 1 in every step. The push by `Newmark`
   gives the same displacements to 7e-9.
 - **Implicit bars would multiply the solves by five.** The model already uses `-implex` bars.
-- **Drilling and enhanced strains add none, or one or two.** They change the answer, though: see the limits below.
+- **Enhanced strains add one solve in the ramp. `-drillingNL` takes 2 fewer in the ramp and 8 more in the static push**, but it is compared here with the faulty linear drilling: see the limits below.
 
 ### Tests and tolerances at equal error
 
@@ -234,7 +234,11 @@ Iterations in 24 steps with `NormUnbalance` 100:
   before it on the same thread **[C]**. At 1 thread that neighbour is always the same, so the runs converge and compare with each other, but they answer a slightly wrong building: 1.625 mm of
   roof displacement in the first step of the ramp, against 1.739 with `0997e3845`, which has #1570 **[M]**. With several threads the building does not even pass its gravity with linear
   drilling: it failed in every run at 4 and at 16 threads. With `0997e3845` the same case converges at 4 threads **[M]**. The main runs have to be repeated with that build.
-- `-drillingNL` changes the answer itself: the roof is at 1,288 mm instead of 960 (build with #1498) at the last step of the ramp. #1570 has changed that option since. Enhanced strains in the core give 1,297 mm (same build; #1498 does not reach a core with them, but #1573 does).
+- **`-drillingNL`, the option of production, is not reached by #1498 [M]:** the ramp at 1 and at 16 threads agrees to 6e-9 in all 24 steps, and T1 is 1.983 s, as in the fixed build (1.984 s); with linear drilling the old
+  build gives 1.926 s. #1570 has changed `-drillingNL` for other reasons, so its values can still move.
+- How much `-drillingNL` changes the answer cannot be read from these runs: 1,288 mm against 960 at the last step of the ramp compares it with the faulty linear drilling. In the first step the fixed linear drilling is
+  within 0.5 % of it (1.739 against 1.746 mm).
+- Enhanced strains in the core give 1,297 mm. #1498 does not reach a core with them, but #1573 does.
 - In the static push, the residual after the first solve of step 1 is 3e9 with linear drilling and 8e5 with `-drillingNL`. I do not know why. Both need the second solve.
 
 ## 3. What one pass would save
