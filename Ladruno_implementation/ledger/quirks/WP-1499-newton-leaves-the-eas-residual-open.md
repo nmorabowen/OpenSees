@@ -34,4 +34,5 @@ pr: "#1570, fixed in #1613"
   whether it passes (3 of 10 runs stopped at 26 of 30 mm; before the fix, none had a cut). With
   elastic steel there is no cut. `KrylovNewton`, from the start or only for a refused step,
   finished all 8 runs.
-  Learned 2026-12-27.
+
+Learned 2026-12-27 and 2026-12-28.

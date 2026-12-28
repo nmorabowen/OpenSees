@@ -27,3 +27,7 @@ In the WP-263 M1 harness, the 2x2 RC panel under DisplacementControl ended at 1.
 (LadrunoRCConcrete default tangent) vs 167.12 kN (`-dualTangent`). With `-noeas` the curves agree
 to 2e-8. So an iteration-count comparison of two tangents on an EAS ASDShellQ4 compares two
 problems. `tests/_testbed/rc_newton_count.py` flags such cases `eas` and checks curve agreement.
+
+**Fixed in WP-1573 (#1613):** the element now solves its enhanced strains in every update, so the
+same panel ends at 167.92 kN with both tangents and the curves agree to 8e-8 (before: 12.5 % of the
+largest shear apart). The last bits can still depend on the last evaluation.
