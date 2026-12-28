@@ -417,7 +417,8 @@ single-phase: no two-phase body, plate or traction. `mpm solver direct` goes bac
 | `-coarseIncrements 0\|1` | 1 | with `twoLevel`: the displacements of the last three accepted steps join the coarse grid |
 
 An option that is not named keeps the value of the earlier call, also over `mpm reset`, and the options may change
-between two `mpm analyze` calls. `-jvp tangent` and `-newmark` can only be undone with `wipe` and a new model.
+between two `mpm analyze` calls. `-jvp` (either value) and `-newmark` can only be undone with `wipe` and a new model:
+after `-jvp fd`, `-jvp tangent` gives the unchecked tangent and not the default.
 
 Its threads come from `ladrunoThreads`, as in mode F; `-openmp 1` never had an effect and is refused.
 `mpm info matrixFree` answers 1 when it is set; mode explicit does not read it, and warns.
@@ -441,7 +442,7 @@ include the attempts that failed, so a run with cut steps shows what it really c
 | `mfFdFallbacks` | times the solver left the tangent for finite differences (0 with `-jvp fd`) |
 | `mfNonMonotone` | Newton iterations accepted although the line search found no smaller residual |
 | `mfCoarseBuilds`, `mfCoarseFallbacks` | coarse matrices; linear solves that went back to nodal blocks |
-| `mfWallP2GUs`, `mfWallResUs`, `mfWallMatVecUs`, `mfWallCoarseUs` | wall time in microseconds: transfer to the grid, residuals, products, coarse grid. The products that set the damping of the coarse grid are in the last two, so do not add them |
+| `mfWallP2GUs`, `mfWallResUs`, `mfWallMatVecUs`, `mfWallCoarseUs` | wall time in microseconds, returned as a floating-point number since #1590 (in Tcl use `format %.0f`, not `%d`): transfer to the grid, residuals, products, coarse grid. The products that set the damping of the coarse grid are in the last two, so do not add them |
 
 `gridNodes` (active nodes) and `mfCoarseDofs` (size of the coarse matrix, 0 if none was built) belong to the last accepted
 step. `domainChanges` and `connectivityChanges` stay 0 in this solver.
@@ -457,11 +458,12 @@ mpm mode quasiStatic -matrixFree         ;# implicit for shaking
 mpm solver matrixFree -tol 1e-5 -maxIter 60 -krylov 200 -precond twoLevel -coarseAfter 0
 ```
 
-- **Coarse grid.** `-precond twoLevel` made slopes of 65,000 to 520,000 particles 3 to 8 times faster and changed little
-  for a settlement (298 §3.1). `-coarseAfter 0` saved another quarter on the large slopes and cost 3 to 5 % in two shaken
-  cases (#1625). It was timed with `LadrunoJ2` and `DruckerPrager` only. Finite-difference solves always run on nodal
-  blocks, so expect less from it with `LadrunoSANISAND`, whose tangent is approximate; time that model and `LadrunoHS`
-  yourself.
+- **Coarse grid.** At its default `-coarseAfter 80`, `-precond twoLevel` made uniform `LadrunoJ2` slopes of 65,000 to
+  520,000 particles 3 to 8 times faster than nodal blocks, a shaken `DruckerPrager` slope 1.4 times (11 strengths) and
+  shaking steps 1.0 to 1.4 times, and changed little for a `DruckerPrager` settlement. `-coarseAfter 0`, as above, saved
+  another quarter on the large slopes and cost 3 to 5 % in two shaken cases (298 §3.1, #1625). The option was timed with
+  `LadrunoJ2` and `DruckerPrager` only. Finite-difference solves always run on nodal blocks, so expect less from it with
+  `LadrunoSANISAND`, whose tangent is approximate; time that model and `LadrunoHS` yourself.
 - **Threads.** `DruckerPrager`, `LadrunoHS` and `LadrunoSANISAND` (IntScheme 1, 2 and 129) run their material calls on all
   threads, `LadrunoJ2` on one. One particle of a serial material makes the material calls of the whole model serial.
 - **Memory.** GMRES keeps two vectors per iteration: 300,000 unknowns with `-krylov 200` need about 1 GB.
@@ -472,8 +474,7 @@ mpm solver matrixFree -tol 1e-5 -maxIter 60 -krylov 200 -precond twoLevel -coars
 - **`DruckerPrager` stages.** Go from `mpm stage <tag> 0` straight to 2. Stage 1 raises K and G once, by the root of
   1 + p/p_atm of each particle, and stage 2 keeps the raised values (#1453).
 
-**Settlement.** `mpm traction`, `mpm plate` and two-phase bodies are refused. Press a rigid footing with `mpm gridvel`,
-or load the top particles with `mpm pforce`:
+**Settlement.** `mpm traction`, `mpm plate` and two-phase bodies are refused. Press a rigid footing with `mpm gridvel`:
 
 ```tcl
 # soil surface at z = 5, h = 0.5: the box begins half a cell below the base and follows the footing
@@ -482,8 +483,32 @@ mpm analyze 10 0.1
 puts "settlement 0.01 m, force [mpm condForce foot]"
 ```
 
-`$t0` is the time at which the footing starts to move, after the gravity ramp. `mpm condForce` leaves out the weight of
-the material on those nodes, so it is not the full footing load. The dt of a quasi-static run is a pseudo time.
+`$t0` is the time at which the footing starts to move, after the gravity ramp. For a footing on top, `mpm condForce` reads
+high by the weight of the soil that those nodes carry, about ρgh/2 per unit of loaded area: subtract that. The reading
+before `start` is 0 and is no baseline. The dt of a quasi-static run is a pseudo time.
+
+To press with a given load instead, use `mpm particleBodyForce`:
+
+```tcl
+# before the gravity ramp, which lowers the surface: the upper row of particles (z = 5, h = 0.5) on [0, 1] x [0, 1]
+set x [mpm particleData x]; set m [mpm particleData m]; set top {}
+for {set p 0} {$p < [llength $m]} {incr p} {
+  lassign [lrange $x [expr {3*$p}] [expr {3*$p+2}]] px py pz
+  if {$px < 1.0 && $py < 1.0 && $pz > 4.75} {lappend top $p}
+}
+# after the ramp: 50 kPa in 5 increments
+for {set k 1} {$k <= 5} {incr k} {
+  set b [lrepeat [llength $x] 0.0]
+  foreach p $top {lset b [expr {3*$p+2}] [expr {-50.0*$k/5/[llength $top]/[lindex $m $p]}]}
+  mpm particleBodyForce {*}$b
+  mpm analyze 1 0.1
+}
+```
+
+It is a force per unit mass, one flat list of 3 values per particle in the order of `mpm particleData`: the wanted force
+divided by the mass of the particle, 0 where there is no load. The factor of `mpm timeSeries` does not scale it. Each call
+replaces the whole list, a cut step keeps it constant, and `mpm reset` clears it. `mpm pforce` does not serve here: it is
+refused after the first step, and given before it the load grows together with gravity.
 
 **Slope stability.** Raise gravity with `mpm timeSeries` in small steps near collapse; a cut step then halves the load
 increment too. A step that does not converge is no proof of collapse: use a criterion on the displacements, such as the
@@ -491,7 +516,9 @@ secant ratio of `318_mpm_modea_tangent.md`, section 1. Near collapse the time of
 compare solver options on many strengths, not on one.
 
 **Shaking.** Ground-motion patterns are refused. Work in the frame of the base: before every step give `mpm gravity` the
-acceleration of the base at the end of that step, with its sign reversed.
+acceleration of the base at the end of that step, with its sign reversed, and the weight, because the command replaces the
+whole vector. The mode cannot change after the first step, so ramp gravity in `mode implicit` too, slowly and with damping,
+and shake when the model is at rest. `mpm reset` would discard the gravity state.
 
 ```tcl
 # ag: the horizontal acceleration of the base at the end of each step
@@ -507,12 +534,16 @@ all use the value of its end. Only Newmark is available. Damping comes from `mpm
 (`-newmark 0.6 0.3025`); `mpm flip` below 1 also damps, but per step and not per second. There is no absorbing boundary
 (#1326): waves reflect from every face of the grid, so keep the sides far away.
 
+Every call of `mpm analyze` writes its last step, so in this loop the `-every` and `-dt` of `mpm output` have no effect:
+every step is written, 13 doubles a particle with the default fields in 3D (52 MB a step for 500,000 particles, before
+compression). Give fewer `-fields`, or leave `mpm output` off and read `mpm particleData` every so many steps.
+
 **After the run** read the counters above:
 
 | Counter | What it tells |
 |---|---|
 | `retries` | the attempts that were cut: take smaller steps or raise `-maxIter` |
-| `mfKrylovIters` / `mfNewtonIters` | 21 to 48 on slopes with the coarse grid. Far above that, for example with much loose material, compare with `-precond block` |
+| `mfKrylovIters` / `mfNewtonIters` | on `LadrunoJ2` slopes 5 to 13 a step with `-coarseAfter 0`, 21 to 48 with the default 80. Far above that, look first at `retries` and `mfFdFallbacks`: a finite-difference solve runs on nodal blocks and can take `-krylov` × `-restarts` iterations. If both are 0, compare with `-precond block`; much loose material is one reason |
 | `mfFdFallbacks` | the tangent of the material is not exact, or a line search failed: expect many more material calls |
 | `mfCoarseFallbacks` | solves whose coarse matrix was unusable, for example with pieces that nothing holds. Loose material as such does not raise it |
 
@@ -523,7 +554,7 @@ all use the value of its end. Only Newmark is available. Damping comes from `mpm
 | `mpm particleAcceleration <ndm·N values>` | the initial acceleration of every particle, before the first step (Newmark's start; mode implicit only) |
 | `mpm gridvel <name> box <lo..> <hi..> v <value\|free ..> [start <t0>] [track x\|y\|z]` | prescribed grid velocity on every grid node in the closed box: Δu = v·dt per step; absent before `start`; `track` moves the box's lower bound with v. A moving `track` (or `translate`) component, neither `free` nor 0, needs `start <t0>` or `profile <t0> <Tr> <t1>` (an explicit start is finite, > −1e299): without them the box would move by v × 1e300, so `mpm gridvel` refuses it (WP-306, #1128), and `mpm analyze` refuses one restored from an older pack. For a rigid footing pushed into soil, start the lower bound half a cell below the footing base (`lo = −h/2`): a bound at the base loses the soil before each node row joins (WP-244, #1112). A non-zero value needs `constraints Transformation`, `Penalty` or `Lagrange` (Plain assumes homogeneous: refused) |
 | `mpm condForce <name>` | the grid internal force Σ V σ·∇S over the gridvel's nodes at the last accepted step (resisting-force sign). Mode A only. It is **not** the full reaction: the weight and the inertia of the material those nodes carry are missing. With gravity it is off by about ρgh/2 per unit width: a held floor under a column of weight 20000 reads 18750 at h = 1/4 and 19375 at h = 1/8, and a footing pressed into heavy soil reads high by the same amount |
-| `mpm pforce <body> box <lo..> <hi..> <f..>` | a constant force per particle (centre in the box when the command is given), scaled by the time series; returns the number of particles loaded, and refuses a box that holds none |
+| `mpm pforce <body> box <lo..> <hi..> <f..>` | a constant force per particle (centre in the box when the command is given), given before the first step and scaled by the time series, like gravity; returns the number of particles loaded, and refuses a box that holds none |
 | `mpm rayleigh <alphaM> <betaK>` | Rayleigh damping on the particle elements (applied at once to live ones; `0 0` clears it) |
 | `mpm tangent full\|reduced` | the particle matrix under the hypo kinematics (default `full`), above; `mpm info tangent` → 1 / 0 |
 | `mpm emptyNodes`, `mpm cut`, `mpm tagBase` | above |

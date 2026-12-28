@@ -19,9 +19,9 @@ when a WP adds an element (mode A's particle element) or changes a material.
       `OpenSeesPatternCommands.cpp` (Python) and the Tcl pattern command.
 - [ ] **CMake:** a `CMakeLists.txt` in the new directory and its `add_subdirectory` line, the
       way `SRC/domain/pattern/ladrunoPorousOverlay` is wired.
-- [ ] **Object broker** (`FEM_ObjectBrokerAllClasses.cpp`): needed for database restart and for
-      OpenSeesSP / MP. v1 refuses both, so the entry waits for phase 1's restart test; say so in
-      the PR.
+- [ ] **Object broker** (`FEM_ObjectBrokerAllClasses.cpp`): needed for database restart, which works
+      since WP-232f (assembled mode A), WP-301 (mode F) and WP-303 (matrix-free). Add the entry together
+      with the class, and a restart test. OpenSeesSP / MP stay refused.
 - [ ] **Upstream files** you edit carry a `// Ladruno …` marker at the edit, and each gets a row
       in your WP's `ledger/vanilla/` fragment.
 - [ ] **Header stamps:** add the new files to `GLOBS` in `Ladruno_scripts/stamp_headers.py`, run it.

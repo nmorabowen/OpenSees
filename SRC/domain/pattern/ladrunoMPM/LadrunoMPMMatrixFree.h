@@ -2011,6 +2011,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
 
     auto tryLineSearch = [&](bool allowNonMonotone) -> bool {
       double alpha = 1.0;
+      int refused = -1;            // the first particle that refused a trial: the last trials are short and may pass
       for (int ls = 0; ls < 12; ls++) {
         for (int dof = 0; dof < nDof; dof++)
           uTry[dof] = isFixed[dof] ? uPresc[dof] : (u[dof] + alpha * du[dof]);
@@ -2023,7 +2024,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
             trialMatchesU = hasExactTan;
             return true;
           }
-        }
+        } else if (refused < 0) refused = lastMatFail;
         alpha *= 0.5;
       }
       if (allowNonMonotone) {
@@ -2039,11 +2040,12 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
               stats.nonMonotoneSteps++;
               return true;
             }
-          }
+          } else if (refused < 0) refused = lastMatFail;
           aSmall *= 0.5;
         }
       }
       trialMatchesU = false;
+      lastMatFail = refused;       // for the message, should the step fail here; the next evaluation clears it
       return false;
     };
 

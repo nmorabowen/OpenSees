@@ -614,7 +614,8 @@ print('RC=', rc, flush=True)
         assert "RC= -1" in combined, f"Expected failure at {nt}T, got:\n{combined}"
         err_lines = [ln.strip() for ln in combined.splitlines() if "ERROR mpm analyze (matrixFree)" in ln]
         assert err_lines, f"Missing ERROR line at {nt}T:\n{combined}"
-        outs[nt] = err_lines[-1]
+        assert err_lines[-1].endswith(" s") and ", " in err_lines[-1]
+        outs[nt] = err_lines[-1].rsplit(", ", 1)[0]      # all but the seconds of the lost work (#1590)
         exp_id = [ln.split("EXPECT_ID=")[1].strip() for ln in combined.splitlines() if "EXPECT_ID=" in ln][-1]
         assert f"particle id {exp_id}" in outs[nt], f"Expected lower particle id {exp_id} in: {outs[nt]}"
     assert outs[1] == outs[n_high], f"Refusal diagnostic differed between 1T and {n_high}T:\n1T: {outs[1]}\n{n_high}T: {outs[n_high]}"
@@ -672,7 +673,7 @@ def test_wp1478_spreading_yield_keeps_the_tangent_product():
         assert c["ResEvals"] < 3 * c["NewtonIters"], c
 
 
-def _run_2d_sanisand_cap(jvp=()):
+def _run_2d_sanisand_cap(jvp=(), cap=("ElasticIsotropic", 2, 5.0e4, 0.3)):
     """WP-1478: SANISAND with IntScheme 1 (ModifiedEuler) and TanType 0, the elastic tangent: a product that
     is wrong once the sand yields. A heavy elastic layer confines the sand; a strip presses on it."""
     ops.wipe()
@@ -682,7 +683,7 @@ def _run_2d_sanisand_cap(jvp=()):
         0.83, 0.45, 101.0, 0.005, 1.3, 0.968, 3.5, 0.05, 5.75, 12.5, 1100.0, 2.0,
         1, 0, "-Presidual", 5.0, "-maxSubsteps", 1000,
     )
-    ops.nDMaterial("ElasticIsotropic", 2, 5.0e4, 0.3)
+    ops.nDMaterial(*cap)
     ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.5, "-cells", 6, 6, "-basis", "gimp")
     ops.mpm("body", 1, "box", 0.0, 0.0, 3.0, 1.5, "-ppc", 2, "-mat", 1, "-rho", 2.0)
     ops.mpm("body", 2, "box", 0.0, 1.5, 3.0, 2.0, "-ppc", 2, "-mat", 2, "-rho", 10.0)

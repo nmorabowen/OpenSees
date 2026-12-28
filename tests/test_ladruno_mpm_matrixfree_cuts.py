@@ -32,8 +32,9 @@ ACCEPTED = ("g2p", "acceptedSteps", "gridNodes", "mfCoarseDofs")     # these des
 NUM = r"([-+.\deE]+)"
 # The part that both solvers print, and that other programs read: a change here breaks them
 HEAD = rf"-- the step failed before commit at t = {NUM}; retried with dt = {NUM} \(cut (\d+) of (\d+)\)"
-CUT = re.compile(rf"^mpm analyze \(matrixFree\) {HEAD}: (.+)\. Work lost: (\d+) Newton iterations, (\d+) Krylov iterations, "
-                 rf"{NUM} s$", re.M)
+LOST = rf"\. Work lost: (\d+) Newton iterations, (\d+) Krylov iterations, {NUM} s"
+CUT = re.compile(rf"^mpm analyze \(matrixFree\) {HEAD}: (.+){LOST}$", re.M)
+LAST = re.compile(rf"^ERROR mpm analyze \(matrixFree\) -- step failed at t = {NUM}: (.+){LOST}$", re.M)
 
 
 @pytest.fixture
@@ -41,6 +42,14 @@ def ops():
     o = _ops()
     yield o
     o.wipe()
+    o.ladrunoThreads(1)
+
+
+@pytest.fixture(params=(1, 2))
+def threads(ops, request):
+    if int(ops.ladrunoThreads(request.param)) != request.param:
+        pytest.skip("one hardware thread")
+    return request.param
 
 
 def _info(ops, names=COUNTS):
@@ -235,6 +244,28 @@ def test_a_refusing_particle_is_named(ops):
     assert work["mfResEvals"] >= 1 + 2 * 2               # the refusal, and a first and a last for each accepted one
 
 
+@pytest.mark.parametrize("max_iter, why, named", [(3, "did not converge in 3 Newton iters", []),
+                                                  (8, "line search failed", ["48"])])
+def test_only_the_refusal_that_ended_the_attempt_is_named(ops, max_iter, why, named):
+    """SANISAND refuses long trials here and the line search goes on with shorter ones. A step that then runs out of
+    iterations was not ended by that particle. A line search that fails names the particle that refused its first trial
+    (48 for every dt from 0.32 to 1.28), not that of its last and shortest one (60). The cap is of a thread-safe
+    material, so that the material calls are threaded: the text is the same."""
+    said = []
+    for n in (1, 2):
+        ops.ladrunoThreads(n)
+        M._run_2d_sanisand_cap(cap=("DruckerPrager", 2, 5.0e4 / 1.2, 5.0e4 / 2.6, 1.0e9, 0.25, 0.0,
+                                    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0))
+        ops.mpm("solver", "matrixFree", "-maxIter", max_iter); ops.mpm("cut", 2.0, 0)
+        ok, _, text = _analyze(ops, 1, 0.64)
+        last = LAST.findall(text)
+        assert not ok and len(last) == 1 and why in last[0][1], text
+        assert re.findall(r"particle id (\d+), nDMaterial LadrunoSANISAND", last[0][1]) == named, text
+        assert last[0][1].count("particle id") == len(named), text
+        said.append(last[0][:-1])                        # all but the seconds
+    assert said[0] == said[1]
+
+
 def test_every_step_begins_with_the_full_dt(ops):
     """Unlike the assembled solver, whose cut dt holds to the end of the call. The load jumps in the first and the
     third step and rests in the second and the fourth, which are not cut; the third counts its cuts from 1 again."""
@@ -257,17 +288,25 @@ def test_the_cuts_run_out(ops):
     """The last attempt counts too, with its times; what describes an accepted step stays as it was."""
     _loose(ops)
     ops.mpm("cut", 2.0, 2)
-    before, walls = _info(ops, ACCEPTED), _info(ops, WALLS)
+    before = _info(ops, ACCEPTED)
     ok, work, text = _analyze(ops, 1, 0.25)
     assert not ok and len(CUT.findall(text)) == 2 and text.count("step failed at t =") == 1, text
-    assert all(work[k] >= 3 for k in ("mfNewtonIters", "mfFdFallbacks", "mfCoarseFallbacks")), work   # three attempts
     assert int(ops.mpm("info", "retries")) == 2          # the attempts after a cut
-    assert _info(ops, ACCEPTED) == before
+    # dt does not enter this quasi-static step under a constant load, so every attempt does the same work: one alone,
+    # which is a last attempt and nothing else, is a third of it
+    ops.mpm("cut", 2.0, 0)
+    walls = _info(ops, WALLS)
+    ok, single, alone = _analyze(ops, 1, 0.25)
+    assert not ok and "retried" not in alone and work == {k: 3 * v for k, v in single.items()}, (work, single)
     assert all(v > 0 for v in _minus(_info(ops, WALLS), walls).values())
+    for said in (text, alone):                           # the ERROR line gives the work of the last attempt
+        assert [(int(n), int(k)) for *_, n, k, _ in LAST.findall(said)] == [(single["mfNewtonIters"], single["mfKrylovIters"])], said
+    assert _info(ops, ACCEPTED) == before
 
 
-def test_an_attempt_that_ends_before_newton_reports_its_time(ops):
-    """A particle that no node carries ends the attempt in the transfer to the grid."""
+def test_an_attempt_that_ends_before_newton_reports_its_time(ops, threads):
+    """A particle that no node carries ends the attempt in the transfer to the grid, and so do two conditions that
+    contradict each other; the second is no matter of dt and is not cut."""
     C._slope()
     ops.mpm("particle", 5000, 1, 1, 2.0, 0.39, "-x", 35.625, 11.875, "-lp", 0.3, 0.3)
     ops.mpm("massCutoff", 0.5); ops.mpm("cut", 2.0, 1)
@@ -275,6 +314,12 @@ def test_an_attempt_that_ends_before_newton_reports_its_time(ops):
     cuts = CUT.findall(text)
     assert not ok and len(cuts) == 1 and "particle 5000 has no active support node" in cuts[0][4], text
     assert not any(work.values()) and _info(ops, WALLS)["mfWallP2GUs"] > 0
+
+    C._slope()
+    ops.mpm("gridvel", "bad", "box", -1.0, -0.01, 40.0, 0.01, "v", 0.0, -0.5)
+    ok, work, text = _analyze(ops, 1, 1.0)
+    assert not ok and "prescribe different values" in text and "retried" not in text, text
+    assert int(ops.mpm("info", "retries")) == 0 and not any(work.values()) and _info(ops, WALLS)["mfWallP2GUs"] > 0
 
 
 def test_an_aborted_run_counts_its_last_attempt(ops):

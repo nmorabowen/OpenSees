@@ -78,8 +78,9 @@ reference scripts were not read. Decisions are numbered (D*n.m*) so a review can
   the Rayleigh forces (lint).
 - **D1.8 Rayleigh:** `alphaM` and `betaK` admitted; `betaK0` and `betaKc` refused at
   `mpm analyze` (they name a stiffness of an earlier support). `commitState` calls
-  `Element::commitState()` first (lint; `Kc` stays null). The element overrides no threading
-  opt-in (`Element.h:143`, `:155`, default `false`): off every WP-107 / WP-192 path. Ground-motion
+  `Element::commitState()` first (lint; `Kc` stays null). The element overrode no threading
+  opt-in in phase 1; since WP-260f it answers the update and form ones with its material's flags, one-phase
+  bodies only, and its commit stays serial. Ground-motion
   patterns are refused at `mpm analyze` in phase 1.
 - **D1.9 `commitState()` — G2P, never failing (W11).** `Element::commitState()`, material
   commit, then a host counter. **G2P is batched:** the commit of the N-th particle element in

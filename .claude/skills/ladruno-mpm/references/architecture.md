@@ -60,7 +60,8 @@ where the `pattern` keyword means only `pattern <tag> lambda`); its own `TimeSer
    (`DirectIntegrationAnalysis.cpp:194`, `:273`).
 
 At the end of `mpm analyze`, call `Domain::flushRecorders()`. **v1 refuses:** free FE DOFs, any
-non-admitted material, and `mpm` in OpenSeesSP / MP. Save and restore work since WP-301 and WP-303.
+non-admitted material, and `mpm` in OpenSeesSP / MP. Save and restore work since WP-232f (assembled
+mode A, only after its first step), WP-301 (mode F) and WP-303 (matrix-free).
 
 ## Mode A — particle-as-element (phase 1, not slice 1)
 
@@ -90,8 +91,9 @@ The same step solved by Newton-GMRES on the grid. No grid nodes, no elements, no
 `Ladruno_implementation/298_mpm_matrix_free_implicit.md` §3 and §3.1.
 
 - **Two step loops.** The assembled one is `analyzeImplicit` (`LadrunoMPMImplicit.cpp`), this one `analyzeMatrixFree`
-  (`LadrunoMPMPattern.cpp`). A change to stepping, cuts, output or counters goes into both, or the PR says why not. Both
-  begin the line of a cut step with the same words, because other programs read it; a test holds them.
+  (`LadrunoMPMPattern.cpp`). A change to stepping, cuts, output or counters goes into both, or the PR says why not. After
+  the prefix (`mpm analyze`, here `mpm analyze (matrixFree)`) both print the same words from `-- the step failed before
+  commit` to `(cut k of n)`, because other programs read them; a test holds them.
 - **The numerics** are `Engine::advanceMatrixFree` (`LadrunoMPMMatrixFree.h`), the coarse grid
   `LadrunoMPMCoarseGrid.h` and `LadrunoMPMCoarseSolver.cpp`.
 - **A new force term** enters the residual, the tangent product and the coarse matrix. `mpm debug coarseCheck 1` compares

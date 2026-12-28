@@ -1763,6 +1763,14 @@ LadrunoMPMPattern::addMatrixFreeWork(const ladruno_mpm::MFStats &m)
   if (m.coarseCheck > mfCoarseCheck) mfCoarseCheck = m.coarseCheck;
 }
 
+// #1590: the end of the line of a failed attempt, cut or given up
+static void
+printLostWork(const ladruno_mpm::MFStats &m, double seconds)
+{
+  opserr << ". Work lost: " << m.newtonIters << " Newton iterations, " << m.krylovIters << " Krylov iterations, "
+         << seconds << " s\n";
+}
+
 int
 LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnalysisRefs &A)
 {
@@ -1960,7 +1968,8 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       const double secTry = std::chrono::duration<double>(std::chrono::steady_clock::now() - tTry).count();
       addMatrixFreeWork(mfStats);              // #1590: before any branch, so a failed attempt counts too
       // R2-8(e): deterministic lowest failing particle index across all thread counts
-      if (eng.lastMatFail >= 0) adapter->trialFail = eng.lastMatFail;
+      // (#1590: not the adapter's own record, which keeps a refusal that the line search got over)
+      adapter->trialFail = eng.lastMatFail;
 
       if (res == -3) {
         dom->revertToLastCommit();
@@ -1983,15 +1992,16 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
           cuts++;
           nRetries++;
           hStep /= cutFactor;
-          // Up to "(cut k of n)" the wording is that of analyzeImplicit: other programs read it, so change both or none
+          // From "-- the step failed" to "(cut k of n)" the words are those of analyzeImplicit (the prefix is not):
+          // other programs read them, so change both or none
           opserr << "mpm analyze (matrixFree) -- the step failed before commit at t = " << t0
-                 << "; retried with dt = " << hStep << " (cut " << cuts << " of " << maxCutCount << "): " << err.c_str()
-                 << ". Work lost: " << mfStats.newtonIters << " Newton iterations, " << mfStats.krylovIters
-                 << " Krylov iterations, " << secTry << " s\n";
+                 << "; retried with dt = " << hStep << " (cut " << cuts << " of " << maxCutCount << "): " << err.c_str();
+          printLostWork(mfStats, secTry);
           continue;
         }
         opserr << "ERROR mpm analyze (matrixFree) -- step failed at t = " << t1 << ": "
-               << err.c_str() << "\n";
+               << err.c_str();
+        printLostWork(mfStats, secTry);
         rc = -1;
         break;
       }

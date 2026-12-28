@@ -1920,7 +1920,8 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
       wasCut = true;
       const double remaining = tEnd - dom->getCurrentTime();
       h = (remaining < cur * (1.0 - 1e-9)) ? remaining : cur;
-      // other programs read this line: the matrix-free loop (analyzeMatrixFree) begins its own with the same wording
+      // other programs read this line: from "-- the step failed" on, the matrix-free loop (analyzeMatrixFree) prints
+      // the same words
       opserr << "mpm analyze -- the step failed before commit at t = " << stepT0
              << "; retried with dt = " << h << " (cut " << cuts << " of " << maxCutCount << ")\n";
     }
