@@ -265,6 +265,14 @@ residual call comes last and leaves both `Q_residual` and the condensation matri
 3. **No other call in between that clears it.** With `betaK0` the residual asks for the initial stiffness and `Q_residual` is lost, also after #1570 **[C]**, not measured
    here.
 4. **A check that sees the internal residual**, if the algorithm checks at all. The global one does not.
+5. **Each residual used once.** `AGQIupdate` does not clear `Q_residual` after using it. With `Linear`, the last update of a step and the first update of the next one follow each other with
+   no other call in between, so the same correction is applied twice **[C]**. The next solve repairs it, which is why the table shows no error, but the
+   trial strains in between are wrong.
+
+**Which stress for the next step.** After a commit the concrete returns the implicit stress and still the old tangent, until its next trial strain **[C]**. If the step starts with an update
+(`Newmark`), the tangent call already sees the new extrapolated stress, and `Q_residual` must come from that. If it does not (`LoadControl`), the global residual uses the
+implicit stress, and `Q_residual` has to use the same one. Forming it in the tangent call is right in both cases. Because the law is affine within a step, one solve then closes the
+internal equations, and the element does not need to iterate on them itself.
 
 Elastic default shells, such as those outside the core of the building, are not affected: their law does not change between steps, so the internal residual
 stays zero **[C]**.
