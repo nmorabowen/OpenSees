@@ -503,3 +503,21 @@ and a running workflow.
   under `gdb -batch -ex run -ex bt`, and the backtrace named the root cause
   (BUILD_GOTCHAS §16). Delete such a workflow at closeout — a dead one in
   `.github/workflows/` is clutter that a future agent will wonder about.
+
+---
+
+## 11. A classic Tcl test looks for `OpenSees` in `dist/bin`, and Zone-A has it in `build/Release` (#1653)
+
+- **Bites:** the test skips, the job is green, and nobody sees it. On 2026-12-28 Zone-A skipped 300 cases in 53
+  files this way, on a run that had built the program. `pytest -v` cuts the reason of a skip to a few letters
+  (`SKIPPED (clas...)`), so the log does not show it either; `-rs` prints the reasons in full.
+- **Fix:** the pytest step sets `LADRUNO_TCL_EXE` to `build/Release/OpenSees`, and `build.sh test` does the same.
+  A new test takes the path from `tests/_tcl_exe.py` (`tcl_exe()`), never from a path of its own. Setting the
+  variable to a file that is not there turns the classic Tcl tests off.
+- **Guard:** `tests/conftest.py` turns a skip into a failure when its reason names `OpenSees` and `tcl_exe()` finds
+  the program. It reads the reason, so write one that names `OpenSees` (`classic OpenSees exe not found`). It cannot
+  see `if exe.exists():` around a block of a test: that passes without running, so call `pytest.skip` instead, or put
+  the Tcl part in a test of its own.
+- **The same class, still open:** 26 test files are skipped whole on Linux, because they look for the Python engine
+  under its Windows name, `dist/bin/opensees.pyd`, and a few files skip single cases for that. The guard does not cover
+  them.

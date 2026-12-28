@@ -24,9 +24,12 @@ its ledger row — a runtime nobody has measured is a runtime nobody budgeted.
 See Ladruno_implementation/testbed/00_canonical_testbed.md.
 """
 import os
+import re
 import importlib.util
 
 import pytest
+
+from _tcl_exe import REPO, tcl_exe
 
 
 def pytest_addoption(parser):
@@ -64,6 +67,26 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(
                 pytest.mark.skip(reason="zone_b meshing dep (gmsh) not installed")
             )
+
+
+# ---- a classic Tcl test may not skip while the program is there (#1653) --
+# 300 cases skipped in a green Zone-A, which builds the program in build/Release: they looked in dist/bin.
+# A skip whose reason names `OpenSees` alone (not OpenSeesSP / OpenSeesMP / mpiexec, which have builds of their own)
+# means "I did not find the classic Tcl program"; when tcl_exe() finds it, that skip is a failure.
+_TCL_PROGRAM = tcl_exe()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    rep = outcome.get_result()
+    if not (_TCL_PROGRAM and rep.skipped and isinstance(rep.longrepr, tuple)):
+        return
+    reason = str(rep.longrepr[2]).replace(str(REPO), "")       # the checkout is a folder called OpenSees too
+    if re.search(r"\bOpenSees\b(?![/\\])", reason) and not re.search(r"OpenSees[SM]P|mpiexec", reason):
+        rep.outcome = "failed"
+        rep.longrepr = (f"{item.nodeid} skips for lack of the classic Tcl program ({reason}), but it is here: "
+                        f"{_TCL_PROGRAM}. Look for it with _tcl_exe.tcl_exe(), which reads LADRUNO_TCL_EXE (#1653).")
 
 
 @pytest.fixture(autouse=True)
