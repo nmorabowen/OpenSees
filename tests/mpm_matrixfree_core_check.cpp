@@ -88,6 +88,7 @@ class NonAssocDPMats : public MaterialPoints {
   std::vector<double> epCommit;  // 6 tensor components per particle [xx,yy,zz,xy,yz,zx]
   std::vector<double> epTrial;
   std::vector<double> tanTrial;  // consistent algorithmic tangent cached per particle (nv*nv)
+  mutable int linearized = 0;    // how often the tangents were read: once per Newton iterate, and before the first
 
   NonAssocDPMats(int ndm_, int nP, double E_, double nu_, double c_, double phiDeg, double psiDeg)
     : nd(ndm_), N(nP), E(E_), nu(nu_),
@@ -244,6 +245,7 @@ class NonAssocDPMats : public MaterialPoints {
   bool getInitialTangent(int, double *D) const override { fillElasticTangent(D); return true; }
   bool getTangent(int p, double *D) const override
   {
+    if (p == 0) linearized++;
     const int nv = (nd == 3) ? 6 : 3;
     std::memcpy(D, &tanTrial[(size_t)p * nv * nv], (size_t)nv * nv * sizeof(double));
     return true;
@@ -644,7 +646,7 @@ bool foldCheck(int nd, Basis basis, FoldDeck deck)
   auto rnd = [&]() { seed = seed * 6364136223846793005ULL + 1442695040888963407ULL; return (double)(seed >> 40) / 16777216.0; };
   const int N = nd == 3 ? 3000 : 400;
   std::vector<std::vector<long>> sup, cor;
-  std::vector<double> dW, cG;
+  std::vector<double> dW, cG, atX;
   std::vector<char> on((size_t)g.numNodes(), air || odd7 ? 0 : 1);
   for (int p = 0; p < N; p++) {
     double x[3] = {0, 0, 0};
@@ -662,6 +664,7 @@ bool foldCheck(int nd, Basis basis, FoldDeck deck)
     unsigned cell = 0;                                     // one cell in four holds material
     for (int d = 0; d < nd; d++) cell = 7 * cell + (unsigned)g.cellOf(d, x[d]);
     if (holes && ((cell * 2654435761u) >> 16) % 4 != 0) { p--; continue; }
+    atX.push_back(x[0]);
     for (int d = 0; d < nd; d++) {
       axisSupport(g, basis, d, x[d], 0.25 * g.h, a[d]);
       axisSupport(g, BASIS_LINEAR, d, (g.cellOf(d, x[d]) + 0.5) * g.h, 0.0, c[d]);
@@ -756,6 +759,25 @@ bool foldCheck(int nd, Basis basis, FoldDeck deck)
           for (int b = 0; b < nf; b++) E[q][(size_t)a * nf + b] += U[(size_t)i * nf + a] * e * U[(size_t)j * nf + b];
       }
   }
+  // a region away from the face whose stiffness is round-off beside the rest: the known solution passes, so only the
+  // test of the diagonal can refuse the folded matrix, before the solver sees it; unfolded, small rows are sound
+  bool refused = true;
+  if (odd7) {
+    struct Counting : DenseCoarseSolver {
+      int calls = 0;
+      bool factor(int n, const std::vector<int> &ptr, const std::vector<int> &row, const std::vector<double> &a, bool np) override
+      { calls++; return DenseCoarseSolver::factor(n, ptr, row, a, np); }
+    };
+    for (int soft = 0; soft < 2; soft++) {
+      for (int p = 0; soft && p < N; p++) if (atX[p] < 5.1 * g.h) vol[p] = 1e-17;
+      for (int q = 0; q < 2; q++) {
+        Counting lu;
+        A[q].assemble(v, nodal, blk, kernel, loop);
+        const bool taken = A[q].factor(lu);
+        refused = refused && taken == !(soft && q == 1) && lu.calls == (taken ? 1 : 0);
+      }
+    }
+  }
   double diff = 0.0, off = 0.0, big = 0.0, top = (double)N;   // the scale of an energy: N particles, unit moduli
   for (int a = 0; a < nf; a++)
     for (int b = 0; b < nf; b++) {
@@ -767,11 +789,12 @@ bool foldCheck(int nd, Basis basis, FoldDeck deck)
   for (int d = 0; d < nd; d++) full *= 3;
   full *= (long)nd * A[1].nCoarse();
   // on a full lattice the outermost functions lose their particles to folding and are taken out
-  const bool ok = apart && (air ? A[1].nCoarse() == A[0].nCoarse() : A[1].nCoarse() <= A[0].nCoarse()) && diff < 1e-10 * top && nnz[1] <= full && nnz[0] > nnz[1] &&
+  const bool ok = apart && refused && (air ? A[1].nCoarse() == A[0].nCoarse() : A[1].nCoarse() <= A[0].nCoarse()) && diff < 1e-10 * top && nnz[1] <= full && nnz[0] > nnz[1] &&
                   big > 1e-3 * top;
   std::printf("[%s] fold %dD %-8s %s: functions %d -> %d, entries %ld -> %ld, energies differ by %.1e of %.1e", ok ? "PASS" : "FAIL",
               nd, basisName(basis), name[deck], A[0].nCoarse(), A[1].nCoarse(), nnz[0], nnz[1], diff, big);
   if (!apart) std::printf(", BINS OF ONE COLOUR OVERLAP");
+  if (!refused) std::printf(", A ROUND-OFF DIAGONAL IS NOT REFUSED, OR A SOUND ONE IS");
   if (air) std::printf(", linear fields by %.1e", off);
   std::printf("\n");
   return ok;
@@ -830,8 +853,14 @@ bool looseCheck(const LooseCase &c)
 
 // WP-1500: when a build is renewed, on a yielding slope of 4,080 particles (`fine` 2). `friction`:
 // c 10 and 30 degrees without dilation instead of J2, and the last step shakes the slope.
+MFConfig slopeConfig(bool full = true)
+{
+  MFConfig cfg;
+  cfg.quasiStatic = true; cfg.tol = 1e-5; cfg.twoLevel = true; cfg.tangentFull = full;
+  return cfg;
+}
 int runSlope(int steps, double load, int coarseAfter, int maxNewton, MFCoarseSolver &lu, MFStats &m, std::string &err,
-             bool friction = false, int fine = 2)
+             bool friction = false, int fine = 2, MFConfig cfg = slopeConfig(), const int **iterate = nullptr)
 {
   Engine eng;
   const double x0[2] = {0.0, 0.0}, h = 1.25 / fine, s = h / 2, lp[3] = {s / 2, s / 2, s / 2}, zero[3] = {0, 0, 0};
@@ -849,8 +878,8 @@ int runSlope(int steps, double load, int coarseAfter, int maxNewton, MFCoarseSol
   }
   NonAssocDPMats mats(2, eng.P.size(), 5.0e4, 0.3, friction ? 10.0 : 50.0, friction ? 30.0 : 0.0, 0.0);
   if (!friction) mats.kF = 50.0;                           // friction angle zero: J2
-  MFConfig cfg;
-  cfg.quasiStatic = true; cfg.tol = 1e-5; cfg.maxNewton = maxNewton; cfg.twoLevel = true; cfg.coarseAfter = coarseAfter;
+  if (iterate) *iterate = &mats.linearized;
+  cfg.maxNewton = maxNewton; cfg.coarseAfter = coarseAfter;
   MFStepInput in;
   in.coarseSolver = &lu;
   for (int st = 0; st < steps; st++) {
@@ -883,13 +912,84 @@ class ScriptedSolver : public DenseCoarseSolver {
     return true;
   }
 };
+// WP-1500: which Newton iterates begin on an aged build. The material counts the iterates, so the solver knows how old
+// the build is that it serves, and the script makes its cycles useless (no correction) or amplifying by that age. Few
+// iterations a solve on a slope that hardly yields: many iterates, far from collapse, so the schedule is the rule's alone.
+enum ScheduleDeck { AGED_AMPLIFIES, AGED_IDLES, AGED_BETTER_THEN_IDLES, BUILT_IN_A_SOLVE, FIRST_AMPLIFIES };
+class ScheduleSolver : public DenseCoarseSolver {
+ public:
+  explicit ScheduleSolver(ScheduleDeck d) : deck(d) {}
+  const int *iterate = nullptr;
+  std::vector<int> age;                                    // by iterate, of the build it begins on; -1 = none
+  bool factor(int n, const std::vector<int> &ptr, const std::vector<int> &row, const std::vector<double> &val, bool np) override
+  {
+    if (before < 0) before = *iterate - 1;                 // the first build is made in the first iterate
+    made = *iterate - before;
+    builds++;
+    known = true;                                          // the known solution of factor(); no increments in a first step
+    return DenseCoarseSolver::factor(n, ptr, row, val, np);
+  }
+  bool solve(const std::vector<double> &b, std::vector<double> &x) override
+  {
+    DenseCoarseSolver::solve(b, x);
+    if (known) { known = false; return true; }
+    const int it = *iterate - before, old = it - made;
+    if ((int)age.size() <= it) { age.resize((size_t)it + 1, -1); cycles = 0; }
+    if (age[it] < 0) age[it] = old;
+    cycles++;
+    double f = 1.0;
+    if (deck == AGED_AMPLIFIES && old > 0) f = -50.0;
+    if (deck == FIRST_AMPLIFIES && builds == 1) f = -50.0;
+    if (deck == AGED_IDLES && old > 0) f = 0.0;
+    if (deck == AGED_BETTER_THEN_IDLES && (old > 4 || (old == 0 && cycles <= 7))) f = 0.0;
+    for (double &a : x) a *= f;
+    return true;
+  }
+ private:
+  ScheduleDeck deck;
+  int before = -1, made = 0, cycles = 0, builds = 0;
+  bool known = false;
+};
+bool scheduleCheck(ScheduleDeck deck, bool full)
+{
+  const int perSolve[] = {2, 6, 8, 8, 14};
+  const char *name[] = {"lost builds", "worth of a build", "no credit", "no measure", "new one lost"};
+  MFConfig cfg = slopeConfig(full);
+  cfg.tol = 1e-10; cfg.gmresRestart = perSolve[deck]; cfg.maxRestarts = 1; cfg.tangentPinned = true;
+  ScheduleSolver lu(deck);
+  MFStats m;
+  std::string err;
+  bool ok = runSlope(1, 0.3, deck == BUILT_IN_A_SOLVE ? 3 : 0, 32, lu, m, err, false, 1, cfg, &lu.iterate) == 0 &&
+            m.coarseFallbacks == 0 && m.fdFallbackSteps == 0;
+  const std::vector<int> &age = lu.age;                    // iterates count from 1
+  const int n = (int)age.size() - 1;
+  int oldest = 0, first = 0;                               // the first build serves `first` iterates
+  for (int i = 1; i <= n; i++) oldest = std::max(oldest, age[i]);
+  while (first < n && age[first + 1] == first) first++;
+  if (deck == AGED_AMPLIFIES) {                            // each lost build makes the next 4, 8, 16 iterates build their own
+    ok = ok && n >= 17;
+    for (int i = 1; i <= n; i++) ok = ok && (age[i] > 0) == (i == 2 || i == 7 || i == 16);
+  } else if (deck == AGED_IDLES) {                         // some 4 iterations too many a solve: 8 are reached in 2 or 3
+    ok = ok && n >= 9 && oldest <= 5 && first >= 2 && first + 2 <= n && age[first + 1] == 0 &&
+         age[first + 2] == 1;                              // the build after it starts from none again
+  } else if (deck == AGED_BETTER_THEN_IDLES) {             // the good solves of ages 1 to 4 must not pay for the later ones
+    ok = ok && first >= 6 && first <= 12 && n > first;
+  } else {                                                 // the build made after 3 iterations of a solve, or after a new one
+    ok = ok && n >= 3 && age[1] == 0 && age[2] == 0 && age[3] == 1;   // was lost in it, serves that solve only
+  }
+  std::printf("[%s] reuse schedule, %-16s tangent=%-7s: fallbacks %d, first build serves %d, age by iterate", ok ? "PASS" : "FAIL",
+              name[deck], full ? "full" : "reduced", m.coarseFallbacks, first);
+  for (int i = 1; i <= n; i++) std::printf(" %d", age[i]);
+  std::printf(" %s\n", err.c_str());
+  return ok;
+}
 bool reuseCheck()
 {
   std::string err;
   MFStats m;
   DenseCoarseSolver lu;
-  // near collapse, where aged builds often fail: a build costs about 8 iterations, and measured on the tail of a
-  // solve, or with credit for solves that need fewer iterations, the rule came to 2099 in all
+  // near collapse, where aged builds often fail: the whole rule on real matrices, a build counted as 8 iterations. The
+  // bound leaves room for another compiler's Newton path, so it does not see single parts; the schedules below do
   bool ok = runSlope(2, 0.243, 80, 60, lu, m, err) == 0 && m.krylovIters + 8 * m.coarseBuilds < 2000 && m.coarseFallbacks == 0;
   std::printf("[%s] reuse near collapse: Newton %d, Krylov %d, builds %d, fallbacks %d %s\n", ok ? "PASS" : "FAIL",
               m.newtonIters, m.krylovIters, m.coarseBuilds, m.coarseFallbacks, err.c_str());
@@ -900,20 +1000,27 @@ bool reuseCheck()
                        f.coarseFallbacks == 0;
   std::printf("[%s] reuse with friction, shaken: Newton %d, Krylov %d, builds %d, fallbacks %d %s\n", sliding ? "PASS" : "FAIL",
               f.newtonIters, f.krylovIters, f.coarseBuilds, f.coarseFallbacks, err.c_str());
-  ScriptedSolver one, two, three;
-  runSlope(1, 0.3, 0, 1, one, m, err);                     // one iterate only, to count its cycles
-  two.good = three.good = m.krylovIters;
-  three.bad = 100;
-  err.clear();
-  // the build that was lost makes the next four iterates build their own, and those are all there are
-  MFStats r, q;
-  const bool renewed = runSlope(1, 0.3, 0, 25, two, r, err) == 0 && two.builds == r.newtonIters && two.aged > 16 &&
-                       two.aged < 25 && r.coarseFallbacks == 0 && runSlope(1, 0.3, 0, 25, three, q, err) == 0 &&
-                       three.aged == 2 && q.coarseFallbacks == 0;
-  std::printf("[%s] reuse renewed in a solve: first iterate %d cycles; aged %d and %d; Newton %d and %d, builds %d and %d, fallbacks %d and %d %s\n",
-              renewed ? "PASS" : "FAIL", two.good, two.aged, three.aged, r.newtonIters, q.newtonIters,
-              two.builds, three.builds, r.coarseFallbacks, q.coarseFallbacks, err.c_str());
-  return ok && sliding && renewed;
+  bool rule = true;
+  for (int full = 1; full >= 0; full--) {                  // `mpm tangent`
+    const MFConfig cfg = slopeConfig(full != 0);
+    ScriptedSolver one, two, three;
+    runSlope(1, 0.3, 0, 1, one, m, err, false, 2, cfg);    // one iterate only, to count its cycles
+    two.good = three.good = m.krylovIters;
+    three.bad = 100;
+    err.clear();
+    // the build that was lost makes the next four iterates build their own, and those are all there are
+    MFStats r, q;
+    const bool renewed = runSlope(1, 0.3, 0, 25, two, r, err, false, 2, cfg) == 0 && two.builds == r.newtonIters &&
+                         two.aged > 16 && two.aged < 25 && r.coarseFallbacks == 0 &&
+                         runSlope(1, 0.3, 0, 25, three, q, err, false, 2, cfg) == 0 && three.builds == q.newtonIters &&
+                         three.aged == 2 && q.coarseFallbacks == 0;
+    std::printf("[%s] reuse renewed in a solve, tangent=%s: first iterate %d cycles; aged %d and %d; Newton %d and %d, builds %d and %d,"
+                " fallbacks %d and %d %s\n", renewed ? "PASS" : "FAIL", full ? "full" : "reduced", two.good, two.aged, three.aged,
+                r.newtonIters, q.newtonIters, two.builds, three.builds, r.coarseFallbacks, q.coarseFallbacks, err.c_str());
+    rule = rule && renewed;
+    for (ScheduleDeck d : {AGED_AMPLIFIES, AGED_IDLES, AGED_BETTER_THEN_IDLES, BUILT_IN_A_SOLVE, FIRST_AMPLIFIES}) rule = scheduleCheck(d, full != 0) && rule;
+  }
+  return ok && sliding && rule;
 }
 
 int runCoarseSuite()

@@ -1737,7 +1737,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       stats.coarseDofs = coarse.nTotal();
     }
     coarse.assemble(v, coarseNodal, coarseBlk, tangentStress, loop);
-    for (int i = 0; i < nAct; i++) {             // from here on the step's node blocks are the current tangent's
+    for (int i = 0; i < nAct; i++) {             // the node blocks too are of this iterate's tangent until the next build
       double *B = &coarseBlk[(size_t)nn * i];
       for (int a = 0; a < nd; a++) B[nd * a + a] += coarseNodal[i];
       mf_detail::invertNodeBlock(nd, B, &isFixed[nd * i], &blockInv0[(size_t)nn * i], &diagInv[nd * i],
