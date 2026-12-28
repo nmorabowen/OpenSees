@@ -645,15 +645,16 @@ NaN where a particle is absent, is a reader convenience, not the stored layout.
   | `contactWork` | `W,WCum` | `F*L` | 0 | with `contactCounts` | `mpm debug contact` [9, 13] |
   | `contactDissipation` | `Ed,EdCum` | `F*L` | 0 | with `contactCounts`, builds with WP-319 | `mpm debug contact` [16, 17] |
   | `contactFallback` | `nFbGradient,nFbCentroid,nFallbackCum` | absent | 0 | with `contactDissipation` | `mpm debug contact` [18–20] |
-  | `baseAcceleration` | `ax,ay[,az]` | `L/t^2` | 1 | a row of `mpm baseAcceleration` when the stage opens, builds with #1639 | `mpm info baseAcceleration` [0…ndm−1] |
+  | `baseAcceleration` | `ax,ay[,az]` | `L/t^2` | 1 | a row of `mpm baseAcceleration`, or a velocity of the base that is not 0, when the stage opens, builds with #1639 | `mpm info baseAcceleration` [0…ndm−1] |
   | `baseVelocity` | `vbx,vby[,vbz]` | `L/t` | 1 | with `baseAcceleration` | `mpm info baseAcceleration` [ndm…2·ndm−1] |
 
   Value 21 of `mpm debug contact` (`nHeldFlat`) is in no series.
 
   With `mpm baseAcceleration` the model is solved in the frame of its base, so `VELOCITY`, `momentum`, `maxSpeed` and
-  `kineticEnergy` are relative to it: add `baseVelocity` for absolute velocities. It is the integral of `baseAcceleration` by
-  the trapezoidal rule over every accepted step, so with `-every 1` a reader gets the same sum from the file. There is no
-  displacement of the base: a raw record that is integrated twice drifts.
+  `kineticEnergy` are relative to it: add `baseVelocity` for absolute velocities. It is the integral of the base acceleration
+  by the trapezoidal rule over every accepted step, written or not. Read `baseVelocity`; do not integrate `baseAcceleration`,
+  which jumps when a row changes or the clock is set back. There is no displacement of the base: a raw record that is
+  integrated twice drifts.
 
   A gridvel name that is empty, repeated, or holds a comma or a space is labelled
   `gridvel<i>` (in `mpm gridvel` order).

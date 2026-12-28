@@ -155,10 +155,13 @@ solver with `-jvp fd`, which builds none.
 above that a matrix-free run refuses (a seam, two-phase bodies) stay refused.
 ¹³ It acts on the particles only, so a model with a seam or a free FE DOF is refused; so is a two-phase body on a
 B-spline basis, whose image pressure at an impervious face cannot follow the record.
-¹⁴ It loads the nodes of finite elements. With `mpm seam` in the assembled implicit driver these nodes are solved
-with the particles, so there it is honoured: the elements around the material carry the motion to it. Particles that
-fill a hole in the ground followed the free field to 1.2 %, with one tied node per grid cell. `pattern DRMLoadPattern`
-(classic Tcl) is refused, with a seam too: nobody has tried it there.
+¹⁴ It loads the nodes of finite elements. With a tie row of `mpm seam` in the assembled implicit driver these nodes are
+solved with the particles, so there it is honoured: the elements around the material carry the motion to it. A `-free` row
+ties nothing and does not count. Particles that fill a hole in the ground followed the free field to 1.2 %, with one tied
+node per grid cell. A database cannot take the pattern: remove it before `save`, not after a save that failed, which has
+already destroyed an older one of the same number, and give it again after the save or the restore. Use `LadrunoBrick` for
+ground that will be restarted: `stdBrick` can come back with another mass matrix (#1464). `pattern DRMLoadPattern` (classic
+Tcl) is refused, with a seam too: nobody has tried it there.
 
 **Checks on where the material is.** They warn once per epoch, except where the list says refused:
 
@@ -534,27 +537,44 @@ first step, so ramp gravity in `mode implicit` too, slowly and with damping, and
 ```tcl
 timeSeries Path 2 -dt 0.005 -filePath record.txt -factor 9.81    ;# the record in g
 mpm timeSeries 1                         ;# the ramp of gravity
+mpm rayleigh 5.0 0.0                     ;# only to settle
 mpm analyze 200 0.05                     ;# gravity, and settle
 loadConst -time 0.0                      ;# holds gravity, not the record
+mpm rayleigh [expr {4*3.14159*$xi*$f1}] 0.0      ;# the damping of the soil: the ratio xi at its first frequency f1
 mpm baseAcceleration x 2                 ;# one line per axis
+mpm output shake.ladruno -every 20       ;# after the row, so that the motion of the base is in it
 mpm analyze 8000 0.005
 ```
 
 - **What is solved.** The model moves with its base, so each particle takes the body force −m a(t). A positive value means
-  that the base accelerates along the positive axis. Velocities and displacements are relative to the base: add the base
-  velocity of `mpm info baseAcceleration` for absolute ones. It is the integral of the record by the trapezoidal rule over the
+  that the base accelerates along the positive axis. Displacements, velocities and accelerations are relative to the base.
+  `mpm info baseAcceleration` gives its acceleration and then its velocity: add them to `mpm particleData a` and
+  `mpm particleData v` for absolute values. The velocity is the integral of the record by the trapezoidal rule over the
   accepted steps, from 0 at the start of the run or after `mpm reset`.
+- **Begin and end the record at zero.** If its acceleration jumps by Δa because a row is given, replaced or switched off away
+  from zero, the particles of the implicit modes and the base do not take the same half step of the jump, and absolute
+  velocities are off by Δa·dt/2 from then on. The motion relative to the base is right.
 - **The clock.** The record is read at the time where the step balances its forces: the end of the step, the end of each part
-  of a step that is cut, the alpha time of `HHT`. If the row is given at t > 0 the record is entered there, and
-  `mpm analyze` says so. `-start t0` moves its beginning.
+  of a step that is cut, the alpha time of `HHT`. If the row is given at t > 0 the series is read from that time on, and
+  `mpm analyze` says so. `-start t0` moves its beginning. Use `-start` or a start time in the series itself, not both.
 - **What does not touch it.** The factor of `mpm timeSeries` does not scale the record, and `loadConst` does not freeze it. This
   differs from `pattern UniformExcitation`, which `loadConst` stops. `mpm baseAcceleration off` ends the shaking; the base keeps
   its velocity.
-- **Which record.** On a base that is fixed in the shaken direction the record is the motion of that base (WITHIN), not of
-  an outcrop, and `mpm analyze` prints that. There is no absorbing boundary (#1326): waves reflect from every face of the grid.
-- **Sides.** A side that fixes the shaken direction moves with the base and spoils the motion near it, for a level site 10
-  heights long even at the centre by half or more. Keep the sides far away. A level site needs no such side: hold only the
-  vertical component there.
+- **Which record.** On a base that is fixed in the shaken direction, or is a wall that holds it, the record is the motion of
+  that base (WITHIN), not of an outcrop, and `mpm analyze` prints that. There is no absorbing boundary (#1326): waves reflect
+  from every face of the grid.
+- **Sides.** A side that holds the shaken direction, fixed or a wall, moves with the base. That is right for a rigid box. If the
+  soil goes on beyond it, the motion near it is wrong, and for motion near the frequency of the site also at the centre of a
+  model 10 heights long. A level site can hold only the vertical component there, but then something must hold the lateral
+  earth pressure. Without it the soil slides out, and sand fails while gravity grows.
+- **The lateral pressure** can be held with `mpm pforce` in the implicit modes; the explicit ones refuse it. Load the outer
+  column of particles with K₀ρg(H − z) times the area of each, before the first step, so that it grows with gravity:
+  `mpm fix` cannot be released later. A sand layer of 60 × 10 m (φ = 33°, c = 1 kPa) stopped in the gravity ramp without that
+  pressure. With it the layer finished gravity and 3 s of 0.3 g, but the first 5 m beside a side still moved outward by up to
+  9 cm, against 0.2 cm in the middle. Read results away from the sides, or hold the shaken direction and keep them far away.
+- **The pore fluid** of a two-phase body is driven by the record too. Its seepage law leaves out the acceleration a of the soil
+  relative to the base. Where soil slides or falls, the seepage velocity is therefore off by k̄ρ_F a: in a block 1 m long that
+  falls at 1.5 m/s² the pressures were wrong by up to 570 Pa at k̄ = 10⁻⁶ m⁴/(N·s), and by 2 Pa at 10⁻⁹.
 - **Damping** comes from `mpm rayleigh <alphaM> 0` or from γ > 0.5 (`-newmark 0.6 0.3025`); `mpm flip` below 1 also
   damps, but per step and not per second. `alphaM`, and `mpm damping local` in the explicit mode, act on the velocity
   relative to the base. The matrix-free solver has Newmark only.
@@ -562,10 +582,13 @@ mpm analyze 8000 0.005
   one-step calls writes them all. A step is 13 doubles a particle with the default fields in 3D (52 MB for 500,000
   particles, before compression).
 - **The motion of the base in the file.** `mpm output` writes `baseAcceleration` and `baseVelocity` beside the energies
-  (`RESULTS/ON_DOMAIN`), if the record is there at the first step of the stage; given later, it is left out with a
-  warning. After a gravity phase give the record and then a new `mpm output`: a file for the shaking alone.
+  (`RESULTS/ON_DOMAIN`), if at the first step of the stage there is a row or the base still moves from an earlier one. A
+  row that comes later is left out with a warning. After a gravity phase give the record and then a new `mpm output`: a file
+  for the shaking alone.
 - **Save and restore.** The database holds the record and the velocity of the base, so a run goes on in the middle of the
-  shaking. `Pulse` and `Ramp` cannot be read back from a database: `save` refuses them, give such a motion as a `Path`.
+  shaking. `save` refuses a series that no restore can make, for the record and for `mpm timeSeries`: that is
+  `SimulatedRandomProcess`, `DiscretizedRandomProcess`, and in classic Tcl the PEER motions. Give a `Path` instead. After
+  `loadConst` a `Constant` does the same in `mpm timeSeries`.
 
 **After the run** read the counters above:
 
@@ -1020,7 +1043,7 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
   saturated mixture density. The default stabilization is `auto 0.25`, with α_st = α₀h²/(K_d + 4G_d/3)
   and h the grid spacing. `-dynSeepage on` is refused.
 - **Signs.** p is compression-positive excess pore pressure. A particle's `sig` is σ′. The fluid drive
-  is λ·(`-fluidBody`, by default `mpm gravity`).
+  is λ·(`-fluidBody`, by default `mpm gravity`) − a(t), with the a(t) of `mpm baseAcceleration`.
 - **Route by mode.**
   - **Route E, mode A (`mpm mode implicit`):** a monolithic u-p step. Every grid node carries
     ndf = ndm + 1 in a two-phase epoch. **Newmark only**: HHT and GeneralizedAlpha are refused, as

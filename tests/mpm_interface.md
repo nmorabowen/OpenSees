@@ -393,10 +393,11 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   the factor, the start, whether a step was accepted with it, the classTag and dbTag of its series), then the three
   components of the velocity of the base. A pack below 12 restores with no rows and the base at rest. A restore in place
   replaces the rows of the live host by those of the pack; if the pack has none, one WARNING names the axes that lose
-  theirs. A series whose class the broker of the database cannot make (`Pulse`, `Ramp`, …) is refused at the save:
-  `ERROR LadrunoMPMPattern <tag> -- database save refused: the time series of `mpm baseAcceleration <axis>` (class <n>)
-  cannot be restored from a database …`. `mpm debug packVersion` takes 1 to 12; below 12 it is refused while there is a
-  row, and a row that comes after it makes the save write the current version with a WARNING.
+  theirs. A series whose class the broker of the database cannot make (`SimulatedRandomProcess`, …) is refused at the save,
+  the one of `mpm timeSeries` too: `ERROR LadrunoMPMPattern <tag> -- database save refused: the time series of `mpm
+  baseAcceleration <axis>` | `mpm timeSeries` (class <n>) cannot be restored from a database …`. `mpm debug packVersion`
+  takes 1 to 12; below 12 it is refused while there is a row or the base has a velocity, and a row that comes after it makes
+  the save write the current version with a WARNING.
 - **The end of a pack** (WP-1505, #1505). Every version is read to its last number and no further, and a stored length
   has to fit into what is left: `ERROR mpm restart pack -- version <v>, <n> numbers: it ends early | it has numbers
   left over (<k> read): refused as corrupt`. A version that adds fields must raise the number.
@@ -448,14 +449,16 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
 `mpm baseAcceleration <x|y|z> <tsTag> [-factor f] [-start t0]` gives one row per axis, in every driver that has rates
 (explicit, contact, route S, implicit, matrix-free implicit). The model is solved in the frame of the base:
 
-- **The force.** `a_d(t) = f s(t − t0)`, and 0 for t < t0. Every particle takes `−m a(t)`; the pore fluid of a two-phase
+- **The force.** `a_d(t) = f s(t − t0)`, and 0 for t < t0. A clock that ends less than 1e-9 max(1, |t0|) short of t0, the
+  round-off of a sum of steps, stands at t0, and no series is read before its 0. Every particle takes `−m a(t)`; the pore fluid of a two-phase
   body is driven by `b_f − a` too. `t` is the time at which the driver evaluates its loads: the end of the step or of the
   part of a step that is cut, the alpha time of `HHT` and `GeneralizedAlpha`. The factor of §6.2 does not scale it and
   `loadConst` does not freeze it.
 - **The velocity of the base** advances once per accepted step or part, from the committed time t_n to t_(n+1), by
   `(t_(n+1) − t_n) (a(t_n) + a(t_(n+1))) / 2`. No step reads it.
-- **What is relative to the base:** positions, velocities, momentum, kinetic energy, and the velocity on which
-  `mpm rayleigh`, `mpm damping local` and `mpm flip` act.
+- **What is relative to the base:** positions, velocities, accelerations, momentum, kinetic energy, and the velocity on which
+  `mpm rayleigh`, `mpm damping local` and `mpm flip` act. The absolute acceleration is `mpm particleData a` plus the first
+  values of `mpm info baseAcceleration`.
 - **`mpm reset`** keeps the rows, as it keeps gravity and the series; the velocity of the base is 0 again.
   `mpm baseAcceleration off` removes the rows and keeps the velocity.
 - **Queries:** `mpm info baseAcceleration` returns `a` per axis, then the velocity per axis, at the committed time; the
