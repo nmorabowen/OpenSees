@@ -300,6 +300,56 @@ def test_a4_a_cut_step_reads_the_record_at_the_end_of_each_part(ops):
         assert w <= 1e-9 if at else w > 1e-4, w
 
 
+def test_a4_a_yielding_slope_whose_steps_are_cut(ops):
+    """The same over a whole record, on a 3D slope that yields under its weight and a record along x and z. The solver is
+    held to 8 Newton iterations, so it cuts some steps and not others."""
+    from test_ladruno_mpm_coarse_grid import _slope3d
+    n, dt, g, cu = 8, 0.125, 9.81, 50.0
+    a = [30.0 * math.sin(0.9 * k) * min(1.0, k / 3.0) for k in range(n + 1)]
+
+    def solver(iters, gamma, beta):
+        ops.mpm("solver", "matrixFree", "-tol", 1e-6, "-maxIter", iters, "-krylov", 200, "-newmark", gamma, beta)
+
+    def run(parts=None, at=None):
+        """The state, the base velocity, the parts of each step, the cuts. at: by the loop over `mpm gravity`, with the
+        record's value at this fraction of each part, or at the end of the whole step ("step")"""
+        _slope3d()
+        solver(60, 0.6, 0.3025)                          # the weight, in ten long damped steps
+        for k in range(10):
+            ops.mpm("gravity", 0.0, 0.0, -0.1 * (k + 1) * g)
+            ops.mpm("analyze", 1, 0.25)
+        solver(8, 0.5, 0.25)
+        if at is None:
+            _series(ops, 31, a, dt)
+            ops.mpm("baseAcceleration", "x", 31, "-start", 2.5)
+            ops.mpm("baseAcceleration", "z", 31, "-start", 2.5, "-factor", 0.5)
+        cuts, done = int(ops.mpm("info", "retries")), []
+        for k in range(n):
+            before, t = len(_l(ops.mpm("info", "dtHistory"))), 0.0
+            for h in parts[k] if parts else [dt]:
+                if at is not None:
+                    s = 1.0 if at == "step" else (t + at * h) / dt
+                    q = (1.0 - s) * a[k] + s * a[k + 1]
+                    ops.mpm("gravity", -q, 0.0, -g - 0.5 * q)
+                ops.mpm("analyze", 1, h)
+                t += h
+            done.append(_l(ops.mpm("info", "dtHistory"))[before:])
+        return _state(ops), None if at is not None else _info(ops), done, int(ops.mpm("info", "retries")) - cuts
+
+    cut, base, parts, cuts = run()
+    assert cuts > 0 and 0 < sum(len(p) > 1 for p in parts) < n, "no step was cut, or all were: another deck is needed"
+    assert all(abs(sum(p) - dt) < 1e-15 for p in parts)
+    q = [cut["sig"][i:i + 6] for i in range(0, len(cut["sig"]), 6)]
+    mises = [math.sqrt(0.5 * ((s[0] - s[1]) ** 2 + (s[1] - s[2]) ** 2 + (s[2] - s[0]) ** 2)
+                       + 3.0 * (s[3] ** 2 + s[4] ** 2 + s[5] ** 2)) for s in q]
+    assert sum(m > 0.99 * math.sqrt(3.0) * cu for m in mises) > 0.5 * len(mises), "the slope hardly yields"
+
+    assert run(parts) == (cut, base, parts, 0)           # bit for bit
+    for at in (1.0, "step"):
+        w = _worst(run(parts, at)[0], cut)
+        assert w <= 1e-6 if at == 1.0 else w > 0.1, (at, w)
+
+
 # --------------------------------------------------------------------------- #
 #  A5: an elastic column on a rigid base                                      #
 # --------------------------------------------------------------------------- #
