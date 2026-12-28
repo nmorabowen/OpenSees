@@ -28,12 +28,13 @@
 //
 // The integrator is not the only one that writes a node mass. `restore` does it, `mass` does it, and a node that was removed and
 // made again has a new one; nobody tells the integrator. To subtract what was added once made negative masses there. So this
-// object keeps, for each node, the mass that it found (bare) and the one that it wrote (written), and it changes a node only
-// where the mass is the one of the two that it expects, but for rounding. Any other mass is somebody else's: it stays, and it is
-// the bare mass of the next set-up. Nothing is subtracted, so the bare mass comes back exactly.
+// object keeps, for each node, the mass that it found (bare), the diagonal that it added, and the sum that it wrote (written).
+// - Off: only where the node has `written`, bit for bit. `bare` is copied back, so nothing is rounded. Any other mass is
+//   somebody else's: it stays, and it is the bare mass of the next set-up.
+// - On again, for a run that goes on: also where the bare mass is another one by now.
 //
-// Who reads the mass of a node, changes it and writes it back needs hide() before and show() after (RemoveRecorder has them).
-// A script that does it with nodeMass gets the added part into the new bare mass.
+// Who reads the mass of a node, changes it and writes it back needs hide() before and show() after (RemoveRecorder,
+// LadrunoRigidBody). A script that does it with nodeMass gets the added part into the new bare mass.
 
 #ifndef LadrunoAddedNodeMass_h
 #define LadrunoAddedNodeMass_h
@@ -63,12 +64,8 @@ public:
         for (std::map<int, Vector>::const_iterator it = added.begin(); it != added.end(); ++it) {
             Node *node = domain->getNode(it->first);
             if (node == 0) continue;
-            nodes.push_back(NodeMass(it->first, node->getMass()));
-            Matrix &m = nodes.back().written;
-            const Vector &dm = it->second;
-            for (int k = 0; k < m.noRows() && k < dm.Size(); ++k)
-                m(k, k) += dm(k);
-            node->setMass(m);
+            nodes.push_back(NodeMass(it->first, it->second, node->getMass()));
+            node->setMass(nodes.back().written);
         }
     }
 
@@ -76,31 +73,32 @@ public:
     void takeOff()
     {
         for (size_t i = 0; i < nodes.size(); ++i)
-            this->change(nodes[i], nodes[i].written, nodes[i].bare);
+            this->off(nodes[i]);
         nodes.clear();
         theDomain = 0;
     }
 
-    // Around a save, which gets the bare masses, and around a change of them. show() changes only what hide() changed.
+    // Around a save, which gets the bare masses, and around a change of them. A node that had another mass than `written`
+    // before hide() keeps it: it has no added part, and show() gives it none.
     void hide()
     {
         for (size_t i = 0; i < nodes.size(); ++i)
-            nodes[i].hidden = this->change(nodes[i], nodes[i].written, nodes[i].bare);
+            nodes[i].hidden = this->off(nodes[i]);
     }
     void show()
     {
         for (size_t i = 0; i < nodes.size(); ++i) {
             if (nodes[i].hidden)
-                this->change(nodes[i], nodes[i].bare, nodes[i].written);
+                this->on(nodes[i]);
             nodes[i].hidden = false;
         }
     }
 
-    // After a restore, which wrote bare masses.
+    // After a restore, which can have written every node mass.
     void putBack()
     {
         for (size_t i = 0; i < nodes.size(); ++i)
-            this->change(nodes[i], nodes[i].bare, nodes[i].written);
+            this->on(nodes[i]);
     }
 
 private:
@@ -108,32 +106,52 @@ private:
     AddedNodeMass &operator=(const AddedNodeMass &);
 
     struct NodeMass {
-        NodeMass(int t, const Matrix &m) : tag(t), bare(m), written(m), hidden(false) {}
+        NodeMass(int t, const Vector &a, const Matrix &m) : tag(t), added(a), hidden(false) { this->setBare(m); }
+        void setBare(const Matrix &m)
+        {
+            bare = m;
+            written = m;
+            for (int k = 0; k < m.noRows() && k < added.Size(); ++k)
+                written(k, k) += added(k);
+        }
         int tag;
+        Vector added;
         Matrix bare;
         Matrix written;
         bool hidden;
     };
 
-    // The same but for rounding: a build before #1648 added and subtracted, and saved the last digits that this left.
-    static bool same(const Matrix &a, const Matrix &b)
+    static bool same(const Matrix &a, const Matrix &b, double tol)       // relative, for each entry
     {
         if (a.noRows() != b.noRows() || a.noCols() != b.noCols())
             return false;
         for (int i = 0; i < a.noRows(); ++i)
             for (int j = 0; j < a.noCols(); ++j) {
                 const double x = a(i, j), y = b(i, j);
-                if (!(std::fabs(x - y) <= 1.0e-12 * std::fmax(std::fabs(x), std::fabs(y))))
+                if (!(std::fabs(x - y) <= tol * std::fmax(std::fabs(x), std::fabs(y))))
                     return false;
             }
         return true;
     }
 
-    // True when the node had `from`; it has `to` then.
-    bool change(const NodeMass &n, const Matrix &from, const Matrix &to)
+    // True when the node had `written`.
+    bool off(const NodeMass &n)
     {
         Node *node = theDomain->getNode(n.tag);
-        return node != 0 && same(node->getMass(), from) && node->setMass(to) == 0;
+        return node != 0 && same(node->getMass(), n.written, 0.0) && node->setMass(n.bare) == 0;
+    }
+
+    // The node gets `written`. A mass that is neither `bare` nor `written` is the new bare one. The tolerance is for a database
+    // of a build before #1648: such a build added and subtracted, and saved the last digits that this left.
+    void on(NodeMass &n)
+    {
+        Node *node = theDomain->getNode(n.tag);
+        if (node == 0 || node->getMass().noRows() != n.bare.noRows())
+            return;
+        const Matrix &m = node->getMass();
+        if (!same(m, n.bare, 1.0e-12) && !same(m, n.written, 1.0e-12))
+            n.setBare(m);
+        node->setMass(n.written);
     }
 
     Domain *theDomain;             // 0: nothing is on the nodes
