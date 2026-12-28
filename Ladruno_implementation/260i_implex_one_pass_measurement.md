@@ -279,9 +279,6 @@ residual call comes last and leaves both `Q_residual` and the condensation matri
 3. **No other call in between that clears it.** With `betaK0` the residual asks for the initial stiffness and `Q_residual` is lost, also after #1570 **[C]**, not measured
    here.
 4. **A check that sees the internal residual**, if the algorithm checks at all. The global one does not.
-5. **Each residual used once.** `AGQIupdate` does not clear `Q_residual` after using it. With `Linear`, the last update of a step and the first update of the next one follow each other with
-   no other call in between, so the same correction is applied twice **[C]**. The next solve repairs it, which is why the table shows no error, but the
-   trial strains in between are wrong.
 
 **Which stress for the next step.** After a commit the concrete returns the implicit stress and still the old tangent, until its next trial strain **[C]**. If the step starts with an update
 (`Newmark`), the tangent call already sees the new extrapolated stress, and `Q_residual` must come from that. If it does not (`LoadControl`), the global residual uses the
@@ -290,5 +287,15 @@ internal equations, and the element does not need to iterate on them itself.
 
 Elastic default shells, such as those outside the core of the building, are not affected: their law does not change between steps, so the internal residual
 stays zero **[C]**.
+
+**Displacement control closes in one solve too.** S wall, linear drilling, `DisplacementControl` with `Linear` against `ModifiedNewton` with `NormDispIncr` 1e-9, worst of 17 steps **[M]**:
+
+| Bars | Default shells | `-noeas` |
+|---|---:|---:|
+| `Hysteretic` | **4.8e-3**, from step 11 on | 1.1e-14 |
+| `ASDSteel1D -implex` | 6.2e-15 | 9.0e-15 |
+| elastic | 6.1e-15 | 1.2e-14 |
+
+So the error in the first row comes from bars that change branch inside a step, not from the enhanced strains.
 
 No code should rely on the order of the calls in `Linear`: it works today by accident of that order, and #1573 will change it.
