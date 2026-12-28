@@ -3257,7 +3257,8 @@ def test_gate_reader_refuses_a_withdrawn_version_on_disk(tmp_path):
     with pytest.raises(lc.Refusal) as error:
         lc.read_gate_certificate(path)
     assert error.value.code == "checker_withdrawn"
-    assert ("ladruno-limit-checker", "0.2.0") in ct.WITHDRAWN_CHECKERS and lc.CHECKER_VERSION == "0.3.1"
+    assert ("ladruno-limit-checker", "0.2.0") in ct.WITHDRAWN_CHECKERS and lc.CHECKER_VERSION == "0.3.2"
+    assert ("ladruno-limit-checker", "0.3.1") not in ct.WITHDRAWN_CHECKERS, "0.3.2 changes no rule: records of 0.3.1 stay valid"
 
 
 @pytest.mark.parametrize("change", [

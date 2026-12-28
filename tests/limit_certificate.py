@@ -40,6 +40,10 @@ doubles and, where rounding decides, in double-double arithmetic. ``SkippedRows`
 a numerical proof skips only when it looks like the identity 0 = 0. A breakdown after the documents are read is a refusal
 record, and ``gate_failures`` applies every form rule to a record, its checker's version included (19.6.5).
 
+Version 0.3.2 changes the cost of a check and no rule. A sparse factorisation takes the better of two elimination orders
+(``elimination_order``). kappa_eq is proved for the scales of the candidate and of the final field, not for those of the
+interior field of a repair, which ``InteriorSolver`` projects and the residuals judge.
+
 Uses the standard library, numpy and scipy. ``tests/test_limit_certificate.py`` cross-checks every table held
 here against the contract test.
 """
@@ -55,7 +59,7 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 CHECKER_NAME = "ladruno-limit-checker"
-CHECKER_VERSION = "0.3.1"
+CHECKER_VERSION = "0.3.2"
 # Interface 15.6, amendment 6 item K: every record that names one of these is invalid.
 WITHDRAWN_CHECKERS = (("ladruno-limit-checker", "0.1.0"), ("ladruno-limit-checker", "0.2.0"), ("ladruno-limit-checker", "0.3.0"))
 SCHEMA_FIXTURE_CHECKER = "schema-fixture"
@@ -2815,6 +2819,7 @@ def project(system, scale, x, zero, conditioning):
     """Literal zeros, then the scaled minimum-norm correction with iterative refinement (interface 17.3 step 2).
 
     The correction solves the enforced rows; omega, which says when to stop, is that of the original rows (17.1).
+    ``conditioning`` is the solver in these scales: a proved Conditioning, or the InteriorSolver of an interior field.
     Returns the field, its omega and the number of sweeps."""
     x = np.where(zero, 0.0, x)
     omega = system.omega(x, scale)
