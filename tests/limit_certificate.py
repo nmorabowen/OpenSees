@@ -2406,7 +2406,8 @@ def smallest_cut(graph, weight, near, far):
 
 
 def nested_dissection(pattern, leaf=ND_LEAF, split=cut_split):
-    """A fill-reducing order of a symmetric pattern and its separator tree, by nested dissection.
+    """A fill-reducing order of a symmetric pattern and its separator tree, by nested dissection. An entry that a rounded sum has
+    left on one side of the diagonal only is an edge too.
 
     ``split`` gives the separator of a connected piece, ``cut_split`` or ``level_split``. Removing it leaves two pieces with
     no edge between them, so every vertex is adjacent only to vertices of its own subtree and of its ancestors' separators:
@@ -2421,6 +2422,7 @@ def nested_dissection(pattern, leaf=ND_LEAF, split=cut_split):
     graph.setdiag(0.0)
     graph.eliminate_zeros()         # neither the diagonal nor a stored zero is an edge
     graph.data = np.ones_like(graph.data)
+    graph = graph.maximum(graph.T)
     nodes, parents, children = [], [], []
     # Dense vertices (degree far above the rest: footing-resultant rows, rows sharing the footing unknowns) collapse the
     # BFS levels, so they are set aside as one root node, ordered last, above every other piece (AMD's dense rows).
@@ -2497,6 +2499,10 @@ def nested_dissection(pattern, leaf=ND_LEAF, split=cut_split):
 
 def symbolic_pass(matrix, order):
     """What a multifrontal factorisation of ``matrix`` in this order will hold, before anything is allocated for it.
+
+    This pass and the numeric one read the entries on and below the diagonal of P K P^T, without the stored zeros, and the graph
+    of the order has an edge for each. Which of two sides that differ by a rounding is read does not matter: the error bound of
+    the normal matrix covers both.
 
     Returns (P K P^T, children of each node, height of each node, rows below the pivots of each front, peak bytes). The peak is
     the number the memory guard compares with its limit, and the number by which ``elimination_order`` chooses. It is an

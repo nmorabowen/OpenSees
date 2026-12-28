@@ -587,6 +587,30 @@ def test_no_entry_joins_two_separated_pieces(split):
     assert np.array_equal(path[0], zeros[0]) and path[1] == zeros[1], "a stored zero is no edge"
 
 
+def test_entry_on_one_side_of_the_diagonal_is_an_edge():
+    """0.3.2: a sum of products can round to zero on one side of the diagonal and not on the other. The order is that of the
+    symmetric pattern whichever side is left, for one entry and for all of them, so no piece hides an entry from another. The
+    factor is that of the entries on and below the diagonal, the ones that the symbolic pass has counted."""
+    import scipy.sparse as sp
+    rng = np.random.default_rng(3)
+    for name, matrix in symmetric_patterns().items():
+        whole, below = sp.coo_matrix(matrix), np.tri(*matrix.shape, dtype=bool)
+        either = rng.random(matrix.shape) < 0.5
+        expected = [lc.nested_dissection(matrix, 4, split) for split in (lc.cut_split, lc.level_split)]
+        for gone in (below, np.where(below, ~either.T, either)):            # one side of each pair, the lower one or either
+            side = whole.copy()
+            side.data[(whole.row != whole.col) & gone[whole.row, whole.col]] = 0.0
+            side = side.tocsc()                                                                 # the zeros stay stored
+            for split, one in zip((lc.cut_split, lc.level_split), expected):
+                order = lc.nested_dissection(side, 4, split)
+                assert np.array_equal(order[0], one[0]) and order[1] == one[1], name
+                if matrix.shape[0]:
+                    factor = lc.FrontalLDL(side, order)
+                    lower, read = factor.lower_factor().toarray(), np.tril(side.toarray()[np.ix_(factor.perm, factor.perm)])
+                    error = lower @ np.diag(factor.d) @ lower.T - read - np.tril(read, -1).T
+                    assert np.abs(error).max() <= 1e-12 * np.abs(read).max() and factor.negative == 0, name
+
+
 def test_splitting_rules_on_graphs_drawn_by_hand(monkeypatch):
     """0.3.2: each rule picks what its docstring says. A poorer pick would be valid too, and cost memory only."""
     def edges(n, i, j):
