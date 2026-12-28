@@ -3663,7 +3663,9 @@ Domain::sendSelf(int cTag, Channel &theChannel)
   numMPs = theMPs->getNumComponents();  
   numEQs = theEQs->getNumComponents();  
   numLPs = theLoadPatterns->getNumComponents();
-  numParam = theParameters->getNumComponents();
+  // Ladruno #1252: a database holds no Parameters. None came back from one: an ElementParameter sends its name through sendMsg, which a
+  // FileDatastore does not have, and all of them send under one database tag; the other kinds send nothing, or under a wrong number
+  numParam = (theChannel.isDatastore() == 1) ? 0 : theParameters->getNumComponents();
 
   // Ladruno (ADR-78 P2): 17 -> 19. Slot 17 carries the packed size of the contact
   // engine's DEFINITIONS Vector (0 = no engine / nothing declared), slot 18 its
@@ -4083,7 +4085,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
   // send the parameters
   Parameter *theParam;
   ParameterIter &theParams = this->getParameters();
-  while ((theParam = theParams()) != 0) {
+  while (toDatabase == false && (theParam = theParams()) != 0) {   // Ladruno #1252
     if (theParam->sendSelf(commitTag, theChannel) < 0) {
       opserr << "Domain::send - Parameter with tag " << theParam->getTag() << " failed in sendSelf\n";
       return -12;
@@ -4105,7 +4107,8 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 }
 
 
-// Ladruno #1541: does the Domain hold the components of the save? Parameters are not asked: a restore in place keeps the user's own.
+// Ladruno #1541: does the Domain hold the components of the save? Parameters are not asked: a database holds none (#1252), and a restore in
+// place keeps the user's own.
 static bool
 ladrunoSameModel(Domain &theDomain, const ID &domainData, int listKey, int listTag, Channel &theChannel)
 {
@@ -4520,7 +4523,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     }
 
 
-    int numParameters = domainData(11);
+    int numParameters = (theChannel.isDatastore() == 1) ? 0 : domainData(11);   // Ladruno #1252: also when an older build wrote some
     int dbParameters = domainData(12);
 
     if (numParameters != 0) {
@@ -4642,7 +4645,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
     Parameter *theParam;
     ParameterIter &theParams = this->getParameters();
-    while ((theParam = theParams()) != 0) {
+    while (theChannel.isDatastore() != 1 && (theParam = theParams()) != 0) {   // Ladruno #1252
       if (theParam->recvSelf(commitTag, theChannel, theBroker) < 0) {
 	opserr << "Domain::recv - Parameter with tag" << theParam->getTag() << " failed in recvSelf";
 	return -12;
