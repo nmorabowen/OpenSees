@@ -11191,10 +11191,14 @@ getParamValue(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **ar
   }
 
   Parameter *theEle = theDomain.getParameter(paramTag);
+  if (theEle == 0) {   // Ladruno #1630: e.g. after a restore, a database holds no Parameters
+    opserr << "WARNING getParamValue -- parameter " << paramTag << " is not found\n";
+    return TCL_ERROR;
+  }
 
-  char buffer[40];
+  char buffer[400];   // Ladruno #1630: the largest double has 309 digits before the point
 
-  sprintf(buffer, "%35.20f", theEle->getValue());
+  snprintf(buffer, sizeof(buffer), "%35.20f", theEle->getValue());
   Tcl_SetResult(interp, buffer, TCL_VOLATILE);
 
   return TCL_OK;
