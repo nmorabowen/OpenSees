@@ -433,7 +433,7 @@ LadrunoMPMPattern::particleResponse(const std::vector<std::string> &args, bool s
                   " stress. Until the next step it answers that and what follows from it, not the extrapolated stress of"
                   " the run (`mpm particleData sig` has it), and implexError can read 0\n";
       // the stress of LadrunoSANISAND is the one of the run with -implex too, the error of its last step is in no record
-      if ((args[0] == "implexError" || args[0] == "implexDetail") &&
+      if ((args[0] == "implexError" || args[0] == "ImplexError" || args[0] == "implexDetail" || args[0] == "ImplexDetail") &&
           any([this](NDMaterial *m) { return m != 0 && stepped && isSanisandTag(m->getClassTag()) &&
                                              static_cast<LadrunoSANISAND *>(m)->getLadrunoImplexOptions().enabled &&
                                              LadrunoSANISAND::ladrunoStageFlag() != 0; }))
