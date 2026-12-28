@@ -35,6 +35,8 @@
 #include <OPS_Globals.h>
 #include <ID.h>
 #include <iostream>
+#include <cmath>       // Ladruno WP-260g: std::ldexp
+#include <cstring>     // Ladruno WP-260g: std::strstr
 
 #define ICNTL(I) icntl[(I)-1] /* macro s.t. indices match documentation */
 #define CNTL(I)  cntl[(I)-1]  /* Ladruno ADR-75 P2: same for the real controls */
@@ -62,6 +64,22 @@ MumpsParallelSolver::MumpsParallelSolver(int ICNTL7, int ICNTL14,
   precision = 0;       // Ladruno WP-194: double unless -precision single
   refineSteps = 0;
   theMixed = 0;
+  // Ladruno WP-260g: gmres mode off until setMixedOptions(); FP64 fallback idle
+  mixedGmres = 0;
+  mixedRuiz = 1;
+  mixedOmegaGuard = defaultOmegaGuard();
+  mixedRestart = defaultGmresRestart();
+  mixedNeedsAnalysis = true;
+  fp64Active = false;
+  fp64Sticky = false;
+  tangentFellBack = false;
+  consecutiveFallbacks = 0;
+  nFp64Fallbacks = 0;
+  nDmumpsFac = 0;
+  nDmumpsSolve = 0;
+  tPreFactorWaitSum = 0.0;
+  tFactorPureSum = 0.0;
+  tSolveSumTotal = 0.0;
 }
 
 MumpsParallelSolver::MumpsParallelSolver(int mpi_comm, int ICNTL7, int ICNTL14,
@@ -82,6 +100,22 @@ MumpsParallelSolver::MumpsParallelSolver(int mpi_comm, int ICNTL7, int ICNTL14,
   precision = 0;       // Ladruno WP-194: double unless -precision single
   refineSteps = 0;
   theMixed = 0;
+  // Ladruno WP-260g: gmres mode off until setMixedOptions(); FP64 fallback idle
+  mixedGmres = 0;
+  mixedRuiz = 1;
+  mixedOmegaGuard = defaultOmegaGuard();
+  mixedRestart = defaultGmresRestart();
+  mixedNeedsAnalysis = true;
+  fp64Active = false;
+  fp64Sticky = false;
+  tangentFellBack = false;
+  consecutiveFallbacks = 0;
+  nFp64Fallbacks = 0;
+  nDmumpsFac = 0;
+  nDmumpsSolve = 0;
+  tPreFactorWaitSum = 0.0;
+  tFactorPureSum = 0.0;
+  tSolveSumTotal = 0.0;
 }
 
 // Ladruno ADR43 P3a: point MUMPS at an arbitrary communicator. Any existing
@@ -107,6 +141,7 @@ MumpsParallelSolver::setCommunicator(MPI_Comm comm)
 
   theComm = comm;
   needsSetSize = true;
+  mixedNeedsAnalysis = true;   // Ladruno WP-260g
 
   // A factorization from the old comm is meaningless on the new one; without
   // this, a reconfigure-after-solve with no intervening zeroA() would issue a
@@ -127,9 +162,18 @@ MumpsParallelSolver::reportSolveTail(void)
     return;
   // Not collective on purpose: teardown order across ranks is not guaranteed,
   // so this reports rank 0's own time (no max over ranks).
-  if (rank == 0)
+  if (rank == 0) {
     opserr << "MUMPS solve tail: t_solve s (rank 0, n) = " << tSolveSum << ", "
 	   << nSolveSum << "\n";
+    // Ladruno WP-260g/P1: run totals of the DMUMPS path (the A/B arm numbers)
+    if (nDmumpsFac > 0)
+      opserr << "MUMPS DMUMPS summary (rank 0):\n"
+	     << "  n_dmumps_fac                 = " << nDmumpsFac << "\n"
+	     << "  n_dmumps_solve               = " << nDmumpsSolve << "\n"
+	     << "  t_pre_factor_wait_sum s (r0) = " << tPreFactorWaitSum << "\n"
+	     << "  t_factor_pure_sum s (r0)     = " << tFactorPureSum << "\n"
+	     << "  t_solve_sum s (r0)           = " << tSolveSumTotal << "\n";
+  }
   tSolveSum = 0.0;
   nSolveSum = 0;
 }
@@ -141,7 +185,11 @@ MumpsParallelSolver::~MumpsParallelSolver()
   MPI_Finalized(&mpiFinal);
   if (!mpiFinal)
     reportSolveTail();
-  id.job=-2; 
+  // Ladruno WP-260g: the fallback record, whether or not it ever fired
+  if (!mpiFinal && precision != 0 && mixedGmres != 0 && commRank() == 0)
+    opserr << "MUMPS mixed FP64 fallbacks (rank 0): n_fp64_fallbacks = " << nFp64Fallbacks
+	   << ", fp64_for_rest_of_run = " << (fp64Sticky ? 1 : 0) << "\n";
+  id.job=-2;
   if (init == true)
     dmumps_c(&id); /* Terminate instance */
 #ifdef _LADRUNO_SMUMPS
@@ -328,11 +376,22 @@ MumpsParallelSolver::solveAfterInitialization(void)
     // JOB=3, which is what MUMPS defines JOB=5 to be) so each phase can be
     // timed. With stats off the single JOB=5 call is unchanged.
     double tFactor = 0.0;
+    double tPreWait = 0.0;      // Ladruno WP-260g/P1: wait for the slowest rank's
+    double tFactorPure = 0.0;   // assembly, separated from the factorization
     if (printStats != 0) {
+      double tb0 = MPI_Wtime();
+      MPI_Barrier(theComm);
+      double tb1 = MPI_Wtime();
+      tPreWait = tb1 - tb0;
       id.job = 2;
-      double t0 = MPI_Wtime();
       dmumps_c(&id);
-      tFactor = MPI_Wtime() - t0;
+      tFactorPure = MPI_Wtime() - tb1;
+      tFactor = tPreWait + tFactorPure;
+      if (id.infog[0] >= 0) {
+	nDmumpsFac++;
+	tPreFactorWaitSum += tPreWait;
+	tFactorPureSum += tFactorPure;
+      }
     } else {
       id.job = 5;
       dmumps_c(&id);
@@ -349,8 +408,12 @@ MumpsParallelSolver::solveAfterInitialization(void)
     // collective-safe) so a failed JOB=2 does not print garbage stats.
     if (printStats != 0 && id.infog[0] >= 0) {
       // WP-190: collective max over ranks; outside the rank-0 guard.
-      double tmax[3] = { tAnalysis, tFactor, tSolveSum };
-      MPI_Allreduce(MPI_IN_PLACE, tmax, 3, MPI_DOUBLE, MPI_MAX, theComm);
+      // Ladruno WP-260g/P1: + the barrier wait and the pure factorization
+      // (max, and min below), as the SMUMPS block prints them.
+      double tmax[5] = { tAnalysis, tFactor, tSolveSum, tPreWait, tFactorPure };
+      MPI_Allreduce(MPI_IN_PLACE, tmax, 5, MPI_DOUBLE, MPI_MAX, theComm);
+      double tmin[2] = { tPreWait, tFactorPure };
+      MPI_Allreduce(MPI_IN_PLACE, tmin, 2, MPI_DOUBLE, MPI_MIN, theComm);
       int nSolves = nSolveSum;
       bool hadAnalysis = (tmax[0] >= 0.0);
       tAnalysis = -1.0;
@@ -381,6 +444,10 @@ MumpsParallelSolver::solveAfterInitialization(void)
       // previous print. A reused (skipped) factorization prints nothing.
       if (hadAnalysis)
 	opserr << "  t_analysis s (max)  = " << tmax[0] << "\n";
+      opserr << "  t_pre_factor_wait s (min/max/r0) = "
+	     << tmin[0] << " / " << tmax[3] << " / " << tPreWait << "\n";
+      opserr << "  t_factor_pure s (min/max/r0)     = "
+	     << tmin[1] << " / " << tmax[4] << " / " << tFactorPure << "\n";
       opserr << "  t_factor s (max)    = " << tmax[1] << "\n";
       opserr << "  t_solve s (max, n)  = " << tmax[2] << ", " << nSolves << "\n";
       }
@@ -391,8 +458,11 @@ MumpsParallelSolver::solveAfterInitialization(void)
       id.job = 3;
       double t0 = MPI_Wtime();
       dmumps_c(&id);
-      tSolveSum += MPI_Wtime() - t0;
+      double dt = MPI_Wtime() - t0;
+      tSolveSum += dt;
       nSolveSum++;
+      tSolveSumTotal += dt;       // Ladruno WP-260g/P1 run totals
+      nDmumpsSolve++;
     }
 
   } else {
@@ -402,8 +472,11 @@ MumpsParallelSolver::solveAfterInitialization(void)
     double t0 = (printStats != 0) ? MPI_Wtime() : 0.0;   // WP-190
     dmumps_c(&id);
     if (printStats != 0) {
-      tSolveSum += MPI_Wtime() - t0;
+      double dt = MPI_Wtime() - t0;
+      tSolveSum += dt;
       nSolveSum++;
+      tSolveSumTotal += dt;       // Ladruno WP-260g/P1 run totals
+      nDmumpsSolve++;
     }
   }	
 
@@ -466,6 +539,7 @@ int
 MumpsParallelSolver::setSize(void)
 {
   needsSetSize = true;
+  mixedNeedsAnalysis = true;   // Ladruno WP-260g: SMUMPS keeps its own flag
   return 0;
 }
 
@@ -495,6 +569,18 @@ MumpsParallelSolver::sendSelf(int cTag, Channel &theChannel)
   precData(1) = refineSteps;
   theChannel.sendID(0, cTag, precData);
 
+  // Ladruno WP-260g: the -refine gmres options ride after precision, else the
+  // SP subordinates would run k=0 with a different guard, Ruiz or restart than
+  // P0 -- and the GMRES-IR / fallback decisions are collective.
+  ID mixData(3);
+  mixData(0) = mixedGmres;
+  mixData(1) = mixedRuiz;
+  mixData(2) = mixedRestart;
+  theChannel.sendID(0, cTag, mixData);
+  Vector mixGuard(1);
+  mixGuard(0) = mixedOmegaGuard;
+  theChannel.sendVector(0, cTag, mixGuard);
+
   return 0;
 }
 
@@ -521,6 +607,15 @@ MumpsParallelSolver::recvSelf(int ctag,
   ID precData(2);
   theChannel.recvID(0, ctag, precData);
   if (this->setPrecision(precData(0), precData(1)) < 0)
+    return -1;
+
+  // Ladruno WP-260g: mirror of sendSelf
+  ID mixData(3);
+  theChannel.recvID(0, ctag, mixData);
+  Vector mixGuard(1);
+  theChannel.recvVector(0, ctag, mixGuard);
+  if (precData(0) != 0 &&
+      this->setMixedOptions(mixData(0), mixData(1), mixGuard(0), mixData(2)) < 0)
     return -1;
 
   return 0;
@@ -558,6 +653,9 @@ MumpsParallelSolver::setPrecision(int single, int refine)
 #endif
     precision = 0;
     refineSteps = 0;
+    mixedGmres = 0;               // Ladruno WP-260g: double precision has no k=0 path
+    fp64Active = false;
+    fp64Sticky = false;
     // Ladruno WP-260a (R15-1): hold the invariant "irn1/jcn1 are valid
     // whenever needsSetSize is false" by construction so initializeMumps()
     // rebuilds them (and re-analyses DMUMPS) after a switch back to double.
@@ -572,6 +670,11 @@ MumpsParallelSolver::setPrecision(int single, int refine)
   precision = 1;
   refineSteps = refine;
   needsSetSize = true;
+  mixedNeedsAnalysis = true;      // Ladruno WP-260g
+  fp64Active = false;
+  fp64Sticky = false;
+  tangentFellBack = false;
+  consecutiveFallbacks = 0;
   // Ladruno WP-260a: mixed path keeps its own SMUMPS buffers; release DMUMPS 1-based copies.
   std::vector<int>().swap(irn1);
   std::vector<int>().swap(jcn1);
@@ -585,30 +688,178 @@ MumpsParallelSolver::setPrecision(int single, int refine)
 #endif
 }
 
+double
+MumpsParallelSolver::defaultOmegaGuard(void)
+{
+  // Ladruno WP-260g: tau = sqrt(u_single) = 2^-12 ~ 2.44e-4, with u_single =
+  // 2^-24 the float unit roundoff. A k=0 solve with an FP32 LU of the
+  // equilibrated matrix has omega ~ g * u_single (g the growth / conditioning
+  // amplification); accepting while omega <= u_single^(1/2) accepts while
+  // g <= u_single^(-1/2), i.e. while at least half of the float significand
+  // survives the factorization. The same bound applies to a fresh solve and to
+  // a solve against a reused (WP-188) factor: omega is measured against the
+  // matrix in the SOE either way. ADR-194 section 8 has the derivation.
+  return std::ldexp(1.0, -12);
+}
+
+int
+MumpsParallelSolver::setMixedOptions(int gmresMode, int useRuiz, double omegaGuard,
+				     int gmresRestart)
+{
+  if (!(omegaGuard > 0.0) || !std::isfinite(omegaGuard)) {
+    opserr << "WARNING MumpsParallelSolver -omegaGuard must be positive and finite\n";
+    return -1;
+  }
+  if (gmresRestart < 1) {
+    opserr << "WARNING MumpsParallelSolver -gmresRestart must be >= 1\n";
+    return -1;
+  }
+  if (gmresMode != 0 && precision == 0) {
+    opserr << "WARNING MumpsParallelSolver -refine gmres needs -precision single\n";
+    return -1;
+  }
+  mixedGmres = (gmresMode != 0) ? 1 : 0;
+  mixedRuiz = (useRuiz != 0) ? 1 : 0;
+  mixedOmegaGuard = omegaGuard;
+  mixedRestart = gmresRestart;
+  // the float matrix depends on the Ruiz choice: analyse and factor afresh
+  mixedNeedsAnalysis = true;
+  needsSetSize = true;
+  fp64Active = false;
+  fp64Sticky = false;
+  tangentFellBack = false;
+  consecutiveFallbacks = 0;
+  if (theMumpsSOE != 0)
+    theMumpsSOE->factored = false;
+  return 0;
+}
+
+int
+MumpsParallelSolver::commRank(void) const
+{
+  // the DMUMPS `rank` member is only set by initializeMumps(), which the
+  // mixed path never calls unless it falls back
+  int r = 0;
+  MPI_Comm_rank(theComm, &r);
+  return r;
+}
+
+void
+MumpsParallelSolver::releaseDmumps(void)
+{
+  // Ladruno WP-260g: the FP64 instance is only a guest for one tangent; free
+  // its factor before SMUMPS factors again, so the two never coexist.
+  if (init == true) {
+    id.job = -2;
+    dmumps_c(&id);
+    init = false;
+  }
+  needsSetSize = true;
+  std::vector<int>().swap(irn1);
+  std::vector<int>().swap(jcn1);
+}
+
+int
+MumpsParallelSolver::solveFp64(void)
+{
+  int r = initializeMumps();
+  if (r != 0)
+    return r;
+  return solveAfterInitialization();
+}
+
 int
 MumpsParallelSolver::solveMixed(void)
 {
 #ifdef _LADRUNO_SMUMPS
   if (theMixed == 0 || theMumpsSOE == 0)
     return -1;
-  if (needsSetSize) {
-    theMixed->requestAnalysis();
-    needsSetSize = false;
-  }
+
   LadrunoMumpsControls c;
   c.icntl7 = icntl7;
   c.icntl14 = icntl14;
   c.icntl35 = icntl35;
   c.cntl7 = cntl7;
   c.printStats = printStats;
+  c.gmresMode = mixedGmres;
+  c.useRuiz = mixedRuiz;
+  c.omegaGuard = mixedOmegaGuard;
+  c.gmresRestart = mixedRestart;
+
+  if (mixedGmres == 0) {
+    // WP-194 classical -refine k: unchanged
+    if (needsSetSize) {
+      theMixed->requestAnalysis();
+      needsSetSize = false;
+    }
+    bool factored = theMumpsSOE->factored;
+    int res = theMixed->solve(theComm, theMumpsSOE->matType, theMumpsSOE->size,
+			      theMumpsSOE->nnz, theMumpsSOE->rowA, theMumpsSOE->colA,
+			      theMumpsSOE->A, theMumpsSOE->B, theMumpsSOE->X,
+			      factored, c);
+    theMumpsSOE->factored = factored;
+    if (res < 0) {
+      // the next solve analyses and factors from scratch
+      theMixed->requestAnalysis();
+      theMumpsSOE->factored = false;
+    }
+    return res;
+  }
+
+  // ---- Ladruno WP-260g: k = 0 + omega guard + GMRES-IR, FP64 as the last resort.
+  // DMUMPS uses needsSetSize; SMUMPS uses mixedNeedsAnalysis.
+  if (fp64Sticky)
+    return solveFp64();
+
   bool factored = theMumpsSOE->factored;
+  if (fp64Active) {
+    if (factored)
+      return solveFp64();          // the rest of the tangent that fell back
+    releaseDmumps();               // new tangent: back to SMUMPS
+    fp64Active = false;
+  }
+  if (!factored) {                 // a new tangent starts
+    if (!tangentFellBack)
+      consecutiveFallbacks = 0;
+    tangentFellBack = false;
+  }
+
+  if (mixedNeedsAnalysis) {
+    theMixed->requestAnalysis();
+    mixedNeedsAnalysis = false;
+  }
   int res = theMixed->solve(theComm, theMumpsSOE->matType, theMumpsSOE->size,
 			    theMumpsSOE->nnz, theMumpsSOE->rowA, theMumpsSOE->colA,
 			    theMumpsSOE->A, theMumpsSOE->B, theMumpsSOE->X,
 			    factored, c);
   theMumpsSOE->factored = factored;
+
+  if (res == LADRUNO_MIXED_NEED_FP64) {
+    // collective: every rank reaches the same verdict (omega and MUMPS INFOG
+    // are global). Free the SMUMPS factor first, then factor in FP64.
+    const char *why = theMixed->lastFallbackReason();
+    double om = theMixed->lastOmega();
+    nFp64Fallbacks++;
+    consecutiveFallbacks++;
+    tangentFellBack = true;
+    theMixed->release();
+    mixedNeedsAnalysis = true;
+    if (consecutiveFallbacks >= kFp64StickyAfter)
+      fp64Sticky = true;
+    if (commRank() == 0) {
+      opserr << "MUMPS mixed: FP64 fallback #" << nFp64Fallbacks << " (reason=" << why;
+      if (std::strstr(why, "omega") != 0)
+	opserr << ", omega=" << om;
+      opserr << ") -- SMUMPS factor released, solving this tangent with DMUMPS\n";
+      if (fp64Sticky)
+	opserr << "MUMPS mixed: " << consecutiveFallbacks
+	       << " consecutive tangents fell back -- DMUMPS for the rest of the run\n";
+    }
+    fp64Active = true;
+    theMumpsSOE->factored = false;
+    return solveFp64();
+  }
   if (res < 0) {
-    // the next solve analyses and factors from scratch
     theMixed->requestAnalysis();
     theMumpsSOE->factored = false;
   }
@@ -617,16 +868,3 @@ MumpsParallelSolver::solveMixed(void)
   return -1;
 #endif
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
