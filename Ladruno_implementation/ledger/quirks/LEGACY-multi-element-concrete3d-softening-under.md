@@ -96,4 +96,7 @@ sentinels + verify cached tag→pointer identity before any virtual call through
 object, rebuild on mismatch (EnergyBalanceRecorder P2.1). Key ALL membership maps by TAG,
 never by pointer — a freed pointer can be REUSED by a new allocation and silently inherit the
 old binning. Note the count sentinel alone is blind to remove-then-readd-same-tag (counts
-restore); the tag→pointer identity check is what catches it.
+restore); the tag→pointer identity check is what catches it. **Follow-up (WP-1528, #1589):**
+tag plus pointer is not enough because a freed address can be reused by a new allocation;
+compare the monotonic `Domain` serial number (`getLadrunoSerial()` / `getLadrunoNextSerial()`)
+instead.

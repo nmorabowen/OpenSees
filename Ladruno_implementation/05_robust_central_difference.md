@@ -163,11 +163,13 @@ It does **not** solve for `a₀` — Δt is unset and the SOE is unfactored ther
   existed at the last commit and its committed `(u, v)` matches the integrator's committed
   `(Ut, Vfull)` bit for bit (independent of equation numbering). On a kept change,
   `(Vhalf, Aprev, dt_old, prevKE, cflStepCount)` survive and `LadrunoProjection` forms the mass
-  tangent and calls `buildMass()` before the first solve. Only with `-cfl`, after any model
+  tangent and calls `buildMass()` before the first solve. Only when the critical step is
+  calculated (`-cfl`, `-cflAbort`, `-tangent` or `-recompute`), after any model
   change (whether state was kept or not), the next `newStep()` compares `dt` against the new
   limit and warns once when `dt` exceeds it and the limit is smaller than the one last reported
   — or each time with `-verbose`, surviving `revertToLastStep()`, without touching `-recompute`'s
-  step counter. Any mismatch (`reset`, `restore`, `setNodeVel`, new node, removed `fix`, or a
+  step counter; the first step that is compared uses the mark up, also when the solution then
+  refuses that step. Any mismatch (`reset`, `restore`, `setNodeVel`, new node, removed `fix`, or a
   prior failed step) starts anew via the starter.
   **Limits:** (a) parallel systems of equations (`MumpsParallel`, `MPIDiagonal`, `Distributed*`,
   `Petsc`) always start anew so ranks never diverge on the collective starter solve; (b)

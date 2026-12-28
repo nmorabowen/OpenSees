@@ -246,10 +246,12 @@ suppress inertia in the residual).
   times the acceleration jump once per change and keeps that error, and `modalDamping` with
   equation reordering still drifts in `setupModal()`, `#1594`), and run the $\Delta t_{cr}$
   eigensolve unconditionally (so the query is valid pre-analyze).
-- `newStep(dt)` — fresh starts run the starter; only with `-cfl`, after any model change
+- `newStep(dt)` — fresh starts run the starter; only when the critical step is calculated
+  (`-cfl`, `-cflAbort`, `-tangent` or `-recompute`), after any model change
   (kept or fresh), compares `dt` against the new limit and warns once when `dt` exceeds it and
   the limit is smaller than the one last reported (or each time with `-verbose`, surviving
-  `revertToLastStep()`, without touching `-recompute`'s count); under `LadrunoProjection`,
+  `revertToLastStep()`, without touching `-recompute`'s count; the first step that is compared
+  uses the mark up, also when the solution then refuses that step); under `LadrunoProjection`,
   forms the mass tangent and calls `buildMass()` before the first
   solve; then advance `Vhalf += dtHalf*Aprev; Ut += dt*Vhalf` with `dtHalf = 0.5*(dtOld + dt)`
   when the step changes from the last committed step `dtOld` (WP-1528 R5, `#1528`), set trial

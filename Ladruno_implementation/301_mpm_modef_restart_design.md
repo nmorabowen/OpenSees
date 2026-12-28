@@ -96,7 +96,9 @@ clears `eng.contact` and calls `eng.contactResetTallies()`, so a live host never
 
 **Round 4 (the ready-flip critic).** Two conditions decide the branch, and the first test met
 neither: `Domain::recvSelf` rebuilds when `currentGeoTag == 0 || lastChannel !=
-theChannel.getTag() || domainData(0) != currentGeoTag` (`Domain.cpp:4094`). A second `database
+theChannel.getTag() || domainData(0) != currentGeoTag` (`Domain.cpp:4094`; *follow-up WP-1528,
+#1589: since WP-1528 `Domain::recvSelf` compares `dbGeoTag` instead of `currentGeoTag`, and a
+change that is only announced does not move `dbGeoTag`*). A second `database
 File` makes a new FileDatastore and so a new channel tag; and a Domain holding only the host
 never stamps a change (`addLoadPattern` calls `domainChange()` only for a pattern with SPs), so
 `currentGeoTag` stays 0. The Q7 row now reuses the datastore the save opened and adds one fully

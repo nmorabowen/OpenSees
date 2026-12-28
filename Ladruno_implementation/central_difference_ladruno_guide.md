@@ -436,11 +436,13 @@ order (`#1594`). (R1 addresses `#1591`; R5 addresses `#1528` for
 `CentralDifferenceLadruno` only — legacy CD integrators are tracked in `#1593`.)
 
 **`newStep(dt)`** — on a fresh start (`firstStep == true`), runs the starter
-(§2.5); only with `-cfl`, after any model change (whether state was kept or
+(§2.5); only when the critical step is calculated (`-cfl`, `-cflAbort`,
+`-tangent` or `-recompute`), after any model change (whether state was kept or
 not), compares `dt` against the new limit and warns once when `dt` exceeds it
 and the limit is smaller than the one last reported (or each time under
 `-verbose`, surviving `revertToLastStep()`, without touching `-recompute`'s step
-counter). Under `LadrunoProjection`, forms the mass tangent and calls
+counter; the first step that is compared uses the mark up, also when the
+solution then refuses that step). Under `LadrunoProjection`, forms the mass tangent and calls
 `buildMass()` before the first solve. Then does the leap-frog advance
 `Vhalf += dtHalf·Aprev; Ut += dt·Vhalf`, where `dtHalf = 0.5·(dtOld + dt)`
 when `dt` changes from the last committed step `dtOld` (WP-1528 R5, `#1528`, or
