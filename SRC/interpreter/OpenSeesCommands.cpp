@@ -3809,7 +3809,7 @@ int OPS_restore()
     // Ladruno #1540: the live analysis learns what the restore did
     int numEigen = cmds->getNumEigen();
     ladrunoAfterRestore(result < 0, *cmds->getDomain(), cmds->getStaticAnalysis(), cmds->getTransientAnalysis(),
-			*cmds->getAnalysisModel(), numEigen);
+			cmds->getSOE(), *cmds->getAnalysisModel(), numEigen);
     cmds->setNumEigen(numEigen);
 
     if (result < 0) {

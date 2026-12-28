@@ -30,11 +30,12 @@
 #include <LinearSOE.h>
 #include <StaticAnalysis.h>
 #include <DirectIntegrationAnalysis.h>
+#include <classTags.h>
 
 // After FE_Datastore::restoreState, whether it failed or not: a restore that fails half way has deleted objects too.
 inline void
 ladrunoAfterRestore(bool failed, Domain &theDomain, StaticAnalysis *theStatic, DirectIntegrationAnalysis *theTransient,
-		    AnalysisModel *theModel, int &numEigen)
+		    LinearSOE *theSOE, AnalysisModel *theModel, int &numEigen)
 {
   const int what = theDomain.ladrunoTakeRestored();
 
@@ -42,6 +43,26 @@ ladrunoAfterRestore(bool failed, Domain &theDomain, StaticAnalysis *theStatic, D
     theStatic->ladrunoDomainRestored(what);
   if (theTransient != 0)
     theTransient->ladrunoDomainRestored(what);
+
+#ifdef _PARALLEL_INTERPRETERS
+  // OpenSeesMP: the processes number the equations and size the system together, but each one has its own `what`. One that kept its set-up
+  // would go to the step while another one waits in the set-up. So all of them set up again. The integrator is not told more than above.
+  // MPIDiagonal is wrong after a second set-up (#950): it stays as it is where nothing changed.
+  if (theStatic != 0 || theTransient != 0) {
+    const bool onlyOnce = theSOE != 0 && theSOE->getClassTag() == LinSOE_TAGS_MPIDiagonalSOE && theSOE->getNumEqn() != 0;
+    if (what != 0 || !onlyOnce) {
+      if (theStatic != 0)
+	theStatic->ladrunoSetUpAgain();
+      if (theTransient != 0)
+	theTransient->ladrunoSetUpAgain();
+      if (onlyOnce)
+	opserr << "WARNING restore - `system MPIDiagonal` can be set up only once (#950): build the analysis again (`wipeAnalysis`)"
+	          " before the next step\n";
+    }
+  }
+#else
+  (void)theSOE;
+#endif
 
   if (what == 2) {
     if (theStatic == 0 && theTransient == 0 && theModel != 0)

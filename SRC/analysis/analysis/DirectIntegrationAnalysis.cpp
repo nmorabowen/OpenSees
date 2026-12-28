@@ -441,6 +441,15 @@ DirectIntegrationAnalysis::ladrunoDomainRestored(int what)
 }
 
 
+// Ladruno #1540. For OpenSeesMP (LadrunoRestored.h). The set-up empties the matrix, so an algorithm that factors once has to do it again.
+void
+DirectIntegrationAnalysis::ladrunoSetUpAgain(void)
+{
+    theAlgorithm->ladrunoDomainRestored();
+    domainStamp = 0;
+}
+
+
 int
 DirectIntegrationAnalysis::domainChanged(void)
 {

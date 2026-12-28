@@ -1337,7 +1337,7 @@ TclCommand_ladrunoStaggeredAnalyze(ClientData clientData, Tcl_Interp *interp, in
 void
 ladrunoTclAfterRestore(bool failed)
 {
-  ladrunoAfterRestore(failed, theDomain, theStaticAnalysis, theTransientAnalysis, theAnalysisModel, numEigen);
+  ladrunoAfterRestore(failed, theDomain, theStaticAnalysis, theTransientAnalysis, theSOE, theAnalysisModel, numEigen);
 }
 
 
