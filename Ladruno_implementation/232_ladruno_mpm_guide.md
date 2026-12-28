@@ -46,6 +46,8 @@ Python is the same with `ops.mpm('grid', 1, '-origin', 0.0, 0.0, ...)`.
 | `mpm wall <face> <μ>` | stationary rigid wall with Coulomb friction μ (no penetration, friction once per step) |
 | `mpm gravity <g..>` | body force per unit mass, signed |
 | `mpm timeSeries <tsTag>` | the factor applied to gravity (default 1) |
+| `mpm baseAcceleration <x\|y\|z> <tsTag> [-factor f] [-start t0]` / `mpm baseAcceleration off` | the record of an earthquake along one axis: the base accelerates at a(t) = f · s(t − t0), 0 before t0, and every particle takes the body force −m a(t) (#1639). See "Shaking" below |
+| `mpm info baseAcceleration` | the acceleration of the base per axis, then its velocity per axis, both at the present time |
 | `mpm damping local <α>` | local non-viscous (FLAC) damping, α ∈ [0, 1) — for quasi-static runs |
 | `mpm flip <α_F>` | FLIP fraction: 1 pure FLIP (default), 0 pure PIC |
 | `mpm massCutoff <c_m>` / `mpm safety <s>` | node active iff `m_i > c_m · max m_p` (default 1e-10); Δt refused iff `Δt > s · Δt_c` (default 0.5). On `gimp`, `bspline2` and `bspline3` the default is less than half the largest stable step. On `linear` the margin is smaller: the largest stable step is 1.08 × the default with equal particles, and 0.71 × the default in the worst arrangement found with particle volumes of 9 to 1, so there the default is unstable. Use `s` ≤ 0.3 on `linear` with unequal particles |
@@ -93,6 +95,7 @@ A value equal to the default is not a setting.
 |---|---|---|---|---|---|---|---|
 | `grid`, `body`, `particle`, `shift` | honours | honours | honours | honours | honours | honours | honours |
 | `gravity`, `timeSeries`, `particleBodyForce` | honours | honours | honours | honours | honours | honours | honours |
+| `baseAcceleration` ¹³ | honours | honours | honours | honours | refuses | honours | refuses |
 | `stage`, `kinematics`, `massCutoff`, `opening closed` ⁹ | honours | honours | honours | honours | honours | honours | honours |
 | `stress` ⁴ | honours | honours | refuses | honours | honours | honours | honours |
 | `fix` | honours | honours | honours | honours | honours | honours | honours |
@@ -147,6 +150,8 @@ section.
 solver with `-jvp fd`, which builds none.
 ¹² Its coarse matrix is made of the tangent, so the command refuses it together with `-jvp fd`. The rows
 above that a matrix-free run refuses (a seam, two-phase bodies) stay refused.
+¹³ It acts on the particles only, so a model with a seam or a free FE DOF is refused; so is a two-phase body on a
+B-spline basis, whose image pressure at an impervious face cannot follow the record.
 
 **Checks on where the material is.** They warn once per epoch, except where the list says refused:
 
@@ -515,28 +520,42 @@ increment too. A step that does not converge is no proof of collapse: use a crit
 secant ratio of `318_mpm_modea_tangent.md`, section 1. Near collapse the time of single steps varies by factors, so
 compare solver options on many strengths, not on one.
 
-**Shaking.** Ground-motion patterns are refused. Work in the frame of the base: before every step give `mpm gravity` the
-acceleration of the base at the end of that step, with its sign reversed, and the weight, because the command replaces the
-whole vector. The mode cannot change after the first step, so ramp gravity in `mode implicit` too, slowly and with damping,
-and shake when the model is at rest. `mpm reset` would discard the gravity state.
+**Shaking.** Ground-motion patterns are refused; `mpm baseAcceleration` takes the record. The mode cannot change after the
+first step, so ramp gravity in `mode implicit` too, slowly and with damping, and shake when the model is at rest.
+`mpm reset` would discard the gravity state.
 
 ```tcl
-# ag: the horizontal acceleration of the base at the end of each step
-foreach a $ag {
-  mpm gravity [expr {-$a}] 0.0 -9.81
-  mpm analyze 1 $dt                      ;# a step that fails for good is a Tcl error
-}
+timeSeries Path 2 -dt 0.005 -filePath record.txt -factor 9.81    ;# the record in g
+mpm timeSeries 1                         ;# the ramp of gravity
+mpm analyze 200 0.05                     ;# gravity, and settle
+loadConst -time 0.0                      ;# holds gravity, not the record
+mpm baseAcceleration x 2                 ;# one line per axis
+mpm analyze 8000 0.005
 ```
 
-Velocities and displacements are then relative to the base. The factor of `mpm timeSeries` multiplies all of `mpm gravity`,
-the horizontal part too: it must be 1 while the model shakes, and it cannot carry the record. If a step is cut, its parts
-all use the value of its end. Only Newmark is available. Damping comes from `mpm rayleigh <alphaM> 0` or from γ > 0.5
-(`-newmark 0.6 0.3025`); `mpm flip` below 1 also damps, but per step and not per second. There is no absorbing boundary
-(#1326): waves reflect from every face of the grid, so keep the sides far away.
-
-Every call of `mpm analyze` writes its last step, so in this loop the `-every` and `-dt` of `mpm output` have no effect:
-every step is written, 13 doubles a particle with the default fields in 3D (52 MB a step for 500,000 particles, before
-compression). Give fewer `-fields`, or leave `mpm output` off and read `mpm particleData` every so many steps.
+- **What is solved.** The model moves with its base, so each particle takes the body force −m a(t). A positive value means
+  that the base accelerates along the positive axis. Velocities and displacements are relative to the base: add the base
+  velocity of `mpm info baseAcceleration` for absolute ones. It is the integral of the record by the trapezoidal rule over the
+  accepted steps, from 0 at the start of the run or after `mpm reset`.
+- **The clock.** The record is read at the time where the step balances its forces: the end of the step, the end of each part
+  of a step that is cut, the alpha time of `HHT`. If the row is given at t > 0 the record is entered there, and
+  `mpm analyze` says so. `-start t0` moves its beginning.
+- **What does not touch it.** The factor of `mpm timeSeries` does not scale the record, and `loadConst` does not freeze it. This
+  differs from `pattern UniformExcitation`, which `loadConst` stops. `mpm baseAcceleration off` ends the shaking; the base keeps
+  its velocity.
+- **Which record.** On a base that is fixed in the shaken direction the record is the motion of that base (WITHIN), not of
+  an outcrop, and `mpm analyze` prints that. There is no absorbing boundary (#1326): waves reflect from every face of the grid.
+- **Sides.** A side that fixes the shaken direction moves with the base and spoils the motion near it, for a level site 10
+  heights long even at the centre by half or more. Keep the sides far away. A level site needs no such side: hold only the
+  vertical component there.
+- **Damping** comes from `mpm rayleigh <alphaM> 0` or from γ > 0.5 (`-newmark 0.6 0.3025`); `mpm flip` below 1 also
+  damps, but per step and not per second. `alphaM`, and `mpm damping local` in the explicit mode, act on the velocity
+  relative to the base. The matrix-free solver has Newmark only.
+- **Output.** Shake with one long `mpm analyze` and `mpm output ... -every N`: every call writes its last step, so a loop of
+  one-step calls writes them all. A step is 13 doubles a particle with the default fields in 3D (52 MB for 500,000
+  particles, before compression).
+- **Saving.** The restart pack does not hold the record yet, so `save` refuses a model with one. Give
+  `mpm baseAcceleration off`, save, and give the rows again; after a restore, too. The base velocity is not saved.
 
 **After the run** read the counters above:
 

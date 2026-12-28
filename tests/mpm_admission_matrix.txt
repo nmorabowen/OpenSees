@@ -55,6 +55,7 @@ set opening                 honours  honours  honours  honours  honours     hono
 # ---- loads --------------------------------------------------------------------------------------
 set gravity                 honours  honours  honours  honours  honours     honours    honours
 set timeSeries              honours  honours  honours  honours  honours     honours    honours
+set baseAcceleration        honours  honours  honours  honours  refuses     honours    refuses
 set particleBodyForce       honours  honours  honours  honours  honours     honours    honours
 set pforce                  refuses  refuses  refuses  honours  honours     honours    honours
 set traction                honours  refuses  honours  honours  honours     refuses    refuses

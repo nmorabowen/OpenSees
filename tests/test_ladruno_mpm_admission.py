@@ -185,6 +185,7 @@ RECIPES = {
     "gravity": Recipe(_mpm("gravity", 2.0, -5.0)),
     "timeSeries": Recipe(
         lambda ops, drv: ops.mpm("timeSeries", 8 if drv in STATIC else 7)),
+    "baseAcceleration": Recipe(_mpm("baseAcceleration", "x", 8, "-factor", 2.0)),
     "particleBodyForce": Recipe(
         lambda ops, drv: ops.mpm("particleBodyForce", *([1.0, 0.0] * _n(ops)))),
     "pforce": Recipe(_mpm("pforce", 1, "box", 0.0, 0.0, 1.0, 1.0, 10.0, 0.0)),
