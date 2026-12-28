@@ -1,8 +1,8 @@
 """#1639: the domain reduction patterns beside an MPM model.
 
 `pattern H5DRM` loads the nodes of finite elements. Nothing ties the particles to them, so an MPM model with the pattern ran
-to the end at rest, without a word: refused now. With `mpm seam` in mode implicit the nodes are solved with the particles,
-and the motion reaches them.
+to the end at rest, without a word: refused now. With a tie row of `mpm seam` in mode implicit the nodes are solved with the
+particles, and the motion reaches them. A `-free` row ties nothing.
 
 The model: a box of bricks, 12 x 12 x 6 m, fixed outside. Its outer layer is loaded with the motion of a vertical shear wave
 in a half-space. Particles of the same soil fill a hole of 4 x 4 x 4 m in the middle, tied to the bricks around it. The
@@ -67,7 +67,7 @@ def ops():
 
 
 def _ground(ops, seam=True, mode="implicit", free_body=False):
-    """The box with the particles in its hole. The tags of the nodes"""
+    """The box with the particles in its hole. The tags of the nodes. seam "-free": the row ties nothing"""
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     ops.nDMaterial("ElasticIsotropic", 1, E, NU, RHO)
@@ -92,7 +92,8 @@ def _ground(ops, seam=True, mode="implicit", free_body=False):
     if free_body:                                        # 3 m above the edge of the box
         ops.mpm("body", 2, "box", 4.5, -0.5, 3.0, 5.5, 0.5, 4.0, "-ppc", 2, "-mat", 2, "-rho", RHO)
     if seam:                                             # one node per cell of the grid
-        ops.mpm("seam", "s", "-nodes", *[n for (x, y, z), n in tags.items() if max(abs(x), abs(y)) < 2.1 and z > -4.1])
+        ops.mpm("seam", "s", "-nodes", *[n for (x, y, z), n in tags.items() if max(abs(x), abs(y)) < 2.1 and z > -4.1],
+                *([seam] if seam == "-free" else []))
     return tags
 
 
@@ -146,6 +147,7 @@ def test_particles_that_touch_nothing_stay_at_rest(ops, motion):
 @pytest.mark.parametrize("mode,seam,says", [
     ("explicit", False, "loads the nodes of finite elements only, and nothing ties the particles to them"),
     ("implicit", False, "loads the nodes of finite elements only, and nothing ties the particles to them"),
+    ("implicit", "-free", "loads the nodes of finite elements only, and nothing ties the particles to them"),
     ("quasiStatic", True, "is a motion in time, and a quasi-static step has no inertia")])
 def test_the_pattern_is_refused_where_it_cannot_shake_the_particles(ops, motion, mode, seam, says):
     tags = _ground(ops, seam=seam, mode=mode)
@@ -162,12 +164,12 @@ def test_the_pattern_is_refused_where_it_cannot_shake_the_particles(ops, motion,
     err, text = _try(lambda: ops.mpm("analyze", 1, 1.0e-3))
     said = _named(text, "`pattern H5DRM 9` " + says, "ERROR")
     assert err is not None and len(said) == 1, text
-    assert "mpm seam" in said[0] or "assembled implicit" in said[0], text
-    assert seam or "`mpm baseAcceleration <x|y|z> <tsTag>`" in said[0], text
+    assert ("honoured by: assembled implicit" if seam is True else "it needs a tie row of `mpm seam`") in said[0], text
+    assert seam is True or "`mpm baseAcceleration <x|y|z> <tsTag>`" in said[0], text
     assert _l(ops.mpm("particleData", "x")) == before
 
 
-@pytest.mark.parametrize("seam", [False, True])
+@pytest.mark.parametrize("seam", ["", "mpm seam s -nodes 100 -free", "mpm seam s -nodes 100"])
 def test_the_older_pattern_is_refused(ops, seam, tmp_path):
     """`pattern DRMLoadPattern` exists in classic Tcl only. Its files are read at the first load, which never comes."""
     exe = _tcl_exe()
@@ -177,8 +179,8 @@ def test_the_older_pattern_is_refused(ops, seam, tmp_path):
         "model basic -ndm 3 -ndf 3", "nDMaterial ElasticIsotropic 2 2.0e6 0.25",
         "mpm grid 1 -origin 0.0 0.0 0.0 -h 0.25 -cells 6 6 6", "mpm mode implicit",
         "mpm body 1 box 0.5 0.5 0.5 1.0 1.0 1.0 -ppc 2 -mat 2 -rho 1700.0", "node 100 0.7 0.7 0.7", "fix 100 1 1 1",
-        "mpm seam s -nodes 100" if seam else "", "pattern DRMLoadPattern 9 -dt 0.01 -factor 1.0 {}",
+        seam, "pattern DRMLoadPattern 9 -dt 0.01 -factor 1.0 {}",
         "constraints Transformation; numberer RCM; system UmfPack; test NormUnbalance 1.0e-6 20; algorithm Newton",
         "integrator Newmark 0.5 0.25; analysis Transient", "puts \"DONE [catch {mpm analyze 1 0.001}]\""], tmp_path)
     assert "DONE 1" in out, out
-    assert "`pattern DRMLoadPattern 9` " + ("was never tested with `mpm seam`" if seam else "loads the nodes") in out, out
+    assert "`pattern DRMLoadPattern 9` " + ("was never tested with `mpm seam`" if seam[-3:] == "100" else "loads the nodes") in out, out

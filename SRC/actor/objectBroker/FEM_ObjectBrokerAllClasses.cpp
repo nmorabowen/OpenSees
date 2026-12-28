@@ -809,6 +809,8 @@
 #include "TrigSeries.h"
 #include "TriangleSeries.h"
 #include "MPAccSeries.h"   //Tang.S
+#include "PulseSeries.h"   // Ladruno #1639
+#include "RampSeries.h"    // Ladruno #1639
 
 // time series integrators
 #include "TrapezoidalTimeSeriesIntegrator.h"
@@ -2898,6 +2900,13 @@ FEM_ObjectBrokerAllClasses::getNewTimeSeries(int classTag)
 	  //Tang.S
 		case TSERIES_TAG_MPAccSeries:
 	  return new MPAccSeries;
+
+	// Ladruno #1639: both send and receive themselves, but no restore could make them
+	case TSERIES_TAG_PulseSeries:
+	  return new PulseSeries;
+
+	case TSERIES_TAG_RampSeries:
+	  return new RampSeries;
 
 	default:
 	     opserr << "FEM_ObjectBrokerAllClasses::getPtrTimeSeries - ";

@@ -418,6 +418,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::vector<BaseRowIn>  baseRowsIn;
   double                  baseVel[3] = {0.0, 0.0, 0.0};   // of the base, by the trapezoidal rule over the accepted parts
   const BaseRow          *baseRow(int axis) const;        // or 0
+  bool                    baseMoves(void) const;          // a row, or the velocity that one left behind
   std::string             baseAxes(void) const;
   static std::string      baseKey(const char *what, int axis) { return std::string("base ") + what + " " + "xyz"[axis]; }
   void                    baseAccelerationAt(double t, double a[3]) const;

@@ -7,6 +7,7 @@ file: two series in RESULTS/ON_DOMAIN. The physics of the command is in test_lad
 from __future__ import annotations
 
 import shutil
+import struct
 import sys
 from pathlib import Path
 
@@ -129,7 +130,8 @@ def test_a10_a_run_that_stops_in_the_middle_of_the_record(ops, drv, tmp_path):
         got, text = H.child(ME, "go_on", tmp, drv=drv, threads=n)
         for name, want in (("half 1", half), ("half 2", half), ("end 1", end), ("end 2", end), ("from the start", end)):
             assert got[name] == want, name
-        assert "read as the motion of the base" in text and "is entered at" not in text, "the restore entered the rows anew"
+        assert "read as the motion of the base" in text and "is read from its time" not in text, \
+            "the restore entered the rows anew"
         for tag in (1, 2):
             t, a, v = _file(tmp / ("after%d.ladruno" % tag))
             assert (a[0], v[0]) == tuple(half["base"]) and (a[-1], v[-1]) == tuple(end["base"])
@@ -145,6 +147,8 @@ SERIES = {
     "Triangle": ("Triangle", 0.0, 0.8, 0.31, "-factor", 1.5, "-shift", 0.02),
     "Trig": ("Trig", 0.0, 0.8, 0.31, "-factor", 1.5, "-shift", 0.2),
     "MPAcc": ("MPAcc", 0.0, 0.8, 0.31, "-AFactor", 1.5, "-gammaMP", 1.2, "-nuMP", 30.0),
+    "Pulse": ("Pulse", 0.1, 0.8, 0.31, "-width", 0.4, "-shift", 0.05, "-factor", 1.5, "-zeroShift", 0.25),
+    "Ramp": ("Ramp", 0.1, 0.4, "-offset", 0.5, "-smooth", 0.6, "-factor", 1.5),
 }
 
 
@@ -183,19 +187,54 @@ def test_a10_every_class_of_series_that_a_database_gives_back(tmp_path):
         assert got[name] == want[name], name
 
 
-@pytest.mark.parametrize("kind,args", [("Pulse", (0.0, 1.0, 0.3)), ("Ramp", (0.0, 1.0))])
+def deck_gravity_by_a_ramp(ops, tmp, drv, restore):
+    """The usual deck: gravity grows with a Ramp, `loadConst` holds it, a record shakes. restore: only go on"""
+    if restore:
+        H.fresh(ops, tmp / "db")
+        ops.restore(1)
+    else:
+        dt = DT[drv]
+        _build(ops, drv)
+        ops.mpm("gravity", 0.0, -9.81)
+        ops.timeSeries("Ramp", 23, 0.0, 8 * dt)
+        ops.mpm("timeSeries", 23)
+        _steps(ops, drv, 10)
+        ops.loadConst("-time", 0.0)
+        _series(ops, 21, _record(), dt)
+        ops.mpm("baseAcceleration", "x", 21)
+        _steps(ops, drv, HALF)
+        ops.database("File", str(tmp / "db"))
+        ops.save(1)
+    out = [_all(ops)]
+    _steps(ops, drv, 6)
+    return out + [_all(ops)]
+
+
+@pytest.mark.parametrize("drv", ["explicit", "implicit", "mfImplicit"])
+def test_a10_a_ramp_that_scales_gravity_comes_back(drv, tmp_path):
+    """No restore could make a Ramp, and the save of it said nothing: the model was lost."""
+    want, _ = H.child(ME, "gravity_by_a_ramp", tmp_path, drv=drv, restore=False)
+    assert abs(want[0]["base"][1][0]) > 1e-4 and max(map(abs, want[0]["sig"])) > 1e3
+    assert H.child(ME, "gravity_by_a_ramp", tmp_path, drv=drv, restore=True)[0] == want
+
+
+@pytest.mark.parametrize("whose", ["mpm baseAcceleration x", "mpm timeSeries"])
 @pytest.mark.parametrize("drv", ["explicit", "implicit"])
-def test_a10_a_series_that_no_database_gives_back_is_not_saved(ops, drv, kind, args, tmp_path):
+def test_a10_a_series_that_no_database_gives_back_is_not_saved(ops, drv, whose, tmp_path):
     """The restore would be refused. Said at the save, where the model is still there; the run goes on."""
+    def give(tag):
+        ops.mpm(*whose.split()[1:], tag)
+
     _shaken(ops, drv)
-    ops.timeSeries(kind, 23, *args)
-    ops.mpm("baseAcceleration", "x", 23)
+    _try(lambda: ops.spectrum(1, "narrowband", 1.0, 10.0, 1.0))      # it outlives `wipe`: there already in the next case
+    ops.timeSeries("SimulatedRandomProcess", 23, 1, 1.0, 8)
+    give(23)
     _steps(ops, drv, 3)
     ops.database("File", str(tmp_path / "db"))
-    _refuses(ops, lambda: ops.save(1), "database save refused: the time series of `mpm baseAcceleration x` (class",
-             "cannot be restored from a database", "`mpm baseAcceleration off`")
+    _refuses(ops, lambda: ops.save(1), "database save refused: the time series of `%s` (class" % whose,
+             "cannot be restored from a database. Give it as a Path series")
     ops.mpm("analyze", 1, DT[drv])
-    ops.mpm("baseAcceleration", "x", 21)
+    give(21)
     ops.save(1)
     saved = _all(ops)
     H.fresh(ops, tmp_path / "db")
@@ -231,22 +270,83 @@ def test_a10_a_model_without_rows_takes_them_from_a_live_host(ops, drv, tmp_path
         assert len(said) == 1, text
 
 
-def test_a10_an_older_layout_cannot_hold_the_rows(ops, tmp_path):
-    """`mpm debug packVersion`: refused with a row, and not written when the row came after it"""
+@pytest.mark.parametrize("coast", [False, True])
+def test_a10_an_older_layout_cannot_hold_the_rows(ops, coast, tmp_path):
+    """`mpm debug packVersion`: refused with a row, and not written when the row came after it. coast: the row is off by
+    then, and the base goes on with the velocity that it left behind."""
     _shaken(ops, "explicit")
-    says = "refused with `mpm baseAcceleration`: the restart pack needs version 12"
+    says = "refused with `mpm baseAcceleration`: the restart pack needs version 12 (its rows and the velocity of the base)"
     _refuses(ops, lambda: ops.mpm("debug", "packVersion", 11), says)
     ops.mpm("baseAcceleration", "off")
-    ops.mpm("debug", "packVersion", 11)
+    ops.mpm("debug", "packVersion", 11)                  # the base has not moved: that is a model without the command
     ops.mpm("baseAcceleration", "x", 21)
     _steps(ops, "explicit", 5)
+    if coast:
+        ops.mpm("baseAcceleration", "off")
+        _refuses(ops, lambda: ops.mpm("debug", "packVersion", 11), says)
     ops.database("File", str(tmp_path / "db"))
     err, text = _try(lambda: ops.save(1))
-    assert err is None and len(_named(text, "needs version 12: writing version 12", "WARNING")) == 1, text
+    assert err is None and len(_named(text, "velocity of the base\\): writing version 12", "WARNING")) == 1, text
     saved = _all(ops)
     H.fresh(ops, tmp_path / "db")
     ops.restore(1)
-    assert _all(ops) == saved and saved["base"][0][0] != 0.0
+    assert _all(ops) == saved and (saved["base"][0][0] != 0.0) != coast and saved["base"][1][0] != 0.0
+
+
+def deck_damaged(ops, tmp, drv, what, live):
+    """A sound save 1 and a damaged save 2. What the engine answers to each command after the restore of 2, then of 1"""
+    _shaken(ops, drv)
+    _steps(ops, drv, 5)
+    ops.database("File", str(tmp / "db"))
+    ops.save(1)
+    before = set(tmp.iterdir())
+    ops.save(2)                                           # no step in between: the particle elements are the same
+    new = sorted(set(tmp.iterdir()) - before)
+    if what == "row":                                     # axis, factor and start of the row on y, in the pack
+        good, bad = struct.pack("<3d", 1.0, -0.75, 0.0), struct.pack("<3d", 7.0, -0.75, 0.0)
+        path, = [p for p in new if good in p.read_bytes()]
+        path.write_bytes(path.read_bytes().replace(good, bad))
+    else:                                                 # the values of the series on x, the second row: y has come by then
+        path, = [p for p in new if struct.pack("<3d", *_record()[1:4]) in p.read_bytes()]
+        path.unlink()
+    if not live:
+        H.fresh(ops, tmp / "db")
+    H.mark("damaged")
+    out = {"restore 2": H.ok(ops.restore, 2)}
+    H.mark("after")
+    out["analyze"], out["reset"] = H.ok(ops.mpm, "analyze", 1, DT[drv]), H.ok(ops.mpm, "reset")
+    if live:
+        out["rows"] = _info(ops)[0]
+    H.mark("sound")
+    out["restore 1"] = H.ok(ops.restore, 1)
+    out["state"] = _all(ops)
+    _steps(ops, drv, 5)
+    out["end"] = _all(ops)
+    return out
+
+
+@pytest.mark.parametrize("live", [True, False], ids=["live-host", "new-model"])
+@pytest.mark.parametrize("what,says", [
+    ("row", "row 0 of `mpm baseAcceleration` (axis 7, factor -0.75, start 0) is not a valid row: refused as corrupt"),
+    ("series", "the time series of `mpm baseAcceleration x` (class 4) failed to receive itself")], ids=["row", "series"])
+def test_a10_a_damaged_save_is_refused_and_the_host_recovers(what, says, live, tmp_path):
+    """All rows or none: a host that got a part of them takes no step until a restore succeeds."""
+    got, text = H.child(ME, "damaged", tmp_path, drv="explicit", what=what, live=live)
+    assert says in H.between(text, "damaged"), text[-4000:]
+    assert [got[k] for k in ("restore 2", "analyze", "reset", "restore 1")] == [False, False, False, True], got
+    assert not live or got["rows"] == [0.0, 0.0]
+    whole = tmp_path / "whole"
+    whole.mkdir()
+    want = H.child(ME, "sound", whole, drv="explicit")[0]
+    assert got["state"] == want["state"] and got["end"] == want["end"]
+
+
+def deck_sound(ops, tmp, drv):
+    _shaken(ops, drv)
+    _steps(ops, drv, 5)
+    out = {"state": _all(ops)}
+    _steps(ops, drv, 5)
+    return {**out, "end": _all(ops)}
 
 
 # --------------------------------------------------------------------------- #
@@ -306,6 +406,41 @@ def test_a11_the_file_has_the_motion_of_the_base(ops, drv, tmp_path):
     t, a, v = _file(path, stage=1)
     assert t == [k * dt for k in range(7)] and a == [[q, 0.0] for q in late[:7]]
     assert v == _trapezoid(t, a, [0.0, 0.0]) and v[-1][0] != 0.0
+
+
+@pytest.mark.parametrize("drv", ["explicit", "implicit", "mfImplicit"])
+def test_a11_the_velocity_counts_the_steps_that_are_not_written(ops, drv, tmp_path):
+    """The rows of a file with `-every 3` are those of the file with `-every 1`: the engine adds up the velocity, not the
+    writer."""
+    rows = []
+    for every in (1, 3):
+        path = tmp_path / ("every%d.ladruno" % every)
+        _shaken(ops, drv)
+        ops.mpm("output", str(path), "-every", every)
+        _steps(ops, drv, 18)
+        ops.mpm("output", "-close")
+        rows.append(list(zip(*_file(path))))
+    assert len(rows[0]) == 19 and rows[1] == rows[0][::3]
+    assert min(abs(q[2][0]) for q in rows[1][2:]) > 1e-4
+
+
+def test_a11_a_file_that_opens_while_the_base_coasts(ops, tmp_path):
+    """Shaken, then `off`, then a new file: without the velocity in it, the absolute motion cannot be put together. After
+    `mpm reset` the base is at rest and the next stage has no series."""
+    dt, path = DT["explicit"], tmp_path / "coast.ladruno"
+    _shaken(ops, "explicit")
+    _steps(ops, "explicit", 8)
+    ops.mpm("baseAcceleration", "off")
+    coast = _info(ops)[1]
+    ops.mpm("output", str(path), "-every", 1)
+    _steps(ops, "explicit", 3)
+    ops.mpm("reset")
+    ops.setTime(0.0)
+    _steps(ops, "explicit", 2)
+    ops.mpm("output", "-close")
+    assert min(map(abs, coast)) > 1e-3
+    assert _file(path) == ([k * dt for k in range(8, 12)], [[0.0, 0.0]] * 4, [coast] * 4)
+    assert _file(path, stage=1) is None
 
 
 def test_a11_the_velocity_adds_up_over_the_parts_of_a_cut_step(ops, tmp_path):

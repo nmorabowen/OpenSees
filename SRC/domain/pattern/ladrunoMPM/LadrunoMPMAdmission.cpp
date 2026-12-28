@@ -219,15 +219,20 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
     }
   }
   const std::string useBase = "use `mpm baseAcceleration <x|y|z> <tsTag>`";
+  // #1639: a `-free` row of `mpm seam` ties nothing
+  bool tied = false;
+  for (const auto &r : seamRows) tied = tied || r->kind == 0;
+  const std::string drmNeeds = "a tie row of `mpm seam` in mode implicit with the assembled solver";
   row(quake.c_str(), !quake.empty(), 0u, 0u, " does not act on the particles",
-      "no MPM driver honours a ground-motion pattern; " + useBase);
-  // #1639: the domain reduction patterns load the nodes of finite elements. With `mpm seam` (assembled drivers only: its
-  // row above) these nodes are solved with the particles, so H5DRM shakes both. The older pattern was never tried there
+      "no MPM driver honours a ground-motion pattern; " +
+          (seamRows.empty() ? useBase : "beside finite elements use `pattern H5DRM`, which needs " + drmNeeds));
+  // The domain reduction patterns load the nodes of finite elements. With a tie row (assembled drivers only: the row of
+  // the seam above) these nodes are solved with the particles, so H5DRM shakes both. The older pattern was never tried
   const std::string feOnly = " loads the nodes of finite elements only, and nothing ties the particles to them";
-  row(h5drm.c_str(), !h5drm.empty(), seamRows.empty() ? 0u : DRV_A, 0u,
-      seamRows.empty() ? feOnly : std::string(" is a motion in time, and a quasi-static step has no inertia"),
-      "it needs `mpm seam` in mode implicit with the assembled solver. Without finite elements " + useBase);
-  row(oldDrm.c_str(), !oldDrm.empty(), 0u, 0u, seamRows.empty() ? feOnly : std::string(" was never tested with `mpm seam`"),
+  row(h5drm.c_str(), !h5drm.empty(), tied ? DRV_A : 0u, 0u,
+      tied ? std::string(" is a motion in time, and a quasi-static step has no inertia") : feOnly,
+      "it needs " + drmNeeds + ". Without finite elements " + useBase);
+  row(oldDrm.c_str(), !oldDrm.empty(), 0u, 0u, tied ? std::string(" was never tested with `mpm seam`") : feOnly,
       "no MPM driver honours it; use `pattern H5DRM` with `mpm seam`, or `mpm baseAcceleration <x|y|z> <tsTag>`");
   // #1639: the base acceleration. The next two depend on the model, not on the driver
   row("`mpm baseAcceleration`", !baseRows.empty(), ALL & ~QS, 0u,
@@ -357,27 +362,34 @@ LadrunoMPMPattern::baseMessages(double t, double h)
     const int a = r.axis;
     const unsigned bit = 1u << a;
     const std::string x(1, "xyz"[a]);
+    // A face holds the axis when it fixes it, when it is a wall with friction, and as a wall across it
+    auto wallHolds = [&](int f) { return eng.fc.wallMu[f] > 0.0 || (eng.fc.wallMu[f] >= 0.0 && f / 2 == a); };
     // Only the base decides, never a side: a fixed base with sides that are free to move is a WITHIN record. An
     // absorbing base (#1326) will make it an OUTCROP record
     if (warnedOnce.insert(baseKey("record", a)).second) {
       std::string line = "mpm baseAcceleration " + x + ": ";
-      if (base >= 0 && (eng.fc.fixMask[base] & bit))
-        line += std::string("read as the motion of the base (WITHIN record), because ") + faceName(base) + " fixes " + x;
+      const bool fixes = base >= 0 && (eng.fc.fixMask[base] & bit);
+      if (fixes || (base >= 0 && wallHolds(base)))
+        line += std::string("read as the motion of the base (WITHIN record), because ") + faceName(base) +
+                (fixes ? " fixes " + x : std::string(" is a wall"));
       else
         line += "cannot tell whether the record is an outcrop or a within motion";
       opserr << line.c_str() << "\n";
     }
     // A step earlier than the row's start is not in the record yet, and the round-off of a sum of steps is not a time
     if (!r.entered && t - r.t0 > 1e-6 * h)
-      warnOnce(baseKey("time", a), "the record on " + x + " is entered at its time " + num(t - r.t0) +
-                                       "; use -start to shift it");
+      warnOnce(baseKey("time", a), "at t = " + num(t) + " the series on " + x + " is read from its time " +
+                                       num(t - r.t0) + " on. If the record begins at 0 of its series, give -start"
+                                       " <t>; if the series has a start time of its own, this is right");
     bool held = false;
     for (int f = 0; f < 2 * nd; f++) {
-      held = held || (eng.fc.fixMask[f] & bit) || eng.fc.wallMu[f] > 0.0 || (eng.fc.wallMu[f] >= 0.0 && f / 2 == a);
-      if (f / 2 == a && a != up && (eng.fc.fixMask[f] & bit))
+      const bool holds = (eng.fc.fixMask[f] & bit) || wallHolds(f);
+      held = held || holds;
+      if (holds && f / 2 == a && a != up)
         warnOnce(baseKey(faceName(f), a),
-                 std::string(faceName(f)) + " fixes the shaking direction " + x + ": the motion near it is wrong, and"
-                 " for a level site 10 heights long even at the centre by half or more. Keep the sides far away");
+                 std::string(faceName(f)) + " holds the shaking direction " + x + ", so it moves with the base: right for"
+                 " a rigid box. If the soil goes on beyond it, the motion near it is wrong, and for motion near the"
+                 " frequency of the site also at the centre of a model 10 heights long");
     }
     for (const GridVel &g : gridVels) {
       if (!g.affine && (g.freeMask & bit)) continue;

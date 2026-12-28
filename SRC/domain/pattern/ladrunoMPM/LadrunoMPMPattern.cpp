@@ -533,6 +533,13 @@ LadrunoMPMPattern::baseRow(int axis) const
   return 0;
 }
 
+// After `mpm baseAcceleration off` the base goes on with its velocity: the file and the restart pack still need it
+bool
+LadrunoMPMPattern::baseMoves(void) const
+{
+  return !baseRows.empty() || baseVel[0] != 0.0 || baseVel[1] != 0.0 || baseVel[2] != 0.0;
+}
+
 // The axes that carry a row, for a message: "x, z"
 std::string
 LadrunoMPMPattern::baseAxes(void) const
@@ -566,13 +573,17 @@ LadrunoMPMPattern::clearBaseAcceleration(void)
   for (double &a : eng.par.baseAcc) a = 0.0;
 }
 
-// a_d(t) = f s(t - t0), 0 before t0 and on an axis with no row
+// a_d(t) = f s(t - t0), 0 before t0 and on an axis with no row. The time is a sum of steps, which can end a round-off
+// short of t0 (the sum of 400,000 steps of 1e-4 by 5e-12 of itself): that is t0, as in GridVel::presentAt. A series
+// is never read before its 0, where a Path gives 0
 void
 LadrunoMPMPattern::baseAccelerationAt(double t, double a[3]) const
 {
   for (int d = 0; d < 3; d++) a[d] = 0.0;
-  for (const BaseRow &r : baseRows)
-    if (t >= r.t0) a[r.axis] = r.factor * r.ts->getFactor(t - r.t0);
+  for (const BaseRow &r : baseRows) {
+    const double s = t - r.t0;
+    if (s >= -1e-9 * std::max(1.0, std::fabs(r.t0))) a[r.axis] = r.factor * r.ts->getFactor(std::max(s, 0.0));
+  }
 }
 
 // One accepted part of a step, from the committed time t0 to the committed time t1. The rows are read again: under
@@ -643,22 +654,22 @@ LadrunoMPMPattern::sendSelf(int commitTag, Channel &theChannel)
               " `mpm analyze` step (interface §6). Mode F saves before its first step too.\n";
     return -1;
   }
-  // #1639: a restore makes the series of the rows through the broker of the database, which does not know every
-  // class. Asked for here, because a database that no restore can read is found out too late. The dbTags are drawn
-  // now: packState writes them
+  // #1639: a restore makes the series through the broker of the database, which does not know every class. Asked for
+  // here, because a database that no restore can read is found out too late
   FE_Datastore *store = dynamic_cast<FE_Datastore *>(&theChannel);
+  auto restorable = [&](TimeSeries *ts, const std::string &whose) {
+    if (store == 0 || ts == 0) return true;
+    const std::unique_ptr<TimeSeries> made(store->restoreBroker().getNewTimeSeries(ts->getClassTag()));
+    if (!made)
+      opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- database save refused: the time series of `"
+             << whose.c_str() << "` (class " << ts->getClassTag() << ") cannot be restored from a database. Give it as"
+                " a Path series\n";
+    return bool(made);
+  };
+  if (!restorable(series, "mpm timeSeries")) return -1;
   for (const BaseRow &r : baseRows) {
-    if (store != 0) {
-      const std::unique_ptr<TimeSeries> made(store->restoreBroker().getNewTimeSeries(r.ts->getClassTag()));
-      if (!made) {
-        opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- database save refused: the time series of `mpm"
-                  " baseAcceleration " << std::string(1, "xyz"[r.axis]).c_str() << "` (class " << r.ts->getClassTag()
-               << ") cannot be restored from a database. Give the record as a Path series, or `mpm baseAcceleration"
-                  " off` before the save\n";
-        return -1;
-      }
-    }
-    if (r.ts->getDbTag() == 0) r.ts->setDbTag(theChannel.getDbTag());
+    if (!restorable(r.ts.get(), std::string("mpm baseAcceleration ") + "xyz"[r.axis])) return -1;
+    if (r.ts->getDbTag() == 0) r.ts->setDbTag(theChannel.getDbTag());        // now: packState writes it
   }
   if (restoredSinceStep && !modeF) warnOldBackStress();   // the new pack is not below 11: no later restore says it
   const int N = modeF ? eng.P.size() : 0;
@@ -2562,7 +2573,7 @@ LadrunoMPMPattern::openOutputStage(std::string &err)
                            "from the centroids; cumulative node-steps without a hull normal (not a count of "
                            "overlaps)", 0});
     }
-    outBase = !baseRows.empty();                    // #1639
+    outBase = baseMoves();                          // #1639
     if (outBase) {
       std::string acc, vel;
       for (int d = 0; d < nd; d++) {

@@ -30,6 +30,7 @@ DT = {"explicit": 2.0 ** -9, "contact": 2.0 ** -9, "routeS": 2.0 ** -10, "implic
 N = 24
 WITHIN = "read as the motion of the base (WITHIN record), because ymin fixes x"
 CANNOT = "cannot tell whether the record is an outcrop or a within motion"
+WALL = "read as the motion of the base (WITHIN record), because %s is a wall"
 
 
 @pytest.fixture
@@ -219,16 +220,18 @@ def test_a2_two_axes_in_3d(ops, drv):
     assert max(map(abs, ends[0]["v"][0::3])) > 1e-3 < max(map(abs, ends[0]["v"][1::3]))
 
 
-@pytest.mark.parametrize("drv", SHAKEN)
-def test_a3_the_load_factor_does_not_scale_the_record(ops, drv):
-    """Without gravity `mpm timeSeries` has nothing to scale: a factor that ramps from 0.3 changes nothing."""
+@pytest.mark.parametrize("drv,deck", [pytest.param(d, None, id=d) for d in SHAKEN]
+                         + [pytest.param("implicit", {"two": True}, id="implicit-two-phase")])
+def test_a3_the_load_factor_does_not_scale_the_record(ops, drv, deck):
+    """Without gravity `mpm timeSeries` has nothing to scale: a factor that ramps from 0.3 changes nothing. The pore fluid
+    of the assembled step has a line of its own."""
     def ramp(o):
         o.timeSeries("Path", 31, "-time", 0.0, 1.0e3, "-values", 0.3, 700.0)
         o.mpm("timeSeries", 31)
 
-    plain = _shake(ops, drv, "command", g=(0.0, 0.0))
-    assert max(map(abs, plain["v"][0::2])) > 1e-3
-    assert _shake(ops, drv, "command", g=(0.0, 0.0), prepare=ramp) == plain
+    plain = _shake(ops, drv, "command", g=(0.0, 0.0), deck=deck)
+    assert max(map(abs, plain["v"][0::2])) > 1e-3 and (deck is None or max(map(abs, plain["p"])) > 1.0)
+    assert _shake(ops, drv, "command", g=(0.0, 0.0), prepare=ramp, deck=deck) == plain
 
 
 @pytest.mark.parametrize("drv", SHAKEN)
@@ -298,6 +301,27 @@ def test_a4_a_cut_step_reads_the_record_at_the_end_of_each_part(ops):
             t += h
         w = _worst(_state(ops), cut)
         assert w <= 1e-9 if at else w > 1e-4, w
+
+
+def test_a4_a_cut_step_of_the_assembled_solver(ops):
+    """`mpm debug failAttempt` cuts the first step in two: the parts given one by one end in the same state, and the base
+    has moved by the trapezoid of the whole step, not once per part."""
+    dt, peak, ends = 0.01, 40.0, []
+    for parts in (None, [0.5 * dt, 0.5 * dt]):
+        _build(ops, "implicit")
+        ops.mpm("gravity", 0.0, -9.81)
+        _analysis(ops, "implicit")
+        _series(ops, 21, [0.0, peak, peak], dt)
+        ops.mpm("baseAcceleration", "x", 21)
+        if parts is None:
+            ops.mpm("debug", "failAttempt", 1, 1)
+        for h in parts or [dt]:
+            ops.mpm("analyze", 1, h)
+        assert int(ops.mpm("info", "retries")) == (parts is None)
+        assert parts or _l(ops.mpm("info", "dtHistory")) == [0.5 * dt, 0.5 * dt]
+        ends.append((_state(ops), _info(ops)))
+    assert ends[0] == ends[1]
+    assert ends[0][1][0][0] == pytest.approx(peak, rel=1e-12) and ends[0][1][1][0] == pytest.approx(0.5 * peak * dt, rel=1e-12)
 
 
 def test_a4_a_yielding_slope_whose_steps_are_cut(ops):
@@ -420,10 +444,12 @@ def test_a5_the_same_column_in_the_explicit_mode(ops, wave):
 #  A6, A7: the clock                                                          #
 # --------------------------------------------------------------------------- #
 
-def test_a6_hht_solves_at_the_alpha_time_and_reports_at_the_committed_one(ops):
-    """HHT balances forces at t + 0.9 dt, so the loop must give gravity the record's value there. `mpm info` still speaks
-    of the committed time, and the base velocity comes from the values at those times."""
-    alpha, dt, a, ends = 0.9, DT["implicit"], _record(), []
+@pytest.mark.parametrize("scheme,alpha", [(("HHT", 0.9), 0.9), (("GeneralizedAlpha", 0.9, 0.8), 0.8)], ids=lambda q: str(q))
+def test_a6_an_alpha_scheme_solves_at_its_time_and_reports_at_the_committed_one(ops, scheme, alpha):
+    """HHT balances forces at t + 0.9 dt, and GeneralizedAlpha at its second number, so the loop must give gravity the
+    record's value there. `mpm info` still speaks of the committed time, and the base velocity comes from the values at
+    those times."""
+    dt, a, ends = DT["implicit"], _record(), []
     for by in ("command", "loop"):
         _build(ops, "implicit")
         ops.mpm("gravity", 0.0, -9.81)
@@ -434,7 +460,7 @@ def test_a6_hht_solves_at_the_alpha_time_and_reports_at_the_committed_one(ops):
         ops.system("UmfPack")
         ops.test("NormUnbalance", 1.0e-8, 40)
         ops.algorithm("Newton")
-        ops.integrator("HHT", alpha)
+        ops.integrator(*scheme)
         ops.analysis("Transient")
         if by == "command":
             _series(ops, 21, a, dt)
@@ -475,6 +501,31 @@ def test_a7_start_shifts_the_record(ops, drv):
         ends.append((_state(ops), seen))
         assert [s[0][0] for s in seen[:5]] == [0.0, 0.0, 0.0, -0.625, -0.5 * a[1]]
     assert ends[0] == ends[1]
+
+
+@pytest.mark.parametrize("drv,dt,start", [("implicit", 0.01, 0.1), ("mfImplicit", 0.01, 0.1), ("explicit", 0.0025, 0.025),
+                                          ("explicit", 0.001, 2.0)])
+def test_a7_a_clock_that_ends_a_round_off_short_of_the_start(ops, drv, dt, start):
+    """The time is a sum of steps, and these sums end below `-start`. The record begins there all the same, with its value
+    at 0: a Path has none before."""
+    _model(ops)
+    _mode(ops, drv)
+    ops.mpm("body", 1, "box", 0.5, 0.25, 1.5, 0.75, "-ppc", 2, "-mat", 1, "-rho", RHO)
+    _analysis(ops, drv)
+    _series(ops, 21, [2.0, 2.0], 1.0)
+    ops.mpm("baseAcceleration", "x", 21, "-start", start)
+    ops.mpm("analyze", round(start / dt) - 1, dt)
+    assert _info(ops) == ([0.0, 0.0], [0.0, 0.0])
+    text = _runs(ops, 1, dt)
+    assert 0.0 < start - ops.getTime() < 1e-12, "the sum does not fall short: another deck is needed"
+    assert _info(ops)[0] == [2.0, 0.0] and _info(ops)[1][0] == pytest.approx(dt, rel=1e-9)
+    text += _runs(ops, 5, dt)
+    assert "is read from its time" not in text, text
+    assert _info(ops)[1][0] == pytest.approx(11.0 * dt, rel=1e-9)
+    v = _column(ops, "v", 0)                             # the explicit step takes the whole load of its end
+    assert sum(v) / len(v) == pytest.approx(-(12.0 if drv == "explicit" else 11.0) * dt, rel=1e-6)
+    ops.setTime(start - 1.0e-6)                          # that is before the start
+    assert _info(ops)[0] == [0.0, 0.0]
 
 
 @pytest.mark.parametrize("drv", ["explicit", "implicit"])
@@ -647,6 +698,21 @@ def test_a12_a_ground_motion_pattern_names_the_command(ops, drv):
              "use `mpm baseAcceleration <x|y|z> <tsTag>`")
 
 
+@pytest.mark.parametrize("drv", ["implicit", "quasiStatic"])
+def test_a12_beside_finite_elements_it_names_the_pattern_that_works(ops, drv):
+    """`mpm baseAcceleration` is refused there, so that advice would lead from one refusal to the next."""
+    _build(ops, drv)
+    ops.node(100, 0.6, 0.6)
+    ops.fix(100, 1, 1)
+    ops.mpm("seam", "s", "-nodes", 100)
+    ops.pattern("UniformExcitation", 9, 1, "-accel", 8)
+    _analysis(ops, drv)
+    text = _refuses(ops, lambda: ops.mpm("analyze", *STEP[drv]), "`pattern UniformExcitation 9` does not act on the particles",
+                    "beside finite elements use `pattern H5DRM`, which needs a tie row of `mpm seam` in mode implicit with the"
+                    " assembled solver")
+    assert "use `mpm baseAcceleration" not in text, text
+
+
 @pytest.mark.parametrize("args,says", [
     (("z", 8), "axis"), (("xy", 8), "axis"), ((1, 8), "axis"), (("x", 99), "no time series 99"), (("x",), "baseAcceleration"),
     (("x", 8, "-factor"), "-factor needs a finite number"), (("x", 8, "-factor", float("nan")), "-factor needs a finite number"),
@@ -662,8 +728,8 @@ def test_a12_a_bad_command_changes_nothing(ops, args, says):
     assert _info(ops)[0] == [3.0, 0.0]
 
 
-# A 2D block on a fixed base with nothing at its sides, unless `side` fixes xmin
-def _block(ops, drv, side=None, base="xy", g=(0.0, -9.81), at=0.5, cells=(8, 4)):
+# A 2D block on a fixed base with nothing at its sides, unless `side` fixes xmin or a wall is given: (face, mu)
+def _block(ops, drv, side=None, base="xy", g=(0.0, -9.81), at=0.5, cells=(8, 4), wall=None):
     _model(ops, cells=cells)
     _mode(ops, drv)
     ops.mpm("body", 1, "box", at, 0.0, at + 1.0, 0.5, "-ppc", 2, "-mat", 1, "-rho", RHO)
@@ -671,6 +737,8 @@ def _block(ops, drv, side=None, base="xy", g=(0.0, -9.81), at=0.5, cells=(8, 4))
         ops.mpm("fix", "ymin", base)
     if side:
         ops.mpm("fix", "xmin", side)
+    if wall:
+        ops.mpm("wall", *wall)
     ops.mpm("gravity", *g)
     ops.mpm("baseAcceleration", "x", 8)
     _analysis(ops, drv)
@@ -693,7 +761,11 @@ def test_a12_a_fixed_base_with_free_sides_reads_a_within_record(ops, drv):
     ({"base": "y", "side": "x"}, CANNOT),                             # a side is not the base
     ({"g": (0.0, 0.0)}, CANNOT),                                      # no gravity, no base
     ({"g": (0.0, 9.81)}, CANNOT),                                     # hangs from ymax, which fixes nothing
-    ({"g": (3.0, -9.81)}, WITHIN)])                                   # a slope: the larger component decides
+    ({"g": (3.0, -9.81)}, WITHIN),                                    # a slope: the larger component decides
+    ({"base": None, "wall": ("ymin", 0.3)}, WALL % "ymin"),           # friction holds x
+    ({"base": None, "wall": ("ymin", 0.0)}, CANNOT),                  # no friction, and x runs along it
+    ({"base": None, "wall": ("xmin", 0.0), "g": (-9.81, 0.0)}, WALL % "xmin"),        # x runs into it
+    ({"base": "y", "wall": ("xmin", 0.3)}, CANNOT)])                  # a wall at a side is not the base either
 def test_a12_only_the_base_decides_how_the_record_is_read(ops, deck, line):
     _block(ops, "explicit", **deck)
     assert ("mpm baseAcceleration x: " + line) in _runs(ops, 1, 1.0e-3)
@@ -735,29 +807,72 @@ def test_a12_a_gridvel_that_moves_the_shaken_component(ops):
         assert len(_named(text, re.escape(says), "WARNING")) == hit, (row, text)
 
 
-def test_a12_a_side_that_fixes_the_shaking_direction(ops):
-    """A side, not the base: gravity along x makes xmin the base, and then ymin is the side."""
-    says = (" fixes the shaking direction x: the motion near it is wrong, and for a level site 10 heights long even at the"
-            " centre by half or more. Keep the sides far away")
-    for deck, hit in (({"side": "x"}, 1), ({"side": "y"}, 0), ({}, 0), ({"side": "x", "g": (-9.81, 0.0)}, 0)):
+def test_a12_a_side_that_holds_the_shaking_direction(ops):
+    """A side, not the base: gravity along x makes xmin the base, and then ymin is the side. It moves with the base, which is
+    what a rigid box does: the message has to leave that open."""
+    says = (" holds the shaking direction x, so it moves with the base: right for a rigid box. If the soil goes on beyond it,"
+            " the motion near it is wrong")
+    for deck, hit in (({"side": "x"}, 1), ({"side": "y"}, 0), ({}, 0), ({"side": "x", "g": (-9.81, 0.0)}, 0),
+                      ({"wall": ("xmin", 0.0)}, 1), ({"wall": ("xmin", 0.3)}, 1), ({"wall": ("ymax", 0.3)}, 0),
+                      ({"wall": ("xmin", 0.0), "g": (-9.81, 0.0)}, 0)):
         _block(ops, "explicit", **deck)
         text = _runs(ops, 2, 1.0e-3)
         assert len(_named(text, re.escape("xmin" + says), "WARNING")) == hit, (deck, text)
 
 
+Z, Y = (0.0, 0.0, -9.81), (0.0, -9.81, 0.0)
+SIDE = "%s holds the shaking direction %s, so it moves with the base"
+MOVES = "gridvel 'g' moves %s and so does mpm baseAcceleration"
+
+
+@pytest.mark.parametrize("g,fixes,shear,within,warns", [
+    (Z, [("zmin", "xyz")], None, [("x", "zmin"), ("y", "zmin")], []),
+    (Z, [("zmin", "xyz"), ("ymax", "y")], None, [("x", "zmin"), ("y", "zmin")], [SIDE % ("ymax", "y")]),
+    (Y, [("ymin", "xyz")], None, [("x", "ymin"), ("y", "ymin")], []),
+    (Z, [("zmin", "xyz")], (0, 2), [("x", "zmin"), ("y", "zmin")], [MOVES % "x"]),
+    (Z, [("zmin", "xyz")], (2, 0), [("x", "zmin"), ("y", "zmin")], []),
+    (Z, [("zmin", "yz")], None, [("y", "zmin")], ["nothing holds component x: the model falls as a rigid body"])])
+def test_a12_the_same_in_3d(ops, g, fixes, shear, within, warns):
+    """Rows on x and y. The base is the face that gravity points to, and every message names its own axis. shear: the one
+    entry of the matrix of a `gridvel affine`, row and column."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    ops.nDMaterial("ElasticIsotropic", 1, 2.0e6, 0.25)
+    ops.timeSeries("Constant", 8)
+    ops.mpm("grid", 1, "-origin", -0.5, -0.5, 0.0, "-h", HC, "-cells", 6, 6, 4)
+    ops.mpm("body", 1, "box", 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, "-ppc", 2, "-mat", 1, "-rho", RHO)
+    for f in fixes:
+        ops.mpm("fix", *f)
+    if shear:
+        L = [0.0] * 9
+        L[3 * shear[0] + shear[1]] = 0.1
+        ops.mpm("gridvel", "g", "box", -0.1, -0.1, 0.4, 0.6, 0.6, 0.6, "affine", *L)
+    ops.mpm("gravity", *g)
+    ops.mpm("baseAcceleration", "x", 8)
+    ops.mpm("baseAcceleration", "y", 8)
+    text = _runs(ops, 2, 1.0e-3)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip().startswith("mpm baseAcceleration ")]
+    want = {"mpm baseAcceleration %s: %s, because %s fixes %s" % (a, WITHIN.split(", because")[0], f, a) for a, f in within}
+    assert want <= set(lines) and len(lines) == 2, text
+    assert text.count("cannot tell whether") == 2 - len(within), text
+    said = _named(text, r"holds the shaking direction|gridvel 'g' moves|nothing holds component", "WARNING")
+    assert len(said) == len(warns) and all(any(w in s for s in said) for w in warns), text
+
+
 def test_a12_a_record_that_is_entered_late(ops):
     """t = 3 dt at the row's first step. -start removes the warning, a row given again brings it back."""
-    dt, says = 2.0 ** -10, "the record on x is entered at its time %.4g; use -start to shift it"
+    dt, says = 2.0 ** -10, "at t = %.4g the series on x is read from its time %.4g on. If the record begins at 0 of its" \
+                           " series, give -start <t>; if the series has a start time of its own, this is right"
     for start, hit in ((None, 1), (3 * dt, 0), (4 * dt, 0), (dt, 1)):
         _build(ops, "explicit")
         ops.mpm("analyze", 3, dt)
         given = () if start is None else ("-start", start)
         ops.mpm("baseAcceleration", "x", 8, *given)
         text = _runs(ops, 1, dt)
-        assert len(_named(text, re.escape(says % (3 * dt - (start or 0.0))), "WARNING")) == hit, (start, text)
-        assert "is entered at" not in _runs(ops, 2, dt)
+        assert len(_named(text, re.escape(says % (3 * dt, 3 * dt - (start or 0.0))), "WARNING")) == hit, (start, text)
+        assert "is read from its time" not in _runs(ops, 2, dt)
         ops.mpm("baseAcceleration", "x", 8)
-        assert len(_named(_runs(ops, 1, dt), re.escape(says % (6 * dt)), "WARNING")) == 1
+        assert len(_named(_runs(ops, 1, dt), re.escape(says % (6 * dt, 6 * dt)), "WARNING")) == 1
 
 
 # --------------------------------------------------------------------------- #

@@ -2084,9 +2084,9 @@ LadrunoMPMPattern::setPackVersion(int v)
               " needs version 8 (the seam rows)\n";
     return -1;
   }
-  if (v < 12 && !baseRows.empty()) {                // #1639
+  if (v < 12 && baseMoves()) {                      // #1639
     opserr << "WARNING mpm debug packVersion " << v << " -- refused with `mpm baseAcceleration`: the restart pack"
-              " needs version 12 (its rows)\n";
+              " needs version 12 (its rows and the velocity of the base)\n";
     return -1;
   }
   packVersionOut = (v == MPM_PACK_VERSION) ? 0 : v;
@@ -2144,9 +2144,9 @@ LadrunoMPMPattern::packState(Vector &out)
               " version 8: writing version " << MPM_PACK_VERSION << "\n";
     ver = MPM_PACK_VERSION;               // not 8, which would drop `mpm tangent` (WP-318)
   }
-  if (ver < 12 && !baseRows.empty()) {    // #1639: a model that no longer shakes looks right
+  if (ver < 12 && baseMoves()) {          // #1639: a model that no longer shakes looks right
     opserr << "WARNING mpm restart pack -- version " << ver << " was requested, but `mpm baseAcceleration` needs"
-              " version 12: writing version " << MPM_PACK_VERSION << "\n";
+              " version 12 (its rows and the velocity of the base): writing version " << MPM_PACK_VERSION << "\n";
     ver = MPM_PACK_VERSION;
   }
   k.put(ver);
