@@ -264,8 +264,9 @@ _FE_CASES = [(m, h) for m in sorted(MATERIALS) for h in MATERIALS[m][1]]
 def _base(host):
     return host.split("+")[0]
 _NELE = {"3d": 96, "3dc": 96, "3dcr": 96, "pe": 72, "ps": 72, "shell": 36}
-# shell: the load drops right after its peak (190 to 160 kN within 0.05 mm, WP-1573); a step of 0.05
-# jumps over the drop, and Newton diverges 4 steps later
+# shell (WP-1573): at 0.165 mm the crack localizes in one row of Gauss points of the bottom shells and
+# the load leaves its smooth branch (0.2 mm: 160 kN against 189). Steps of 0.0125 down to 0.0016 agree on
+# it; one of 0.05 stays on the smooth branch too long, and Newton diverges at 0.4 mm
 _DS = {"3d": 0.03, "3dc": 0.085, "3dcr": 0.12, "pe": 0.03, "ps": 0.03, "shell": 0.0125}
 _KP_MIN = 0.5
 _NPUSH = {"3d": 8, "3dc": 8, "3dcr": 9, "pe": 8, "ps": 8, "shell": 32}

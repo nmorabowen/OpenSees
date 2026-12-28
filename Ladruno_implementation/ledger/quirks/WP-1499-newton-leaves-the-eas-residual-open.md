@@ -31,8 +31,11 @@ pr: "#1570, fixed in #1613"
   `Hysteretic` steel yields there, its stiffness changes by a factor of 3000, and `Newton` can go
   back and forth between yielding and unloading with a period of two iterations. On a 12 x 12
   distorted `-implex` wall one step is refused down to 1/64 of its size, and round-off decides
-  whether it passes (3 of 10 runs stopped at 26 of 30 mm; before the fix, none had a cut). With
-  elastic steel there is no cut. `KrylovNewton`, from the start or only for a refused step,
-  finished all 8 runs.
+  whether it passes: with node coordinates moved by 1e-14 to 1e-12, 5 of 10 runs stopped at 26 of
+  30 mm. Before the fix all 10 finished, one of them with 14 cuts. With elastic steel there is no
+  cut. `KrylovNewton`, from the start or only for a refused step, finished all 8 runs.
+- **A lower load past the peak, at any step size.** The crack localizes in one row of Gauss points,
+  as the characteristic length assumes. On a 6 x 6 wall with `LadrunoConcrete3D` the load is 160 kN
+  where `-noeas` has 189. Before the fix the step size decided which of the two came out.
 
 Learned 2026-12-27 and 2026-12-28.
