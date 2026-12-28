@@ -1855,7 +1855,7 @@ class Conditioning:
         self.sigma_max_upper = upper
         top = float(spla.eigsh(normal, k=1, which="LA", v0=self._start(size), return_eigenvectors=False, tol=1e-10)[0])
         low = SHIFT_REL * top
-        order = nested_dissection(normal)       # one order for every shift: the pattern is the same
+        order = elimination_order(normal)       # one order for every shift: the pattern is the same
 
         def factor(matrix, shift, pattern_order):
             lu = FrontalLDL((matrix - shift * sp.identity(matrix.shape[0], format="csc")).tocsc(), pattern_order, self.factor_bytes_max)
@@ -1946,7 +1946,7 @@ class Conditioning:
                 if found[0] is None:
                     kept = self.a_hat[keep]
                     normal = (kept @ kept.T).tocsc()
-                    order = nested_dissection(normal)
+                    order = elimination_order(normal)
         else:
             wanted = self.n_cols - self.n_rows          # the zeros of A_hat^T A_hat when no row is dependent
             if seen != wanted:
@@ -2218,7 +2218,7 @@ class Conditioning:
             if normal is None:             # proved on A_hat A_hat^T; the correction solves on the kept rows A_K
                 kept = self.a_hat[keep]
                 normal = (kept @ kept.T).tocsc()
-                order = nested_dissection(normal)
+                order = elimination_order(normal)
                 self._normal_shift = (normal, order, keep)
             if self._lu is None:           # factorised again on first use: only one factorisation is held at a time
                 self._lu = FrontalLDL(normal, order, self.factor_bytes_max)     # positive definite: no shift
@@ -2261,18 +2261,105 @@ def counts_max(matrix):
     return np.bincount(matrix.indices, minlength=matrix.shape[1]).max() if matrix.nnz else 0
 
 
-def nested_dissection(pattern, leaf=ND_LEAF):
-    """A fill-reducing order of a symmetric pattern and its separator tree (George's level-set dissection).
+def _hops(graph, start):
+    """The number of edges from ``start`` to every vertex."""
+    from scipy.sparse.csgraph import shortest_path
+    return shortest_path(graph, method="D", indices=start, unweighted=True, directed=False)
 
-    A connected piece is split at the smallest BFS level set from a pseudo-peripheral vertex in its middle third; the
-    separator is that level set, thinned to the vertices that touch the far side. Removing it leaves two pieces with no
-    edge between them, so every vertex is adjacent only to vertices of its own subtree and of its ancestors' separators.
-    Vertices of outlying degree form one root node, ordered last. Returns ``perm`` (new position to old index) and the
-    tree in postorder: ``(start, stop, parent)`` per node, each node
-    the contiguous positions ``start:stop``. The order changes no number in any proof: inertia and the factorisation
-    error bound are those of P M P^T, congruent to M.
+
+def level_split(graph):
+    """George's split of a connected piece: the smallest breadth-first level from one end of the piece in its middle third,
+    thinned to the vertices that touch the far side. Returns two masks, (separator, far), or None with fewer than three levels."""
+    start = 0
+    for _ in range(2):
+        start = int(np.argmax(_hops(graph, start)))
+    level = _hops(graph, start).astype(np.int64)
+    sizes = np.bincount(level)
+    if len(sizes) < 3:
+        return None
+    cumulative = np.cumsum(sizes)
+    low = max(1, int(np.searchsorted(cumulative, cumulative[-1] / 3.0)))
+    high = max(low, min(len(sizes) - 2, int(np.searchsorted(cumulative, 2.0 * cumulative[-1] / 3.0))))
+    cut = low + int(np.argmin(sizes[low:high + 1]))
+    far = level > cut
+    on_cut = np.nonzero(level == cut)[0]
+    separator = np.zeros(graph.shape[0], dtype=bool)
+    separator[on_cut[(graph[on_cut] @ far.astype(float)) > 0.0]] = True
+    return separator, far
+
+
+def cut_split(graph):
+    """The lightest set of vertices that separates the two ends of a connected piece. ``graph`` holds a 1 for each edge and no
+    diagonal. Returns two masks, (separator, far), or None when nothing separates the two ends.
+
+    Vertices with the same closed neighbourhood, such as the components of one tetrahedron, are merged first. A sum of random
+    integers over the neighbourhood finds them, and a wrong merge does no harm: the merged graph has the union of the edges,
+    so whatever separates it separates the piece. With a and b the ends of a double breadth-first sweep, the vertices are
+    sorted by "hops from b minus hops from a". The first quarter of the weight is near, the last quarter is far."""
+    size = graph.shape[0]
+    key = np.random.default_rng(4).integers(0, 2 ** 64, size=size, dtype=np.uint64)
+    _, first, label = np.unique(graph.astype(np.uint64) @ key + key, return_index=True, return_inverse=True)
+    label = np.argsort(np.argsort(first))[label]            # merged vertices in the order of their first members
+    weight = np.bincount(label)
+    member = sp.csr_matrix((np.ones(size), (np.arange(size), label)), shape=(size, len(weight)))
+    merged = (member.T @ graph @ member).tocsr()
+    merged.setdiag(0.0)
+    merged.eliminate_zeros()
+    a = int(np.argmax(_hops(merged, 0)))
+    from_a = _hops(merged, a)
+    order = np.argsort(_hops(merged, int(np.argmax(from_a))) - from_a, kind="stable")
+    upto = np.cumsum(weight[order])
+    near, far = np.zeros((2, len(weight)), dtype=bool)
+    near[order[4 * (upto - weight[order]) < size]] = True
+    far[order[4 * upto > 3 * size]] = True
+    far &= ~near
+    cut = smallest_cut(merged, weight, near, far)
+    return None if cut is None else (cut[0][label], cut[1][label])
+
+
+def smallest_cut(graph, weight, near, far):
+    """The lightest set of vertices whose removal leaves no path from ``near`` to ``far``: a minimum cut, by maximum flow.
+
+    Every vertex of the band between the two is an arc of its own weight, from an in to an out node. Every edge is a pair of
+    arcs that hold more than the total weight, so no smallest cut takes one. A near vertex that touches the far part joins the
+    band, because otherwise nothing separates the two. Returns two masks: the cut, and everything beyond it as seen from
+    ``near``. None when no near or no far vertex is left, or when the weights leave the 32-bit integers of the flow."""
+    from scipy.sparse.csgraph import breadth_first_order, maximum_flow
+    near = near & ~((graph @ far.astype(float)) > 0.0)
+    total = int(weight.sum())
+    if not (near.any() and far.any()) or 2 * total + 1 > np.iinfo(np.int32).max:
+        return None
+    band = np.nonzero(~near & ~far)[0]
+    count, inner = len(band), graph[band][:, band].tocoo()
+    entry = np.nonzero(graph[band] @ near.astype(float))[0]
+    leave = np.nonzero(graph[band] @ far.astype(float))[0]
+    source, sink = 2 * count, 2 * count + 1                # after the in nodes 0 .. count - 1 and the out nodes
+    tail = np.concatenate([np.arange(count), count + inner.row, np.full(len(entry), source), count + leave])
+    head = np.concatenate([count + np.arange(count), inner.col, entry, np.full(len(leave), sink)])
+    held = np.concatenate([weight[band], np.full(len(tail) - count, total + 1)]).astype(np.int32)
+    capacity = sp.csr_matrix((held, (tail, head)), shape=(sink + 1, sink + 1))
+    residual = capacity - maximum_flow(capacity, source, sink).flow
+    residual.eliminate_zeros()
+    reached = np.zeros(sink + 1, dtype=bool)
+    reached[breadth_first_order(residual, source, return_predecessors=False)] = True
+    cut, beyond = np.zeros(len(weight), dtype=bool), ~near
+    cut[band] = reached[:count] & ~reached[count: 2 * count]
+    beyond[band] = ~reached[:count]
+    return cut, beyond
+
+
+def nested_dissection(pattern, leaf=ND_LEAF, split=cut_split):
+    """A fill-reducing order of a symmetric pattern and its separator tree, by nested dissection.
+
+    ``split`` gives the separator of a connected piece, ``cut_split`` or ``level_split``. Removing it leaves two pieces with
+    no edge between them, so every vertex is adjacent only to vertices of its own subtree and of its ancestors' separators:
+    the one fact about the order that the factorisation relies on, and it stops when an entry breaks it. Vertices of outlying
+    degree form one root node, ordered last. Returns ``perm`` (new position to old index) and the tree in postorder:
+    ``(start, stop, parent)`` per node, each node the contiguous positions ``start:stop``. An order proves nothing and needs
+    no trust: inertia and the factorisation error bound hold for P M P^T with any permutation P, and that matrix is
+    congruent to M.
     """
-    from scipy.sparse.csgraph import connected_components, shortest_path
+    from scipy.sparse.csgraph import connected_components
     graph = sp.csr_matrix(pattern, copy=True)
     graph.data = np.ones_like(graph.data)
     graph.setdiag(0.0)
@@ -2319,25 +2406,12 @@ def nested_dissection(pattern, leaf=ND_LEAF):
                 stack.extend((group, parent, True) for group in np.split(packed, cuts))
             continue
         separator = None
-        if sub is not None:
-            start = 0
-            for _ in range(2):
-                start = int(np.argmax(shortest_path(sub, method="D", indices=start, unweighted=True, directed=False)))
-            level = shortest_path(sub, method="D", indices=start, unweighted=True, directed=False).astype(np.int64)
-            sizes = np.bincount(level)
-            if len(sizes) >= 3:
-                cumulative = np.cumsum(sizes)
-                low = max(1, int(np.searchsorted(cumulative, cumulative[-1] / 3.0)))
-                high = max(low, min(len(sizes) - 2, int(np.searchsorted(cumulative, 2.0 * cumulative[-1] / 3.0))))
-                cut = low + int(np.argmin(sizes[low:high + 1]))
-                far = level > cut
-                on_cut = np.nonzero(level == cut)[0]
-                touches = (sub[on_cut] @ far.astype(float)) > 0.0
-                separator = np.zeros(len(part), dtype=bool)
-                separator[on_cut[touches]] = True
-                near = ~far & ~separator
-                if max(near.sum(), far.sum()) > 0.95 * len(part):
-                    separator = None        # no balanced level cut: the piece stays one front, sized by the symbolic pass
+        cut = split(sub) if sub is not None else None
+        if cut is not None:
+            separator, far = cut
+            near = ~far & ~separator
+            if max(near.sum(), far.sum()) > 0.95 * len(part):
+                separator = None            # no balanced cut, or no far side: the piece stays one front, sized by the symbolic pass
         own = part if separator is None else part[separator]
         nodes.append(own)
         parents.append(parent)
@@ -2362,6 +2436,51 @@ def nested_dissection(pattern, leaf=ND_LEAF):
     bounds = np.concatenate([[0], np.cumsum([len(nodes[t]) for t in order])]).astype(np.int64)
     tree = [(int(bounds[i]), int(bounds[i + 1]), int(rank[parents[t]]) if parents[t] >= 0 else -1) for i, t in enumerate(order)]
     return perm, tree
+
+
+def symbolic_pass(matrix, order):
+    """What a multifrontal factorisation of ``matrix`` in this order will hold, before anything is allocated for it.
+
+    Returns (P K P^T, children of each node, height of each node, rows below the pivots of each front, peak bytes). The peak is
+    the number the memory guard compares with its limit, and the number by which ``elimination_order`` chooses."""
+    perm, tree = order
+    k = matrix[perm][:, perm].tocsc()
+    k.eliminate_zeros()             # stored zeros (exact cancellations) are not edges of the order's graph
+    k.sort_indices()
+    children = [[] for _ in tree]
+    height = np.zeros(len(tree), dtype=np.int64)
+    for t, (_, _, parent) in enumerate(tree):           # postorder: every child before its parent
+        if parent >= 0:
+            children[parent].append(t)
+            height[parent] = max(height[parent], height[t] + 1)
+    structs, live, stored, peak = [], {}, 0.0, 0.0
+    batched = np.zeros(int(height.max(initial=0)) + 1)   # entries of the fronts each height batches
+    for t, (start, stop, _) in enumerate(tree):
+        column = k[:, start:stop]
+        pieces = [column.indices[column.indices >= stop]] + [structs[c][structs[c] >= stop] for c in children[t]]
+        struct = np.unique(np.concatenate(pieces)).astype(np.int64)
+        structs.append(struct)
+        size, p = stop - start + len(struct), stop - start
+        pending = sum(live.values())
+        peak = max(peak, 8.0 * (stored + pending + 3.0 * size * size))
+        for c in children[t]:
+            live.pop(c, None)
+        stored += size * p
+        if p <= SOLVE_BATCH_PIVOTS:
+            batched[height[t]] += size * p
+        if len(struct):
+            live[t] = float(len(struct)) ** 2
+    # Batching one height holds its fronts twice for a moment: dense, and as sparse entries of 12 bytes.
+    return k, children, height, structs, max(peak, 8.0 * stored + 12.0 * float(batched.max(initial=0.0)))
+
+
+def elimination_order(matrix):
+    """The order to factorise a symmetric matrix in: the level-set or the smallest-cut dissection, whichever has the smaller
+    predicted peak memory, and the first on a tie. With the smallest cuts the normal matrices of 4,000 to 5,000 tetrahedra
+    need a third to a half of the memory. Large cliques, such as the thousands of rows that share the six unknowns of a
+    footing, can turn the comparison round."""
+    return min((nested_dissection(matrix, split=split) for split in (level_split, cut_split)),
+               key=lambda order: symbolic_pass(matrix, order)[-1])
 
 
 def _ldl_partial(front, p):
@@ -2411,37 +2530,9 @@ class FrontalLDL:
     def __init__(self, matrix, order=None, bytes_max=None):
         matrix = sp.csc_matrix(matrix)
         self.n = matrix.shape[0]
-        self.perm, tree = order if order is not None else nested_dissection(matrix)
-        k = matrix[self.perm][:, self.perm].tocsc()
-        k.eliminate_zeros()             # stored zeros (exact cancellations) are not edges of the order's graph
-        k.sort_indices()
-        children = [[] for _ in tree]
-        height = np.zeros(len(tree), dtype=np.int64)
-        for t, (_, _, parent) in enumerate(tree):           # postorder: every child before its parent
-            if parent >= 0:
-                children[parent].append(t)
-                height[parent] = max(height[parent], height[t] + 1)
-        # Symbolic pass: the structure of every front and the memory the numeric pass will hold at its peak, so that a
-        # factorisation that would not fit is refused before anything is allocated.
-        structs, live, stored, self.bytes_peak = [], {}, 0.0, 0.0
-        batched = np.zeros(int(height.max(initial=0)) + 1)   # entries of the fronts each height batches
-        for t, (start, stop, _) in enumerate(tree):
-            column = k[:, start:stop]
-            pieces = [column.indices[column.indices >= stop]] + [structs[c][structs[c] >= stop] for c in children[t]]
-            struct = np.unique(np.concatenate(pieces)).astype(np.int64)
-            structs.append(struct)
-            size, p = stop - start + len(struct), stop - start
-            pending = sum(live.values())
-            self.bytes_peak = max(self.bytes_peak, 8.0 * (stored + pending + 3.0 * size * size))
-            for c in children[t]:
-                live.pop(c, None)
-            stored += size * p
-            if p <= SOLVE_BATCH_PIVOTS:
-                batched[height[t]] += size * p
-            if len(struct):
-                live[t] = float(len(struct)) ** 2
-        # Batching one height holds its fronts twice for a moment: dense, and as sparse entries of 12 bytes.
-        self.bytes_peak = max(self.bytes_peak, 8.0 * stored + 12.0 * float(batched.max(initial=0.0)))
+        order = elimination_order(matrix) if order is None else order
+        self.perm, tree = order
+        k, children, height, structs, self.bytes_peak = symbolic_pass(matrix, order)
         if bytes_max is not None and self.bytes_peak > bytes_max:
             raise MemoryError(f"the factorisation would hold {self.bytes_peak:.3e} bytes, above the limit of {bytes_max:.3e}")
         fronts, self.d = [], np.empty(self.n)
@@ -2475,7 +2566,7 @@ class FrontalLDL:
         # the unit lower triangle of the batched fronts (CSC, unit diagonal stored) on positions idx, and S their rows
         # below, on the positions srows.
         self.pieces = []
-        for level in range(len(batched)):
+        for level in range(int(height.max(initial=0)) + 1):
             members = np.nonzero(height == level)[0]
             small = [t for t in members if fronts[t][1] - fronts[t][0] <= SOLVE_BATCH_PIVOTS]
             if small:

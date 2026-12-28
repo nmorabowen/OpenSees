@@ -511,6 +511,194 @@ def test_nested_dissection_separates_every_subtree():
         assert i in ancestors(j) or j in ancestors(i)
 
 
+def graph_matrix(n, i, j):
+    """The matrix of a graph with the edges (i, j): -1 on each edge, and on the diagonal 1 more than its row needs to dominate."""
+    import scipy.sparse as sp
+    half = sp.csr_matrix((-np.ones(len(i)), (i, j)), shape=(n, n))
+    whole = half + half.T
+    return (whole + sp.diags(np.asarray(abs(whole).sum(axis=1)).reshape(-1) + 1.0)).tocsc()
+
+
+def symmetric_patterns():
+    """Symmetric positive definite matrices whose graphs are of every kind an order has to take, by name."""
+    import scipy.sparse as sp
+    rng, line = np.random.default_rng(8), np.arange(149)
+    path, grid, clique = graph_matrix(150, line, line + 1), grid_laplacian(4), graph_matrix(50, *np.triu_indices(50, 1))
+    hub = np.concatenate([line, np.full(149, 70)]), np.concatenate([line + 1, np.delete(np.arange(150), 70)])
+    six = (np.concatenate([np.repeat(np.arange(70, 160), 6), np.arange(70, 159)]),
+           np.concatenate([np.tile(np.arange(64, 70), 90), np.arange(71, 160)]))
+    zeros = path.tocoo()                       # stored zeros are no entries: these would join the two halves of the path
+    zeros = (np.concatenate([zeros.data, np.zeros(100)]), (np.concatenate([zeros.row, line[:50], line[:50] + 100]),
+                                                           np.concatenate([zeros.col, line[:50] + 100, line[:50]])))
+    out = {
+        "empty": sp.csc_matrix((0, 0)), "one vertex": sp.identity(1, format="csc"), "no edges": sp.identity(150, format="csc"),
+        "complete": graph_matrix(150, *np.triu_indices(150, 1)), "path": path, "stored zeros": sp.csc_matrix(zeros, shape=(150, 150)),
+        "long and thin": sp.kronsum(graph_matrix(50, line[:49], line[:49] + 1), graph_matrix(3, [0, 1], [1, 2]), format="csc"),
+        "star": graph_matrix(150, np.zeros(149, dtype=int), line + 1), "star, centre last": graph_matrix(150, np.full(149, 149), line),
+        "disconnected": sp.block_diag([grid, sp.identity(20), clique, path, clique], format="csc"),
+        "two cliques and a bridge": (sp.block_diag([clique] * 3) + graph_matrix(150, [3, 70], [90, 120])).tocsc(),
+        "three rows at each vertex": (sp.kron(grid, np.ones((3, 3))) + 20.0 * sp.identity(192)).tocsc(),
+        "a hub": graph_matrix(150, *hub),
+        "rows that share six unknowns": (sp.block_diag([grid, 7.0 * sp.identity(96)]) + graph_matrix(160, *six)).tocsc(),
+    }
+    for degree in (1, 2, 4):
+        out[f"random, {degree} edges a vertex"] = graph_matrix(150, rng.integers(0, 150, 150 * degree), rng.integers(0, 150, 150 * degree))
+    return out
+
+
+def assert_separated(matrix, order):
+    """The one fact that the factorisation takes from an order, read from the entries of ``matrix`` itself: strike out the
+    rows of a node and of its ancestors, and no entry joins the pieces below the node to anything else, nor to each other."""
+    perm, tree = order
+    n = matrix.shape[0]
+    assert sorted(perm.tolist()) == list(range(n))
+    entry = matrix.toarray()[np.ix_(perm, perm)] != 0.0
+    first = [start for start, _, _ in tree]
+    for t, (start, stop, parent) in enumerate(tree):
+        assert start == (tree[t - 1][1] if t else 0) < stop and (parent == -1 or parent > t), "contiguous ranges in postorder"
+        if parent >= 0:
+            first[parent] = min(first[parent], first[t])
+    assert n == (tree[-1][1] if tree else 0)
+    for t, (_, stop, parent) in enumerate(tree):
+        other = np.ones(n, dtype=bool)
+        other[first[t]: stop] = False
+        while parent >= 0:
+            other[tree[parent][0]: tree[parent][1]] = False
+            parent = tree[parent][2]
+        assert not entry[first[t]: stop][:, other].any(), t
+
+
+@pytest.mark.parametrize("split", ["cut_split", "level_split"])
+def test_no_entry_joins_two_separated_pieces(split):
+    """0.3.2: both orders, on every kind of pattern and down to leaves of one vertex. The order repeats, and the factor in it
+    multiplies back to the whole matrix, so no entry was lost."""
+    split = getattr(lc, split)
+    for name, matrix in symmetric_patterns().items():
+        small, again = lc.nested_dissection(matrix, 4, split), lc.nested_dissection(matrix.copy(), 4, split)
+        assert np.array_equal(small[0], again[0]) and small[1] == again[1], (name, "the order repeats")
+        for order in (small, lc.nested_dissection(matrix, split=split)):
+            assert_separated(matrix, order)
+        if matrix.shape[0]:
+            factor = lc.FrontalLDL(matrix, small)
+            lower, whole = factor.lower_factor().toarray(), matrix.toarray()
+            error = lower @ np.diag(factor.d) @ lower.T - whole[np.ix_(factor.perm, factor.perm)]
+            assert np.abs(error).max() <= 1e-12 * np.abs(whole).max() and factor.negative == 0, name
+
+
+def test_smallest_cut_is_the_lightest_that_separates():
+    """0.3.2: against every subset of the band, on small graphs with weights. A near vertex that touches the far part is in the
+    band; without that nothing would separate the two. Weights beyond the 32-bit integers of the flow give no cut."""
+    import scipy.sparse as sp
+    rng = np.random.default_rng(12)
+    n, moved, none = 11, 0, 0
+    near, far = np.arange(n) < 3, np.arange(n) >= n - 3
+
+    def separates(edges, cut, start):
+        reach = start.copy()
+        for _ in range(n):
+            reach |= edges[reach].any(axis=0) & ~cut
+        return not (reach & far).any()
+    for _ in range(80):
+        edges = np.triu(rng.random((n, n)) < rng.choice([0.12, 0.25, 0.4]), 1)
+        edges, weight = edges | edges.T, rng.integers(1, 6, n)
+        inside = near & ~edges[far].any(axis=0)
+        found = lc.smallest_cut(sp.csr_matrix(edges.astype(float)), weight, near, far)
+        moved += int(near.sum() - inside.sum())
+        if not inside.any():
+            none += 1
+            assert found is None
+            continue
+        band = np.nonzero(~inside & ~far)[0]
+        subsets = ((np.arange(2 ** len(band))[:, None] >> np.arange(len(band))) & 1).astype(bool)
+        lightest = min(int(weight[band[chosen]].sum()) for chosen in subsets
+                       if separates(edges, np.isin(np.arange(n), band[chosen]), inside))
+        cut, beyond = found
+        assert separates(edges, cut, inside) and int(weight[cut].sum()) == lightest
+        assert not (cut & (inside | far)).any() and not (beyond & (inside | cut)).any() and beyond[far].all()
+        assert not edges[beyond][:, ~beyond & ~cut].any(), "no edge between the two sides"
+    assert moved > 20 and 0 < none < 40
+    chain = graph_matrix(3, [0, 1], [1, 2]).tocsr()
+    ends = np.array([True, False, False]), np.array([False, False, True])
+    for middle, good in ((2 ** 30 - 3, True), (2 ** 30 - 2, False)):
+        found = lc.smallest_cut(chain, np.array([1, middle, 1]), *ends)
+        assert (found is not None and found[0].tolist() == [False, True, False]) if good else found is None
+
+
+def test_merged_rows_lose_no_edge(monkeypatch):
+    """0.3.2: rows with one closed neighbourhood are one vertex of the cut, of their number as weight. A merge that is wrong
+    makes a poorer cut and still a valid one."""
+    import scipy.sparse as sp
+    triple = (sp.kron(abs(grid_laplacian(6)) > 0.0, np.ones((3, 3))) - sp.identity(648)).tocsr()        # each entry 1, no diagonal
+    triple.eliminate_zeros()
+    shuffle = np.random.default_rng(1).permutation(648)
+    seen, real = [], lc.smallest_cut
+    monkeypatch.setattr(lc, "smallest_cut", lambda *args: seen.append(args[1:]) or real(*args))
+    separator, _ = lc.cut_split(triple[shuffle][:, shuffle])
+    (weight, near, far), = seen
+    assert weight.tolist() == [3] * 216 and near.sum() == far.sum() == 54, "a quarter of the weight at each end"
+    assert set(np.bincount(shuffle[separator] // 3, minlength=216)) == {0, 3} and separator.sum() <= 3 * 36, "whole triples, one layer"
+    generator, collide = np.random.default_rng, []
+
+    class Poor:                                 # keys from 0 to 3 only: many sums agree by chance
+        def integers(self, low, high, size, dtype):
+            keys = generator(0).integers(0, 4, size, dtype)
+            collide.append(size)
+            return keys
+    matrices = symmetric_patterns()
+    monkeypatch.setattr(lc.np.random, "default_rng", lambda seed=None: Poor())
+    orders = {name: lc.nested_dissection(matrix, 8) for name, matrix in matrices.items()}
+    monkeypatch.undo()
+    for name, matrix in matrices.items():
+        assert_separated(matrix, orders[name])
+    assert len(collide) > 20
+
+
+@pytest.mark.parametrize("nodes,best", [(7, "cut_split"), (8, "level_split")])
+def test_every_factorisation_takes_the_order_with_the_smaller_peak(nodes, best, monkeypatch):
+    """0.3.2: every matrix is ordered both ways, and the smaller predicted peak decides, the number that the memory guard
+    compares with its limit; on a tie the level sets. The places are the normal matrix, that of the kept rows, that of the
+    marked rows and that of the minimum-norm correction."""
+    import scipy.sparse as sp
+    grid = (grid_laplacian(nodes) + sp.identity(nodes ** 3)).tocsr()
+    part = (np.arange(nodes ** 3) < 200).astype(float)
+    twice = [sp.csr_matrix(vector @ grid / 4.0) for vector in (part, part[::-1])]
+    matrix = sp.vstack([grid] + twice, format="csr")                    # two dependent rows
+    system = (matrix, np.zeros(matrix.shape[0]), np.ones(matrix.shape[1]), np.zeros(matrix.shape[1], dtype=bool))
+    real, made = lc.FrontalLDL.__init__, []
+
+    def logged(self, normal, order=None, bytes_max=None):
+        real(self, normal, order, bytes_max)
+        both = {split: lc.nested_dissection(normal, split=getattr(lc, split)) for split in ("cut_split", "level_split")}
+        made.append((order is None, self.n, self.bytes_peak, {split: lc.symbolic_pass(normal, one)[-1] for split, one in both.items()}))
+    monkeypatch.setattr(lc.FrontalLDL, "__init__", logged)
+    sizes = {}
+    for direct_first in (True, False):
+        monkeypatch.setattr(lc.Conditioning, "direct_first", direct_first)
+        item = lc.Conditioning(*system, dense_entries_max=0, block_entries_max=100)
+        assert item.dependent == 2 and "marked rows" in item.text and ("interlacing" in item.text) == (not direct_first)
+        proof = len(made)
+        item.minimum_norm(np.ones(item.n_rows))
+        assert len(made) == proof + 1
+        sizes[direct_first] = {size for _, size, _, _ in made}
+    whole, kept = nodes ** 3 + 2, nodes ** 3
+    assert {whole, kept} <= sizes[True] and any(own for own, _, _, _ in made), "every place was visited"
+    for _, size, peak, peaks in made:
+        assert peak == min(peaks.values()), size
+        if size in (whole, kept):
+            assert min(peaks, key=peaks.get) == best and peaks["cut_split"] != peaks["level_split"]
+    monkeypatch.undo()
+    normal = (matrix @ matrix.T).tocsc()
+    peaks = sorted(lc.symbolic_pass(normal, lc.nested_dissection(normal, split=split))[-1] for split in (lc.level_split, lc.cut_split))
+    assert lc.FrontalLDL(normal + sp.identity(len(matrix.indptr) - 1)).bytes_peak == peaks[0], "a factorisation given no order chooses too"
+    room = lc.Conditioning(*system, dense_entries_max=0, factor_bytes_max=0.5 * sum(peaks))
+    assert room.kappa is not None, "a limit between the two peaks leaves room"
+    tight = lc.Conditioning(*system, dense_entries_max=0, factor_bytes_max=0.9 * peaks[0])
+    assert tight.kappa is None and tight.refusal["kind"] == "capacity"
+    monkeypatch.setattr(lc, "symbolic_pass", lambda matrix, order: (1.0,))
+    tied, level, cut = lc.elimination_order(normal), *(lc.nested_dissection(normal, split=split) for split in (lc.level_split, lc.cut_split))
+    assert np.array_equal(tied[0], level[0]) and not np.array_equal(level[0], cut[0])
+
+
 def test_frontal_ldl_counts_inertia_and_bounds_its_residual():
     """A2: the multifrontal L D L^T with diagonal pivots solves the shifted matrix, its negative pivots are the
     eigenvalues below the shift, and its stated residual bound covers the residual formed in exact terms."""
