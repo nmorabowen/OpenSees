@@ -302,7 +302,9 @@ const Matrix& J2PlateFiber :: getInitialTangent( )
       index_map( ii, i, j ) ;
       index_map( jj, k, l ) ;
 
-      tangent_matrix(ii,jj) = initialTangent[i][j][k][l] ;
+      // Ladruno WP-1499 (#1580): of the plane stress state, as getTangent()
+      tangent_matrix(ii,jj) = initialTangent[i][j][k][l]
+        - initialTangent[i][j][2][2] * initialTangent[2][2][k][l] / initialTangent[2][2][2][2] ;
 
     } //end for j
   } //end for i

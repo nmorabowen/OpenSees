@@ -64,6 +64,14 @@ void* OPS_PlateFromPlaneStressMaterialThermal()
 	return 0;
     }
 
+    // Ladruno WP-260s: no plane-stress view, or one that is refused, is an error here and not a null pointer later
+    NDMaterial *view = threeDMaterial->getCopy("PlaneStress");
+    if (view == 0) {
+	opserr << "WARNING nD material " << tag[1] << " gives no plane-stress copy to nDMaterial " << tag[0] << endln;
+	return 0;
+    }
+    delete view;
+
     double gmod;
     numdata = 1;
     if (OPS_GetDoubleInput(&numdata,&gmod)<0) {
