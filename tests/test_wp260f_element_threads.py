@@ -25,7 +25,8 @@ thread counts, and this gate isolates the ELEMENT loops.
              (the update loop fails, the step is cut and retried);
   * `d5`:    LadrunoForceBeamColumn -monolithic + LadrunoNDFiber (parabolic, modelC) +
              LadrunoMCFTStrip / LadrunoUniaxialFiber(LadrunoMCFTSteel), axial load then a
-             DisplacementControl push;
+             DisplacementControl push; `d5_4` the same with 4 elements, as profiled (WP-260f4:
+             before, the 4 were one chunk and ran on one thread at any count);
   * `brick_<f>`: a LadrunoBrick cantilever pushed by DisplacementControl, one per
              formulation (std, bbar, uri viscous / stiffness / physical, ssp, eas) on
              ElasticIsotropic, and `brick_sas` (std + SANISAND 129, static);
@@ -379,8 +380,10 @@ elif deck.startswith("d4"):
                        for v in ops.mpm("particleData", f)]])
     nele = len(list(ops.mpm("particleData", "id")))
 
-elif deck == "d5":
-    nstrips, nel = 12, 16
+elif deck in ("d5", "d5_4"):
+    # WP-260f4: "d5_4" has the profiled deck's 4 elements. With a fixed chunk of 4 they were one
+    # chunk on one thread; ladruno_parallelFor now hands out chunks of 1, so they run on 4 threads.
+    nstrips, nel = 12, (4 if deck == "d5_4" else 16)
     ops.model("basic", "-ndm", 3, "-ndf", 6)
     b, h, H = 457.2, 457.2, 2946.4
     for i in range(nel + 1):
@@ -455,6 +458,7 @@ DECKS = {
     "d4dp": (4, ("tangent", "residual"), "ok"),
     "d4fail": (4, ("tangent", "residual"), "retry"),
     "d5": (5, ("tangent", "residual"), "ok"),
+    "d5_4": (5, ("tangent", "residual"), "ok"),   # WP-260f4: fewer elements than chunk x threads
     "brick_std": (4, ("tangent", "residual"), "ok"),
     "brick_bbar": (4, ("tangent", "residual"), "ok"),
     "brick_uri": (20, ("residual",), "ok"),

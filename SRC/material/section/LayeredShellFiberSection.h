@@ -106,7 +106,7 @@ class LayeredShellFiberSection : public SectionForceDeformation{
     const Matrix& getSectionTangent( ) ;
 
     //send back the initial tangent 
-    const Matrix& getInitialTangent( ) {return this->getSectionTangent();}
+    const Matrix& getInitialTangent( ) ;   // Ladruno WP-1499: it was the current one (#1331)
 
     //print out data
     void Print( OPS_Stream &s, int flag ) ;
@@ -147,6 +147,11 @@ class LayeredShellFiberSection : public SectionForceDeformation{
     bool tangentValid = false;
     bool cacheEnabled = false;
     bool parameterSeen = false;
+    // Ladruno WP-1499: the initial tangent, under the same rule; no state changes it
+    double initialTangentData[64];
+    Matrix initialTangent ;
+    bool initialTangentValid = false;
+    void formTangent(Matrix &tangent, bool initial);
     void invalidateCache(void) { stressResultantValid = false; tangentValid = false; }
     void enableCacheIfStored(void);
 

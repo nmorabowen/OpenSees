@@ -65,6 +65,7 @@ byte:
   gain replaces that cell's projection and is what the gate judges.
 - `--loop-chunk 4`: the chunk `ladruno_parallelFor` hands out. A deck with `n` elements can use at most
   `ceil(n / chunk)` threads in its element loop, so a 4-element deck reads "threading cannot help it".
+  For a binary with WP-260f4 (#1356) pass 1: the chunk now shrinks to `max(1, min(chunk, n / (4 T)))`.
 
 Profile with plain `profiler start` (no `-cpu`): since WP-260w1 a coarse scope reads only the wall
 clock, so the table describes the solver and not the profiler (d1a: +346 % → +2.6 % at 1 thread).
@@ -75,6 +76,7 @@ clock, so the table describes the solver and not the profiler (d1a: +346 % → +
 - **Generated ranking report:** `Ladruno_scripts/wp260_profiles/RESULTS.md` (`summarize.py --from-json` rebuilds it cleanly without `.h5` files or a binary build)
 - **Re-baseline (WP-260w1, 2026-12-18):** `RESULTS_325bac210.md` from `results/full_325bac210_linux/` (job 17488, same node, binary `325bac210`: 260b + 260c2 + 260f + the cheap coarse profiler). The command is in that folder's `provenance.json`; a test pins the table byte for byte.
 - **Re-baseline (WP-260w2, 2026-12-21):** `RESULTS_ae0ecd659.md` from `results/full_ae0ecd659_linux/` (job 19300, same node, binary `ae0ecd659`, plus the layered-shell decks d6a/d6b); also pinned.
+- **Since WP-260s the decks d6a/d6b run with `-implexClock step`**, so their step times are not comparable with the tables up to `ae0ecd659`. `WP260_D6_CONCRETE` (environment) adds options to their concrete, for example `-nativePlaneStress`; the options in use are in the JSON (`concrete`).
 
 ## Measured outcomes after the table (2026-12-11/12)
 

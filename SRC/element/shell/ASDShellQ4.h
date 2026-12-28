@@ -113,6 +113,25 @@ public:
         Matrix KQQ_inv = Matrix(4, 4);
         Matrix KQU = Matrix(4, 24); // L = G'*C*B
         Matrix KUQ = Matrix(24, 4); // L^T = B'*C'*G
+
+        // Ladruno WP-1499 (#1499): AGQIupdate() moves Q with the residual and the matrices
+        // of the last calculateAll(). These are the ones that the first update after the
+        // last commit found; a revert puts them back.
+        Vector Q_residual_converged = Vector(4);
+        Matrix KQQ_inv_converged = Matrix(4, 4);
+        Matrix KQU_converged = Matrix(4, 24);
+        bool at_commit = true;   // no update since the last commit
+        bool reverted = false;   // the update that follows a revert, at U_converged, is due
+        void keepCondensation() {
+            Q_residual_converged = Q_residual;
+            KQQ_inv_converged = KQQ_inv;
+            KQU_converged = KQU;
+        }
+        void putBackCondensation() {
+            Q_residual = Q_residual_converged;
+            KQQ_inv = KQQ_inv_converged;
+            KQU = KQU_converged;
+        }
     };
 
 public:
@@ -205,7 +224,7 @@ private:
     int calculateAll(Matrix& LHS, Vector& RHS, int options);
 
     void AGQIinitialize();
-    void AGQIupdate(const Vector& UL);
+    bool AGQIupdate(const Vector& UL);   // Ladruno WP-1499: true if the condensation data stay
     void AGQIbeginGaussLoop(const ASDShellQ4LocalCoordinateSystem& reference_cs);
 
 private:

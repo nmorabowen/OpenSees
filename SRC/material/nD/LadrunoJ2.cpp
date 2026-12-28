@@ -430,12 +430,14 @@ const Matrix& LadrunoJ2::getTangent(void)
 
 const Matrix& LadrunoJ2::getInitialTangent(void)
 {
-  // elastic tangent mapped to the reduced view (uncondensed, matching the
-  // J2Plasticity specializations' getInitialTangent convention).
+  // elastic tangent mapped to the reduced view
   double Kt[6][6];
   this->buildElasticTangent(Kt);
+  // WP-1499 (#1580): condensed where sigma_33 = 0, as getTangent()
+  const double c33 = (dim == DIM_PLATEFIBER || dim == DIM_PSTRESS) ? 1.0 / Kt[2][2] : 0.0;
   for (int a = 0; a < ncomp; a++)
-    for (int b = 0; b < ncomp; b++) tangentOut(a, b) = Kt[vmap[a]][vmap[b]];
+    for (int b = 0; b < ncomp; b++)
+      tangentOut(a, b) = Kt[vmap[a]][vmap[b]] - c33 * Kt[vmap[a]][2] * Kt[2][vmap[b]];
   return tangentOut;
 }
 
