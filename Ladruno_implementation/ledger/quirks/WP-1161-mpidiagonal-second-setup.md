@@ -1,7 +1,7 @@
 ---
 wp: WP-1161
 title: "MPIDiagonalSOE / MPIDiagonalSolver second setSize() crashes or zeroes A"
-pr: ""
+pr: "#1638"
 date: 2026-12-28
 ---
 ### `system MPIDiagonal`: second `setSize()` (any mid-run `domainChanged()` or resized `wipeAnalysis`) crashed or left `A` zeroed (#950, #1161)
