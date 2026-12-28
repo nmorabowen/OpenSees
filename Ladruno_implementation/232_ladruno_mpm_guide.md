@@ -457,7 +457,7 @@ mode-A step), then `restore <n>` — in the same process after `wipe` and `model
 new one — rebuild your analysis and continue. Without `wipe`, `mpm analyze` can go on with the analysis
 you have: it gives the same bits as a new one (#1512; before, it could end the process with a segmentation
 fault). Since WP-1528 (R3, #1589), plain `analyze` can also keep its analysis across a `restore` (except
-the ten multi-step/TP integrators that print a warning to rebuild). Keep the whole analysis or build it all again: `integrator`
+the thirteen multi-step/TP integrators plus `HHTExplicit_TP` that print a warning to rebuild). Keep the whole analysis or build it all again: `integrator`
 alone, after such a restore or after `mpm reset`, can end the process (stock OpenSees, #1540). A restore
 without `wipe` right after the save, with no step in between, gives the run without a restore bit for bit
 (#1539; before, the old grid conditions stayed beside the new ones, and the answer was wrong without a message

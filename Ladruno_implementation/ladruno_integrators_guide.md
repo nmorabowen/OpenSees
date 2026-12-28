@@ -240,14 +240,17 @@ suppress inertia in the residual).
   across mid-run model changes on serial systems of equations when every free direction's
   committed `(u, v)` matches the last committed step bit for bit (defaulting to fresh start
   before `seedFromCommitted()`/`enforceIC()`, starting anew on parallel SOEs, `reset`,
-  `restore`, `setNodeVel`, new free DOFs, `-projectICs` with `rigidLink beam`, partial-tie
-  add/remove under `Transformation`, or a failed step — WP-1528 R1, `#1591`; note that a mid-run jump
-  in forces or masses acts half a step late because the kept acceleration belongs to the old
-  model, and `modalDamping` with equation reordering still drifts in `setupModal()`, `#1594`), and run
-  the $\Delta t_{cr}$ eigensolve unconditionally (so the query is valid pre-analyze).
-- `newStep(dt)` — fresh starts run the starter; preserved model changes compare `dt` against
-  the new $\Delta t_{cr}$ (warning under `-verbose` without touching `-recompute`'s count) and,
-  under `LadrunoProjection`, form the mass tangent and call `buildMass()` before the first
+  `restore`, `setNodeVel`, new free DOFs, `-projectICs` with `rigidLink beam` or any tie added
+  during the run, partial-tie add/remove under `Transformation`, or a failed step — WP-1528 R1,
+  `#1591`; note that when forces or masses jump at a kept change the velocity misses `dt/2`
+  times the acceleration jump once per change and keeps that error, and `modalDamping` with
+  equation reordering still drifts in `setupModal()`, `#1594`), and run the $\Delta t_{cr}$
+  eigensolve unconditionally (so the query is valid pre-analyze).
+- `newStep(dt)` — fresh starts run the starter; only with `-cfl`, after any model change
+  (kept or fresh), compares `dt` against the new limit and warns once when `dt` exceeds it and
+  the limit is smaller than the one last reported (or each time with `-verbose`, surviving
+  `revertToLastStep()`, without touching `-recompute`'s count); under `LadrunoProjection`,
+  forms the mass tangent and calls `buildMass()` before the first
   solve; then advance `Vhalf += dtHalf*Aprev; Ut += dt*Vhalf` with `dtHalf = 0.5*(dtOld + dt)`
   when the step changes from the last committed step `dtOld` (WP-1528 R5, `#1528`), set trial
   response with zero accel, optional $\Delta t_{cr}$ refresh/abort.

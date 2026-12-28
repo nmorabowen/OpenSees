@@ -464,6 +464,9 @@ some fork model can actually opt in, which §3 makes unlikely.
   invalidators — Δt change, staged construction, `updateMaterialStage`,
   `region -rayleigh` and modal damping never reach it (§4.1) — so the
   [[LEDGER_quirks]] warning survives the fix and must keep saying so.
+  *(Follow-up, WP-1528 / #1589: `ModifiedNewton` and `ExpressNewton` now override
+  `domainChanged()` to re-arm `factorOnce` from `2` to `1` on domain changes,
+  `reset`, and `restore`; the non-topology scope limit above still applies.)*
 - Pair it with an **additive one-time warning** on the vanilla `-factoronce` path: R4
   widened the population that can reach the staleness trap, and a fork class does not
   help users who do not know it exists. Note the failure mode is solver-dependent and

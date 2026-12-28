@@ -109,12 +109,14 @@ analysis is active: nothing after `reset` for integrators already right when
 reverted (`Newmark`, `LadrunoHHT`, `LadrunoGeneralizedAlpha`, `KRAlphaExplicit`
 — which do get `domainChange()` after `InitialStateAnalysis off`, because that
 command does not call `integrator->revertToStart()`), a one-line rebuild
-warning with no domain change for the ten multi-step/TP integrators (`TRBDF2`,
+warning with no domain change for the thirteen multi-step/TP integrators (`TRBDF2`,
 `TRBDF3`, `BackwardEuler`, `Houbolt`, `ParkLMS3`, `HHT_TP`, `HHTGeneralized_TP`,
-`AlphaOS_TP`, `AlphaOSGeneralized_TP`, `HHTGeneralizedExplicit_TP`), and
-`domainChange()` for all other transient integrators (which opens a new MPCO
-stage per announced change, while `.ladruno` keeps one stage). Static analyses remain
-unaffected after both commands. Recorded as a quirk.
+`AlphaOS_TP`, `AlphaOSGeneralized_TP`, `HHTGeneralizedExplicit_TP`,
+`HHTHSIncrReduct_TP`, `HHTHSIncrLimit_TP`, `HHTHSFixedNumIter_TP`), both an
+announced change and the warning for `HHTExplicit_TP`, and an analysis-only
+change (without moving `dbGeoTag`) for all other transient integrators (which
+opens a new MPCO stage per announced change, while `.ladruno` keeps one stage).
+Static analyses remain unaffected after both commands. Recorded as a quirk.
 
 **D3 — Orphan DOFs get a diagonal-only stamp.** A node whose every attached
 element is inactive has an all-zero row: the system is singular (PARDISO

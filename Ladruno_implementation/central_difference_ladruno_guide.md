@@ -424,20 +424,23 @@ the leap-frog scheme; `CentralDifferenceSMS` and
 leaves a fresh start). Otherwise (`reset`, `restore`, `setNodeVel`, new node,
 removed `fix`, or a prior failed step), `firstStep = true` starts the whole
 model anew. **Limits:** parallel systems of equations always start anew (to
-prevent collective-solve hangs); `-projectICs` with `rigidLink beam` and
-adding/removing a partial tie under `Transformation` start anew; a mid-run
-change in forces or masses takes effect half a step late because the kept
-acceleration belongs to the old model (first-order `O(dt)` on that single step
-— re-issue `integrator` if sharper accuracy is required); with `modalDamping`,
-a silent element that reorders equations (e.g. under `RCM`) still changes
-digits because `IncrementalIntegrator::setupModal()` caches modal vectors in
-the old equation order (`#1594`). (R1 addresses `#1591`; R5 addresses `#1528`
-for `CentralDifferenceLadruno` only — legacy CD integrators are tracked in `#1593`.)
+prevent collective-solve hangs); `-projectICs` starts the model anew with
+`rigidLink beam` and with any tie added during the run, and adding/removing a
+partial tie under `Transformation` starts anew; when forces or masses jump at a
+kept change, the velocity misses `dt/2` times the jump of the acceleration once
+per change and the motion keeps this error — issue `integrator` again if second
+order is needed; with `modalDamping`, a silent element that reorders equations
+(e.g. under `RCM`) still changes digits because
+`IncrementalIntegrator::setupModal()` caches modal vectors in the old equation
+order (`#1594`). (R1 addresses `#1591`; R5 addresses `#1528` for
+`CentralDifferenceLadruno` only — legacy CD integrators are tracked in `#1593`.)
 
 **`newStep(dt)`** — on a fresh start (`firstStep == true`), runs the starter
-(§2.5); after a preserved model change, compares `dt` against the new `dt_cr`
-(printing the `-verbose` stability warning without touching `-recompute`'s step
-counter) and, under `LadrunoProjection`, forms the mass tangent and calls
+(§2.5); only with `-cfl`, after any model change (whether state was kept or
+not), compares `dt` against the new limit and warns once when `dt` exceeds it
+and the limit is smaller than the one last reported (or each time under
+`-verbose`, surviving `revertToLastStep()`, without touching `-recompute`'s step
+counter). Under `LadrunoProjection`, forms the mass tangent and calls
 `buildMass()` before the first solve. Then does the leap-frog advance
 `Vhalf += dtHalf·Aprev; Ut += dt·Vhalf`, where `dtHalf = 0.5·(dtOld + dt)`
 when `dt` changes from the last committed step `dtOld` (WP-1528 R5, `#1528`, or

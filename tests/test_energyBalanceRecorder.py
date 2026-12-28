@@ -618,11 +618,12 @@ def test_energybalance_v2_hourglass_attribution(tmp_path, capfd):
 # them directly; Domain::hasDomainChanged() is stateful and owned by the
 # Analysis) - before P2.1 the v2 hourglass cache then made a virtual
 # getResponse() call through the freed element (use-after-free), and the
-# region maps / velScratch could go stale. P2.1 re-validates structurally on
-# every record (entity counts + hg tag->pointer identity) and keys all
-# membership by TAG. This test removes a URI brick mid-run (hgCache
-# populated), keeps stepping, then re-adds a DIFFERENT element under the
-# SAME tag (the pointer-identity branch) and steps again - it passes by NOT
+# region maps / velScratch could go stale. P2.1 (updated in WP-1528, #1595)
+# re-validates structurally on every record (entity counts + Domain monotonic
+# serial counter / tag->serial identity) and keys all membership by TAG. This
+# test removes a URI brick mid-run (hgCache populated), keeps stepping, then
+# re-adds a DIFFERENT element under the SAME tag (the serial-identity branch)
+# and steps again - it passes by NOT
 # crashing and keeping every column finite. Energy is NOT conserved across
 # removal (the element's energy vanishes from the sums) - RES jumping is
 # expected; only finiteness is asserted.
@@ -677,7 +678,7 @@ def _run_removal_cantilever(tmp_path, fname, v2, nx=4):
     assert ops.analyze(40, 2.0e-3) == 0     # pre-P2.1: UAF here (v2)
     # tag reuse: a DIFFERENT element (std twin) under the SAME tag - the
     # count sentinel is blind to this (n_ele back to nx), the hg cache's
-    # tag->pointer identity check is what must catch it
+    # Domain serial-counter / tag->serial check (WP-1528, #1595) is what catches it
     ops.element("LadrunoBrick", nx, *brick_nodes(nx - 1), 1,
                 "-formulation", "std")
     assert ops.analyze(40, 2.0e-3) == 0
