@@ -223,13 +223,20 @@ f = (rows[0::2] - rows[1::2]) / 2        # f[k-1] = forces of mode k, with their
 - If a mode fails, the call returns an error and the model goes back to the
   committed state. The rows already written stay in the files; a last row at `+u`
   without its pair is possible, and the message says so.
-- **What it does not remove:** cubic and higher odd terms (Corotational members at
-  large drift, members that yield under the mode), and a member with another
+- **What it does not remove:** cubic and higher odd terms (Corotational members,
+  members that yield under the mode), and a member with another
   stiffness each way from the committed state, such as one held past yield, for
   which the odd part is the mean of the two. The command does not check this. The
   rows can: `(row₊ + row₋)/2` less the committed state (`ops.record()` before the
   call writes it) falls to 1/4 with half the spectrum for the P-Delta term, and to
   1/2 for a kink.
+- **Corotational columns are off at ordinary drifts.** The mode moves the ends along
+  straight lines, so a column that sways by the drift ratio θ also stretches, and
+  that tension pulls back on the drift. In a column with both ends fixed against
+  rotation the odd shear gains about `θ²·(L/r)²/24` of itself: at 1 % drift 0.4 %
+  with L/r = 30 and 1.5 % with L/r = 60, four times that at 2 %. On portals with
+  600 kN per column the command gave 0.4 to 0.5 % and 1.8 %. PDelta members have no
+  such term.
 
 ## Frequency response & steady-state dynamics — `frequencyResponse` / `steadyStateDynamics` (P2)
 
