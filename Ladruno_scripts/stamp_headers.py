@@ -73,6 +73,7 @@ GLOBS = [
     "SRC/analysis/analysis/LadrunoResidualModes.*",    # WP-213
     "SRC/analysis/analysis/LadrunoRitzVectors.*",      # WP-215
     "SRC/analysis/analysis/LadrunoRSAPerMode.*",       # WP-216
+    "SRC/analysis/analysis/LadrunoRestored.h",         # WP-1505: what `restore` tells the analysis
     "SRC/system_of_eqn/eigenSOE/FeastEigenSOE.*",
     "SRC/system_of_eqn/eigenSOE/FeastEigenSolver.*",
     "SRC/system_of_eqn/eigenSOE/LadrunoBlockZKernel.*",
