@@ -41,3 +41,9 @@ status: "fixed-by WP-1621 in responseSpectrumPerMode"
   the difference.
 - **Not removed:** cubic terms. Corotational columns keep 0.7 % at 1.2 % drift.
   A call with `-scale 1e-3`, times 1e3, has none to speak of. Learned 2026-12-27.
+- **A trap of the odd part:** a member with another stiffness each way from the
+  committed state (held past yield, a no-tension spring at zero force) gives the
+  mean of the two, (k_t + k_e)/2, at every amplitude. A test that only scales the
+  odd part passes it. The even part tells them apart: at half the amplitude the
+  P-Δ term falls to 1/4, a kink to 1/2. `-linear` checks both; the default does
+  not warn. Learned 2026-12-28.

@@ -145,10 +145,12 @@ def test_one_sided_is_the_stock_increment_and_holds_the_quadratic_part():
     assert gap[1.0] / gap[0.5] == pytest.approx(4.0, rel=1e-6)
 
 
-def test_linear_accepts_the_pdelta_portal():
+@pytest.mark.parametrize('kind', ['elasticBeamColumn', 'dispBeamColumn', 'forceBeamColumn',
+                                  'ElasticTimoshenkoBeam'])
+def test_linear_accepts_the_pdelta_portal(kind):
     """the odd part scales, so -linear has nothing to refuse; with -oneSided the
     quadratic part is back and the check refuses it"""
-    _portal(nmodes=1)
+    _portal(kind=kind, H=20.0)                            # over a committed lean too
     off = _run(G, *PORTAL)
     on = _run(G, *PORTAL, '-linear', '-linearCheck', 'all')
     assert on['linearCheckError'][0] < 1e-9
@@ -159,6 +161,122 @@ def test_linear_accepts_the_pdelta_portal():
     again = _run(G, *PORTAL)                              # the domain was left committed
     for k in off:
         assert np.array_equal(off[k], again[k]), k
+
+
+# ------------------------------------------- another stiffness each way from c
+K0, KH, FY = 1000.0, 50.0, 100.0           # Steel01: elastic, hardening, yield force
+
+
+def _springs(H, *mats):
+    """a mass on zeroLength springs, all between nodes 1 and 2, under a held load
+    H; returns the call of one mode with the displacement u"""
+    ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 3)
+    ops.node(1, 0.0, 0.0); ops.node(2, 0.0, 0.0)
+    ops.fix(1, 1, 1, 1); ops.fix(2, 0, 1, 1); ops.mass(2, 10.0, 0.0, 0.0)
+    ops.uniaxialMaterial('Steel01', 1, FY, K0, KH / K0)
+    ops.uniaxialMaterial('Elastic', 2, K0)
+    ops.uniaxialMaterial('ENT', 3, 500.0)
+    ops.uniaxialMaterial('InitStrainMaterial', 4, 1, 0.2)       # yielded in tension
+    ops.uniaxialMaterial('InitStrainMaterial', 5, 1, -0.2)      # ... in compression
+    for e, m in enumerate(mats, start=1):
+        ops.element('zeroLength', e, 1, 2, '-mat', m, '-dir', 1)
+    _static([(2, (H, 0.0, 0.0))])
+    lam = ops.eigen('-fullGenLapack', 1)[0]
+    ops.modalProperties('-unorm')
+    u = 0.02
+    return u, [u * lam, '-dir', 1, '-reactions', '-eleGroup', 's', '-ele',
+               *range(1, len(mats) + 1), '-cut', 2]
+
+
+@pytest.mark.parametrize('H, mats, k', [
+    (105.0, (1,), (KH + K0) / 2),           # past yield: loads at KH, unloads at K0
+    (-105.0, (1,), (KH + K0) / 2),
+    (0.0, (2, 3), K0 + 250.0),              # no-tension spring at zero force
+    (0.0, (4, 5), KH + K0),                 # one unloads, one loads: the sum is
+], ids=['yielded', 'yielded-', 'no-tension', 'opposite'])   # the same for both signs
+def test_linear_refuses_a_kink_at_the_committed_state(H, mats, k):
+    """the odd part of a kink scales with the amplitude, but it is the mean of two
+    stiffnesses, no response of the member; the default gives it, -linear refuses.
+    -oneSided checks the sums only, as before, so the opposite pair passes there"""
+    u, call = _springs(H, *mats)
+    off = _run(*call)
+    assert off['ele:s'][0, 0, 0] == pytest.approx(k * u, rel=1e-9)
+    for extra in ([], ['-oneSided']) if mats != (4, 5) else ([],):
+        with pytest.raises(Exception):
+            _run(*call, '-linear', *extra)
+    again = _run(*call)                                   # the domain was left committed
+    for key in off:
+        assert np.array_equal(off[key], again[key]), key
+    loose = _run(*call, '-linear', '-linearTol', 1.0)     # the explicit opt-out
+    assert np.array_equal(loose['ele:s'], off['ele:s'])
+    # half the difference of the two stiffnesses over the response, by terms
+    gap = {(1,): (K0 - KH) / 2, (2, 3): 250.0, (4, 5): K0 - KH}[mats]
+    assert loose['linearCheckError'][0] == pytest.approx(gap / k, rel=1e-6)
+
+
+@pytest.mark.parametrize('kind', ['elasticBeamColumn', 'dispBeamColumn'])
+def test_linear_accepts_a_corotational_portal_at_a_small_amplitude(kind):
+    """the shortening of the leaning columns is even and has no first-order part to
+    be measured against: it must not refuse a response that scales"""
+    _portal('Corotational', kind)
+    call = [G * 1e-2, '-dir', 1, '-reactions', '-reactionSet', 'b1', 1, '-reactionSet', 'b2', 2,
+            '-eleGroup', 'both', '-ele', 1, 2, '-cut', 3, 4]
+    assert _run(*call, '-linear')['linearCheckError'][0] < 1e-6
+    with pytest.raises(Exception):
+        _run(G, *call[1:], '-linear')
+
+
+@pytest.mark.parametrize('H, ok', [(50.0, True), (105.0, False)])
+def test_linear_check_falls_back_to_a_mode_that_moves(H, ok):
+    """-linearCheck names the y mode, which -dir 1 does not excite: the x mode is
+    checked instead, after the loop over the modes"""
+    ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 3)
+    ops.node(1, 0.0, 0.0); ops.node(2, 0.0, 0.0)
+    ops.fix(1, 1, 1, 1); ops.fix(2, 0, 0, 1); ops.mass(2, 10.0, 10.0, 0.0)
+    ops.uniaxialMaterial('Steel01', 1, FY, K0, KH / K0)
+    ops.uniaxialMaterial('Elastic', 2, KH / 10)
+    ops.element('zeroLength', 1, 1, 2, '-mat', 1, 2, '-dir', 1, 2)
+    _static([(2, (H, 0.0, 0.0))])
+    ops.eigen('-fullGenLapack', 2)
+    ops.modalProperties('-unorm')
+    call = [0.5, '-dir', 1, '-reactions', '-linear', '-linearCheck', 1]
+    if ok:
+        out = _run(*call)
+        assert out['gamma'][0] == 0.0 and list(out['linearCheckModes']) == [2]
+        assert out['linearCheckError'][0] < 1e-9
+    else:
+        with pytest.raises(Exception):
+            _run(*call)
+
+
+def test_linear_accepts_a_yielding_spring_held_below_yield():
+    u, call = _springs(50.0, 1)
+    out = _run(*call, '-linear')
+    assert out['ele:s'][0, 0, 0] == pytest.approx(K0 * u, rel=1e-9)
+    assert out['linearCheckError'][0] < 1e-9
+
+
+@pytest.mark.parametrize('H, ok', [(20.0, True), (60.0, False)])
+def test_linear_and_a_fiber_column_held_below_and_past_yield(H, ok):
+    """cantilever, steel fibers, PDelta, axial load; yields at the base for
+    H = (Fy - P/A) S / L = 44.8"""
+    b, L3, Pa = 0.2, 3.0, 400.0
+    ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 3)
+    ops.node(1, 0.0, 0.0); ops.node(2, 0.0, L3); ops.fix(1, 1, 1, 1)
+    ops.mass(2, 50.0, 0.0, 0.0)
+    ops.uniaxialMaterial('Steel01', 1, 1.1e5, 2.0e8, 0.05)
+    ops.section('Fiber', 1); ops.patch('rect', 1, 40, 1, -b / 2, -b / 2, b / 2, b / 2)
+    ops.geomTransf('PDelta', 1); ops.beamIntegration('Lobatto', 1, 1, 5)
+    ops.element('forceBeamColumn', 1, 1, 2, 1, 1)
+    _static([(2, (H, -Pa, 0.0))])
+    lam = ops.eigen('-fullGenLapack', 1)[0]
+    ops.modalProperties('-unorm')
+    call = [1e-3 * lam, '-dir', 1, '-reactions', '-linear']      # u = 1 mm
+    if ok:
+        assert _run(*call)['linearCheckError'][0] < 1e-6
+    else:
+        with pytest.raises(Exception):
+            _run(*call)
 
 
 def test_corotational_keeps_only_a_cubic_error():
@@ -422,6 +540,19 @@ for {{set i 0}} {{$i < 12}} {{incr i}} {{ shears 9.81 }}
 puts $out [llength [lsort -unique $keys]]
 flush $out
 puts $out [shears 9.81 -oneSided]
+wipe
+model basic -ndm 2 -ndf 3
+node 1 0 0; node 2 0 0; fix 1 1 1 1; fix 2 0 1 1; mass 2 10 0 0
+uniaxialMaterial Steel01 1 {FY} {K0} {KH / K0}
+element zeroLength 1 1 2 -mat 1 -dir 1
+timeSeries Linear 1
+pattern Plain 1 1 {{ load 2 105 0 0 }}
+constraints Transformation; numberer RCM; system UmfPack
+test NormDispIncr 1e-13 50; algorithm Newton; integrator LoadControl 1.0; analysis Static
+analyze 1; loadConst -time 0.0
+set Sa [expr 0.02*[eigen -fullGenLapack 1]]; modalProperties -unorm
+set call [list responseSpectrumPerMode -Tn {{0.0 10.0}} -Sa [list $Sa $Sa] -dir 1 -reactions]
+puts $out "[lindex [dict get [{{*}}$call] reactions] 0] [catch {{ {{*}}$call -linear }}]"
 close $out
 ''')
     env = dict(os.environ, LADRUNO_OPENSEES_QUIET='1')
@@ -432,3 +563,5 @@ close $out
     np.testing.assert_allclose(rows[1], M * G * 0.01, rtol=1e-9)
     assert rows[2] == 1, 'the key order of the dict changes between calls'
     assert abs(rows[3][0] - rows[3][1]) > 5.0            # the old split between the columns
+    # a spring held past yield: the mean of its two stiffnesses, and -linear refuses
+    np.testing.assert_allclose(rows[4], [-0.02 * (K0 + KH) / 2, 1.0], rtol=1e-9)

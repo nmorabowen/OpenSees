@@ -192,8 +192,10 @@ responseSpectrumPerMode ... <-linear <-linearTol $tol> <-linearCheck ($m1 $m2 ..
 
 > **Amended by D11 (#1621).** The response that is scaled and checked is now the
 > odd part, two element passes instead of one. A `geomTransf PDelta` frame
-> passes; Corotational and yielding members are still refused. "One pass" and
-> the P-Delta refusal below hold with `-oneSided`.
+> passes. Corotational members are still refused, and so are members that yield
+> under the mode or were committed past yield: a second check, on the even part,
+> covers the latter. "One pass", the single check and the P-Delta refusal below
+> hold with `-oneSided`.
 
 Revisits the rejected "linearity shortcut" below. The readback had become
 the second-largest cost of a project tower run (68 s for 60 modes × 2
@@ -285,9 +287,17 @@ and no longer F(c + u) − F(c), which `-oneSided` still returns.
 - **What it does not remove.** Cubic and higher odd terms. A Corotational column
   has them (its axial force from the lean goes with u², times the lean u):
   0.7 % of the shear on the portal at 1.2 % drift, 4 % on the frame at 4.6 %, a
-  quarter of that at half the amplitude. A yielding member has them at any order.
-  `-linear` refuses both in the modes it checks. For smooth members the first-order force is a call
-  with `-scale 1e-3`, times 1e3.
+  quarter of that at half the amplitude. A member that yields under the mode has
+  them at any order. `-linear` refuses both in the modes it checks. For smooth
+  members the first-order force is a call with `-scale 1e-3`, times 1e3.
+- **A kink at the committed state.** A member committed past yield loads at its
+  hardening stiffness and unloads at its elastic one; a no-tension spring at zero
+  force has a stiffness on one side only. The odd part is the mean of the two,
+  whatever the amplitude: no response of the member, and not the tangent `eigen`
+  used. A Steel01 spring (1000 elastic, 50 hardening) held past yield gives 525.
+  The one-sided increment gave 50 or 1000 by the sign of the eigenvector. No
+  per-mode force is right there. The default returns the mean without a word;
+  `-linear` refuses.
 - **The trial states.** Each of the two passes is D4's sequence, unchanged:
   revert, update, set, update. The first is the old trial, bit for bit. Loads on
   the elements cancel as before.
@@ -295,11 +305,17 @@ and no longer F(c + u) − F(c), which `-oneSided` still returns.
   takes two per mode, so with two directions it costs what the old default did
   (§4.2), and P-Δ frames can use it now.
 - **`-linear` keeps its promise**, that it returns the default's numbers or
-  refuses. The check is unchanged: −2 × the response at −½ against the
-  reference. On the odd part it sees every odd nonlinearity; there is no even
-  one left to see. A response with a kink at the committed state (a no-tension
-  spring at zero force) has an odd part that does scale, half the stiffness
-  either way: it is accepted, and it equals the default.
+  refuses. Two checks, in the modes `-linearCheck` names, by default the first:
+  - the odd part, as in D10: −2 × the response at −½ against the reference. It
+    sees every odd nonlinearity, but not a kink at c, whose odd part does scale;
+  - the even part E(u) = (F(c + u) + F(c − u)) / 2 − F(c): 4 E(u/2) against E(u).
+    The quadratic P-Δ term gives zero and passes; a kink, whose E goes with u,
+    is off by all of E. The four passes are there already, so it costs one reading
+    of F(c). It is summed over the elements in absolute value, so two members
+    yielded in opposite senses do not cancel. The scale is that of D10, with the
+    terms of E added (the shortening of a leaning Corotational column has no
+    first-order part to be measured against) and a round-off floor of 1e-5 of the
+    total force instead of 1e-6.
 - **`-oneSided`** is byte-identical to the default before this decision, and
   `-linear -oneSided` to the old `-linear` (golden test, §3.2). It is the
   quantity that `responseSpectrumAnalysis -mode k -increment` leaves in the
@@ -415,7 +431,11 @@ linear members, at the same tolerances.
 | `-oneSided` = the stock `-increment` state; its excess over the default = dP·dΔ/L by hand, × 4 at twice the amplitude | 1e-12; 1e-6 |
 | `-oneSided` = the default of the build before, byte for byte: the golden of §3.1, recorded again on 0997e3845 | identical. The tower rows recorded on d56fbfc48 had moved by 5e-16 with the ASDShellQ4 changes merged since |
 | Linear frames, towers with Linear frames and frozen `-pDelta` shells: default = `-oneSided` | 1e-12 (measured 4e-15) |
-| `-linear` on PDelta frames | accepted, 1e-12; with `-oneSided` refused |
+| `-linear` on PDelta frames, and on the portal with a committed lean for the four elements | accepted, 1e-12; with `-oneSided` refused |
+| `-linear` on Steel01 springs held past yield (either sense, and an opposite pair whose sum is the same for both signs), on a no-tension spring at zero force | refused, `linearCheckError` = (difference of the stiffnesses)/2 over their mean; the default is the mean, by hand; held below yield: accepted |
+| `-linear` on a steel fiber column held below / past yield | accepted / refused |
+| `-linear` on the Corotational portal at 1e-2 of the amplitude | accepted (at the full one refused) |
+| `-linearCheck all` on elastic shell towers of 2 to 20 storeys, spectrum × 1 and 0.01 | error ≤ 2e-7, as before the second check |
 | Corotational portal: error against the small-amplitude limit × 4 at twice the amplitude | ± 10 % |
 | an element that fails in the second pass (a brick turned inside out) | refused, domain committed, next call bit-identical |
 | classic Tcl | the portal; key order the same in 14 calls |
