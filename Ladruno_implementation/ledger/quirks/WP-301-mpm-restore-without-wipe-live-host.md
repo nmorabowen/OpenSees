@@ -8,9 +8,7 @@ date: 2026-12-14
 
 **Why.** `Domain::recvSelf` rebuilds every component unless `currentGeoTag != 0`, the channel is
 the one the last send used and the stamp matches (`Domain.cpp`, the `currentGeoTag == 0 ||
-lastChannel != theChannel.getTag() || domainData(0) != currentGeoTag` test — *follow-up WP-1528,
-#1589: since WP-1528 `Domain::recvSelf` compares `dbGeoTag` instead of `currentGeoTag`, and an
-analysis-only change such as `reset` or `InitialStateAnalysis off` does not move `dbGeoTag`*). A second `database
+lastChannel != theChannel.getTag() || domainData(0) != currentGeoTag` test). A second `database
 File` makes a new channel. A Domain holding only the mode-F host never stamps a change
 (`addLoadPattern` calls `domainChange()` only for a pattern with SPs), and a mode-A step
 re-seeds its particle elements, which is a change. So the live path (`recvSelf` on the host
@@ -59,4 +57,11 @@ Domain is then rebuilt. A `mpm timeSeries` given after the save stayed too, in e
 what the record holds. Emptying it loses the objects. Deleting them inside `recvSelf` is no better: the analysis the user kept
 still points at them (Penalty, Lagrange, Transformation), and nothing tells it, because raising the Domain's stamp there would
 send the next restore through `Domain::clearAll`. So the host keeps the tags, and the next step removes the constraints before
-it makes its own and raises the stamp. *(Follow-up WP-1528, #1589: since WP-1528 `Domain::recvSelf` compares `dbGeoTag` instead of `currentGeoTag`, and a change that is only announced does not move `dbGeoTag`.)*
+it makes its own and raises the stamp.
+
+#### Follow-up (WP-1505)
+
+An assembled mode-A host links its elements and materials when the restore ends, in place or after `wipe` (`linkRestored`,
+#1578), not at the next `mpm analyze`. Before, every command in between met a host without materials: `parameter`,
+`criticalTimeStep` or `mpm rayleigh` ended the process or did nothing, and `save` was refused (#1465). The live path is also left when
+the components of the Domain are not the ones of the save (#1541).

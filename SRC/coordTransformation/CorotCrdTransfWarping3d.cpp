@@ -2068,7 +2068,8 @@ CorotCrdTransfWarping3d::sendSelf(int cTag, Channel &theChannel)
     }
     
     
-    if (theChannel.sendVector(this->getTag(), cTag, data) < 0) {
+    // Ladruno #1541: was getTag(), which the copies of all elements share: each record went over the last one
+    if (theChannel.sendVector(this->getDbTag(), cTag, data) < 0) {
         opserr << " CorotCrdTransf2d::sendSelf() - data could not be sent\n" ;
         return -1;
     }
@@ -2080,7 +2081,7 @@ int
 CorotCrdTransfWarping3d::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 {
     Vector data(46);
-    if (theChannel.recvVector(this->getTag(), cTag, data) < 0) {
+    if (theChannel.recvVector(this->getDbTag(), cTag, data) < 0) {   // Ladruno #1541
         opserr << " CorotCrdTransf2d::recvSelf() - data could not be received\n" ;
         return -1;
     }

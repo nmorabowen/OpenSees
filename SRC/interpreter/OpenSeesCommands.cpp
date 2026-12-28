@@ -58,6 +58,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include <BeamIntegration.h>
 #include <NodalLoad.h>
 #include <AnalysisModel.h>
+#include <LadrunoRestored.h>               // Ladruno #1540
 #include <PlainHandler.h>
 #include <RCM.h>
 #include <AMDNumberer.h>
@@ -2737,6 +2738,7 @@ int OPS_printA()
     LinearSOE* theSOE = cmds->getSOE();
     StaticIntegrator* theStaticIntegrator = cmds->getStaticIntegrator();
     TransientIntegrator* theTransientIntegrator = cmds->getTransientIntegrator();
+    if (ladrunoNotSetUp("printA", theSOE, *cmds->getAnalysisModel())) return -1;   // Ladruno #1540
 
     if (theSOE != 0) {
         output->setPrecision(precision);
@@ -2862,6 +2864,7 @@ int OPS_printB()
     LinearSOE* theSOE = cmds->getSOE();
     StaticIntegrator* theStaticIntegrator = cmds->getStaticIntegrator();
     TransientIntegrator* theTransientIntegrator = cmds->getTransientIntegrator();
+    if (ladrunoNotSetUp("printB", theSOE, *cmds->getAnalysisModel())) return -1;   // Ladruno #1540
 
     bool ret = false;
     if (OPS_GetNumRemainingInputArgs() > 0) {
@@ -2963,6 +2966,7 @@ int OPS_LadrunoTrialResidualNorm()
     }
 
     LinearSOE *theSOE = cmds->getSOE();
+    if (ladrunoNotSetUp("ladrunoTrialResidualNorm", theSOE, *cmds->getAnalysisModel())) return -1;   // Ladruno #1540
     Domain *theDomain = cmds->getDomain();
     // Select the integrator from the ACTIVE analysis, not a possibly-stale integrator pointer
     // (an `analysis Static` after a transient run does NOT null theTransientIntegrator, so
@@ -3818,7 +3822,15 @@ int OPS_restore()
 	return -1;
     }
 
-    if (theDatabase->restoreState(commitTag) < 0) {
+    const int result = theDatabase->restoreState(commitTag);
+
+    // Ladruno #1540: the live analysis learns what the restore did
+    int numEigen = cmds->getNumEigen();
+    ladrunoAfterRestore(result < 0, *cmds->getDomain(), cmds->getStaticAnalysis(), cmds->getTransientAnalysis(),
+			cmds->getSOE(), *cmds->getAnalysisModel(), numEigen);
+    cmds->setNumEigen(numEigen);
+
+    if (result < 0) {
 	opserr << "WARNING - database failed to restore state \n";
 	return -1;
     }

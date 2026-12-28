@@ -142,6 +142,7 @@ extern "C" int         OPS_ResetInputNoBuilder(ClientData clientData, Tcl_Interp
 
 // analysis model
 #include <AnalysisModel.h>
+#include <LadrunoRestored.h>   // Ladruno #1540
 
 // convergence tests
 #include <CTestNormUnbalance.h>
@@ -1329,6 +1330,14 @@ TclCommand_ladrunoStaggeredAnalyze(ClientData clientData, Tcl_Interp *interp, in
   sprintf(buffer, "%d", result);
   Tcl_SetResult(interp, buffer, TCL_VOLATILE);
   return TCL_OK;
+}
+
+
+// Ladruno #1540: for the `restore` command (TclDatabaseCommands.cpp), which does not see the objects of the analysis
+void
+ladrunoTclAfterRestore(bool failed)
+{
+  ladrunoAfterRestore(failed, theDomain, theStaticAnalysis, theTransientAnalysis, theSOE, theAnalysisModel, numEigen);
 }
 
 
@@ -2959,6 +2968,8 @@ printA(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
       }
       currentArg++;
   }
+  if (ladrunoNotSetUp("printA", theSOE, theAnalysisModel))   // Ladruno #1540
+    return TCL_ERROR;
   if (theSOE != 0) {
     if (theStaticIntegrator != 0)
       theStaticIntegrator->formTangent();
@@ -3074,6 +3085,8 @@ printB(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
       }
       currentArg++;
   }
+  if (ladrunoNotSetUp("printB", theSOE, theAnalysisModel))   // Ladruno #1540
+    return TCL_ERROR;
   if (theSOE != 0) {
     if (theStaticIntegrator != 0)
       theStaticIntegrator->formUnbalance();
@@ -9339,8 +9352,10 @@ setNodeVel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
       vel(dof) = value;
       theNode->setTrialVel(vel);
     }
-    if (commit)
+    if (commit) {
       theNode->commitState();
+      theDomain.ladrunoStateChanged();   // Ladruno #1540
+    }
 	
     return TCL_OK;
 }
@@ -9391,8 +9406,10 @@ setNodeDisp(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv
       vel(dof) = value;
       theNode->setTrialDisp(vel);
     }
-    if (commit)
+    if (commit) {
       theNode->commitState();
+      theDomain.ladrunoStateChanged();   // Ladruno #1540
+    }
 
     return TCL_OK;
 }
@@ -9443,8 +9460,10 @@ setNodeAccel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
       vel(dof) = value;
       theNode->setTrialAccel(vel);
     }
-    if (commit)
+    if (commit) {
       theNode->commitState();
+      theDomain.ladrunoStateChanged();   // Ladruno #1540
+    }
 	
     return TCL_OK;
 }
@@ -11195,10 +11214,14 @@ getParamValue(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **ar
   }
 
   Parameter *theEle = theDomain.getParameter(paramTag);
+  if (theEle == 0) {   // Ladruno #1630: e.g. after a restore, a database holds no Parameters
+    opserr << "WARNING getParamValue -- parameter " << paramTag << " is not found\n";
+    return TCL_ERROR;
+  }
 
-  char buffer[40];
+  char buffer[400];   // Ladruno #1630: the largest double has 309 digits before the point
 
-  sprintf(buffer, "%35.20f", theEle->getValue());
+  snprintf(buffer, sizeof(buffer), "%35.20f", theEle->getValue());
   Tcl_SetResult(interp, buffer, TCL_VOLATILE);
 
   return TCL_OK;

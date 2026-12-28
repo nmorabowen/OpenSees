@@ -103,7 +103,7 @@ Parameter::Parameter(int tag, int classTag)
    theComponents(0), numComponents(0), maxNumComponents(0),
    gradIndex(-1)
 {
-
+  theInfo.theDouble = 0.0;   // Ladruno #1630: getValue() until the owner gives a value; one that does not know the name gives none
 }
 
 
@@ -113,7 +113,7 @@ Parameter::Parameter()
    theComponents(0), numComponents(0), maxNumComponents(0),
    numObjects(0), maxNumObjects(0), parameterID(0), gradIndex(-1)
 {
-
+  theInfo.theDouble = 0.0;   // Ladruno #1630
 }
 
 

@@ -542,8 +542,10 @@ int OPS_setNodeDisp()
         disp(dof) = value;
         theNode->setTrialDisp(disp);
     }
-    if (commit)
+    if (commit) {
         theNode->commitState();
+        theDomain->ladrunoStateChanged();   // Ladruno #1540
+    }
 
     return 0;
 }
@@ -681,8 +683,10 @@ int OPS_setNodeVel()
         vel(dof) = value;
         theNode->setTrialVel(vel);
     }
-    if (commit)
+    if (commit) {
         theNode->commitState();
+        theDomain->ladrunoStateChanged();   // Ladruno #1540
+    }
 
     return 0;
 }
@@ -741,8 +745,10 @@ int OPS_setNodeAccel()
         accel(dof) = value;
         theNode->setTrialAccel(accel);
     }
-    if (commit)
+    if (commit) {
         theNode->commitState();
+        theDomain->ladrunoStateChanged();   // Ladruno #1540
+    }
 
     return 0;
 }

@@ -435,6 +435,14 @@ int AlphaOS_TP::domainChanged()
         }
     }
     
+    // Ladruno #1540: newStep() reads the state at t, which only commit() fills: after a restore it is the one of the run left behind
+    if (ladrunoAfterRestore) {
+        (*Ut) = *U;
+        (*Utdot) = *Udot;
+        (*Utdotdot) = *Udotdot;
+        ladrunoAfterRestore = false;
+    }
+
     // now get unbalance at last commit and store it
     // warning: this will use committed stiffness prop. damping
     // from current step instead of previous step

@@ -38,6 +38,7 @@
 
 #include <OPS_Stream.h>
 #include <Vector.h>
+#include <set>   // Ladruno #1540
 
 class Element;
 class Node;
@@ -289,6 +290,17 @@ class Domain
                                    bool integratorReverted = true);
     void ladrunoWarnRestoreIntegrator(int transientIntegratorClassTag);
 
+    // Ladruno #1540: what the last restore did to the things an analysis holds. 0: nothing. 1: the components are the same objects and have
+    // another state. 2: components were deleted and made anew. Asked once by the `restore` command, which tells the analyses; 0 after that.
+    int ladrunoTakeRestored(void) {const int what = ladrunoRestored; ladrunoRestored = 0; return what;}
+    void ladrunoPatternRebuilt(void) {ladrunoRestored = 2;}   // LoadPattern::recvSelf: it deleted SP_Constraints
+    void ladrunoStateChanged(void) {ladrunoStateTags.clear();}    // a command changed a committed state without commit(): setNodeVel -commit
+    // Ladruno #1541: the datastore met an error that no component reported. The model is a part of a save
+    void ladrunoRestoreFailed(void) {ladrunoPartOfSave = true; ladrunoStateTags.clear(); if (ladrunoRestored == 0) ladrunoRestored = 1;}
+    // Ladruno #1541: true when the restore that failed had begun to receive the model. Asked once. ladrunoTakeRestored does not tell it (0 when
+    // the number is one of the present state), and ladrunoPartOfSave can come from an earlier restore
+    bool ladrunoTakeBegun(void) {const bool begun = ladrunoRestoreBegun; ladrunoRestoreBegun = false; return begun;}
+
 
     // methods for output
     virtual int  addRecorder(Recorder &theRecorder);    	
@@ -427,6 +439,11 @@ class Domain
     double dmpAlphaM = 0.0, dmpBetaK = 0.0, dmpBetaK0 = 0.0, dmpBetaKc = 0.0;
 
     int lastChannel;
+
+    int ladrunoRestored = 0;          // Ladruno #1540: see ladrunoTakeRestored
+    std::set<int> ladrunoStateTags;   // Ladruno #1540: the numbers of all saves that hold the committed state of now, in the database `lastChannel`
+    bool ladrunoPartOfSave = false;   // Ladruno #1541: a restore began and did not end well; such a model cannot be saved
+    bool ladrunoRestoreBegun = false; // Ladruno #1541: see ladrunoTakeBegun
 
     // Integer array: index[i] = tag of component i
     // Should put these in another class eventually -- MHS
