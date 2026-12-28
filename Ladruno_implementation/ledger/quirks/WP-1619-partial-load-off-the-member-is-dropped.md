@@ -2,6 +2,7 @@
 wp: WP-1619
 title: "A partial beam load whose end is off the member is dropped, even by round-off"
 date: 2026-12-27
+pr: "#1632"
 ---
 ### A partial beam load whose end is off the member is dropped, even by round-off
 
