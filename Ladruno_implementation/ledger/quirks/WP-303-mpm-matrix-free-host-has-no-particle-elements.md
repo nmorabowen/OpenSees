@@ -22,6 +22,12 @@ Domain (`restoreProbe` [1, 0]; WP-303 G-X): elements vanish or come back with it
 restore across solvers is unreachable -- do not add a live-host solver-switch path expecting it to
 run.
 
+**Follow-up (WP-1509): the debug hooks.** `mpm debug tangentCheck`, `affineCheck`, `particleBlocks` and `assemble` do need
+elements. They used to make them on a matrix-free host and leave them there, and every later `save` was refused (#1510).
+`HookVisit` lends them copies of the materials and puts the host back. The copy must be exact, trial state included:
+`DruckerPrager::revertToLastCommit` does not bring the trial stress back, and `LadrunoJ2::getCopy()` gives a virgin material
+without its history (`exactCopy`).
+
 **Second trap, the fast scatter.** WP-260f2's scatter plan engages only on an SOE that implements
 `locateEntry` (PARDISO). A restore gate run on UmfPack proves nothing about it: run it on
 `system Pardiso` and check `LADRUNO_FAST_SCATTER_STATS=1` prints `fastScatter: nFE=`.

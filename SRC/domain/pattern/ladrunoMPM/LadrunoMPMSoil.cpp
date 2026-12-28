@@ -46,6 +46,7 @@
 #include <NDMaterial.h>
 #include <LadrunoSANISAND.h>
 #include <LadrunoHS.h>
+#include <DruckerPrager.h>           // #1509: rho and rhoBar
 #include <Parameter.h>
 #include <Information.h>
 #include <Response.h>
@@ -56,6 +57,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -314,6 +316,22 @@ LadrunoMPMPattern::unsymmetricSoil(void) const
       if (!hs->implexTangentIsSymmetric())
         return "LadrunoHS " + std::to_string(m->getTag()) +
                " (small-strain -implex: the tangent carries dG_sec/deps)";
+    } else if (isDruckerPragerTag(ct)) {
+      // #1509 (owner, 2026-12-25): the flow rule has rhoBar where the yield surface has rho, so the plastic part
+      // of the tangent, (3K rhoBar 1 + 2G n) (x) (3K rho 1 + 2G n), is symmetric only when the two are equal.
+      // Read from the particle at every `mpm analyze`: a `parameter` changes both numbers and a restore brings
+      // its own. Every form that reaches a particle has one of the two class tags (admitMaterial takes no wrapper).
+      // Equal means up to rounding: two formulas for one number may differ in the last digits. A relative
+      // difference of 1e-12 leaves an asymmetry far below what LadrunoSymmetryGuard sees (1e-8). 0 and 0
+      // (von Mises) are equal; a NaN is not.
+      const DruckerPrager *dp = static_cast<const DruckerPrager *>(m);
+      const double rho = dp->ladrunoRho(), rhoBar = dp->ladrunoRhoBar();
+      if (!(std::fabs(rhoBar - rho) <= 1.0e-12 * std::max(std::fabs(rho), std::fabs(rhoBar)))) {
+        char what[160];
+        std::snprintf(what, sizeof(what), "DruckerPrager %d with rhoBar %.15g different from rho %.15g"
+                      " (a non-associated flow rule)", m->getTag(), rhoBar, rho);
+        return what;
+      }
     }
   }
   return "";

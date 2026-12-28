@@ -269,6 +269,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
 "        • ASDConcrete3D/1D, ASDSteel1D — -implexClock step, fixed IMPL-EX ratio (WP-260r)\n"
 "        • LadrunoRCConcrete/FiniteStrain — -implexClock step, fixed IMPL-EX ratio (WP-260r2)\n"
+"        • ASDConcrete3D — -implex -nativePlaneStress, plane stress without iterations (WP-260s)\n"
 "        • LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)\n"
 "\n";
     // FEATURES-END

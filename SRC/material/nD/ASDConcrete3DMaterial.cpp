@@ -32,6 +32,7 @@
 #include <mutex>
 #include <vector>
 #include <ASDConcrete3DMaterial.h>
+#include <LadrunoASDConcretePS.h>   // Ladruno WP-260s
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 #include <OPS_Globals.h>
@@ -428,7 +429,7 @@ void *OPS_ASDConcrete3DMaterial(void)
 			"<-cdf $cdf>"
 			"<-crackPlanes $nct $ncc $smoothingAngle>"
 			"<-eta $eta> <-tangent> <-autoRegularization $lch_ref>"
-			"<-shearRetention $beta0 $eps0>\n";
+			"<-shearRetention $beta0 $eps0> <-nativePlaneStress>\n";
 		return nullptr;
 	}
 
@@ -452,6 +453,7 @@ void *OPS_ASDConcrete3DMaterial(void)
 	bool auto_regularization = false;
 	double shear_retention = 0.0;
 	double shear_retention_eps0 = 1.0;
+	bool native_ps = false;             // Ladruno WP-260s
 	double lch_ref = 1.0;
 	std::vector<double> Te, Ts, Td, Ce, Cs, Cd;
 	double cdf = 0.0;
@@ -589,6 +591,9 @@ void *OPS_ASDConcrete3DMaterial(void)
 				return nullptr;
 			}
 			implex_clock_step = true;
+		}
+		else if (strcmp(value, "-nativePlaneStress") == 0) {
+			native_ps = true;   // Ladruno WP-260s
 		}
 		else if (strcmp(value, "-eta") == 0) {
 			if (!lam_optional_double("eta", eta))
@@ -836,6 +841,12 @@ void *OPS_ASDConcrete3DMaterial(void)
 		return nullptr;
 	}
 
+	// Ladruno WP-260s: the native plane-stress law exists for IMPL-EX only
+	if (native_ps && !implex) {
+		opserr << "nDMaterial ASDConcrete3D Error: '-nativePlaneStress' needs '-implex'.\n";
+		return nullptr;
+	}
+
 	// create the material
 	NDMaterial* instance = new ASDConcrete3DMaterial(
 		tag, 
@@ -849,6 +860,7 @@ void *OPS_ASDConcrete3DMaterial(void)
 		return nullptr;
 	}
 	static_cast<ASDConcrete3DMaterial*>(instance)->setImplexClockStep(implex_clock_step);   // Ladruno WP-260r
+	static_cast<ASDConcrete3DMaterial*>(instance)->setNativePlaneStress(native_ps);   // Ladruno WP-260s
 	if (shear_retention > 0.0)
 		static_cast<ASDConcrete3DMaterial*>(instance)->setShearRetention(shear_retention, shear_retention_eps0);
 	return instance;
@@ -1020,7 +1032,7 @@ ASDConcrete3DMaterial::HardeningLaw::HardeningLaw(
 	HardeningLawStorage::instance().store(*this);
 }
 
-void ASDConcrete3DMaterial::HardeningLaw::regularize(double lch, double lch_ref)
+void ASDConcrete3DMaterial::HardeningLaw::regularize(double lch, double lch_ref, bool from_storage)
 {
 	// quick return if not valid
 	if (!m_valid)
@@ -1030,7 +1042,8 @@ void ASDConcrete3DMaterial::HardeningLaw::regularize(double lch, double lch_ref)
 	if (!m_fracture_energy_is_bounded || lch_scale <= 0.0 || lch_scale == 1.0)
 		return;
 	// back to original
-	deRegularize();
+	if (from_storage)   // Ladruno WP-260s
+		deRegularize();
 	// the initial fracture energy has been computed in the full constructor, and we
 	// are back to it after deRegularize...
 	// compute the required specific fracture energy
@@ -1138,17 +1151,17 @@ double ASDConcrete3DMaterial::HardeningLaw::computeMaxStress() const
 	return smax;
 }
 
-int ASDConcrete3DMaterial::HardeningLaw::serializationDataSize() const
+int ASDConcrete3DMaterial::HardeningLaw::serializationDataSize(bool with_original) const
 {
 	// number of points (variable, 4 components each)
 	int np = static_cast<int>(m_points.size());
 	// number of fixed data
 	int nn = 10;
 	// we need to save 2 copies
-	return (nn + np * 4) * 2;
+	return (nn + np * 4) * (with_original ? 2 : 1);   // Ladruno WP-260s
 }
 
-void ASDConcrete3DMaterial::HardeningLaw::serialize(Vector& data, int& pos)
+void ASDConcrete3DMaterial::HardeningLaw::serialize(Vector& data, int& pos, bool with_original)
 {
 	// internal
 	auto lam = [&data, &pos] (HardeningLaw & x) {
@@ -1171,13 +1184,15 @@ void ASDConcrete3DMaterial::HardeningLaw::serialize(Vector& data, int& pos)
 	};
 	// save the current
 	lam(*this);
+	if (!with_original)   // Ladruno WP-260s
+		return;
 	// save the original
 	HardeningLaw original(*this);
 	original.deRegularize();
 	lam(original);
 }
 
-void ASDConcrete3DMaterial::HardeningLaw::deserialize(Vector& data, int& pos)
+void ASDConcrete3DMaterial::HardeningLaw::deserialize(Vector& data, int& pos, bool with_original)
 {
 	// internal
 	auto lam = [&data, &pos](HardeningLaw& x) {
@@ -1200,6 +1215,8 @@ void ASDConcrete3DMaterial::HardeningLaw::deserialize(Vector& data, int& pos)
 	};
 	// recover the current
 	lam(*this);
+	if (!with_original)   // Ladruno WP-260s
+		return;
 	// recover the original
 	HardeningLaw original;
 	lam(original);
@@ -1860,6 +1877,38 @@ const Matrix &ASDConcrete3DMaterial::getInitialTangent(void)
 	return D;
 }
 
+// Ladruno WP-192: the process-wide IMPL-EX error diagnostics are a reduction over every integration point; serialise them
+// when the commit loop is threaded. (The max is order-free; the average is the `avgImplexError` diagnostic only and may
+// differ in its last bits.) WP-260s: a function, because LadrunoASDConcretePS feeds the same two numbers.
+void ASDConcrete3DMaterial::ladrunoAddImplexError(double x)
+{
+	if (ladruno_inThreadedRegion()) {
+		LadrunoImplexPartial& p = ladrunoImplexTL();
+		if (x > p.maxe) p.maxe = x;
+		p.sum += x;
+		++p.count;
+	}
+	else {
+		GlobalParameters::instance().setMaxError(std::max(x, GlobalParameters::instance().getMaxError()));
+		GlobalParameters::instance().accumulateAverageError(x);
+	}
+}
+
+double ASDConcrete3DMaterial::ladrunoImplexError(bool average)
+{
+	ladrunoFlushImplexError();
+	return average ? GlobalParameters::instance().getAverageError() : GlobalParameters::instance().getMaxError();
+}
+
+void ASDConcrete3DMaterial::ladrunoSetImplexError(bool average, double x)
+{
+	ladrunoFlushImplexError();
+	if (average)
+		GlobalParameters::instance().setAverageError(x);
+	else
+		GlobalParameters::instance().setMaxError(x);
+}
+
 int ASDConcrete3DMaterial::commitState(void)
 {
 	// implicit stage
@@ -1873,19 +1922,7 @@ int ASDConcrete3DMaterial::commitState(void)
 		double dt_implicit = dt_bar;
 		double dc_implicit = dc_bar;
 		implex_error = std::max(std::abs(dt - dt_implicit), std::abs(dc - dc_implicit));
-		// Ladruno WP-192: the process-wide IMPL-EX error diagnostics are a
-		// reduction over every integration point; serialise them when the
-		// commit loop is threaded. (The max is order-free; the average is the
-		// `avgImplexError` diagnostic only and may differ in its last bits.)
-		if (ladruno_inThreadedRegion()) {
-			LadrunoImplexPartial& ladrunoP = ladrunoImplexTL();
-			if (implex_error > ladrunoP.maxe) ladrunoP.maxe = implex_error;
-			ladrunoP.sum += implex_error;
-			++ladrunoP.count;
-		} else {
-				GlobalParameters::instance().setMaxError(std::max(implex_error, GlobalParameters::instance().getMaxError()));
-			GlobalParameters::instance().accumulateAverageError(implex_error);
-		}
+		ladrunoAddImplexError(implex_error);   // Ladruno WP-192, moved out for WP-260s
 	}
 	// store the previously committed variables for next move from n to n - 1
 	svt_commit_old = svt_commit;
@@ -2007,6 +2044,18 @@ NDMaterial * ASDConcrete3DMaterial::getCopy(void)
 
 NDMaterial* ASDConcrete3DMaterial::getCopy(const char* code)
 {
+	// Ladruno WP-260s: -nativePlaneStress. The generic views (PlateFiber, BeamFiber...) and wrappers such as InitStrain
+	// ask for the 3D law, so they are warned about here too. BeamFiber2dPS asks for "PlaneStress".
+	if (native_ps) {
+		if (strcmp(code, "PlaneStress") == 0 || strcmp(code, "PlaneStress2D") == 0)
+			return LadrunoASDConcretePS::create(*this);
+		if (strcmp(code, "ThreeDimensional") == 0 && !native_ps_warned) {
+			opserr << "WARNING ASDConcrete3D " << getTag() << ": '-nativePlaneStress' has no effect here. It acts on direct "
+				"plane-stress copies only, and this one is of the 3D law (for a 3D element, PlateFiber, BeamFiber, "
+				"nDMaterial PlaneStress, or a wrapper such as InitStrain).\n";
+			native_ps_warned = true;
+		}
+	}
 	if (strcmp(code, "ThreeDimensional") == 0)
 		return getCopy();
 	return NDMaterial::getCopy(code);
@@ -2047,7 +2096,7 @@ int ASDConcrete3DMaterial::sendSelf(int commitTag, Channel &theChannel)
 	static thread_local ID idata(11);   // Ladruno WP-192
 	counter = 0;
 	idata(counter++) = getTag();
-	idata(counter++) = (implex ? 1 : 0) + (implex_clock_step ? 2 : 0);   // Ladruno WP-260r: was the implex flag alone
+	idata(counter++) = (implex ? 1 : 0) + (implex_clock_step ? 2 : 0) + (native_ps ? 4 : 0);   // Ladruno WP-260r: was the implex flag alone
 	idata(counter++) = static_cast<int>(implex_control);
 	idata(counter++) = static_cast<int>(tangent);
 	idata(counter++) = static_cast<int>(auto_regularize);
@@ -2136,7 +2185,8 @@ int ASDConcrete3DMaterial::recvSelf(int commitTag, Channel & theChannel, FEM_Obj
 	counter = 0;
 	setTag(idata(counter++));
 	implex = (idata(counter) & 1) != 0;   // Ladruno WP-260r
-	implex_clock_step = (idata(counter++) & 2) != 0;   // Ladruno WP-260r
+	implex_clock_step = (idata(counter) & 2) != 0;   // Ladruno WP-260r
+	native_ps = (idata(counter++) & 4) != 0;   // Ladruno WP-260s
 	implex_control = static_cast<bool>(idata(counter++));
 	tangent = static_cast<bool>(idata(counter++));
 	auto_regularize = static_cast<bool>(idata(counter++));

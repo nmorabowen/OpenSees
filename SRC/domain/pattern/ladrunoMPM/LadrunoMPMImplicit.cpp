@@ -55,6 +55,7 @@
 #include <OPS_Stream.h>
 #include <LadrunoMaterialStatus.h>
 #include <LadrunoSANISAND.h>         // WP-232k (S6): the class-wide stage flag at restore
+#include <LadrunoJ2.h>               // #1510: an exact copy for the debug hooks
 #include <DruckerPrager.h>           // WP-320: the stage flag of a particle with a gap
 #include <StaticAnalysis.h>
 #include <DirectIntegrationAnalysis.h>
@@ -180,7 +181,7 @@ int
 LadrunoMPMPattern::setMode(Mode m, std::string &err)
 {
   if (m == theMode) return 0;
-  if (stepped || !eles.empty()) {
+  if (stepped || !eles.empty() || elementsRestored) {      // #1510: restored elements hold the materials
     err = "the mode is fixed at the first step of an epoch; `mpm reset` first";
     return -1;
   }
@@ -689,6 +690,8 @@ LadrunoMPMPattern::admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, 
   // WP-232k (D15): so are SANISAND's and HS's unless -implex freezes an isotropic
   // elastic operator (LadrunoHS::implexTangentIsSymmetric; ladrunoImplexFreezeTangent).
   // WP-268: HSsmall's -implex tangent carries dG_sec/deps and is unsymmetric: refused too.
+  // #1509: and DruckerPrager's with rhoBar different from rho. So the first message below can offer
+  // `mpm tangent reduced` without a condition: it is reached only when no particle's tangent is unsymmetric.
   const std::string unsymSoil = unsymmetricSoil();
   // WP-232l (P7 (1)): a two-phase body's [K, -Q; 0, H] with Q^T in the damping is unsymmetric
   const bool twoPh = anyTwoPhase();
@@ -714,10 +717,7 @@ LadrunoMPMPattern::admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, 
             (solverSym ? ", a symmetric matrix type" : "") +
             ") is refused; use an unsymmetric one: UmfPack, SparseGEN, FullGeneral or"
             " `system Pardiso` (matType 0), or `mpm tangent reduced` (the matrix used before WP-318; the"
-            " converged answer is the same for the same accepted steps, see `mpm info dtHistory`)."
-            " `reduced` is symmetric only for an associated material: with a non-associated one"
-            " (DruckerPrager with rhoBar different from rho) it is unsymmetric too, and Newton can cut"
-            " steps on this system; use an unsymmetric one there";
+            " converged answer is the same for the same accepted steps, see `mpm info dtHistory`)";
       return -1;
     }
     if (sym) {
@@ -806,6 +806,117 @@ LadrunoMPMPattern::teardownModeA(void)
   if (nOld > 0) eleBase += nOld;          // a removed element's tag is not reused either
   if (seamEleNext > eleBase) eleBase = seamEleNext;   // WP-232n: nor a seam tag (§2.10, W5)
   if (dom != 0) dom->domainChange();
+}
+
+// #1512. The analysis (StaticAnalysis, DirectIntegrationAnalysis) keeps the Domain's stamp and rebuilds its
+// DOF_Groups and FE_Elements when that number differs. A restore makes every node and element anew and sets the
+// stamp back to the saved number. One step after the save the analysis holds saved + 1; the first step after the
+// restore raises the Domain to saved + 1 again, the analysis sees no change, and it writes to nodes that were
+// deleted. So the number is compared here, and raised once more when it says "no change" after one. It never says
+// so in a run without a restore, whose stamps are the same as before.
+void
+LadrunoMPMPattern::freshDomainStamp(int analysisStamp)
+{
+  Domain *dom = this->getDomain();
+  const bool changed = dom->getDomainChangeFlag() || restoredSinceStep;
+  restoredSinceStep = false;
+  if (dom->hasDomainChanged() == analysisStamp && changed) dom->domainChange();
+}
+
+// ---------------------------------------------------------------------------
+//  #1510: a debug hook on a matrix-free host
+// ---------------------------------------------------------------------------
+namespace {
+// The trial state included: a hook sets trial strains, and revertToLastCommit does not bring the trial stress back in
+// every material (DruckerPrager), where `mpm particleData sigZZ` and `mpm stage` would read it. getCopy() copies
+// the state of every admitted material but LadrunoJ2, which gives a virgin one; its members hold no pointer.
+NDMaterial *exactCopy(NDMaterial *m)
+{
+  if (m->getClassTag() == ND_TAG_LadrunoJ2) return new LadrunoJ2(*static_cast<const LadrunoJ2 *>(m));
+  return m->getCopy();
+}
+}  // namespace
+
+LadrunoMPMPattern::HookVisit::HookVisit(LadrunoMPMPattern &host)
+  : h(host), active(host.theMode != MODE_EXPLICIT && host.useMatrixFree && host.eles.empty())
+{
+  if (!active) return;
+  stamp = h.getDomain()->hasDomainChanged();
+  matOwnedByEle = h.matOwnedByEle;
+  gridVels = h.gridVels;
+  alPend = h.alPend;
+  piC = h.piC;
+  pendPiPerp = h.pendPiPerp;
+  pendPiC = h.pendPiC;
+  seamTallyRec = h.seamTallyRec;
+  tractionLoads = h.tractionLoads;
+  basesSet = h.basesSet;
+  pendValid = h.pendValid;
+  pendFirst = h.pendFirst;
+  seamRefusedFlag = h.seamRefusedFlag;
+  diagnose = LadrunoMPMPoint::diagnose;
+  nodeBase = h.nodeBase;
+  nextNodeTag = h.nextNodeTag;
+  eleBase = h.eleBase;
+  seamEleNext = h.seamEleNext;
+  seamFreeInside = h.seamFreeInside;
+  seamSupportChanged = h.seamSupportChanged;
+  nDomainChanges = h.nDomainChanges;
+  nConnChanges = h.nConnChanges;
+  nSeamRefusals = h.nSeamRefusals;
+  stepT0 = h.stepT0;
+  own.swap(h.mats);
+  copied = (int)own.size() == h.eng.P.size();
+  h.mats.assign(own.size(), (NDMaterial *)0);
+  for (size_t p = 0; p < own.size() && copied; p++) {
+    if (own[p] != 0) h.mats[p] = exactCopy(own[p]);
+    copied = h.mats[p] != 0;
+  }
+}
+
+bool
+LadrunoMPMPattern::HookVisit::ready(std::string &err) const
+{
+  if (active && !copied) err = "the particle materials are not available, or one cannot be copied";
+  return !active || copied;
+}
+
+LadrunoMPMPattern::HookVisit::~HookVisit()
+{
+  if (!active) return;
+  Domain *dom = h.getDomain();
+  h.teardownModeA();                        // the copies come back from the elements
+  for (NDMaterial *m : h.mats) delete m;
+  h.mats.swap(own);
+  h.matOwnedByEle.swap(matOwnedByEle);
+  h.gridVels.swap(gridVels);
+  h.alPend.swap(alPend);
+  h.piC.swap(piC);
+  h.pendPiPerp.swap(pendPiPerp);
+  h.pendPiC.swap(pendPiC);
+  h.seamTallyRec.swap(seamTallyRec);
+  h.tractionLoads.swap(tractionLoads);
+  h.basesSet = basesSet;
+  h.pendValid = pendValid;
+  h.pendFirst = pendFirst;
+  h.seamRefusedFlag = seamRefusedFlag;
+  LadrunoMPMPoint::diagnose = diagnose;
+  h.nodeBase = nodeBase;
+  h.nextNodeTag = nextNodeTag;              // no one saw the tags of the hook's nodes and elements
+  h.eleBase = eleBase;
+  h.seamEleNext = seamEleNext;
+  h.seamFreeInside = seamFreeInside;
+  h.seamSupportChanged = seamSupportChanged;
+  h.nDomainChanges = nDomainChanges;
+  h.nConnChanges = nConnChanges;
+  h.nSeamRefusals = nSeamRefusals;
+  h.stepT0 = stepT0;
+  // The Domain is the one it was, so its stamp is too: a restore without `wipe` then still reaches the live objects
+  // and keeps the recorders and Parameters. Not when the analysis linked itself to the hook's nodes: it must look again.
+  if (putStampBack) {
+    dom->hasDomainChanged();
+    dom->setDomainChangeStamp(stamp);
+  }
 }
 
 int
@@ -1176,7 +1287,7 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
       for (long x : want)
         if (liveTag.find(x) == liveTag.end()) { nodeSetChanged = true; break; }
   }
-  const bool specChanged = nodeSetChanged || !(newSpec == lastSpec);
+  const bool specChanged = nodeSetChanged || hostSPsStale() || !(newSpec == lastSpec);
   // From here on the grid state is being changed: a failure is -2 (the driver aborts and
   // `mpm reset` is required -- review item 8), never "nothing changed".
   MPM_PHASE_NEXT(ph, "mpm.a.sp");            // WP-232g
@@ -1422,11 +1533,13 @@ LadrunoMPMPattern::debugTangentCheck(double scale, double eps, std::vector<doubl
   }
   if (theMode == MODE_EXPLICIT) { err = "tangentCheck needs mode implicit or quasiStatic"; return -1; }
   if (elementsRestored && relinkElements(err) < 0) return -1;
+  HookVisit visit(*this);                                  // #1510
+  if (!visit.ready(err)) return -1;
   armedWindow = true;
   const int prc = prepareStep(0.0, err);
   if (prc < 0) {
     armedWindow = false;
-    if (prc == -2) aborted = true;
+    if (prc == -2 && !visit.lent()) aborted = true;
     return -1;
   }
   inStep = true;
@@ -1478,11 +1591,13 @@ LadrunoMPMPattern::debugAffineCheck(const double *A, const double *b, std::vecto
     return 0;
   }
   if (elementsRestored && relinkElements(err) < 0) return -1;
+  HookVisit visit(*this);                                  // #1510
+  if (!visit.ready(err)) return -1;
   armedWindow = true;
   const int prc = prepareStep(0.0, err);
   if (prc < 0) {
     armedWindow = false;
-    if (prc == -2) aborted = true;
+    if (prc == -2 && !visit.lent()) aborted = true;
     return -1;
   }
   inStep = true;
@@ -1745,6 +1860,8 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
         rc = -1;
         break;
       }
+      freshDomainStamp(theMode == MODE_IMPLICIT ? A.ta->ladrunoDomainStamp()
+                                                : A.sa->ladrunoDomainStamp());   // #1512
       stepT0 = dom->getCurrentTime();
       failNow = (failStep > 0 && failStep == epochSteps + 1 && attempt <= failAttempts)
                 ? (failAfterTrial ? 2 : 1) : 0;
@@ -2552,8 +2669,12 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   if (sanisandStage != 0) LadrunoSANISAND::ladrunoRestoreStageFlag(sanisandStage);
   // the per-step SPs are rebuilt by the next step; in mode A the materials live in the
   // restored elements (relinked at the next `mpm analyze`), in mode F they follow this pack in
-  // the host's own record (LadrunoMPMPattern::recvSelf, WP-301 D1)
-  hostSPTags.clear();
+  // the host's own record (LadrunoMPMPattern::recvSelf, WP-301 D1).
+  // #1539: a live host (no `wipe`, no step since the save) still has the SPs of its last step in the
+  // pattern, so hostSPTags keeps their tags: cleared, it left them there for the rest of the run, beside
+  // the new ones. They are not deleted here, because the analysis the user kept may point at them
+  // until its next look at the Domain. Without lastSpec they are stale: the next step removes them
+  // before it raises the Domain's stamp, and so do `mpm reset` and the destructor.
   lastSpec.clear();
   eles.clear();
   matOwnedByEle.clear();

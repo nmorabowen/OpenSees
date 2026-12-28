@@ -70,7 +70,8 @@ reference scripts were not read. Decisions are numbered (D*n.m*) so a review can
     with a symmetric matrix type) under `full` with the hypo kinematics; the message names the
     unsymmetric systems and `mpm tangent reduced`. The two-phase, F-bar and soil reasons are tested
     first and keep their text. The check reads the storage only, so it also refuses
-    `algorithm Newton -initial`. Under `reduced` a non-associated material still needs a general solver.
+    `algorithm Newton -initial`. Under `reduced` and `mpm kinematics small`
+    a DruckerPrager with rhoBar different from rho is refused there too, with the soils (#1509).
 - **D1.7 Mass, one model:** lumped, M_aa = S_a m_p I, the row sum of the consistent N m_p Nᵀ
   (Σ S_a = 1). `getMass` returns it; `getResistingForceIncInertia` adds it with
   `LadrunoShell::addNodalInertia(…, diagOnly = true, …)`, snapshotting the static residual before

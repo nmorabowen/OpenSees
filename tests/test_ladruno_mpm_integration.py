@@ -378,7 +378,7 @@ def test_matrix_free_refuses_a_free_fe_dof(ops, drv, where):
     (True, "full", True, False), (True, "reduced", True, False)])
 def test_a_symmetric_system(ops, opening, tangent, refused, offers):
     """`mpm opening closed` makes the matrix unsymmetric under both settings of `mpm tangent`, so its
-    refusal does not send the user to `reduced`. The other one does, and says for which materials that helps.
+    refusal does not send the user to `reduced`. The other one does: it is reached only when that helps (#1509).
     [False-reduced] is a control: it runs before and after, and guards no repair."""
     _pulled(ops, opening=opening, tangent=tangent)
     ops.system("ProfileSPD")
@@ -388,7 +388,7 @@ def test_a_symmetric_system(ops, opening, tangent, refused, offers):
         assert err is None, text
         return
     text = _refused(ops, go, "unsymmetric")
-    assert ("mpm tangent reduced" in text) == offers == ("symmetric only for an associated material" in text), text
+    assert ("mpm tangent reduced" in text) == offers and "associated" not in text, text
     assert opening == bool(re.search(r"\bopening\b", text)) and "UmfPack" in text, text
 
 
