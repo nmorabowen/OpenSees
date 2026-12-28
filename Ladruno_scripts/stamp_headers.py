@@ -170,6 +170,7 @@ GLOBS = [
     "SRC/analysis/integrator/LadrunoThreadedAssembly.*",   # WP-192
     "SRC/system_of_eqn/linearSOE/mumps/LadrunoMumpsMixed*",   # WP-194
     "SRC/system_of_eqn/linearSOE/LadrunoSymmetryGuard*.h",   # WP-221
+    "SRC/system_of_eqn/linearSOE/LadrunoUnsymmetricTangent.h",   # #1652
     "SRC/domain/domain/LadrunoActivation.*",   # WP-296
     # WP-122: fork-added files that were never stamped, so the quirk lint never scanned
     # them (WP-120 R1: added on ladruno, absent upstream and at the merge-base)
