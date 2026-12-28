@@ -11,10 +11,10 @@ second one, but for rounding. A database holds the bare masses.
 "Before" in a test says what the build before the repair (67b580bc7) gives there, for nodes with `mass` 0.05. A chain without
 `mass` gives the same with 0 for 0.05. "The last digits" is 0.04999999999999982 for 0.05: 0.05 + 3.4 - 3.4.
 
-Every node mass here is compared with `==`. So is every run after a restore, with a run that has a set-up of the analysis
-at the same step: the save holds all the state of these runs (elastic). A run that went on over the save without a set-up
-differs in the last digits, because a set-up of `CentralDifferenceSMS` makes the velocity at half a step anew from the
-committed velocity and acceleration: `CLOSE` is for these.
+Every node mass here is compared with `==`, but for two in the run with `recorder Collapse` (1e-12). Every run after a restore
+is compared with `==` too, with a run that has a set-up of the analysis at the same step: the save holds all the state of these
+runs (elastic). A run that went on over the save without a set-up differs in the last digits, because a set-up of
+`CentralDifferenceSMS` makes the velocity at half a step anew from the committed velocity and acceleration: `CLOSE` is for these.
 
 The chain: 6 trusses of stiffness 1e4 and mass 0.6 each, step 0.018 s. Without added mass the limit is 0.0077 s.
 """
