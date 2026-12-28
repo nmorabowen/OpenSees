@@ -1,0 +1,979 @@
+"""#1540: a `restore` and the analysis that the script already had. Finite elements only; MPM has its own files.
+
+An analysis sets itself up again when the stamp of the Domain is not the one it knows. A restore puts the stamp of
+the save back, so the analysis was not told: in place it went on from its own old vectors, a wrong answer with return
+code 0, and after a restore that makes the model anew its next use of a deleted object ended the process. Now
+`restore` tells the analysis what it did. Also here: the velocity, the acceleration, the mass and the stiffness for
+the damping that a restore in place left behind.
+
+The answer that counts is the one of the run without a restore. Where a database does not hold the past of a
+multi-step integrator the kept analysis has to equal one that is built again.
+
+Forms of a restore: `in place` (nothing was changed since the save), `reopened` (`database` was given again: the model
+is made anew, and the stamp is the one the analysis knows), `changed` (a node was added: made anew, another stamp).
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS))
+import ladruno_restore_harness as H                                                               # noqa: E402
+
+pytestmark = pytest.mark.zone_a
+
+ME = "test_ladruno_restore_kept_analysis_fe"
+FORMS = ["in place", "reopened", "changed"]
+
+
+def _child(deck, tmp, **args):
+    return H.child(ME, deck, tmp, **args)
+
+
+# --------------------------------------------------------------------------- #
+#  One model and one way through a restore                                    #
+# --------------------------------------------------------------------------- #
+
+def _chain(ops, static=False, linear=False):
+    """Three bars in a row and a fourth node tied to the last one."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    for n in range(1, 5):
+        ops.node(n, float(n - 1), 0.0)
+        ops.fix(n, int(n == 1), 1)
+        ops.mass(n, 1.0, 1.0)
+    ops.node(5, 4.0, 0.0)
+    ops.mass(5, 1.0, 1.0)
+    ops.equalDOF(4, 5, 1, 2)
+    ops.uniaxialMaterial("Elastic", 1, 1.0e4)
+    ops.uniaxialMaterial("Steel01", 2, 30.0 if static else 20.0, 1.0e4, 0.1)
+    for e in (1, 2, 3):
+        ops.element("Truss", e, e, e + 1, 1.0, 1 if linear else 2)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(5, 60.0 if static else 400.0, 0.0)
+    ops.load(2, 10.0 if static else 60.0, 0.0)
+
+
+def _analysis(ops, static=False, integrator=None, algorithm=("Newton",), test=("NormUnbalance", 1.0e-9, 50),
+              system="FullGeneral", handler=("Transformation",)):
+    ops.wipeAnalysis()
+    ops.constraints(*handler)
+    ops.numberer("RCM")
+    ops.system(system)
+    ops.test(*test)
+    ops.algorithm(*algorithm)
+    ops.integrator(*(integrator or (("LoadControl", 0.1) if static else ("Newmark", 0.5, 0.25))))
+    ops.analysis("Static" if static else "Transient")
+
+
+def _step(ops, n, static=False, dt=0.01):
+    for _ in range(n):
+        if (ops.analyze(1) if static else ops.analyze(1, dt)) != 0:
+            raise RuntimeError("analyze failed")
+
+
+def _state(ops, nodes=(2, 3, 4, 5)):
+    return [ops.getTime()] + [get(n, 1) for get in (ops.nodeDisp, ops.nodeVel) for n in nodes]
+
+
+def _back(ops, form, db):
+    """`restore 1` in one of the FORMS. The steps between the save and it are the ones of the caller."""
+    if form == "reopened":
+        ops.database("File", str(db))
+    elif form == "changed":
+        ops.node(99, 99.0, 0.0)
+    ops.restore(1)
+
+
+# --------------------------------------------------------------------------- #
+#  The two scripts of the issue                                               #
+# --------------------------------------------------------------------------- #
+
+def deck_issue(ops, tmp, how):
+    def analysis():
+        ops.wipeAnalysis()
+        ops.system("UmfPack")
+        ops.numberer("RCM")
+        ops.constraints("Transformation")
+        ops.test("NormUnbalance", 1.0e-10, 20)
+        ops.algorithm("Newton")
+        ops.integrator("Newmark", 0.5, 0.25)
+        ops.analysis("Transient")
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.node(1, 0.0, 0.0)
+    ops.node(2, 1.0, 0.0)
+    ops.fix(1, 1, 1)
+    ops.fix(2, 0, 1)
+    ops.mass(2, 1.0, 1.0)
+    ops.uniaxialMaterial("Elastic", 1, 1.0e3)
+    ops.element("Truss", 1, 1, 2, 1.0, 1)
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 1.0, 0.0)
+    analysis()
+    _step(ops, 1)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    _step(ops, 1)
+    right = [ops.nodeDisp(2, 1)]
+    _step(ops, 4)
+    right.append(ops.nodeDisp(2, 1))
+    if how.startswith("reopened"):
+        ops.database("File", str(tmp / "a"))
+    ops.restore(1)
+    H.mark("restored")
+    if how == "built again":
+        analysis()
+    if how == "reopened, integrator":
+        ops.integrator("Newmark", 0.5, 0.25)
+    _step(ops, 1)
+    got = [ops.nodeDisp(2, 1)]
+    _step(ops, 4)
+    return {"got": got + [ops.nodeDisp(2, 1)], "right": right}
+
+
+@pytest.mark.parametrize("how", ["kept", "built again", "reopened, kept", "reopened, integrator"])
+def test_the_scripts_of_the_issue(how, tmp_path):
+    r, _ = _child("issue", tmp_path, how=how)
+    assert H.off(r["got"], r["right"]) <= 1.0e-12, r
+
+
+# --------------------------------------------------------------------------- #
+#  Every command between the restore and the next step                        #
+# --------------------------------------------------------------------------- #
+
+def _commands(ops, static, tmp):
+    """name: (command, does its answer belong to the comparison)"""
+    again = ("LoadControl", 0.1) if static else ("Newmark", 0.5, 0.25)
+    both = {
+        "nothing": (lambda: None, 1),
+        "integrator": (lambda: ops.integrator(*again), 0),
+        "algorithm": (lambda: ops.algorithm("KrylovNewton"), 0),
+        "test": (lambda: ops.test("NormDispIncr", 1.0e-12, 30), 0),
+        "system": (lambda: ops.system("BandGeneral"), 0),
+        "numberer": (lambda: ops.numberer("Plain"), 0),
+        "analysis": (lambda: ops.analysis("Static" if static else "Transient"), 0),
+        "eigen": (lambda: ops.eigen("-fullGenLapack", 2), 1),
+        "printA": (lambda: ops.printA("-ret"), 1),
+        "printB": (lambda: ops.printB("-ret"), 0),
+        "ladrunoTrialResidualNorm": (lambda: ops.ladrunoTrialResidualNorm(), 0),
+        "wipeAnalysis": (lambda: _analysis(ops, static), 0),
+        "reactions": (lambda: (ops.reactions(), ops.nodeReaction(1, 1))[1], 1),
+        "domainChange": (lambda: ops.domainChange(), 0),
+        "a node": (lambda: (ops.node(9, 9.0, 0.0), ops.fix(9, 1, 1)), 0),
+        "mass": (lambda: ops.mass(3, 1.0, 1.0), 0),
+        "record": (lambda: ops.record(), 0),
+        "testNorm": (lambda: ops.testNorm(), 0),
+        "print": (lambda: ops.printModel("-file", str(tmp / "model.txt")), 0),
+        "setTime": (lambda: ops.setTime(ops.getTime()), 0),
+        "systemSize": (lambda: ops.systemSize(), 1),
+    }
+    if static:
+        return {**both, "DisplacementControl": (lambda: ops.integrator("DisplacementControl", 4, 1, 1.0e-3), 0),
+                "ArcLength": (lambda: ops.integrator("ArcLength", 0.1, 0.1), 0)}
+    return {**both, "criticalTimeStep": (lambda: ops.criticalTimeStep(), 1),
+            "HHT": (lambda: ops.integrator("HHT", 0.9), 0), "TRBDF2": (lambda: ops.integrator("TRBDF2"), 0),
+            "eigen twice": (lambda: (ops.eigen("-fullGenLapack", 2), ops.eigen("-fullGenLapack", 2))[1], 1),
+            "ritzVectors": (lambda: list(ops.ritzVectors(2, "-dir", 1)), 0)}
+
+
+#: they read the matrix or the unbalance of an analysis that a model made anew does not have yet
+NOT_SET_UP = ["printA", "printB", "ladrunoTrialResidualNorm"]
+
+
+def deck_commands(ops, tmp, static, form):
+    out = {}
+    for name in _commands(ops, static, tmp):
+        row = []
+        for way in ("straight", form):
+            H.mark("%s, %s" % (name, way))
+            _chain(ops, static)
+            _analysis(ops, static)
+            if not static:
+                ops.eigen("-fullGenLapack", 2)             # the same solver is there when `eigen` comes again
+            _step(ops, 3, static)
+            db = tmp / ("%s_%s" % (name.replace(" ", "_"), way.replace(" ", "_")))
+            ops.database("File", str(db))
+            ops.save(1)
+            if way != "straight":
+                _step(ops, 2, static)
+                _back(ops, form, db)
+            answer = "refused"
+            try:
+                answer = _commands(ops, static, tmp)[name][0]()
+            except Exception:
+                pass
+            H.mark("%s, %s, on" % (name, way))
+            _step(ops, 3, static)
+            row.append([answer, _state(ops)])
+        out[name] = [*row, _commands(ops, static, tmp)[name][1]]
+    H.mark("end")
+    return out
+
+
+def _flat(x):
+    return [float(v) for v in re.findall(r"-?\d+\.?\d*(?:e[-+]?\d+)?", repr(x))]
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("static", [0, 1], ids=["transient", "static"])
+def test_every_command_before_the_next_step(static, form, tmp_path):
+    r, text = _child("commands", tmp_path, static=static, form=form)
+    for name, ((want, straight), (got, end), compare) in r.items():
+        assert want != "refused", "%s is refused in the run without a restore: the deck shows nothing" % name
+        assert H.off(end, straight) <= 1.0e-9, "%s: the run after it is another one" % name
+        if form != "in place" and name in NOT_SET_UP:
+            said = H.between(text, "%s, %s" % (name, form))
+            assert got == "refused" and H.lines(said, name, "restore", "analyze"), "%s: %s\n%s" % (name, got, said)
+            continue
+        assert got != "refused", name
+        if compare and want is not None:
+            assert H.off(_flat(got), _flat(want)) <= 1.0e-8, "%s answers %s for %s" % (name, got, want)
+
+
+def deck_print_after_a_step(ops, tmp, static):
+    """The three commands that were refused answer after the next step."""
+    out = []
+    for way in ("straight", "reopened"):
+        _chain(ops, static)
+        _analysis(ops, static)
+        _step(ops, 3, static)
+        ops.database("File", str(tmp / "a"))
+        ops.save(1)
+        if way == "reopened":
+            _back(ops, way, tmp / "a")
+        _step(ops, 1, static)
+        out.append([ops.printA("-ret"), ops.printB("-ret"), ops.ladrunoTrialResidualNorm()])
+    return out
+
+
+@pytest.mark.parametrize("static", [0, 1], ids=["transient", "static"])
+def test_the_matrix_after_the_next_step(static, tmp_path):
+    (straight, got), _ = _child("print_after_a_step", tmp_path, static=static)
+    assert H.off(got[0], straight[0]) <= 1.0e-10
+    assert max(map(abs, got[1] + [got[2]])) <= 1.0e-6 * 400.0             # an equilibrium: the unbalance is noise
+
+
+def deck_modal_damping(ops, tmp, form):
+    """The nodes made anew have no eigenvectors: `modalDamping` asks for `eigen` instead of ending the process."""
+    out = {}
+    for way in ("straight", form):
+        _chain(ops, linear=True)
+        _analysis(ops)
+        ops.eigen("-fullGenLapack", 2)
+        ops.modalDamping(0.1)
+        _step(ops, 3)
+        ops.database("File", str(tmp / way.split()[0]))
+        ops.save(1)
+        if way != "straight":
+            _step(ops, 2)
+            _back(ops, way, tmp / way.split()[0])
+            H.mark("modalDamping")
+            out["accepted"] = H.ok(ops.modalDamping, 0.1)
+            H.mark("eigen")
+            ops.eigen("-fullGenLapack", 2)
+            ops.modalDamping(0.1)
+        _step(ops, 5)
+        out[way] = _state(ops)
+    return out
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_modal_damping(form, tmp_path):
+    r, _ = _child("modal_damping", tmp_path, form=form)
+    assert H.off(r[form], r["straight"]) <= 1.0e-9
+    assert r["accepted"] is (form == "in place")
+
+
+# --------------------------------------------------------------------------- #
+#  Integrators and algorithms                                                 #
+# --------------------------------------------------------------------------- #
+
+POLY = ("-polyOrder", 3)
+#: a new one of these, made at the save, gives the bits of the run: the state of the nodes is all they need
+ONE_STEP = {
+    "Newmark": ("Newmark", 0.5, 0.25), "Newmark D": ("Newmark", 0.5, 0.25, "-form", "D"),
+    "Newmark A": ("Newmark", 0.5, 0.25, "-form", "A"), "HHT": ("HHT", 0.8),
+    "GeneralizedAlpha": ("GeneralizedAlpha", 1.0, 0.8), "WilsonTheta": ("WilsonTheta", 1.42),
+    "Collocation": ("Collocation", 1.4), "LadrunoHHT": ("LadrunoHHT", 0.8),
+    "LadrunoGeneralizedAlpha": ("LadrunoGeneralizedAlpha", 1.0, 0.8), "NewmarkExplicit": ("NewmarkExplicit", 0.5),
+    "HHTExplicit": ("HHTExplicit", 0.8), "KRAlphaExplicit": ("KRAlphaExplicit", 0.8),
+    "ExplicitBathe": ("ExplicitBathe", 0.54), "AlphaOS": ("AlphaOS", 0.8),
+    "CentralDifferenceAlternative": ("CentralDifferenceAlternative",),
+    "HHTHSFixedNumIter": ("HHTHSFixedNumIter", 0.8, *POLY),
+    "NewmarkHSFixedNumIter": ("NewmarkHSFixedNumIter", 0.5, 0.25, *POLY),
+    "CollocationHSFixedNumIter": ("CollocationHSFixedNumIter", 1.4, *POLY),
+    "NewmarkHSIncrReduct": ("NewmarkHSIncrReduct", 0.5, 0.25, 0.5),
+    "NewmarkHSIncrLimit": ("NewmarkHSIncrLimit", 0.5, 0.25, 1.0e3), "HHTHSIncrReduct": ("HHTHSIncrReduct", 0.8, 0.5),
+}
+#: newStep() of these reads vectors that only commit() filled. One that is made in mid run is wrong (also without a
+#: restore), so there is no "built again" to compare with: the run without a restore is the only answer
+TP = {
+    "HHT_TP": ("HHT_TP", 0.8), "HHTGeneralized_TP": ("HHTGeneralized_TP", 0.8),
+    "HHTGeneralizedExplicit_TP": ("HHTGeneralizedExplicit_TP", 0.8, 0.6),
+    "HHTHSIncrLimit_TP": ("HHTHSIncrLimit_TP", 0.8, 1.0e3), "HHTHSIncrReduct_TP": ("HHTHSIncrReduct_TP", 0.8, 0.5),
+    "HHTHSFixedNumIter_TP": ("HHTHSFixedNumIter_TP", 0.8), "AlphaOS_TP": ("AlphaOS_TP", 0.8),
+    "AlphaOSGeneralized_TP": ("AlphaOSGeneralized_TP", 0.8),
+}
+#: these need the steps before the save, which no database holds: they start again, as a new one does
+MULTI_STEP = {
+    "TRBDF2": ("TRBDF2",), "TRBDF3": ("TRBDF3",), "Houbolt": ("Houbolt",), "BackwardEuler": ("BackwardEuler",),
+    "CentralDifference": ("CentralDifference",), "CentralDifferenceNoDamping": ("CentralDifferenceNoDamping",),
+    "CentralDifferenceLadruno": ("CentralDifferenceLadruno",), "ExplicitDifference": ("ExplicitDifference",),
+}
+ALGORITHMS = {
+    "Linear -factorOnce": ("Linear", "-factorOnce"), "ModifiedNewton": ("ModifiedNewton",),
+    "ModifiedNewton -factoronce": ("ModifiedNewton", "-factoronce"), "ExpressNewton": ("ExpressNewton", 2),
+    "ExpressNewton -factorOnce": ("ExpressNewton", 2, 1.0, "-initialTangent", "-factorOnce"),
+    "KrylovNewton": ("KrylovNewton",), "BFGS": ("BFGS",),
+}
+STATIC = {
+    # not LoadControl with an adaptive step: the size of its next step is the one of its last step, in every build
+    "LoadControl": ("LoadControl", 0.1),
+    "DisplacementControl": ("DisplacementControl", 4, 1, 0.002), "ArcLength": ("ArcLength", 0.1, 0.1),
+    "ArcLength1": ("ArcLength1", 0.1, 0.1), "MinUnbalDispNorm": ("MinUnbalDispNorm", 0.1),
+    "LadrunoArcLength": ("LadrunoArcLength", 0.1, 0.1),
+}
+EXPLICIT = ("Explicit", "OS", "Difference", "Bathe")
+
+
+def _build(ops, name):
+    static = name in STATIC
+    linear = name in ALGORITHMS or any(w in name for w in EXPLICIT)
+    if name in ALGORITHMS:
+        integrator, algorithm = ("Newmark", 0.5, 0.25), ALGORITHMS[name]
+    else:
+        integrator = {**ONE_STEP, **TP, **MULTI_STEP, **STATIC}[name]
+        algorithm = ("Linear",) if linear else ("Newton",)
+    test = ("FixedNumIter", 6) if "HS" in name else ("NormUnbalance", 1.0e-9, 50)
+    return static, linear, lambda: _analysis(ops, static, integrator, algorithm, test)
+
+
+def _way(ops, name, way, db, between=2):
+    """Three steps, the save, `between` steps, back, five steps."""
+    static, linear, analysis = _build(ops, name)
+    _chain(ops, static, linear)
+    analysis()
+    _step(ops, 3, static)
+    ops.database("File", str(db))
+    ops.save(1)
+    if way != "straight":
+        _step(ops, between, static)
+        _back(ops, "reopened" if "reopened" in way else "in place", db)
+        if "built again" in way:
+            analysis()
+    H.mark("%s, %s, on" % (name, way))
+    _step(ops, 5, static)
+    return _state(ops)
+
+
+def deck_integrators(ops, tmp, names, ways, between=2):
+    out = {}
+    for name in names:
+        for way in ways:
+            H.mark("%s, %s" % (name, way))
+            try:
+                got = _way(ops, name, way, tmp / re.sub(r"\W", "_", name + way), between)
+            except RuntimeError:
+                got = "failed"
+            out.setdefault(name, {})[way] = got
+    H.mark("end")
+    return out
+
+
+def _compare(r, way, reference, tol):
+    wrong = {}
+    for name, row in r.items():
+        assert row[reference] != "failed", "%s does not run in this deck: %s" % (name, reference)
+        d = 9.9 if row[way] == "failed" else H.off(row[way], row[reference])
+        if d > tol:
+            wrong[name] = "%.1e" % d
+    assert not wrong, "%s: off the run %s" % (way, wrong)
+
+
+@pytest.mark.parametrize("way", ["in place", "reopened"])
+def test_a_kept_transient_analysis_gives_the_run_without_a_restore(way, tmp_path):
+    names = [*ONE_STEP, *TP, *ALGORITHMS]
+    r, _ = _child("integrators", tmp_path, names=names, ways=["straight", way])
+    _compare(r, way, "straight", 1.0e-10)
+
+
+@pytest.mark.parametrize("way", ["in place", "reopened"])
+def test_a_kept_multi_step_integrator_starts_again(way, tmp_path):
+    r, text = _child("integrators", tmp_path, names=[*MULTI_STEP], ways=["straight", way, way + ", built again"])
+    _compare(r, way, way + ", built again", 0.0)
+    for name in MULTI_STEP:                                # what the lost past costs here, 57 % when it was mixed
+        assert H.off(r[name][way], r[name]["straight"]) <= 0.15, name
+    said = H.lines(text, "WARNING restore", "CentralDifferenceNoDamping")
+    assert len(said) == 2, "the kept analysis has to say it, once a restore: %s" % said
+
+
+@pytest.mark.parametrize("way", ["in place", "reopened"])
+def test_a_kept_static_analysis_gives_the_run_without_a_restore(way, tmp_path):
+    r, _ = _child("integrators", tmp_path, names=[*STATIC], ways=["straight", way])
+    _compare(r, way, "straight", 1.0e-10)
+
+
+def test_a_restore_without_a_step_since_the_save_changes_nothing(tmp_path):
+    """Here the integrators have the past that the database has not: they must not lose it."""
+    names = [*ONE_STEP, *TP, *ALGORITHMS, *MULTI_STEP, *STATIC]
+    r, text = _child("integrators", tmp_path, names=names, ways=["straight", "in place"], between=0)
+    _compare(r, "in place", "straight", 0.0)
+    assert not H.lines(text, "WARNING restore")
+
+
+def deck_a_step_that_failed(ops, tmp, name):
+    """`save 1`, a step that does not converge, `restore 1`: the state is the saved one, the integrator is not."""
+    out = {}
+    for way in ("straight", "kept", "built again"):
+        ops.wipe()
+        ops.model("basic", "-ndm", 1, "-ndf", 1)
+        ops.uniaxialMaterial("Steel01", 1, 1.0, 100.0, 0.05)
+        for k in range(4):
+            ops.node(k, float(k))
+            ops.mass(k, 0.1)
+        ops.fix(0, 1)
+        for k in (1, 2, 3):
+            ops.element("Truss", k, k - 1, k, 1.0, 1)
+        ops.timeSeries("Trig", 1, 0.0, 100.0, 0.7)
+        ops.pattern("Plain", 1, 1)
+        ops.load(3, 1.5)
+        integrator = {**ONE_STEP, **MULTI_STEP}[name]
+        _analysis(ops, integrator=integrator, test=("NormUnbalance", 1.0e-9, 60))
+        _step(ops, 23, dt=0.02)
+        ops.database("File", str(tmp / way.replace(" ", "_")))
+        ops.save(1)
+        if way != "straight":
+            ops.test("NormUnbalance", 1.0e-300, 2)
+            if ops.analyze(1, 0.02) == 0:
+                raise RuntimeError("the step did not fail: the deck shows nothing")
+            ops.test("NormUnbalance", 1.0e-9, 60)
+            ops.restore(1)
+            if way == "built again":
+                _analysis(ops, integrator=integrator, test=("NormUnbalance", 1.0e-9, 60))
+        _step(ops, 20, dt=0.02)
+        out[way] = [ops.nodeDisp(k, 1) for k in (1, 2, 3)]
+    return out
+
+
+@pytest.mark.parametrize("name", ["Houbolt", "Newmark", "HHT"])
+def test_a_step_that_failed_between_the_save_and_the_restore(name, tmp_path):
+    r, _ = _child("a_step_that_failed", tmp_path, name=name)
+    assert r["kept"] == r["built again"]
+    assert H.off(r["kept"], r["straight"]) <= (0.1 if name in MULTI_STEP else 1.0e-8)
+
+
+# --------------------------------------------------------------------------- #
+#  What a restore in place left behind                                        #
+# --------------------------------------------------------------------------- #
+
+def _cantilever(ops, *mass):
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.node(1, 0.0, 0.0)
+    ops.node(2, 1.0, 0.0)
+    ops.fix(1, 1, 1, 1)
+    ops.geomTransf("Linear", 1)
+    ops.element("elasticBeamColumn", 1, 1, 2, 1.0, 1.0e3, 0.3, 1, *mass)
+
+
+def deck_gravity(ops, tmp, way):
+    """Static gravity, save 1, an earthquake, restore 1, the earthquake again. The save has no velocities."""
+    def transient():
+        _analysis(ops, test=("NormDispIncr", 1.0e-12, 40), system="BandGeneral", handler=("Plain",))
+
+    _cantilever(ops)
+    ops.mass(2, 1.0, 1.0, 0.01)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 0.0, -1.0, 0.0)
+    _analysis(ops, True, test=("NormDispIncr", 1.0e-12, 40), system="BandGeneral", handler=("Plain",))
+    _step(ops, 10, True)
+    ops.loadConst("-time", 0.0)
+    ops.timeSeries("Trig", 2, 0.0, 10.0, 0.4)
+    ops.pattern("Plain", 2, 2)
+    ops.load(2, 0.0, 5.0, 0.0)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    transient()
+    _step(ops, 30)
+    first = ops.nodeDisp(2, 2)
+    if way == "a new process":
+        H.fresh(ops, tmp / "a", ndf=3)
+    ops.restore(1)
+    if way != "in place, kept":
+        transient()
+    rest = [ops.nodeVel(2, 2), ops.nodeAccel(2, 2)]
+    _step(ops, 30)
+    return {"first": first, "at rest": rest, "again": ops.nodeDisp(2, 2)}
+
+
+@pytest.mark.parametrize("way", ["in place, kept", "in place, built again", "a new process"])
+def test_an_earthquake_twice_from_one_gravity_stage(way, tmp_path):
+    r, _ = _child("gravity", tmp_path, way=way)
+    assert r["at rest"] == [0.0, 0.0], "the nodes keep the motion of the run left behind"
+    assert r["again"] == pytest.approx(r["first"], rel=1.0e-9)
+    assert abs(r["first"]) > 1.0e-3
+
+
+def deck_mass(ops, tmp):
+    def go():
+        _analysis(ops, handler=("Plain",))
+        _step(ops, 5)
+        return ops.nodeDisp(2, 2)
+
+    _cantilever(ops, "-mass", 1.0)
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 0.0, 1.0, 0.0)
+    _analysis(ops, handler=("Plain",))
+    _step(ops, 2)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    out = {"light": go()}
+    ops.restore(1)
+    ops.mass(2, 5.0, 5.0, 0.1)
+    out["heavy"] = go()
+    ops.restore(1)
+    return {**out, "mass": ops.nodeMass(2), "light again": go()}
+
+
+def test_a_mass_that_was_given_after_the_save(tmp_path):
+    r, _ = _child("mass", tmp_path)
+    assert abs(r["heavy"] / r["light"] - 1.0) > 0.01, "the mass has no effect: the deck shows nothing"
+    assert r["mass"] == [0.0, 0.0, 0.0]
+    assert r["light again"] == pytest.approx(r["light"], rel=1.0e-9)
+
+
+def deck_trial(ops, tmp, how):
+    """A strip of shells that add up the increments of their nodes. The run left behind ends in a trial that was not
+    committed: the increments of it are not in a database."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    for i in range(4):
+        for j in range(2):
+            ops.node(10 * i + j, float(i), float(j), 0.0)
+            ops.fix(10 * i + j, *([int(i == 0)] * 6))
+    ops.section("ElasticMembranePlateSection", 1, 2.0e5, 0.3, 0.05, 0.0)
+    for i in range(3):
+        ops.element("ShellNLDKGQ", i + 1, 10 * i, 10 * i + 10, 10 * i + 11, 10 * i + 1, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for n in (30, 31):
+        ops.load(n, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0)
+    _analysis(ops, static=True, test=("NormDispIncr", 1.0e-10, 50))
+    _step(ops, 5, static=True)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    if how == "restored":
+        ops.setNodeDisp(30, 3, 0.02)
+        ops.setNodeDisp(31, 3, 0.02)
+        ops.restore(1)
+    _step(ops, 2, static=True)
+    return [*ops.nodeDisp(30), *ops.eleForce(1)]
+
+
+def test_a_trial_that_was_not_committed(tmp_path):
+    want, _ = _child("trial", tmp_path, how="straight")
+    got, _ = _child("trial", tmp_path, how="restored")
+    assert abs(want[2]) > 0.05 and H.off(got, want) <= 1.0e-9, (got, want)
+
+
+def deck_committed_stiffness(ops, tmp, how):
+    """`rayleigh` with betaKcomm: the element has the stiffness of its last committed step for it."""
+    def analysis():
+        _analysis(ops, test=("NormDispIncr", 1.0e-12, 40), handler=("Plain",))
+
+    def go():
+        out = []
+        for n in (1, 19):
+            _step(ops, n)
+            out += [ops.nodeDisp(2, 1), ops.nodeVel(2, 1)]
+        return out
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.node(1, 0.0, 0.0)
+    ops.node(2, 1.0, 0.0)
+    ops.fix(1, 1, 1)
+    ops.fix(2, 0, 1)
+    ops.mass(2, 1.0, 1.0)
+    ops.uniaxialMaterial("Steel01", 1, 1.0, 1.0e3, 0.02)
+    ops.element("Truss", 1, 1, 2, 1.0, 1, "-doRayleigh", 1)
+    ops.timeSeries("Trig", 1, 0.0, 10.0, 0.4)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 2.0, 0.0)
+    ops.rayleigh(0.0, 0.0, 0.0, 0.01)
+    analysis()
+    _step(ops, 4)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    straight = go()
+    ops.restore(1)
+    if how == "built again":
+        analysis()
+    return [straight, go()]
+
+
+# Open, see the quirk of WP-1505: a database does not hold the committed stiffness of an element. Refreshing it at the
+# end of a restore in place repairs this truss and breaks the elements whose commitState() never refreshes it (MVLEM and
+# some 40 more): their answer is right today.
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="betaKcomm: the committed stiffness is not in a database, and a restore in place keeps the one of the run "
+                          "that was left behind")
+@pytest.mark.parametrize("how", ["kept", "built again"])
+def test_damping_with_the_committed_stiffness(how, tmp_path):
+    (straight, got), _ = _child("committed_stiffness", tmp_path, how=how)
+    assert got == pytest.approx(straight, rel=1.0e-9)
+
+
+# --------------------------------------------------------------------------- #
+#  Objects that a restore deletes, and a restore that fails                   #
+# --------------------------------------------------------------------------- #
+
+HANDLERS = {"Transformation": ("Transformation",), "Penalty": ("Penalty", 1.0e8, 1.0e8), "Lagrange": ("Lagrange",)}
+
+
+def deck_pattern_made_anew(ops, tmp, static):
+    """The Domain restores in place, the pattern makes its `sp` anew: the kept analysis held the old ones."""
+    def analysis():
+        _analysis(ops, static, handler=handler, test=("NormUnbalance", 1.0e-6, 20), system="UmfPack")
+
+    out = {}
+    for case in (h + ", " + how for h in HANDLERS for how in ("kept", "built again")):
+        handler, how = HANDLERS[case.split(", ")[0]], case.split(", ")[1]
+        ops.wipe()
+        ops.model("basic", "-ndm", 1, "-ndf", 1)
+        for n in (1, 2, 3):
+            ops.node(n, float(n))
+            ops.mass(n, 1.0)
+        ops.fix(1, 1)
+        ops.uniaxialMaterial("Elastic", 1, 1.0e3)
+        ops.element("Truss", 1, 1, 2, 1.0, 1)
+        ops.element("Truss", 2, 2, 3, 1.0, 1)
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, 1.0)
+        analysis()
+        _step(ops, 1, static)
+        ops.database("File", str(tmp / re.sub(r"\W", "_", case)))
+        ops.save(1)
+        ops.sp(3, 1, 0.5, "-pattern", 1)
+        _step(ops, 1, static)
+        ops.save(2)
+        _step(ops, 1, static)
+        right = [ops.nodeDisp(n, 1) for n in (2, 3)]
+        ops.restore(1)
+        ops.sp(2, 1, 0.1, "-pattern", 1)
+        _step(ops, 1, static)
+        ops.save(3)
+        ops.restore(2)
+        H.mark(case)
+        if how == "built again":
+            analysis()
+        _step(ops, 1, static)
+        out[case] = [[ops.nodeDisp(n, 1) for n in (2, 3)], right]
+    return out
+
+
+@pytest.mark.parametrize("static", [0, 1], ids=["transient", "static"])
+def test_a_pattern_that_is_made_anew(static, tmp_path):
+    r, _ = _child("pattern_made_anew", tmp_path, static=static)
+    for case in r:
+        got, right = r[case]
+        assert got == pytest.approx(right, rel=1.0e-6), case
+
+
+PART = ("ERROR restore", "part of the save")
+
+
+def deck_a_restore_that_fails(ops, tmp, static):
+    """One file of the save is gone. Whatever is in memory then, `analyze` and `printA` do not end the process."""
+    (tmp / "good").mkdir()
+    _chain(ops, static)
+    _analysis(ops, static)
+    _step(ops, 3, static)
+    ops.database("File", str(tmp / "good" / "a"))
+    ops.save(1)
+    ops.wipe()
+    out = {}
+    names = sorted(f for f in os.listdir(tmp / "good") if re.search(r"\.(IDs|VECs|MATs)\.\d+\.1$", f))
+    for k, name in enumerate(names):
+        case = tmp / ("case%d" % k)
+        case.mkdir()
+        _chain(ops, static)
+        _analysis(ops, static)
+        _step(ops, 3, static)
+        ops.database("File", str(case / "a"))
+        ops.save(1)
+        _step(ops, 2, static)
+        ops.database("File", str(case / "b"))              # lets the files go
+        (case / name).unlink()
+        ops.database("File", str(case / "a"))
+        H.mark(name)
+        restored = H.ok(ops.restore, 1)
+        H.mark(name + ", on")
+        nodes = len(ops.getNodeTags())
+        H.ok(ops.analyze, *([1] if static else [1, 0.01]))
+        H.ok(ops.printA, "-ret")
+        out[name] = [restored, nodes]
+    H.mark("end")
+    H.fresh(ops, tmp / "good" / "a")
+    ops.restore(1)
+    _analysis(ops, static)
+    _step(ops, 1, static)
+    return out
+
+
+@pytest.mark.parametrize("static", [0, 1], ids=["transient", "static"])
+def test_a_restore_that_fails_half_way(static, tmp_path):
+    r, text = _child("a_restore_that_fails", tmp_path, static=static)
+    assert len(r) >= 8
+    said = 0
+    for name in r:
+        assert not r[name][0], "accepted without " + name
+        told = bool(H.lines(H.between(text, name), *PART))
+        assert told or r[name][1] == 5, "%s: a part of the model is left and nothing says so" % name
+        said += told
+    assert said >= 5, "the message came only %d times of %d" % (said, len(r))
+
+
+def deck_an_unfinished_number(ops, tmp):
+    """A restore that made the model anew, then one that is refused before it touches anything."""
+    _chain(ops)
+    _analysis(ops)
+    _step(ops, 3)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    ops.save(2)
+    (tmp / "a.save.2").write_bytes(b"unfinished\n")
+    _step(ops, 2)
+    _back(ops, "changed", None)
+    _step(ops, 3)
+    H.mark("refused")
+    refused = not H.ok(ops.restore, 2)
+    H.mark("on")
+    _step(ops, 3)
+    out = {"refused": refused, "got": _state(ops)}
+    _chain(ops)
+    _analysis(ops)
+    _step(ops, 9)
+    return {**out, "right": _state(ops)}
+
+
+def test_a_number_that_is_refused_changes_nothing(tmp_path):
+    r, text = _child("an_unfinished_number", tmp_path)
+    assert r["refused"], "an unfinished save was accepted"
+    assert not H.lines(H.between(text, "refused"), *PART), "the model is whole: the refusal came before it was touched"
+    assert H.off(r["got"], r["right"]) <= 1.0e-10
+
+
+def deck_parameters_and_recorders(ops, tmp, form):
+    """They are not in a database: a restore in place keeps them, one that makes the model anew says that they go."""
+    _chain(ops)
+    _analysis(ops)
+    ops.parameter(7, "element", 1, "E")
+    ops.recorder("Node", "-file", str(tmp / "u.txt"), "-time", "-node", 4, "-dof", 1, "disp")
+    _step(ops, 2)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    for _ in range(3):
+        _step(ops, 2)
+        H.mark("restore %d" % _)
+        _back(ops, form, tmp / "a")
+        if form != "in place":
+            return [ops.getParamTags()]
+    H.mark("end")
+    _step(ops, 1)
+    tags = ops.getParamTags()
+    ops.wipe()
+    return [tags, [float(s.split()[0]) for s in (tmp / "u.txt").read_text().splitlines()]]
+
+
+def test_parameters_and_recorders_stay(tmp_path):
+    r, text = _child("parameters_and_recorders", tmp_path, form="in place")
+    assert r[0] == [7]
+    assert [round(100 * t) for t in r[1]] == [1, 2] + [3, 4] * 3 + [3]
+    assert not H.lines(text, "WARNING Domain::recvSelf")
+
+
+@pytest.mark.parametrize("form", FORMS[1:])
+def test_parameters_and_recorders_go_with_a_message(form, tmp_path):
+    _, text = _child("parameters_and_recorders", tmp_path, form=form)
+    assert len(H.lines(text, "WARNING Domain::recvSelf", "Parameter(s) (tags 7)", "1 recorder(s)")) == 1
+
+
+# --------------------------------------------------------------------------- #
+#  The direction along a path                                                 #
+# --------------------------------------------------------------------------- #
+
+PATH_FOLLOWING = {"ArcLength": ("ArcLength", 0.03, 0.0), "ArcLength1": ("ArcLength1", 0.03, 0.0),
+                  "MinUnbalDispNorm": ("MinUnbalDispNorm", 0.1), "LadrunoArcLength": ("LadrunoArcLength", 0.03, 0.0)}
+
+
+def deck_path_following(ops, tmp):
+    """A shallow truss that snaps through. The database has no direction, and no rule for it is right on both sides."""
+    for name, integrator in {**PATH_FOLLOWING, "LoadControl": ("LoadControl", 0.1)}.items():
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 1.0, 0.2)
+        ops.fix(1, 1, 1)
+        ops.fix(2, 1, 0)
+        ops.uniaxialMaterial("Elastic", 1, 1.0e4)
+        ops.element("corotTruss", 1, 1, 2, 1.0, 1)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, 0.0, -10.0)
+        _analysis(ops, True, integrator=integrator, test=("NormUnbalance", 1.0e-8, 50), handler=("Plain",))
+        _step(ops, 2, True)
+        ops.database("File", str(tmp / name))
+        ops.save(1)
+        H.mark(name + ", at once")
+        ops.restore(1)
+        H.mark(name + ", on")
+        _step(ops, 1, True)
+        H.mark(name + ", after a step")
+        ops.restore(1)
+        H.mark(name + ", end")
+
+
+def test_a_path_following_integrator_says_that_its_direction_is_not_the_one_of_the_save(tmp_path):
+    _, text = _child("path_following", tmp_path)
+    said = {n: [len(H.lines(H.between(text, "%s, %s" % (n, m)), "WARNING restore", "direction"))
+                for m in ("at once", "after a step")] for n in (*PATH_FOLLOWING, "LoadControl")}
+    assert said == {**{n: [0, 1] for n in PATH_FOLLOWING}, "LoadControl": [0, 0]}
+
+
+# --------------------------------------------------------------------------- #
+#  Contact                                                                    #
+# --------------------------------------------------------------------------- #
+
+def deck_contact(ops, tmp, way):
+    """A mass on a spring that falls on a plane without friction; the save lies in the contact."""
+    def analysis():
+        _analysis(ops, handler=("LadrunoContact",), test=("NormDispIncr", 1.0e-12, 60))
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.node(1, 0.0, 1.002)
+    ops.node(2, 0.0, 0.002)
+    ops.fix(1, 1, 1)
+    ops.fix(2, 1, 0)
+    ops.mass(2, 1.0, 1.0)
+    ops.uniaxialMaterial("Elastic", 1, 100.0)
+    ops.element("Truss", 1, 1, 2, 1.0, 1)
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 0.0, -10.0)
+    ops.contactSurface(1, "-slave", 2)
+    ops.contactPlane(1, 1, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0e4)
+    analysis()
+    _step(ops, 22, dt=0.001)
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    out = {"u at the save": ops.nodeDisp(2, 2)}
+    if way != "straight":
+        _step(ops, 9, dt=0.001)
+        _back(ops, way, tmp / "a")
+    path = []
+    for _ in range(20):
+        _step(ops, 1, dt=0.001)
+        path.append(ops.nodeDisp(2, 2))
+    return {**out, "path": path}
+
+
+@pytest.mark.parametrize("way", ["in place", "reopened"])
+def test_a_kept_analysis_with_contact(way, tmp_path):
+    straight, _ = _child("contact", tmp_path, way="straight")
+    r, _ = _child("contact", tmp_path, way=way)
+    assert straight["u at the save"] < -0.002, "no contact at the save: the deck shows nothing"
+    assert H.off(r["path"], straight["path"]) <= 1.0e-9
+
+
+# --------------------------------------------------------------------------- #
+#  Classic Tcl                                                                #
+# --------------------------------------------------------------------------- #
+
+TCL_CHAIN = """
+proc an {} { constraints Transformation; numberer RCM; system FullGeneral; test NormUnbalance 1e-9 50; algorithm Newton
+  integrator Newmark 0.5 0.25; analysis Transient }
+model basic -ndm 2 -ndf 2
+foreach n {1 2 3 4} { node $n [expr $n-1.0] 0.0; mass $n 1.0 1.0; if {$n==1} {fix $n 1 1} else {fix $n 0 1} }
+uniaxialMaterial Elastic 1 1.0e4
+foreach e {1 2 3} { element truss $e $e [expr $e+1] 1.0 1 }
+timeSeries Linear 1; pattern Plain 1 1 { load 4 300.0 0.0; load 2 60.0 0.0 }
+an; eigen -fullGenLapack 2; analyze 3 0.01
+database File a; save 1
+analyze 5 0.01; puts "STRAIGHT [nodeDisp 2 1] [nodeDisp 4 1]"
+"""
+TCL_WAY = {"in place": "", "reopened": "database File $db", "changed": "node 99 99. 0."}
+TCL_COMMAND = {"nothing": "", "integrator": "integrator Newmark 0.5 0.25", "algorithm": "algorithm KrylovNewton",
+               "eigen": "eigen -fullGenLapack 2", "printA": "set refused [catch {printA -file A.txt}]",
+               "printB": "set refused [catch {printB -file B.txt}]"}
+
+
+@H.needs_tcl
+@pytest.mark.parametrize("form", FORMS)
+def test_tcl_every_form(form, tmp_path):
+    out = H.tcl("".join("""
+wipe
+%s
+%s
+restore 1; set refused 0; puts "RESTORED %s"
+%s
+puts "REFUSED_%s $refused"
+if {[analyze 5 0.01] != 0} { puts FAILED }
+puts "AGAIN_%s [nodeDisp 2 1] [nodeDisp 4 1]"
+""" % (TCL_CHAIN.replace("File a", "File [set db %s]" % c).replace("STRAIGHT", "STRAIGHT_" + c), TCL_WAY[form], c,
+       TCL_COMMAND[c], c, c) for c in TCL_COMMAND) + "puts DECK-END\n", tmp_path)
+    assert "FAILED" not in out
+    for c in TCL_COMMAND:
+        assert H.off(H.tcl_values(out, "AGAIN_" + c), H.tcl_values(out, "STRAIGHT_" + c)) <= 1.0e-10, c
+        assert H.tcl_values(out, "REFUSED_" + c) == [float(form != "in place" and c.startswith("print"))], c
+
+
+@H.needs_tcl
+def test_tcl_a_restore_that_fails_half_way(tmp_path):
+    out = H.tcl(TCL_CHAIN + """
+database File b; file delete a.VECs.2.1; database File a
+puts "FAILS [catch {restore 1}]"
+catch {analyze 1 0.01}; catch {printA -file A.txt}; catch {integrator Newmark 0.5 0.25}; catch {analyze 1 0.01}
+puts "SAVED [expr 1 - [catch {save 2}]]"
+puts DECK-END
+""", tmp_path)
+    assert H.tcl_values(out, "FAILS") == [1.0]
+    assert H.lines(out, *PART)
+    assert H.tcl_values(out, "SAVED") == [0.0]
+
+
+@H.needs_tcl
+def test_tcl_an_earthquake_twice_from_one_gravity_stage(tmp_path):
+    out = H.tcl("""
+model basic -ndm 2 -ndf 3
+node 1 0. 0.; node 2 1. 0.; fix 1 1 1 1; mass 2 1. 1. .01
+geomTransf Linear 1; element elasticBeamColumn 1 1 2 1. 1.e3 .3 1
+timeSeries Linear 1; pattern Plain 1 1 { load 2 0. -1. 0. }
+constraints Plain; numberer RCM; system BandGeneral; test NormDispIncr 1e-12 40; algorithm Newton
+integrator LoadControl .1; analysis Static; analyze 10; loadConst -time 0.
+timeSeries Trig 2 0. 10. .4; pattern Plain 2 2 { load 2 0. 5. 0. }
+database File a; save 1
+proc tr {} { wipeAnalysis; constraints Plain; numberer RCM; system BandGeneral; test NormDispIncr 1e-12 40
+  algorithm Newton; integrator Newmark .5 .25; analysis Transient }
+tr; analyze 30 .01; puts "FIRST [nodeDisp 2 2]"
+restore 1; puts "REST [nodeVel 2 2] [nodeAccel 2 2]"; analyze 30 .01; puts "KEPT [nodeDisp 2 2]"
+restore 1; tr; analyze 30 .01; puts "BUILT [nodeDisp 2 2]"
+puts DECK-END
+""", tmp_path)
+    assert H.tcl_values(out, "REST") == [0.0, 0.0]
+    first, = H.tcl_values(out, "FIRST")
+    for name in ("KEPT", "BUILT"):
+        assert H.tcl_values(out, name) == [pytest.approx(first, rel=1.0e-9)], name
