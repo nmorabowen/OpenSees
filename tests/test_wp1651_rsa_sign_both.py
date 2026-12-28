@@ -158,12 +158,14 @@ def _shell_wall():
     (_shell_wall, ('Element', '-eleRange', 1, 8, 'forces')),
 ], ids=['frame', 'reaction', 'shell-stresses', 'shell-forces'])
 def test_the_two_rows_are_those_of_two_calls(tmp_path, build, recorder, revert):
-    """bit for bit: + first, then -, each from the committed state"""
+    """bit for bit: + first, then -, each from the committed state. One model for
+    both: a second eigen solve may differ in the last bit"""
     build()
+    _rsa(G, '-mode', 1, '-increment', '-revert')             # both start after a revert
     two = _recorded(tmp_path / 'two', recorder,
                     lambda: _rsa(G, '-mode', 1, '-increment', *revert),
                     lambda: _rsa(G, '-mode', 1, '-increment', '-sign', -1, *revert))
-    build()
+    ops.responseSpectrumAnalysis('-revert')
     both = _recorded(tmp_path / 'both', recorder, lambda: _rsa(G, '-mode', 1, *BOTH, *revert))
     assert two.shape[0] == 2 and np.abs(two[0] - two[1]).max() > 0
     np.testing.assert_array_equal(both, two)
