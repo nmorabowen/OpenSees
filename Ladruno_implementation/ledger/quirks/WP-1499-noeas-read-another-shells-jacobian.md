@@ -20,11 +20,15 @@ status: "fixed-by WP-1499"
 - **Threads:** the shell before depends on the scheduling, so the runs do not repeat. Wall of 36
   equal shells, 4 threads against 1: 0 of 6 runs gave the same bits (about 1e-13 apart); with
   `-drillingStab 1.0`, 6 of 6.
-- **Seen in practice:** WP-260i, 2026-12-27, a wall building with `-noeas` and linear drilling on
-  build `685818f8d` (without the fix), first gravity step: `Newton` fails in 6 of 6 runs on 16
-  threads and in 1 of 1 on 4 threads (`NormDispIncr` stays at 0.9 after 30 iterations); it
-  converges on 1 thread, and on 16 with `-drillingNL`. **Reported, not confirmed** as this bug:
-  a build with the fix and one other change converges on 4 threads, a clean one has not been run.
+- **In a real model** (wall building, `-noeas` with linear drilling, WP-260i and WP-1573, 2026-12-27):
+  - **One thread: wrong with no warning.** First period 1.926 s instead of 1.984 s, roof
+    displacement of the first ramp step 6.4 % too small.
+  - **Several threads: gravity does not converge.** `Newton` failed in 6 of 6 runs on 16 threads and
+    in every run on 4 (`NormDispIncr` stays at 0.9 after 30 iterations). With `-drillingNL` it
+    converges on 16.
+  - **Isolated:** two builds that differ only by the commit of this fix (`0b7dc9f6b`,
+    `bf1665f80`). With it, 1 and 4 threads converge to the same bits, those of `0997e3845`.
+    16 threads were not run with the fix.
 - **Fix/status:** fixed by #1498 in #1570: the centre computes its own Jacobian. On an older build
   use `-drillingNL` or `-drillingStab 1.0`; both change the drilling stiffness, so compare only
   runs with the same option. Test: `tests/test_wp1499_asdshell_state.py`. Learned 2026-12-27.
