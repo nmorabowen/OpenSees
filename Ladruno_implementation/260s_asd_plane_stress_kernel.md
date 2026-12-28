@@ -130,7 +130,7 @@ the wrapper was 3e-3 from itself and 2e-3 from the native law. To compare two ru
 
 ## On a building
 
-A wall building with 21,234 shells and 36,305 nodes: gravity, then 24 push steps, static or as a slow transient ramp, `0997e3845`,
+A wall building with 21,234 shells and 36,305 nodes: gravity, then 24 push steps, static or as a slow transient ramp with Rayleigh damping on `betaKc`, `0997e3845`,
 1 thread. Largest difference of any displacement of any node at the worst step, over the largest movement in that step. The
 limits are the owner's: 1e-6 with linear drilling, and with `-drillingNL` twice what the wrapper shows against itself.
 
@@ -148,7 +148,7 @@ limits are the owner's: 1e-6 with linear drilling, and with `-drillingNL` twice 
 drilling a `-noeas` shell formed part of its drilling term with the Jacobian of the shell that ran before it. Both laws ran the same faulty building, so they were compared fairly, but not on the right one: its first period was
 1.926 s instead of 1.984 s. #1570 fixes that, and changes `-drillingNL` for other reasons. The times below are from before #1570; they use `-drillingNL`, which #1498 does not reach.
 
-With 16 threads two wrapper runs of the ramp were 5.7e-7 apart in one job and 1.8e-8 in another. Two native runs were within 1.8e-9.
+On builds before #1570, with 16 threads, two wrapper runs of the ramp were 5.7e-7 apart in one job and 1.8e-8 in another. Two native runs were within 1.8e-9.
 
 ## Speed
 
