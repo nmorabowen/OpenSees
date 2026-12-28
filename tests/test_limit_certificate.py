@@ -12,6 +12,7 @@ Uses the standard library, numpy, scipy and pytest.
 """
 import copy
 import math
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -6041,6 +6042,53 @@ def test_interior_field_is_projected_by_the_enforced_rows(name, options, monkeyp
         return rows / np.abs(rows).max(axis=1)[:, None]
     assert np.allclose(solver.a_hat.toarray(), scaled(system.enforced), rtol=1e-14, atol=0.0)
     assert np.count_nonzero(scaled(system.matrix)) > np.count_nonzero(scaled(system.enforced)), "a fixture that tells the two apart"
+
+
+class RoughPower(float):
+    """A number whose power is the farthest double that an error below one unit in the last place allows: the first one that is
+    not below the exact value (``up``), or the first one not above it."""
+    up = True
+
+    def __pow__(self, exponent):
+        exact, value = Fraction(float(self)) ** exponent, float(self) ** exponent
+        while Fraction(value) < exact:
+            value = math.nextafter(value, math.inf)
+        while Fraction(value) > exact:
+            value = math.nextafter(value, 0.0)
+        return value if Fraction(value) == exact or not self.up else math.nextafter(value, math.inf)
+
+
+def test_square_of_the_smallest_value_leaves_room_for_any_library():
+    """0.3.2: the bound of an eigenvalue route is written so that its exact square lies below shift - residual, the number that
+    the readers compare with ``sigma_min_lower ** 2``. A record of 0.3.1, written on a cluster, was refused by a reader there: its
+    product rounds to that number, its exact square lies above it, and the power of that library gave the double above."""
+    value, limit = RoughPower(0.004028445808339254), 1.622842026812926e-05 - 4.4637403151718153e-11
+    assert float(value) * float(value) == limit and Fraction(float(value)) ** 2 > Fraction(limit) and value ** 2 > limit, "that record"
+    closest = math.inf
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        matrix = lc.sp.diags([rng.uniform(0.05, 1.0, 60), rng.uniform(0.0, 1e-3, 59)], [0, 1]).tocsr()
+        made = lc.Conditioning(matrix, np.zeros(60), np.ones(60), np.zeros(60, dtype=bool), dense_entries_max=0)
+        lower, limit = float(made.sigma_min_lower), float(made.completeness["shift"] - made.residual)
+        assert made.method.startswith("eigen_normal") and Fraction(lower) ** 2 < Fraction(limit) and RoughPower(lower) ** 2 <= limit
+        assert made.kappa >= made.sigma_max_upper / made.sigma_min_lower
+        closest = min(closest, 1.0 - lower * lower / limit)
+        assert Fraction(math.nextafter(math.nextafter(math.nextafter(lower, 1.0), 1.0), 1.0)) ** 2 > Fraction(limit), "no more room than it takes"
+    assert closest < 1e-15
+
+
+@pytest.mark.parametrize("name,formulation", [("vm_plate_shear", ct.CONTROL_ID), ("vm_ground_patch_halfspace", ct.JUMP_ID)])
+def test_reports_pass_their_readers_with_any_library(name, formulation):
+    """The same through both readers of a report, with powers rounded either way. Where this was written, the bound of 0.3.1 has its
+    exact square above shift - residual on these two bodies; the last digits depend on the machine."""
+    data = stored(name, formulation)
+    outcome = certified(*data, dense_entries_max=0)
+    for up in (True, False):
+        report = copy.deepcopy(outcome.method)
+        report["kappa"]["sigma_min_lower"] = square = RoughPower(report["kappa"]["sigma_min_lower"])
+        square.up = up
+        assert report["kappa"]["method"].startswith("eigen_normal") and lc.method_failures(outcome.certificate, report) == []
+        ct.validate_method_report(report, outcome.certificate, data[0], data[2], data[3], data[1])
 
 
 def test_row_left_out_wrongly_keeps_its_residual(monkeypatch):

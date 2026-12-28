@@ -44,7 +44,8 @@ Version 0.3.2 changes the cost of a check and no rule, so the gate takes the rec
 takes the better of two elimination orders (``elimination_order``). kappa_eq is proved for the scales of the candidate, which
 a Lower keeps to the end, and for an Upper also for those of the final field. It is no longer proved for those of the interior
 field of a repair, which ``InteriorSolver`` projects and the residuals judge. A singular value decomposition that breaks down
-is tried once more, with another routine (``_svd``).
+is tried once more, with another routine (``_svd``). The proved smallest singular value of a sparse route leaves room for the
+rounding of its reader.
 
 Uses the standard library, numpy and scipy. ``tests/test_limit_certificate.py`` cross-checks every table held
 here against the contract test.
@@ -2022,8 +2023,10 @@ class Conditioning(MinimumNorm):
             self._normal_shift = None
         self.refusal = None
         self.method = "eigen_normal_rows" if by_rows else "eigen_normal_columns"
+        # A reader squares the bound with the C library's power, which may err by nearly one unit in the last place. A product
+        # that rounds below shift - residual shows that the exact square lies below it, and then no such power exceeds it.
         lower = math.sqrt(shift - residual)
-        while lower * lower > shift - residual:         # the square of the bound must not round above shift - residual
+        while lower * lower >= shift - residual:
             lower = math.nextafter(lower, 0.0)
         self.sigma_max_upper, self.sigma_min_lower = upper, lower
         self.perturbation, self.residual = residual, residual
