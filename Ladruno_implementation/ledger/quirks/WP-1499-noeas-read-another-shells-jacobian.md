@@ -24,8 +24,9 @@ status: "fixed-by WP-1499"
   - **One thread: wrong with no warning.** First period 1.926 s instead of 1.984 s, roof
     displacement of the first ramp step 6.4 % too small.
   - **Several threads: gravity does not converge.** `Newton` failed in 6 of 6 runs on 16 threads and
-    in every run on 4 (`NormDispIncr` stays at 0.9 after 30 iterations). With `-drillingNL` it
-    converges on 16.
+    in every run on 4 (`NormDispIncr` stays at 0.9 after 30 iterations).
+  - **`-drillingNL` is not affected,** on the same old build: over 24 ramp steps the roof
+    displacement on 1 and 16 threads agrees to 6e-9, and the period is the same.
   - **Isolated:** two builds that differ only by the commit of this fix (`0b7dc9f6b`,
     `bf1665f80`). With it, 1 and 4 threads converge to the same bits, those of `0997e3845`.
     16 threads were not run with the fix.
