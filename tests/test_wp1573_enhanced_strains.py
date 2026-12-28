@@ -1,0 +1,230 @@
+"""WP-1573 -- the enhanced strains of the default ASDShellQ4 reach their equilibrium (#1573).
+
+The element condenses four internal DOFs. Their residual was cleared by every call of the
+element and formed only by one that asks for forces. `Newton` asks for the tangent right
+before it updates, so it corrected the internal DOFs with a residual of zero: the converged
+answer depended on the algorithm, on `betaK0`, on a refused step and on a restore.
+
+Two measures: the residual itself, integrated here from the stresses that the element reports,
+and the same analysis with other algorithms or with an interruption.
+"""
+import pytest
+from _testbed import ops
+
+np = pytest.importorskip('numpy')
+
+pytestmark = [pytest.mark.zone_a]
+
+LAWS = ('-Te', 0, 1e-4, 2e-3, '-Ts', 0, 3e3, 3e2, '-Td', 0, 0, 0.9,
+        '-Ce', 0, 5e-4, 2e-3, 1e-2, '-Cs', 0, 15e3, 30e3, 6e3, '-Cd', 0, 0, 0, 0.8)
+MESHES = {
+    'uniform': [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (2, 2)],
+    'distorted': [(0, 0), (1.1, 0), (2, 0), (0.1, 1.2), (0.8, 0.9), (2.1, 1.1), (0, 2), (1.15, 2.05), (2, 2)],
+}
+QUADS = [(1, 2, 5, 4), (2, 3, 6, 5), (4, 5, 8, 7), (5, 6, 9, 8)]
+TOP = (7, 8, 9)
+STEP = {'j2': 2e-4, 'concrete': 1e-4, 'elastic': 2e-4}       # m, at the top of a 2 x 2 m wall
+STEPS = {'j2': 10, 'concrete': 12, 'elastic': 4}
+ALGORITHMS = ['KrylovNewton', 'ModifiedNewton', 'NewtonLineSearch']
+
+
+def _wall(mesh, layers, options=(), rho=0.0):
+    """2 x 2 shells in the XZ plane, fixed base, unit loads along X at the top."""
+    ops.wipe()
+    ops.model('basic', '-ndm', 3, '-ndf', 6)
+    for tag, (x, z) in enumerate(MESHES[mesh], 1):
+        ops.node(tag, float(x), 0.0, float(z))
+        if tag < 4:
+            ops.fix(tag, 1, 1, 1, 1, 1, 1)
+        elif rho:
+            ops.mass(tag, rho, rho, rho, 0.0, 0.0, 0.0)
+    if layers == 'j2':
+        ops.nDMaterial('LadrunoJ2', 1, 1.6e7, 1.2e7, '-iso', 'voce', 3e3, 0.0, 0.0, 1e5)
+        pack = (1, 0.05) * 4
+    elif layers == 'elastic':
+        ops.nDMaterial('ElasticIsotropic', 1, 3e7, 0.2)
+        pack = (1, 0.05) * 4
+    else:
+        ops.nDMaterial('ASDConcrete3D', 1, 3e7, 0.2, *LAWS)
+        ops.nDMaterial('PlateFromPlaneStress', 2, 1, 1.25e7)
+        ops.uniaxialMaterial('Steel02', 3, 420e3, 200e6, 0.02, 18.0, 0.925, 0.15)
+        ops.nDMaterial('PlateRebar', 4, 3, 0.0)
+        ops.nDMaterial('PlateRebar', 5, 3, 90.0)
+        pack = (2, 0.04, 4, 0.0008, 5, 0.0008, 2, 0.1, 4, 0.0008, 2, 0.04)
+    ops.section('LayeredShell', 10, len(pack) // 2, *pack)
+    if '-damp' in options:
+        ops.damping('Uniform', 1, 0.05, 1.0, 100.0)
+    for tag, nodes in enumerate(QUADS, 1):
+        ops.element('ASDShellQ4', tag, *nodes, 10, *options)
+    ops.timeSeries('Linear', 1)
+    ops.pattern('Plain', 1, 1)
+    for n in TOP:
+        ops.load(n, 1.0, 0, 0, 0, 0, 0)
+
+
+def _analysis(integrator, algorithm='Newton', kind='Static', tol=1e-11, iterations=400):
+    ops.wipeAnalysis()
+    ops.system('UmfPack'); ops.numberer('RCM'); ops.constraints('Plain')
+    ops.test('NormDispIncr', tol, iterations, 0)
+    ops.algorithm(algorithm)
+    ops.integrator(*integrator)
+    ops.analysis(kind, '-noWarnings')
+
+
+def _push(layers, steps, algorithm='Newton', out=None):
+    """Displacement-controlled steps. Appends the load factors to `out`."""
+    out = [] if out is None else out
+    _analysis(('DisplacementControl', TOP[0], 1, STEP[layers]), algorithm)
+    for step in range(steps):
+        assert ops.analyze(1) == 0, (algorithm, step)
+        out.append(ops.getTime())
+    return out
+
+
+def _state(path):
+    def read(what):
+        return np.array([ops.eleResponse(e, what) for e in ops.getEleTags()])
+    return {'path': np.array(path), 'disp': np.array([ops.nodeDisp(n) for n in ops.getNodeTags()]),
+            'strains': read('strains'), 'stresses': read('stresses')}
+
+
+def _apart(a, b):
+    """Largest difference over the largest value, the worst of the quantities."""
+    return max(abs(a[k] - b[k]).max() / abs(a[k]).max() for k in a)
+
+
+def _open_residual():
+    """The residual of the internal DOFs, the integral of BQ^T N over each shell, over the same
+    integral with every term positive. BQ after the paper of AGQ6-I: area coordinates, minus its mean."""
+    G = 1.0 / 3.0 ** 0.5
+    worst = 0.0
+    for e in ops.getEleTags():
+        P = np.array([ops.nodeCoord(n) for n in ops.eleNodes(e)])
+        e3 = np.cross(P[2] - P[0], P[3] - P[1]); e3 /= np.linalg.norm(e3)
+        e1 = P[1] + P[2] - P[0] - P[3]; e1 /= np.linalg.norm(e1)       # the axis of the stresses
+        X = (P - P.mean(axis=0)) @ np.array([e1, np.cross(e3, e1)]).T
+        x, y = X[:, 0], X[:, 1]
+        b = [y[(i + 1) % 4] - y[(i + 2) % 4] for i in range(4)]
+        c = [x[(i + 2) % 4] - x[(i + 1) % 4] for i in range(4)]
+
+        def triangle(i, j, k):
+            return 0.5 * ((x[j] - x[i]) * (y[k] - y[i]) - (x[k] - x[i]) * (y[j] - y[i]))
+
+        area = triangle(0, 1, 2) + triangle(0, 2, 3)
+        g1, g2 = triangle(0, 1, 3) / area, triangle(0, 1, 2) / area
+        g = [g1, g2, 1.0 - g1, 1.0 - g2]
+        BQ, dA = [], []
+        for xi, eta in ((-G, -G), (G, -G), (G, G), (-G, G)):
+            dN = 0.25 * np.array([[-(1 - eta), 1 - eta, 1 + eta, -(1 + eta)], [-(1 - xi), -(1 + xi), 1 + xi, 1 - xi]])
+            dA.append(np.linalg.det(dN @ X))
+            L = [0.25 * (1 - xi) * (g[1] * (1 - eta) + g[2] * (1 + eta)), 0.25 * (1 - eta) * (g[3] * (1 - xi) + g[2] * (1 + xi)),
+                 0.25 * (1 + xi) * (g[0] * (1 - eta) + g[3] * (1 + eta)), 0.25 * (1 + eta) * (g[0] * (1 - xi) + g[1] * (1 + xi))]
+            B = np.zeros((3, 4))
+            for i in range(2):
+                k = i + 2
+                nx = (b[i] * L[k] + b[k] * L[i]) / area / 2.0
+                ny = (c[i] * L[k] + c[k] * L[i]) / area / 2.0
+                B[:, 2 * i:2 * i + 2] = [[nx, 0.0], [0.0, ny], [ny, nx]]
+            BQ.append(B)
+        mean = sum(B * a for B, a in zip(BQ, dA)) / sum(dA)
+        N = np.array(ops.eleResponse(e, 'stresses')).reshape(4, 8)[:, :3]
+        terms = [((B - mean).T * n * a) for B, n, a in zip(BQ, N, dA)]
+        worst = max(worst, abs(sum(t.sum(axis=1) for t in terms)).max() / sum(abs(t).sum(axis=1) for t in terms).max())
+    return worst
+
+
+@pytest.mark.parametrize('options, algorithm', [
+    *(((), a) for a in ('Newton', *ALGORITHMS)), (('-drillingNL',), 'Newton'), (('-corotational',), 'Newton')],
+    ids=['Newton', *ALGORITHMS, 'Newton-drillingNL', 'Newton-corotational'])
+@pytest.mark.parametrize('layers', STEP)
+@pytest.mark.parametrize('mesh', MESHES)
+def test_the_internal_residual_is_closed(mesh, layers, options, algorithm):
+    """It was 2 to 5 % with Newton and NewtonLineSearch, and closed with the others."""
+    _wall(mesh, layers, options)
+    _push(layers, STEPS[layers], algorithm)
+    assert _open_residual() < 1e-7
+
+
+def test_the_measure_sees_an_open_residual():
+    """Without enhanced strains nothing closes it: the stresses of `-noeas` do not satisfy the condition."""
+    _wall('distorted', 'elastic', ('-noeas',))
+    _push('elastic', 1)
+    assert _open_residual() > 1e-2
+
+
+@pytest.mark.parametrize('algorithm', ALGORITHMS)
+@pytest.mark.parametrize('layers', STEP)
+@pytest.mark.parametrize('mesh', MESHES)
+def test_algorithms_agree_static(mesh, layers, algorithm):
+    states = []
+    for a in ('Newton', algorithm):
+        _wall(mesh, layers)
+        states.append(_state(_push(layers, STEPS[layers], a)))
+    assert _apart(*states) < 1e-6
+
+
+def _shake(mesh, layers, algorithm, rayleigh=(0.0, 0.0), options=(), steps=30):
+    """A lateral force that grows in time and cracks or yields the wall, Newmark. Returns the top displacement of
+    every step and the last state."""
+    _wall(mesh, layers, options, rho=0.5)
+    for n in TOP:
+        ops.load(n, 999.0, 0, 0, 0, 0, 0)
+    ops.rayleigh(0.0, 0.0, *rayleigh)
+    _analysis(('Newmark', 0.5, 0.25), algorithm, 'Transient')
+    out = []
+    for step in range(steps):
+        assert ops.analyze(1, 0.004) == 0, (algorithm, step)
+        out.append(ops.nodeDisp(TOP[0], 1))
+    return _state(out)
+
+
+@pytest.mark.parametrize('rayleigh', [(0.0, 0.0), (1e-4, 0.0), (0.0, 1e-4)], ids=['undamped', 'betaK0', 'betaKc'])
+@pytest.mark.parametrize('layers', ['j2', 'concrete'])
+@pytest.mark.parametrize('mesh', MESHES)
+def test_algorithms_agree_transient(mesh, layers, rayleigh):
+    ref = _shake(mesh, layers, 'Newton', rayleigh)
+    for algorithm in ('KrylovNewton', 'ModifiedNewton'):
+        assert _apart(ref, _shake(mesh, layers, algorithm, rayleigh)) < 1e-6, algorithm
+
+
+@pytest.mark.parametrize('layers', ['j2', 'concrete'])
+def test_algorithms_agree_with_a_damping_object(layers):
+    """`-damp` adds a force of its own to the stresses, and so to the internal residual."""
+    a, b = (_shake('distorted', layers, algorithm, options=('-damp', 1)) for algorithm in ('Newton', 'KrylovNewton'))
+    assert _apart(a, b) < 1e-6
+    assert _apart(a, _shake('distorted', layers, 'KrylovNewton')) > 1e-3, 'the damping does nothing'
+
+
+@pytest.mark.parametrize('algorithm', ['Newton', 'KrylovNewton'])
+@pytest.mark.parametrize('layers', ['j2', 'concrete'])
+def test_no_damping_is_no_damping(layers, algorithm):
+    """`betaK0` = 1e-15 damps nothing, but it asks for the initial stiffness with every force."""
+    assert _apart(_shake('distorted', layers, algorithm, (0.0, 0.0)), _shake('distorted', layers, algorithm, (1e-15, 0.0))) < 1e-6
+
+
+def _save_wipe_restore(folder):
+    ops.database('File', str(folder / 'db'))
+    ops.save(1)
+    ops.wipe()
+    ops.model('basic', '-ndm', 3, '-ndf', 6)
+    ops.database('File', str(folder / 'db'))
+    ops.restore(1)
+
+
+@pytest.mark.parametrize('event', ['refused', 'restored'])
+@pytest.mark.parametrize('algorithm', ['Newton', 'KrylovNewton'])
+@pytest.mark.parametrize('layers', ['j2', 'concrete'])
+@pytest.mark.parametrize('mesh', MESHES)
+def test_an_interruption_leaves_no_trace(mesh, layers, algorithm, event, tmp_path):
+    """A step that is refused, or a restore; then the same step size again. The path is that of a run without it."""
+    states = []
+    for interrupted in (False, True):
+        _wall(mesh, layers)
+        path = _push(layers, STEPS[layers], algorithm)
+        if interrupted and event == 'refused':
+            _analysis(('DisplacementControl', TOP[0], 1, 10 * STEP[layers]), tol=1e-14, iterations=2)
+            assert ops.analyze(1) != 0
+        elif interrupted:
+            _save_wipe_restore(tmp_path)
+        states.append(_state(_push(layers, 3, algorithm, path)))
+    assert _apart(*states) < 1e-6
