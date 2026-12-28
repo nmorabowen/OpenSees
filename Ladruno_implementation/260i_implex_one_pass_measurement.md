@@ -232,8 +232,8 @@ Iterations in 24 steps with `NormUnbalance` 100:
 
 - **Do not quote the roof displacements of the runs with linear drilling.** The build of these runs still has #1498: with `-noeas` a shell forms part of its drilling term with the Jacobian of the shell that ran
   before it on the same thread **[C]**. At 1 thread that neighbour is always the same, so the runs converge and compare with each other, but they answer a slightly wrong building: 1.625 mm of
-  roof displacement in the first step of the ramp, against 1.739 with a build that has the shell fixes of #1570 (and other changes) **[M]**. With several threads the building does not even pass its gravity
-  with linear drilling. #1570 is on `ladruno`; the main runs have to be repeated with it.
+  roof displacement in the first step of the ramp, against 1.739 with `0997e3845`, which has #1570 **[M]**. With several threads the building does not even pass its gravity with linear
+  drilling: it failed in every run at 4 and at 16 threads. With `0997e3845` the same case converges at 4 threads **[M]**. The main runs have to be repeated with that build.
 - `-drillingNL` changes the answer itself: the roof is at 1,288 mm instead of 960 (build with #1498) at the last step of the ramp. #1570 has changed that option since. Enhanced strains in the core give 1,297 mm (same build; #1498 does not reach a core with them, but #1573 does).
 - In the static push, the residual after the first solve of step 1 is 3e9 with linear drilling and 8e5 with `-drillingNL`. I do not know why. Both need the second solve.
 
