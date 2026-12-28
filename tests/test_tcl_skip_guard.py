@@ -30,6 +30,8 @@ def test_engine(): pytest.skip("opensees.pyd not built")
 
 def test_path(): pytest.skip("engine at %s has no `system Pardiso`" % os.path.join(os.path.dirname(os.getcwd()), "dist", "bin"))
 
+def test_feature(): pytest.skip("`system Pardiso` is not compiled into this build (OpenSees reports so)")
+
 def test_known_fault(): pytest.xfail("OpenSees is wrong here")
 
 def test_runs(): pass
@@ -59,5 +61,5 @@ def test_a_skip_for_lack_of_a_program_that_is_there_fails(tmp_path, where, bad):
                        encoding="utf-8", errors="replace", timeout=120)
     n = {k: int(v) for v, k in re.findall(r"(\d+) (passed|failed|errors?|skipped|xfailed)", p.stdout.splitlines()[-1])}
     assert n.pop("failed", 0) + n.pop("error", 0) == bad, p.stdout + p.stderr
-    assert n == {"passed": 1, "xfailed": 1, "skipped": 5 - bad}, p.stdout + p.stderr
+    assert n == {"passed": 1, "xfailed": 1, "skipped": 6 - bad}, p.stdout + p.stderr
     assert ("skips for lack of the classic Tcl program" in p.stdout) == bool(bad), p.stdout

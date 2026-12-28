@@ -73,6 +73,7 @@ def pytest_collection_modifyitems(config, items):
 # 300 cases skipped in a green Zone-A, which builds the program in build/Release: they looked in dist/bin.
 # A skip whose reason names `OpenSees` alone (not OpenSeesSP / OpenSeesMP / mpiexec, which have builds of their own)
 # means "I did not find the classic Tcl program"; when tcl_exe() finds it, that skip is a failure.
+# "not compiled into this build" is an answer of the program, so it was found: that skip stays.
 _TCL_PROGRAM = tcl_exe()
 
 
@@ -83,7 +84,7 @@ def pytest_runtest_makereport(item, call):
     if not (_TCL_PROGRAM and rep.skipped and isinstance(rep.longrepr, tuple)):
         return
     reason = str(rep.longrepr[2]).replace(str(REPO), "")       # the checkout is a folder called OpenSees too
-    if re.search(r"\bOpenSees\b(?![/\\])", reason) and not re.search(r"OpenSees[SM]P|mpiexec", reason):
+    if re.search(r"\bOpenSees\b(?![/\\])", reason) and not re.search(r"OpenSees[SM]P|mpiexec|not compiled into this build", reason):
         rep.outcome = "failed"
         rep.longrepr = (f"{item.nodeid} skips for lack of the classic Tcl program ({reason}), but it is here: "
                         f"{_TCL_PROGRAM}. Look for it with _tcl_exe.tcl_exe(), which reads LADRUNO_TCL_EXE (#1653).")
