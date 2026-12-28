@@ -516,6 +516,86 @@ def test_a_state_that_was_given_by_hand(name, tmp_path):
     assert not wrong, "off the run: %s" % wrong
 
 
+HOLD = ["Newmark", "CentralDifference", "ExplicitDifference", "Houbolt", "BackwardEuler", "TRBDF2"]
+#: a state that more than one save holds: whichever of them is restored, nothing has changed
+SAME_STATE = ["save 2, restore 1", "save 2, restore 1, restore 2", "save 2, restore 1, restore 2, restore 1", "save 2, save 3, restore 2",
+              "restore 1, save 2, restore 1"]
+#: the last restore brings another state back than the one that the integrator has read. The number: the steps that were
+#: made when it was saved. The database `other` has a save 1 that was made after two steps
+OTHER_STATE = {"step, restore 1": 3, "save 2, step, restore 1": 3, "save 2, step, restore 2": 3, "step, save 2, restore 1": 3,
+               "save 2, step, save 1, restore 2": 3, "step, save 2, restore 1, eigen, restore 2": 4,
+               "save 2, setNodeVel, integrator, restore 1": 3, "save 2, setNodeVel, integrator, restore 2": 3,
+               "step, save 2, database a, restore 1, save 3, eigen, restore 2": 4, "save 2, database other, save 2, restore 1": 2}
+
+
+def deck_saves_of_one_state(ops, tmp, name, orders):
+    """`save 1` after three steps, the words of the order, five steps with the analysis that is there."""
+    static, linear, analysis = _build(ops, name)
+    out = {}
+    for order in ("straight", "built again after 2", "built again after 3", "built again after 4", *orders):
+        folder = tmp / re.sub(r"\W", "_", order)
+        folder.mkdir()
+        _chain(ops, static, linear)
+        analysis()
+        if order.startswith("built again"):
+            _step(ops, int(order.split()[-1]))
+            analysis()
+            _step(ops, 5)
+            out[order] = _state(ops)
+            continue
+        _step(ops, 2)
+        if "other" in order:
+            ops.database("File", str(folder / "other"))
+            ops.save(1)
+        _step(ops, 1)
+        ops.database("File", str(folder / "a"))
+        ops.save(1)
+        H.mark(order)
+        for word in order.split(", ") if order != "straight" else ():
+            word, _, what = word.partition(" ")
+            if word in ("save", "restore"):
+                getattr(ops, word)(int(what))
+            elif word == "step":
+                _step(ops, 1)
+            elif word == "database":
+                ops.database("File", str(folder / what))
+            elif word == "setNodeVel":
+                ops.setNodeVel(3, 1, BY_HAND["setNodeVel"], "-commit")
+            elif word == "integrator":
+                ops.integrator(*{**ONE_STEP, **MULTI_STEP}[name])
+            else:
+                ops.eigen("-fullGenLapack", 2)
+        _step(ops, 5)
+        out[order] = _state(ops)
+    H.mark("end")
+    return out
+
+
+def _orders(tmp, name, orders):
+    r, _ = _child("saves_of_one_state", tmp, name=name, orders=[*orders])
+    again = H.off(r["built again after 3"], r["straight"])
+    assert again > 1.0e-4 if name in MULTI_STEP else again <= 1.0e-10, "the deck shows nothing: %.1e" % again
+    return r
+
+
+@pytest.mark.parametrize("name", HOLD)
+def test_a_state_that_is_held_by_more_than_one_save(name, tmp_path):
+    """`save 1; save 2; restore 1`: the state is the one that is there. The Domain knew only the last of the two numbers, so an
+    integrator that needs the steps before lost them."""
+    r = _orders(tmp_path, name, SAME_STATE)
+    wrong = {order: "%.1e" % H.off(r[order], r["straight"]) for order in SAME_STATE if r[order] != r["straight"]}
+    assert not wrong, "nothing was changed since the save, and the run after it is another one: %s" % wrong
+
+
+@pytest.mark.parametrize("name", HOLD)
+def test_a_save_that_does_not_hold_the_present_state(name, tmp_path):
+    """The other way round: a number whose state is gone is forgotten, and the integrator reads the state that came back."""
+    r = _orders(tmp_path, name, OTHER_STATE)
+    d = {order: H.off(r[order], r["built again after %d" % steps]) for order, steps in OTHER_STATE.items()}
+    wrong = {order: "%.1e" % d[order] for order in d if d[order] > 1.0e-10}
+    assert not wrong, "the integrator goes on from another state than the one of the save: %s" % wrong
+
+
 def deck_pressure_by_hand(ops, tmp):
     """`setNodePressure` commits the velocity of the pressure node, which has no other link to the bar."""
     out = {}
@@ -595,7 +675,7 @@ def deck_back_to_start(ops, tmp, name):
     return out
 
 
-@pytest.mark.parametrize("name", ["HHT", "CentralDifferenceLadruno"])
+@pytest.mark.parametrize("name", ["Newmark", "HHT", "CentralDifferenceLadruno"])
 def test_back_to_the_initial_state_and_then_a_restore(name, tmp_path):
     r, text = _child("back_to_start", tmp_path, name=name)
     right = r.pop("right")[0]
@@ -1047,6 +1127,41 @@ def test_a_save_that_was_made_with_parameters(kind, tmp_path):
     assert H.off(r["restored"], r["straight"]) <= 1.0e-10
 
 
+def deck_value_of_a_parameter(ops, tmp):
+    """The same questions in Python: a tag that is not there, large numbers, a name that the element does not know."""
+    _chain(ops, linear=True)
+    ops.parameter(7, "element", 1, "E")
+    out = {}
+    for value in (1.0e25, -1.0e300, 3.0e4):
+        ops.updateParameter(7, value)
+        out[str(value)] = ops.getParamValue(7) == value
+    ops.database("File", str(tmp / "a"))
+    ops.save(1)
+    H.fresh(ops, tmp / "a")
+    ops.restore(1)
+    H.mark("restored")
+    out["restored"] = H.ok(ops.getParamValue, 7)
+    H.mark("on")
+    unknown = []
+    for _ in range(3):
+        ops.wipe()
+        for k in range(200):                               # they leave their numbers in the memory
+            ops.uniaxialMaterial("Steel02", 100 + k, *([1.0e25] * 6))
+        _chain(ops, linear=True)
+        for k in range(200):
+            ops.parameter(k, "element", 1, "nonsense")
+        unknown += [ops.getParamValue(k) for k in range(200)]
+    return {**out, "unknown name": [v for v in unknown if v != 0.0]}
+
+
+def test_the_value_of_a_parameter(tmp_path):
+    r, text = _child("value_of_a_parameter", tmp_path)
+    unknown = r.pop("unknown name")
+    assert not unknown, "%d of 600 have a value that nobody gave, the largest %g" % (len(unknown), max(map(abs, unknown)))
+    assert r == {"1e+25": True, "-1e+300": True, "30000.0": True, "restored": False}
+    assert [s for s in H.lines(H.between(text, "restored"), "WARNING") if re.search(r"\b7\b", s)], H.between(text, "restored")
+
+
 @pytest.mark.parametrize("form", FORMS[1:])
 def test_parameters_and_recorders_go_with_a_message(form, tmp_path):
     _, text = _child("parameters_and_recorders", tmp_path, form=form)
@@ -1196,6 +1311,68 @@ puts "RC [analyze 5 0.01]"; puts "RIGHT_%s [nodeDisp 2 1] [nodeDisp 4 1]"
     assert out.count("RC 0") == 2 * len(BY_HAND)
     for c in BY_HAND:
         assert H.off(H.tcl_values(out, "HAND_" + c), H.tcl_values(out, "RIGHT_" + c)) <= 1.0e-10, c
+
+
+TCL_PARAMETER = """
+model basic -ndm 2 -ndf 2
+node 1 0. 0.; node 2 1. 0.; fix 1 1 1; fix 2 0 1
+uniaxialMaterial Elastic 1 1.e4
+element corotTruss 1 1 2 1. 1
+proc said {name command} { puts "@@ $name"; flush stdout; set rc [catch $command m]; puts "$name $rc [string trim $m] END"; flush stdout }
+"""
+
+
+@H.needs_tcl
+def test_tcl_the_value_of_a_parameter_that_is_not_there(tmp_path):
+    """No Parameter comes out of a database (#1252), and `getParamValue` asked for the value of one that is not there: that was a
+    number without a meaning, or the end of the process (#1630)."""
+    out = H.tcl(TCL_PARAMETER + """
+parameter 7 element 1 E; updateParameter 7 2.e4
+said BEFORE {getParamValue 7}
+database File a; save 1
+wipe; model basic -ndm 2 -ndf 2; database File a; restore 1
+said RESTORED {getParamValue 7}
+said NEVER {getParamValue 4711}
+parameter 7 element 1 E; updateParameter 7 3.e4
+said AGAIN {getParamValue 7}
+puts "@@ end"; puts DECK-END
+""", tmp_path)
+    answer = dict(re.findall(r"^(BEFORE|RESTORED|NEVER|AGAIN) (\d .*?) ?END", out, flags=re.M))
+    assert [float(x) for x in answer["BEFORE"].split()] == [0.0, 2.0e4] and [float(x) for x in answer["AGAIN"].split()] == [0.0, 3.0e4]
+    for name, tag in (("RESTORED", "7"), ("NEVER", "4711")):
+        assert answer[name].split()[0] == "1", "%s: `getParamValue %s` answers %s" % (name, tag, answer[name])
+        assert [s for s in H.lines(H.between(out, name), "WARNING") if re.search(r"\b%s\b" % tag, s)], \
+            "the message does not name the tag:\n" + H.between(out, name)
+
+
+@H.needs_tcl
+@pytest.mark.parametrize("value", ["1.e25", "-1.e300", "-1.7976931348623157e308", "1.e-300", "2.e4"])
+def test_tcl_the_value_of_a_parameter_with_many_digits(value, tmp_path):
+    """The text of the number was written into 40 characters (#1630)."""
+    out = H.tcl(TCL_PARAMETER + "parameter 7 element 1 E; updateParameter 7 %s\nsaid VALUE {getParamValue 7}\nputs DECK-END\n" % value,
+                tmp_path)
+    got, = re.findall(r"^VALUE 0 (\S+) END", out, flags=re.M)
+    assert float(got) == pytest.approx(float(value), rel=1.0e-15, abs=1.0e-20)
+
+
+@H.needs_tcl
+def test_tcl_a_parameter_that_its_element_does_not_know(tmp_path):
+    """Its value was what the memory held; a large one ended the process (#1630)."""
+    out = H.tcl("""
+set l {}
+foreach round {1 2 3} {
+  wipe; model basic -ndm 2 -ndf 2; for {set k 1} {$k <= 200} {incr k} { uniaxialMaterial Steel02 $k 1e25 1e25 1e25 1e25 1e25 1e25 }
+  wipe""" + TCL_PARAMETER + """
+  for {set k 1} {$k <= 200} {incr k} { parameter $k element 1 nonsense }
+  puts "@@ values $round"; flush stdout
+  for {set k 1} {$k <= 200} {incr k} { lappend l [string trim [getParamValue $k]] }
+}
+puts "VALUES $l END"
+puts DECK-END
+""", tmp_path)
+    got, = re.findall(r"^VALUES (.*) END", out, flags=re.M)
+    wrong = [x for x in got.split() if float(x) != 0.0]
+    assert len(got.split()) == 600 and not wrong, "%d of 600 have a value that nobody gave, like %s" % (len(wrong), wrong[:3])
 
 
 @H.needs_tcl

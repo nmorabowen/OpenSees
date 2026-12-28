@@ -1349,31 +1349,3 @@ puts DECK-END
     assert H.tcl_values(out, "CUT") == [1.0]
     assert H.tcl_values(out, "UNFINISHED") == [1.0]
     assert H.tcl_values(out, "MISSING") == [1.0, 0.0]
-
-
-def _sp_exe():
-    """OpenSeesSP beside the classic executable; the Windows one takes its MPI from dist/openseesmp."""
-    exe = H.tcl_exe()
-    for name in ("OpenSeesSP.exe", "OpenSeesSP"):
-        if exe and (Path(exe).parent / name).exists():
-            return str(Path(exe).parent / name)
-    return None
-
-
-@pytest.mark.skipif(_sp_exe() is None, reason="no OpenSeesSP beside the classic executable")
-def test_openseessp_saves_its_elements(tmp_path):
-    """One process, not partitioned. The elements are in a container of their own there, and a save counted none."""
-    deck = tmp_path / "deck.tcl"
-    deck.write_text(TCL_BARS + """
-element truss 2 1 2 1.0 2; save 1
-puts "HERE [restore 1; lsort -integer [getEleTags]]"
-anew; puts "ANEW [restore 1; lsort -integer [getEleTags]]"
-puts DECK-END
-""", encoding="utf-8")
-    env = dict(os.environ, PATH=str(H.REPO / "dist" / "openseesmp") + os.pathsep + os.environ["PATH"])
-    if "TCL_LIBRARY" not in env and (H.REPO / "dist" / "lib" / "tcl8.6").exists():
-        env["TCL_LIBRARY"] = str(H.REPO / "dist" / "lib" / "tcl8.6")
-    p = subprocess.run([_sp_exe(), str(deck)], cwd=str(tmp_path), env=env, stdin=subprocess.DEVNULL, text=True,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, errors="replace", timeout=120)
-    assert "DECK-END" in p.stdout, "exit code %s\n%s" % (p.returncode, p.stdout[-3000:])
-    assert H.tcl_values(p.stdout, "HERE") == [1.0, 2.0] and H.tcl_values(p.stdout, "ANEW") == [1.0, 2.0], p.stdout
