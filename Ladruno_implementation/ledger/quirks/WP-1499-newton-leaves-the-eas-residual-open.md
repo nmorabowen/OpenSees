@@ -24,5 +24,14 @@ pr: "#1570, fixed in #1613"
   not to the end past the peak: 746 to 864 for the bar).
 - **Left:** where a law jumps there may be no enhanced strain that balances the shell.
   `ASDConcrete3D -crackPlanes`, implicit, does (#1623): `Newton` can then alternate between two
-  states and refuse a step. Another step size or `KrylovNewton` gets past it.
+  states and refuse a step that it passed before, on a residual it did not see. Smaller steps do
+  not always help; `KrylovNewton` got past it in every run.
+- **`Newton` alternates at the yield point of the steel.** With the enhanced strains in balance, a
+  fully cracked shell carries the force of its reinforcement alone at all four points. When
+  `Hysteretic` steel yields there, its stiffness changes by a factor of 3000, and `Newton` can go
+  back and forth between yielding and unloading with a period of two iterations. On a 12 x 12
+  distorted `-implex` wall one step is refused down to 1/64 of its size, and round-off decides
+  whether it passes (3 of 10 runs stopped at 26 of 30 mm; before the fix, none had a cut). With
+  elastic steel there is no cut. `KrylovNewton`, from the start or only for a refused step,
+  finished all 8 runs.
   Learned 2026-12-27.

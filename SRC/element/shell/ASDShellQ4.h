@@ -232,8 +232,8 @@ private:
     void AGQIinitialize();
     bool AGQIupdate(const Vector& UL);   // Ladruno WP-1499: true if the condensation data stay
     int AGQIsolve();   // Ladruno WP-1573
-    void AGQIresidual(double* R, double& scale);
-    int AGQItry(const double* q, double* R, double& scale);
+    void AGQIresidual(double* R, double* scale);
+    int AGQItry(const double* q, double* R, double* scale);
     void AGQIstiffness(double K[4][4]);
     void AGQIbeginGaussLoop(const ASDShellQ4LocalCoordinateSystem& reference_cs);
 

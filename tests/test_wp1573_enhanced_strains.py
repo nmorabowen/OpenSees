@@ -29,7 +29,7 @@ STEPS = {'j2': 10, 'concrete': 12, 'elastic': 4}
 ALGORITHMS = ['KrylovNewton', 'ModifiedNewton', 'NewtonLineSearch']
 
 
-def _section(layers):
+def _section(layers, steel=('Steel02', 420e3, 200e6, 0.02, 18.0, 0.925, 0.15)):
     if layers == 'j2':
         ops.nDMaterial('LadrunoJ2', 1, 1.6e7, 1.2e7, '-iso', 'voce', 3e3, 0.0, 0.0, 1e5)
         pack = (1, 0.05) * 4
@@ -39,7 +39,7 @@ def _section(layers):
     else:
         ops.nDMaterial('ASDConcrete3D', 1, 3e7, 0.2, *LAWS)
         ops.nDMaterial('PlateFromPlaneStress', 2, 1, 1.25e7)
-        ops.uniaxialMaterial('Steel02', 3, 420e3, 200e6, 0.02, 18.0, 0.925, 0.15)
+        ops.uniaxialMaterial(steel[0], 3, *steel[1:])
         ops.nDMaterial('PlateRebar', 4, 3, 0.0)
         ops.nDMaterial('PlateRebar', 5, 3, 90.0)
         pack = (2, 0.04, 4, 0.0008, 5, 0.0008, 2, 0.1, 4, 0.0008, 2, 0.04)
@@ -281,7 +281,7 @@ def test_prescribed_displacements_do_not_hide_the_residual():
     for _ in range(20):
         assert ops.analyze(1) == 0
         worst = max(worst, _open_residual())
-    assert worst < 1e-4           # open: 8e-2
+    assert worst < 1e-7           # open: 8e-2
 
 
 def _forces(e=1):
@@ -350,12 +350,13 @@ def _cyclic_wall(algorithm, crack_planes, monkeypatch):
 def test_a_cyclic_wall_does_not_depend_on_the_algorithm(monkeypatch):
     """The end shear was 2.8 % apart, 216.5 kN with Newton and 210.6 with KrylovNewton."""
     a, b = (_cyclic_wall(algorithm, False, monkeypatch) for algorithm in ('Newton', 'KrylovNewton'))
-    assert abs(a - b).max() < 0.005 * abs(a).max()
+    assert abs(a - b).max() < 0.0025 * abs(a).max()
 
 
 def test_a_law_that_jumps_does_not_stop_the_wall(monkeypatch):
     """With `-crackPlanes` the stress of ASDConcrete3D jumps where the nearest crack plane changes (#1623). No
-    enhanced strain balances a shell there. The element stays before the jump, and the wall goes on."""
+    enhanced strain balances a shell there. The element stays before the jump, and KrylovNewton goes on. Newton
+    does not: it alternates between two states in step 5 and refuses it."""
     shear = _cyclic_wall('KrylovNewton', True, monkeypatch)
     assert len(shear) == 23 and np.isfinite(shear).all()
 
@@ -370,20 +371,89 @@ def test_the_axes_of_the_section_do_not_matter():
     assert _apart(*states) < 1e-8
 
 
-def test_the_threads_give_the_same_bits():
-    """The update asks the sections for their forces and tangents now, and it runs on the threads."""
+def test_the_threads_give_the_same_bits(monkeypatch, capfd):
+    """The update asks the sections for their forces and tangents now, and it runs on the threads. With
+    ASDSteel1D: the model runs its element loops serially if one layer is not known to be safe, as Steel02."""
     if ops.ladrunoThreads(4) < 4:
         ops.ladrunoThreads(1)
         pytest.skip('fewer than 4 threads')
+    section = _section
+    monkeypatch.setitem(globals(), '_section', lambda layers: section(layers, ('ASDSteel1D', 200e6, 420e3, 600e3, 0.15)))
     states = []
     try:
         for threads in (1, 4):
             _wall('distorted', 'concrete')
             ops.ladrunoThreads(threads)
+            capfd.readouterr()
             states.append(_state(_push('concrete', STEPS['concrete'])))
     finally:
         ops.ladrunoThreads(1)
+    text = capfd.readouterr().err
+    if 'WITHOUT LADRUNO_OPENMP' not in text:
+        assert 'element update loop THREADED' in text and 'SERIAL' not in text, text
     assert _apart(*states) == 0.0
+
+
+def test_a_slab_does_not_iterate_on_round_off():
+    """A flat 8 x 8 slab in bending past yield. Its membrane forces are what the layers leave over, round-off. A
+    solver that measures its residual by them alone never ends, and the noise grows: 8e-10 of the moments."""
+    n, side = 8, 6.0
+    ops.wipe()
+    ops.model('basic', '-ndm', 3, '-ndf', 6)
+    for j in range(n + 1):
+        for i in range(n + 1):
+            edge = i in (0, n) or j in (0, n)
+            dx, dy = (0.0, 0.0) if edge else (0.02 * ((7 * i + 3 * j) % 5 - 2), 0.02 * ((3 * i + 5 * j) % 7 - 3))
+            ops.node(1 + i + j * (n + 1), side * i / n + dx, side * j / n + dy, 0.0)
+            if edge:
+                ops.fix(1 + i + j * (n + 1), 1, 1, 1, 0, 0, 0)
+    ops.nDMaterial('LadrunoJ2', 1, 1.6e7, 1.2e7, '-iso', 'voce', 3e3, 0.0, 0.0, 1e5)
+    ops.section('LayeredShell', 10, 6, *(1, 0.03) * 6)
+    ops.timeSeries('Linear', 1)
+    ops.pattern('Plain', 1, 1)
+    for j in range(n):
+        for i in range(n):
+            a = 1 + i + j * (n + 1)
+            ops.element('ASDShellQ4', 1 + i + j * n, a, a + 1, a + n + 2, a + n + 1, 10)
+            if i and j:
+                ops.load(a, 0, 0, -56.0, 0, 0, 0)
+    _analysis(('LoadControl', 0.03), tol=1e-9)
+    for _ in range(10):
+        assert ops.analyze(1) == 0
+    N, M = (np.concatenate([_forces(e)[:, k:k + 3] for e in ops.getEleTags()]) for k in (0, 3))
+    assert abs(N).max() < 3e-11 * abs(M).max(), abs(N).max() / abs(M).max()
+
+
+@pytest.mark.parametrize('integrator, algorithm', [(('Newmark', 0.5, 0.25), 'Linear'), (('HHT', 0.7), 'Newton')])
+def test_the_solver_does_not_update_the_damping_object(integrator, algorithm):
+    """These two update the shells after the last call for forces. A damping object that follows that update
+    commits another history than its forces had (1.8 % and 0.4 % of the displacement). A chain of elastic shells
+    in uniform strain: its enhanced strains are zero, so it is the chain without them."""
+    ends = []
+    for options in ((), ('-noeas',)):
+        ops.wipe()
+        ops.model('basic', '-ndm', 3, '-ndf', 6)
+        for i in range(4):
+            for j in range(2):
+                n = 1 + 2 * i + j
+                ops.node(n, float(i), 0.0, float(j))
+                ops.mass(n, 0.5, 0.5, 0.5, 0, 0, 0)
+                ops.fix(n, int(i == 0), 1, 1, 1, 1, 1)
+        _section('elastic')
+        ops.damping('Uniform', 1, 0.05, 1.0, 100.0)
+        for i in range(3):
+            ops.element('ASDShellQ4', i + 1, 1 + 2 * i, 3 + 2 * i, 4 + 2 * i, 2 + 2 * i, 10, '-damp', 1, *options)
+        ops.timeSeries('Linear', 1)
+        ops.pattern('Plain', 1, 1)
+        for n in (7, 8):
+            ops.load(n, 999.0, 0, 0, 0, 0, 0)
+        _analysis(integrator, algorithm, 'Transient')
+        path = []
+        for _ in range(20):
+            assert ops.analyze(1, 0.004) == 0
+            path.append(ops.nodeDisp(7, 1))
+        ends.append(np.array(path))
+    assert abs(ends[0] - ends[1]).max() < 1e-10 * abs(ends[1]).max()
 
 
 @pytest.mark.parametrize('between', ['nothing', 'reactions'])

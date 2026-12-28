@@ -1345,7 +1345,7 @@ int ASDShellQ4::update()
     auto& LHS = ASDShellQ4Globals::instance().LHS;
     auto& RHS = ASDShellQ4Globals::instance().RHS;
     int result = calculateAll(LHS, RHS, (OPT_UPDATE));
-    // Ladruno WP-1573 (#1573). An update that stays at the committed state has nothing to solve
+    // Ladruno WP-1573 (#1573). Not after a revert: the internal DOFs stay those of the commit
     if (m_eas && !m_eas->at_commit && result >= 0)
         result = AGQIsolve();
     return result;
@@ -2664,11 +2664,18 @@ int ASDShellQ4::AGQIsolve()
     static constexpr int max_iter = 25;
     static constexpr int max_cuts = 12;
 
-    double scale;
+    double scale[2];
     double R[4];
     AGQIresidual(R, scale);
     double r = std::sqrt(dot4(R, R));
-    if (r <= tolerance * scale)
+    if (r <= tolerance * scale[0])
+        return 0;
+
+    // In a slab the membrane forces are what the layers leave over, down to round-off. The terms
+    // are then those of the layers: 3 M / h, with h from the elastic stiffness of the section
+    const Matrix& C0 = m_sections[0]->getInitialTangent();
+    double bending = C0(3, 3) != 0.0 ? 3.0 * std::sqrt(std::abs(C0(0, 0) / C0(3, 3)) / 12.0) : 0.0;
+    if (r <= tolerance * (scale[0] + bending * scale[1]))
         return 0;
 
     double q[4], q_old[4], R_old[4], d[4], K[4][4];
@@ -2735,7 +2742,7 @@ int ASDShellQ4::AGQIsolve()
         double r_old = r;
         r = std::sqrt(dot4(R, R));
         ratio = r / r_old;
-        if (r <= tolerance * scale || (jump && !(ratio < 0.9)))
+        if (r <= tolerance * (scale[0] + bending * scale[1]) || (jump && !(ratio < 0.9)))
             break;
     }
     for (int i = 0; i < 4; i++)
@@ -2743,34 +2750,34 @@ int ASDShellQ4::AGQIsolve()
     return result;
 }
 
-// Ladruno WP-1573: R at the current state of the sections; scale: the same sum, each term positive
-void ASDShellQ4::AGQIresidual(double* R, double& scale)
+// Ladruno WP-1573: R at the current state of the sections, and the size of its terms: the same sum
+// with each term positive, for the membrane forces and for the largest moment in their place.
+// Without the forces of a Damping object: they are linear in the history of the stresses, with one
+// factor for all points, so they are balanced with them. Only a call for forces may update it.
+void ASDShellQ4::AGQIresidual(double* R, double* scale)
 {
     auto& G = ASDShellQ4Globals::instance();
-    static thread_local Vector S(8);
-    scale = 0.0;
+    scale[0] = scale[1] = 0.0;
     for (int k = 0; k < 4; k++)
         R[k] = 0.0;
     for (int g = 0; g < 4; g++) {
-        S = m_sections[g]->getStressResultant();
-        if (m_damping[g]) {
-            m_damping[g]->update(S);
-            S += m_damping[g]->getDampingForce();
-        }
+        const Vector& S = m_sections[g]->getStressResultant();
+        double M = std::max(std::abs(S(3)), std::max(std::abs(S(4)), std::abs(S(5))));
         for (int i = 0; i < 3; i++) {
             // to the axes of the element: the transpose of Re, the rotation of the strains
             double Si = m_angle != 0.0 ? G.Re(0, i) * S(0) + G.Re(1, i) * S(1) + G.Re(2, i) * S(2) : S(i);
             for (int k = 0; k < 4; k++) {
-                double term = G.BQm[g][i][k] * Si * G.dA[g];
-                R[k] -= term;
-                scale += std::abs(term);
+                double w = G.BQm[g][i][k] * G.dA[g];
+                R[k] -= w * Si;
+                scale[0] += std::abs(w * Si);
+                scale[1] += std::abs(w) * M;
             }
         }
     }
 }
 
 // Ladruno WP-1573: brings the sections to the internal DOFs q
-int ASDShellQ4::AGQItry(const double* q, double* R, double& scale)
+int ASDShellQ4::AGQItry(const double* q, double* R, double* scale)
 {
     auto& G = ASDShellQ4Globals::instance();
     int result = 0;
@@ -2797,7 +2804,6 @@ void ASDShellQ4::AGQIstiffness(double K[4][4])
             K[a][b] = 0.0;
     for (int g = 0; g < 4; g++) {
         const Matrix& D = m_sections[g]->getSectionTangent();
-        double dA = G.dA[g] * (m_damping[g] ? m_damping[g]->getStiffnessMultiplier() : 1.0);
         double B[3][4];   // BQ in the axes of the section
         for (int i = 0; i < 3; i++)
             for (int k = 0; k < 4; k++)
@@ -2806,7 +2812,7 @@ void ASDShellQ4::AGQIstiffness(double K[4][4])
                     G.BQm[g][i][k];
         for (int i = 0; i < 3; i++)
             for (int b = 0; b < 4; b++) {
-                double DB = (D(i, 0) * B[0][b] + D(i, 1) * B[1][b] + D(i, 2) * B[2][b]) * dA;
+                double DB = (D(i, 0) * B[0][b] + D(i, 1) * B[1][b] + D(i, 2) * B[2][b]) * G.dA[g];
                 for (int a = 0; a < 4; a++)
                     K[a][b] += B[i][a] * DB;
             }
