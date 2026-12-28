@@ -1,0 +1,9 @@
+---
+wp: WP-326
+title: "WP-326: LadrunoRCConcrete -betaPastPeak hold, compression softening does not fall further once the concrete has crushed"
+pr: "#1588"
+date: 2026-12-28
+status: "draft"
+section: "table"
+---
+| **WP-326 — `-betaPastPeak hold`** (experimental, not recommended). In walls, one row of elements crushes and slides, `e1` grows there without a limit, and `-beta` takes the load off the row too early. With `hold`, once the compressive threshold of a point has passed the peak of its crushing curve, `beta` does not fall below its value there. It is a floor: a larger live `beta` still counts. Nothing is held if the formula still gave 1 at the peak (`e1` below `0.2/C`), otherwise concrete crushed with hardly any crack stays stronger than undamaged concrete. That limit is a switch and the held value is permanent: just above it the fault remains, at any step size. A modelling choice: the source (Vecchio & Collins 1993) was fitted to load stages up to the largest load. Four walls of 12 no longer lose their load early, but the option misses the rule written for it, so it is not part of any recommended set (guide §17.1). Default `follow`, bit-identical; exact with `-dualTangent`. Refused without `-beta`, without a crushing curve that falls, and by `LadrunoRCFiniteStrain`. A second option, `-crackOpening net`, was built and removed: it took the whole crushing slip off both cracks, although only slip times cos(2 theta) lies across them. Wire: RC schema v13. Response `betaHold`. | nDMaterial option | 33015 | `SRC/material/nD/LadrunoRCKernel.h`, `LadrunoRCConcrete.cpp`, `LadrunoRCFiniteStrain.cpp`, `SRC/material/LadrunoOptSpec.h`; `tests/test_ladrunoRCConcrete_wp326_beta_past_peak.py`, `tests/test_ladrunoRCConcrete_failclosed.py`, `tests/_testbed/rc_beta_past_peak_gpp.cpp` | draft | #1588 |

@@ -200,6 +200,24 @@ cross-term.
 > reduces the t–c interaction so transverse tension is counted **once**; `β` and `Kc` are meant to
 > be calibrated **jointly** against a tension–compression panel battery (Kupfer + Vecchio–Collins).
 
+> [!warning] `β` past the peak — `-betaPastPeak hold` (WP-326, experimental, off by default)
+> In a wall one row of elements crushes and slides. `ε1` then grows there without limit, `β` follows it down to its floor,
+> and the wall loses its load too early. With `hold`, once the compressive threshold of a point has passed the peak of the
+> crushing curve, `β` does not fall below the value it had there. The loss after the peak is left to the falling part of the
+> curve, which `-autoRegularization` or the user scales to the element. `hold` is a floor: a larger live `β` still counts.
+>
+> - **It is a modelling choice, not a measured law.** Vecchio & Collins (1993) fitted `β` to load stages up to the largest
+>   load and left out what comes after.
+> - **Nothing is held if the formula still gave 1 at the peak** (`ε1` below `0.2/C`). Concrete crushed with hardly any
+>   crack would otherwise stay stronger than undamaged concrete.
+> - **Known fault:** that limit is a switch, and the held value is permanent. Pressed again after cracking, a point that
+>   crushed just below the limit gives 0.44 of `f'c`, one just above it 1.00, at any step size. The stress of the step that
+>   passes the peak also jumps, less the smaller the step.
+> - **It needs** `-beta` and a crushing curve that falls after its peak, and refuses anything else. `LadrunoRCFiniteStrain`
+>   refuses it. The response `betaHold` gives the held value (0: peak not passed yet, or `hold` not in use; −1: passed while
+>   the formula still gave 1, never held).
+> - **Where it stands** is in §17.1. It is not released and not part of any recommended set.
+
 ## 4. Aggregate-interlock shear transfer
 
 The crack-plane shear-transfer capability is built in four cumulative sub-laws; each is a flag, and
@@ -473,7 +491,7 @@ The default tangent leaves the floor's own row out on the step that opens it, be
 strain there. With that row, Newton cycled around the root when a lateral tension was held as a load.
 
 Decks that relied on the old membrane default with `-tensStiff` can ask for `-crackGate strain`. Wire
-format: RC schema v11, RCF schema v4 (WP-321 added `tsEmax`); RC v12 since WP-322.
+format: RC schema v11, RCF schema v4 (WP-321 added `tsEmax`); RC v12 since WP-322, v13 since WP-326 (table in §14).
 
 ## 6. Crack-band regularization (`-autoRegularization`)
 
@@ -850,8 +868,8 @@ use of the generic `nDMaterial LogStrain` wrapper. It is driven by `setTrialF(F)
 > **no committed finite state beyond the same `RCHist`** as the small-strain class. Simpler than
 > `LadrunoJ2Finite` (no `bᵉ`, no co-rotation channel-B).
 
-The command grammar is **identical** to `LadrunoRCConcrete` (Part III §17) minus any dimensional-view
-choice. The objectivity split (§9) applies: isotropic spine objective, directional crack state xfail.
+The command grammar is that of `LadrunoRCConcrete` (Part III §17) without the dimensional-view choice and
+without `-betaPastPeak`, `-crackShearLaw`, `-ties`, `-tieHardening`, `-crackCheck` and `-lateralNoRoot`, which it refuses. The objectivity split (§9) applies: isotropic spine objective, directional crack state xfail.
 
 ## 14. State, serialization and the IMPL-EX runtime
 
@@ -870,7 +888,7 @@ mismatched wire vectors. The two classes have independent schemas:
 
 | material | schema | wire size | versions |
 |---|---|---|---|
-| `LadrunoRCConcrete` (33015) | `RC_SCHEMA_VERSION = 12` | `RC_DATA` (params + 2 backbones + RCHist + cEps33) | v1 base · v2 IMPL-EX (242→262) · v3 shearRetFactor · v4 tension stiffening · v5 regularization · v6 betaC, crackedNu · v7 addonPlane, crackGate, tsScale (WP-241) · v8 ties, crackCheck (WP-243) · v9 lateralNoRoot (WP-247) · v10 tanModeRobust (WP-274) · v11 tsEmax (WP-321) · v12 crackShearLaw, eOpen1, eOpen2 (WP-322) |
+| `LadrunoRCConcrete` (33015) | `RC_SCHEMA_VERSION = 13` | `RC_DATA` (params + 2 backbones + RCHist + cEps33) | v1 base · v2 IMPL-EX (242→262) · v3 shearRetFactor · v4 tension stiffening · v5 regularization · v6 betaC, crackedNu · v7 addonPlane, crackGate, tsScale (WP-241) · v8 ties, crackCheck (WP-243) · v9 lateralNoRoot (WP-247) · v10 tanModeRobust (WP-274) · v11 tsEmax (WP-321) · v12 crackShearLaw, eOpen1, eOpen2, eCap1, eCap2 (WP-322) · v13 betaPastPeak, betaHold (WP-326) |
 | `LadrunoRCFiniteStrain` (33018) | `RCF_SCHEMA_VERSION = 4` | `RCF_DATA` (params + 2 backbones + RCHist; no `dim`/`cEps33`) | v1 · v2 betaC, crackedNu · v3 addonPlane, crackGate, tsScale (WP-241) · v4 tsEmax (WP-321) |
 
 > [!important] Serialization discipline (Quirks §22.5, §22.16)
@@ -942,7 +960,7 @@ nDMaterial LadrunoRCConcrete $tag $E $nu \
     [-shearRetention {mcft|const|dsfm|rots}] [-shearRetFactor $μ] \
     [-implex [-implexAlpha $a] [-implexClock step] [-implexControl $errTol $timeRedLim]] \
     [-tensStiff {vc|cm} [-tensStiffC $c] [-tensStiffAlpha $a]] \
-    [-betaC $C] [-crackedNu $nu_c] \
+    [-betaC $C] [-crackedNu $nu_c] [-betaPastPeak {follow|hold}] \
     [-addonPlane {membrane|spatial}] [-crackGate {strain|damage}] \
     [-ties $rhoY $rhoZ $fyt $Es] [-tieHardening $b] [-crackCheck sum $smx $smt] [-lateralNoRoot {refuse|modelC}] \
     [-autoRegularization $lch_ref]
@@ -950,7 +968,7 @@ nDMaterial LadrunoRCConcrete $tag $E $nu \
 # -crackSpacing (or -lch) is required with -interlock, -cyclic, -xcrack and -shearRetention mcft|const|dsfm
 # whenever the interlock is on (LadrunoRCConcrete, WP-316).
 
-# identical grammar (minus the view choice); ThreeDimensional-only, for -geom finite:
+# same grammar without the view choice and the options it refuses (list in the option table); ThreeDimensional-only, for -geom finite:
 nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 ```
 
@@ -976,6 +994,7 @@ nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 | `-implexClock` | `step`: a constant extrapolation ratio, for `DisplacementControl` and arc-length with uniform steps; use it with `-dualTangent` and plain Newton (§7.1). Refused without `-implex` | off (ratio of time increments) |
 | `-tensStiff` / `-tensStiffC` / `-tensStiffAlpha` | tension stiffening `vc`|`cm` (§5) / `vc` coeff `c>0` (ignored in `cm`) / `cm` scale | OFF / **200** (500 before C2) / 1.0 |
 | `-betaC` | MCFT softening coefficient `C` in `β = 1/(0.8 + C ε1)` (§3); V&C 1986: `0.34/|ε'c|` | 170 |
+| `-betaPastPeak` | `hold`: once the concrete has passed the peak of its crushing curve with `ε1` above `0.2/C`, `β` does not fall below its value there (§3; WP-326, experimental). Needs `-beta` and a curve that falls. `LadrunoRCFiniteStrain` refuses it | follow |
 | `-crackedNu` | Poisson ratio of the elastic operator once `ε1 ≥ ε_cr` (irreversible latch, §5.1); must be in [0, 0.5) | off (elastic `ν` kept) |
 | `-addonPlane` | where β / TS / cracked-ν read `ε1`: x–y block or full 3×3 strain (§5.2); `spatial` refuses the interlock family | membrane |
 | `-crackGate` | what opens the cracked-ν latch and the TS floor: `ε1 ≥ ε_cr`, or tensile damage started (§5.2) | damage with `-tensStiff` (WP-316), with `spatial` and in the BeamFiber view; strain otherwise. `LadrunoRCFiniteStrain` keeps strain in the membrane plane, but with an explicit `damage` it gets the WP-316 onset and its results move |
@@ -1027,6 +1046,13 @@ The softening of §3 was fitted by its authors to the PV panels, so those check 
   SW02 lose its load. `-crackShearLaw vc` holds SW04 down: without it SW04 gives 0.92 to 0.97. With tension stiffening off,
   no test so far shows that the law is needed; with it on, panel CB4 needs it (1.31 without, 1.07 with). A set without the
   law has not been judged.
+- **`-betaPastPeak hold` (§3, WP-326) is not in the set, because it missed its own rule.** Tried without the crack-shear law on
+  12 walls already used, it keeps T6, N5 and SW02 from losing their load too early on both meshes at four step sizes, and
+  SW9 in seven runs of eight; their largest loads are 0.93 to 1.14 of the test. Of the cases that lose their load or stop
+  without it, and have an answer with it, it holds 56 to 62 %, and 75 % were asked. S51 and B7 still lose 28 to 40 % of their load (their models leave out the hoops at the
+  wall ends), and MCN100C and MCN50C reach 1.43 and 1.49 times the test. With `-crackShearLaw vc` many runs stop.
+- **A run that stops early says little.** Whether these wall runs get past the peak of the test depends on the step size, what
+  they give once they do hardly does. Repeat a run that stops with the largest step times 0.7 and 1.2.
 - **A low strength is safe for the wall and unsafe for what the wall loads,** such as its foundation. Run it a second time
   with `-tensStiff vc -tensStiffC 200`: mean 1.01 on the same tests, but three panels 21 to 28 % too strong, SE9 1.38, and
   still 0.86 in one direction of SW02, so it is no upper bound.
@@ -1149,6 +1175,7 @@ Through the element's `material` response (`eleResponse(ele, "material", gp, "<n
 | `stress` / `strain` / `tangent` | current stress, strain, tangent of the active view (finite view: Cauchy σ, Hencky εᵉ) |
 | `damage` | `(dt, dc)` tension/compression damage scalars |
 | `beta` / `compressionSoftening` | the MCFT softening factor `β` |
+| `betaHold` | the value held by `-betaPastPeak hold`; 0 peak not passed yet or `hold` not in use, −1 passed while the formula still gave 1 and never held (WP-326) |
 | `eps1` / `transverseTensileStrain` | the principal transverse tensile strain `ε1` |
 | `betaShear` / `shearRetention` | shear-retention / cap-utilization factor |
 | `crackState` / `crackNormal` | crack-1 frozen normal + state |
