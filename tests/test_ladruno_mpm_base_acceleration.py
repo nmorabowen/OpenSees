@@ -123,6 +123,11 @@ def test_a1_a_free_block_falls_behind_the_base(ops, drv):
     assert max(abs(q + 0.5 * a * t * t + late) for q in x) <= 1e-9 * a * t * t
     acc, vel = _info(ops)
     assert acc == [a, 0.0] and vel == [a * t, 0.0]
+    # `off`: the push ends with the row. Newmark still spends half a step of the last acceleration
+    ops.mpm("baseAcceleration", "off")
+    ops.mpm("analyze", 4, dt)
+    w = _column(ops, "v", 0)
+    assert abs(sum(w) / len(w) + a * t) <= 0.51 * a * dt
 
 
 # --------------------------------------------------------------------------- #
