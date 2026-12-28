@@ -29,11 +29,11 @@
 // The integrator is not the only one that writes a node mass. `restore` does it, `mass` does it, and a node that was removed and
 // made again has a new one; nobody tells the integrator. To subtract what was added once made negative masses there. So this
 // object keeps, for each node, the mass that it found (bare) and the one that it wrote (written), and it changes a node only
-// where the mass is bit for bit the one of the two that it expects. Any other mass is somebody else's: it stays, and it is the
-// bare mass of the next set-up. Nothing is subtracted, so the bare mass comes back without rounding.
+// where the mass is the one of the two that it expects, but for rounding. Any other mass is somebody else's: it stays, and it is
+// the bare mass of the next set-up. Nothing is subtracted, so the bare mass comes back exactly.
 //
-// Limit: who reads the mass of a node, changes it and writes it back (RemoveRecorder with -mass, a script with nodeMass) gets
-// the added part into the new bare mass.
+// Who reads the mass of a node, changes it and writes it back needs hide() before and show() after (RemoveRecorder has them).
+// A script that does it with nodeMass gets the added part into the new bare mass.
 
 #ifndef LadrunoAddedNodeMass_h
 #define LadrunoAddedNodeMass_h
@@ -43,7 +43,7 @@
 #include <Node.h>
 #include <Vector.h>
 
-#include <cstring>
+#include <cmath>
 #include <map>
 #include <vector>
 
@@ -72,7 +72,7 @@ public:
         }
     }
 
-    // The next set-up or the end of the integrator: the bare masses come back, and this object forgets them.
+    // The next set-up, or the end of the integrator or of its analysis: the bare masses come back, and this object forgets them.
     void takeOff()
     {
         for (size_t i = 0; i < nodes.size(); ++i)
@@ -81,7 +81,7 @@ public:
         theDomain = 0;
     }
 
-    // Around a save, which gets the bare masses. show() changes only what hide() changed.
+    // Around a save, which gets the bare masses, and around a change of them. show() changes only what hide() changed.
     void hide()
     {
         for (size_t i = 0; i < nodes.size(); ++i)
@@ -115,6 +115,7 @@ private:
         bool hidden;
     };
 
+    // The same but for rounding: a build before #1648 added and subtracted, and saved the last digits that this left.
     static bool same(const Matrix &a, const Matrix &b)
     {
         if (a.noRows() != b.noRows() || a.noCols() != b.noCols())
@@ -122,7 +123,7 @@ private:
         for (int i = 0; i < a.noRows(); ++i)
             for (int j = 0; j < a.noCols(); ++j) {
                 const double x = a(i, j), y = b(i, j);
-                if (std::memcmp(&x, &y, sizeof(double)) != 0)
+                if (!(std::fabs(x - y) <= 1.0e-12 * std::fmax(std::fabs(x), std::fabs(y))))
                     return false;
             }
         return true;
