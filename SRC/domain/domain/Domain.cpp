@@ -3657,7 +3657,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
   // elements, nodes, constraints and load patterns currently in the domain
   int numEle, numNod, numSPs, numPCs, numMPs, numEQs, numLPs, numParam;
   numNod = theNodes->getNumComponents();
-  numEle = this->getNumElements();   // Ladruno #1541: a PartitionedDomain (OpenSeesSP) has its elements in a container of its own
+  numEle = theElements->getNumComponents();
   numSPs = theSPs->getNumComponents();
   numPCs = thePCs->getNumComponents();
   numMPs = theMPs->getNumComponents();  
