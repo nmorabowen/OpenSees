@@ -166,6 +166,8 @@ As modelled, three things add solves: the energy test, `LoadControl`, and the `H
 **Setting for the model as it is:** `test NormUnbalance 1e3`, and for a static push `Newmark` without mass in place of `LoadControl`. It gives the converged displacements with 40 solves instead of 61 in
 the ramp and 45 instead of 82 in the static push. The times follow in section 3.
 
+**Every roof value and every error with linear drilling below comes from a build with #1498** (see the limits), and is marked for repetition. Production uses `-noeas -drillingNL`, which that fault does not reach.
+
 Model: 21,234 shells, 7,008 `LadrunoIMKBeam`, 24 steps to a roof displacement of about 1 m, 1 thread, reproducible MKL **[M]**. "Ramp" is a transient push, "static" is
 `LoadControl`, "static by `Newmark`" is the same static push driven by `Newmark` without mass. One step is 1/100 of the load, 4 times the step of the production run (400).
 Errors are the largest over the steps of the largest difference of **all nodes**, divided by the largest movement in that step, against `NormUnbalance` 100. Two such references with a preload
@@ -223,7 +225,7 @@ Iterations in 24 steps with `NormUnbalance` 100:
 | static by `Newmark`, hinges `-implex` | **4.8e-9** | 3e-10 |
 
 - **The first two rows show the size of the error a one-pass algorithm would have** in the model as it is: it cannot follow a hinge that changes branch inside the step.
-- **`-implex` hinges are not free.** They change the roof displacement at the last step by 16 % in the ramp (809 against 960 mm) and by 24 % in the static push. The error of the extrapolation falls with the
+- **`-implex` hinges are not free.** They change the roof displacement at the last step by 16 % in the ramp (809 against 960 mm) and by 24 % in the static push (all four values from the build with #1498, linear drilling, not repeated yet). The error of the extrapolation falls with the
   step, and production uses a step 4 times smaller. How much is left there was not measured.
 
 **Limits of this section.**
@@ -232,7 +234,7 @@ Iterations in 24 steps with `NormUnbalance` 100:
   before it on the same thread **[C]**. At 1 thread that neighbour is always the same, so the runs converge and compare with each other, but they answer a slightly wrong building: 1.625 mm of
   roof displacement in the first step of the ramp, against 1.739 with a build that has the shell fixes of #1570 (and other changes) **[M]**. With several threads the building does not even pass its gravity
   with linear drilling. #1570 is on `ladruno`; the main runs have to be repeated with it.
-- `-drillingNL` changes the answer itself: the roof is at 1,288 mm instead of 960 at the last step of the ramp. #1570 has changed that option since. Enhanced strains in the core give 1,297 mm, but #1573 is open there.
+- `-drillingNL` changes the answer itself: the roof is at 1,288 mm instead of 960 (build with #1498) at the last step of the ramp. #1570 has changed that option since. Enhanced strains in the core give 1,297 mm (same build; #1498 does not reach a core with them, but #1573 does).
 - In the static push, the residual after the first solve of step 1 is 3e9 with linear drilling and 8e5 with `-drillingNL`. I do not know why. Both need the second solve.
 
 ## 3. What one pass would save
