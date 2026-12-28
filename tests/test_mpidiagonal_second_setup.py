@@ -16,6 +16,8 @@ Cases covered for np in (2, 3, 4):
   f. `wipeAnalysis` + new analysis with a different number of equations
   g. three consecutive model changes in one run
   h. `domainChange` with no topology change
+  i. `system MPIDiagonal` re-issued in a running analysis without another change
+  j. `system MPIDiagonal` re-issued in a running analysis together with a new element
   steady: control without any model change
 
 Integrators:
@@ -347,6 +349,16 @@ for {set step 1} {$step <= $n_steps} {incr step} {
         }
     } elseif {$mode eq "h" && $step == 7} {
         domainChange
+    } elseif {$mode eq "i" && $step == 7} {
+        if {$is_mp} { system MPIDiagonal } else { system Diagonal }
+    } elseif {$mode eq "j" && $step == 7} {
+        if {!$is_mp || $pid == 0} { element truss 201 2 3 0.5 2 -rho 1.0 }
+        if {!$is_mp || $pid == ($target_np - 1)} {
+            set ea [expr {3 * $target_np - 2}]
+            set eb [expr {3 * $target_np - 1}]
+            element truss 202 $ea $eb 0.5 2 -rho 1.0
+        }
+        if {$is_mp} { system MPIDiagonal } else { system Diagonal }
     }
 
     set ok [analyze 1 $dt]
@@ -645,6 +657,18 @@ def test_mpidiagonal_second_setup_other_integrators(tmp_path, integ_key, mode, n
     u_rel, a_rel, _ = _run_pair(tmp_path, mode, np_ranks, integ_key)
     assert u_rel < 1.0e-10, f"{integ_key} mode={mode} np={np_ranks} disp rel={u_rel:.3e}"
     assert a_rel < 1.0e-10, f"{integ_key} mode={mode} np={np_ranks} accel rel={a_rel:.3e}"
+
+
+# ci-coverage: local-only -- needs OpenSeesMP, mpiexec, and OpenSees
+@needs_mp
+@pytest.mark.parametrize("np_ranks", [2, 3])
+@pytest.mark.parametrize("mode", ["i", "j"])
+def test_mpidiagonal_reissued_system_in_running_analysis(tmp_path, mode, np_ranks):
+    """Point 4 of #1161: `system MPIDiagonal` given again in a running analysis,
+    alone (mode i) and together with a new element (mode j), across 2 and 3 ranks."""
+    u_rel, a_rel, _ = _run_pair(tmp_path, mode, np_ranks, "CDL")
+    assert u_rel < 1.0e-10, f"reissued system mode={mode} np={np_ranks} disp rel={u_rel:.3e}"
+    assert a_rel < 1.0e-10, f"reissued system mode={mode} np={np_ranks} accel rel={a_rel:.3e}"
 
 
 # ci-coverage: local-only -- needs OpenSeesMP, mpiexec, and OpenSees
