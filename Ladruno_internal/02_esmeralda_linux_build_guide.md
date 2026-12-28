@@ -346,6 +346,7 @@ node imports there and fails to import in an sbatch job. This recipe import-veri
 3. Check it from the job itself: `python3 -c "import opensees; print(opensees.ladrunoBuild())"`.
 
 Untested: mixing the spack oneMKL 2024.2.2 (§8) with this apt-MKL-linked module. Keep
-`--exclude=node1,node2,node12,node13` on every `sbatch` / `srun`. The WP-232m C5 tests are
+`--exclude=gpu01,gpu02` on every `sbatch` / `srun` (owner's rule since 2026-12-27: only the nodes with a
+GPU are excluded; older lists such as node1, node2, node12, node13 are void). The WP-232m C5 tests are
 slow-tier and their a/16 cases are esmeralda jobs: run them with `--runslow` and
 `LADRUNO_C5_A16=1`. Ledger quirk: `WP-232m-esmeralda-compute-nodes-lack-login-node-libs`.

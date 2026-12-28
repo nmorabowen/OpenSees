@@ -88,6 +88,7 @@ class NonAssocDPMats : public MaterialPoints {
   std::vector<double> epCommit;  // 6 tensor components per particle [xx,yy,zz,xy,yz,zx]
   std::vector<double> epTrial;
   std::vector<double> tanTrial;  // consistent algorithmic tangent cached per particle (nv*nv)
+  mutable int linearized = 0;    // how often the tangents were read: once per Newton iterate, and before the first
 
   NonAssocDPMats(int ndm_, int nP, double E_, double nu_, double c_, double phiDeg, double psiDeg)
     : nd(ndm_), N(nP), E(E_), nu(nu_),
@@ -244,6 +245,7 @@ class NonAssocDPMats : public MaterialPoints {
   bool getInitialTangent(int, double *D) const override { fillElasticTangent(D); return true; }
   bool getTangent(int p, double *D) const override
   {
+    if (p == 0) linearized++;
     const int nv = (nd == 3) ? 6 : 3;
     std::memcpy(D, &tanTrial[(size_t)p * nv * nv], (size_t)nv * nv * sizeof(double));
     return true;
@@ -522,10 +524,12 @@ int runTaylorSuite()
 class DenseCoarseSolver : public MFCoarseSolver {
  public:
   bool broken = false;                 // report every matrix as singular
+  int patterns = 0;                    // how many of them had a new pattern
   bool factor(int n_, const std::vector<int> &ptr, const std::vector<int> &row,
-              const std::vector<double> &val, bool) override
+              const std::vector<double> &val, bool newPattern) override
   {
     n = n_;
+    if (newPattern) patterns++;
     if (broken) return false;
     A.assign((size_t)n * n, 0.0);
     piv.assign((size_t)n, 0);
@@ -624,9 +628,414 @@ int runCoarse(const CoarseCase &c, bool full, int precond, std::vector<double> &
   return 0;
 }
 
+// WP-1500: the folded coarse matrix against P^T K P, on a cloud of particles at random places with an unsymmetric
+// tangent and F-bar. Same energy v^T K u for every pair of linear fields where no parent is missing; next to a
+// fixed face, for the linear fields that are zero on it, also when the face has an odd index and no node behind
+// it; below a sloping surface, in a cloud with holes and over a gap, for constant ones only (how far the linear ones are off
+// is printed). And the 3^nd-point stencil, which P^T K P exceeds.
+enum FoldDeck { FOLD_FULL, FOLD_FACE, FOLD_ODD_FACE, FOLD_AIR, FOLD_HOLES, FOLD_GAP };
+bool foldCheck(int nd, Basis basis, FoldDeck deck)
+{
+  const bool odd7 = (deck == FOLD_ODD_FACE), face = (deck == FOLD_FACE || odd7), holes = (deck == FOLD_HOLES);
+  const bool gap = (deck == FOLD_GAP), air = (deck == FOLD_AIR || holes || gap);
+  const char *name[] = {"full", "face", "odd face", "with air", "holes", "gap"};
+  Grid g;
+  g.ndm = nd; g.h = 0.5; g.ghost = isBSpline(basis) ? 2 : 1;
+  for (int d = 0; d < nd; d++) g.n[d] = 9;
+  uint64_t seed = 12345;
+  auto rnd = [&]() { seed = seed * 6364136223846793005ULL + 1442695040888963407ULL; return (double)(seed >> 40) / 16777216.0; };
+  const int N = nd == 3 ? 3000 : 400;
+  std::vector<std::vector<long>> sup, cor;
+  std::vector<double> dW, cG, atX;
+  std::vector<char> on((size_t)g.numNodes(), air || odd7 ? 0 : 1);
+  for (int p = 0; p < N; p++) {
+    double x[3] = {0, 0, 0};
+    AxisSupport a[3], c[3];
+    for (int d = 0; d < nd; d++) x[d] = g.h * (2.0 + 5.0 * rnd());
+    if (gap) {                                             // a piece below the gap between two others: the middle one
+      const double at[3][5] = {{4.0, 4.5, 2.5, 5.5, 6.5}, {4.0, 4.0, 2.0, 6.0, 6.0}, {4.5, 3.5, 1.5, 6.5, 5.5}};
+      const double *c = at[basis == BASIS_BSPLINE3 ? 2 : basis == BASIS_BSPLINE2 ? 1 : 0];   // of its three planes
+      for (int d = 0; d < nd; d++) x[d] = g.h * (c[1] + 0.4 * (rnd() - 0.5));                // has no node up there
+      x[0] = g.h * (c[p % 3 == 0 ? 0 : p % 3 + 1] + 0.4 * (rnd() - 0.5));
+      if (p % 3 != 0) x[1] = g.h * (c[4] + 0.4 * (rnd() - 0.5));
+    }
+    if (deck == FOLD_AIR && x[0] + x[nd - 1] > 4.6) { p--; continue; }
+    if (odd7 && x[0] > 3.375) { p--; continue; }
+    unsigned cell = 0;                                     // one cell in four holds material
+    for (int d = 0; d < nd; d++) cell = 7 * cell + (unsigned)g.cellOf(d, x[d]);
+    if (holes && ((cell * 2654435761u) >> 16) % 4 != 0) { p--; continue; }
+    atX.push_back(x[0]);
+    for (int d = 0; d < nd; d++) {
+      axisSupport(g, basis, d, x[d], 0.25 * g.h, a[d]);
+      axisSupport(g, BASIS_LINEAR, d, (g.cellOf(d, x[d]) + 0.5) * g.h, 0.0, c[d]);
+    }
+    for (int part = 0; part < 2; part++) {
+      const AxisSupport *t = part == 0 ? a : c;
+      std::vector<long> ids;
+      for (int k = 0; k < (nd == 3 ? t[2].count : 1); k++)
+        for (int j = 0; j < t[1].count; j++)
+          for (int i = 0; i < t[0].count; i++) {
+            const int ijk[3] = {t[0].idx[i], t[1].idx[j], nd == 3 ? t[2].idx[k] : 0};
+            const double Sz = nd == 3 ? t[2].S[k] : 1.0;
+            ids.push_back(g.extId(ijk));
+            on[(size_t)ids.back()] = 1;
+            std::vector<double> &G = part == 0 ? dW : cG;
+            G.push_back(t[0].dS[i] * t[1].S[j] * Sz);
+            G.push_back(t[0].S[i] * t[1].dS[j] * Sz);
+            if (nd == 3) G.push_back(t[0].S[i] * t[1].S[j] * t[2].dS[k]);
+          }
+      (part == 0 ? sup : cor).push_back(ids);
+    }
+  }
+  std::vector<int> loc((size_t)g.numNodes(), -1), pOff(1, 0), pLoc, odd((size_t)N, -1), cOff, cLoc;
+  std::vector<long> ext;
+  for (long i = 0; i < g.numNodes(); i++) if (on[(size_t)i]) { loc[(size_t)i] = (int)ext.size(); ext.push_back(i); }
+  std::vector<double> Fi((size_t)N * nd * nd, 0.0), vol((size_t)N, 1.0);
+  for (int p = 0; p < N; p++) {
+    for (long id : sup[p]) pLoc.push_back(loc[(size_t)id]);
+    pOff.push_back((int)pLoc.size());
+    cOff.push_back((int)cLoc.size());
+    for (long id : cor[p]) cLoc.push_back(loc[(size_t)id]);
+    for (int d = 0; d < nd; d++) Fi[(size_t)(p * nd + d) * nd + d] = 1.0;
+  }
+  const std::vector<unsigned char> avg((size_t)N, 1);
+  std::vector<char> isFixed(ext.size() * nd, 0);
+  for (size_t i = 0; face && i < ext.size(); i++) {        // the particles start at the face x = 2h or end at x = 7h
+    int ijk[3];
+    g.extIJK(ext[i], ijk);
+    for (int c = 0; (odd7 ? ijk[0] >= 7 : ijk[0] <= 2) && c < nd; c++) isFixed[i * nd + c] = 1;
+  }
+  MFElementView v;
+  v.nd = nd; v.nAct = (int)ext.size(); v.pOff = pOff.data(); v.pLoc = pLoc.data(); v.pOddOff = odd.data();
+  v.pdW = dW.data(); v.cornerOff = cOff.data(); v.corner = cLoc.data(); v.avg = avg.data(); v.cornerG = cG.data();
+  v.Fi = Fi.data(); v.vol = vol.data(); v.isFixed = isFixed.data();
+  double D[2][9][9], T[2][9];
+  for (int q = 0; q < 2; q++)
+    for (int i = 0; i < 9; i++) { T[q][i] = rnd() - 0.5; for (int j = 0; j < 9; j++) D[q][i][j] = rnd() - 0.5 + (i == j ? 2.0 : 0.0); }
+  auto kernel = [&](int, bool, const double *L, const double *Lh, double *S, double &beta, double &pbar) {
+    for (int i = 0; i < 9; i++) {
+      for (int j = 0; j < 9; j++) S[i] += D[0][i][j] * L[j] + D[1][i][j] * Lh[j];
+      beta += T[0][i] * L[i] + T[1][i] * Lh[i];
+    }
+    pbar = 0.3;
+  };
+  auto loop = [](long n, auto &&fn) { fn(0L, n, 0); };
+  auto backwards = [](long n, auto &&fn) { for (long i = n; i-- > 0; ) fn(i, i + 1, 0); };
+  const std::vector<double> nodal(ext.size(), 0.0);
+  MFCoarse A[2];
+  std::vector<double> blk, blk2, E[2];
+  bool apart = true;
+  const int nf = face ? nd : nd * (nd + 1);                // the fields: constants, then linear ones
+  long nnz[2], full = 1;
+  for (int q = 0; q < 2; q++) {
+    A[q].setup(g, ext, v, N, q == 1, loop);
+    A[q].setFixedMask(isFixed.data());
+    A[q].assemble(v, nodal, blk, kernel, loop);
+    // the bins of one colour run at the same time, so they must share no entry, of the matrix or of the node
+    // blocks: then their order does not matter to the last bit
+    MFCoarse B = A[q];
+    B.assemble(v, nodal, blk2, kernel, backwards);
+    const int n = A[q].nCoarse();
+    apart = apart && blk == blk2;
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) apart = apart && A[q].entry(i, j) == B.entry(i, j);
+    nnz[q] = A[q].nonzeros();
+    std::vector<double> U((size_t)n * nf, 0.0), x;
+    for (int j = 0; j < n; j++) {
+      A[q].column(j, x);
+      for (size_t i = 0; i < x.size(); i++) {
+        int ijk[3];
+        g.extIJK(ext[i / nd], ijk);
+        if (x[i] == 0.0 || ijk[0] % 2 != 0 || ijk[1] % 2 != 0 || ijk[2] % 2 != 0) continue;
+        const int c = (int)(i % nd);
+        U[(size_t)j * nf + c] = face ? ijk[0] - (odd7 ? 7.0 : 2.0) : 1.0;
+        for (int d = 0; !face && d < nd; d++) U[(size_t)j * nf + nd * (d + 1) + c] = ijk[d];
+      }
+    }
+    E[q].assign((size_t)nf * nf, 0.0);
+    for (int i = 0; i < n; i++)
+      for (int j = 0; j < n; j++) {
+        const double e = A[q].entry(i, j);
+        for (int a = 0; e != 0.0 && a < nf; a++)
+          for (int b = 0; b < nf; b++) E[q][(size_t)a * nf + b] += U[(size_t)i * nf + a] * e * U[(size_t)j * nf + b];
+      }
+  }
+  // a region away from the face whose stiffness is round-off beside the rest: the known solution passes, so only the
+  // test of the diagonal can refuse the folded matrix, before the solver sees it; unfolded, small rows are sound
+  bool refused = true;
+  if (odd7) {
+    struct Counting : DenseCoarseSolver {
+      int calls = 0;
+      bool factor(int n, const std::vector<int> &ptr, const std::vector<int> &row, const std::vector<double> &a, bool np) override
+      { calls++; return DenseCoarseSolver::factor(n, ptr, row, a, np); }
+    };
+    for (int soft = 0; soft < 2; soft++) {
+      for (int p = 0; soft && p < N; p++) if (atX[p] < 5.1 * g.h) vol[p] = 1e-17;
+      for (int q = 0; q < 2; q++) {
+        Counting lu;
+        A[q].assemble(v, nodal, blk, kernel, loop);
+        const bool taken = A[q].factor(lu);
+        refused = refused && taken == !(soft && q == 1) && lu.calls == (taken ? 1 : 0);
+      }
+    }
+  }
+  double diff = 0.0, off = 0.0, big = 0.0, top = (double)N;   // the scale of an energy: N particles, unit moduli
+  for (int a = 0; a < nf; a++)
+    for (int b = 0; b < nf; b++) {
+      const double e0 = E[0][(size_t)a * nf + b], e = std::fabs(e0 - E[1][(size_t)a * nf + b]);
+      big = std::max(big, std::fabs(e0));
+      off = std::max(off, e);
+      if (!air || a < nd || b < nd) diff = std::max(diff, e);
+    }
+  for (int d = 0; d < nd; d++) full *= 3;
+  full *= (long)nd * A[1].nCoarse();
+  // on a full lattice the outermost functions lose their particles to folding and are taken out
+  const bool ok = apart && refused && (air ? A[1].nCoarse() == A[0].nCoarse() : A[1].nCoarse() <= A[0].nCoarse()) && diff < 1e-10 * top && nnz[1] <= full && nnz[0] > nnz[1] &&
+                  big > 1e-3 * top;
+  std::printf("[%s] fold %dD %-8s %s: functions %d -> %d, entries %ld -> %ld, energies differ by %.1e of %.1e", ok ? "PASS" : "FAIL",
+              nd, basisName(basis), name[deck], A[0].nCoarse(), A[1].nCoarse(), nnz[0], nnz[1], diff, big);
+  if (!apart) std::printf(", BINS OF ONE COLOUR OVERLAP");
+  if (!refused) std::printf(", A ROUND-OFF DIAGONAL IS NOT REFUSED, OR A SOUND ONE IS");
+  if (air) std::printf(", linear fields by %.1e", off);
+  std::printf("\n");
+  return ok;
+}
+
+// WP-1500: a loose piece of material over a gap, held to the body by one row of nodes only. Folding can take that
+// tie away. With coarse grid and with node blocks the step must end in the same place, and no solve may fall back.
+// patterns = how often the step set up: 2 where folding is refused and the unfolded matrix takes over.
+// dt = 0 is a quasi-static step. With inertia the matrix is not singular, and only its amplifying cycles tell.
+struct LooseCase { const char *name; Basis basis; int nx, ny; double top, cx, cy, sp; int cn, cm, patterns; double dt; };
+int runLoose(const LooseCase &c, bool twoLevel, std::vector<double> &x, MFStats &m, int &patterns, std::string &err)
+{
+  Engine eng;
+  const double x0[2] = {0.0, 0.0}, lp[3] = {0.25, 0.25, 0.25}, zero[3] = {0, 0, 0};
+  const int n[2] = {c.nx, c.ny};
+  eng.setGrid(2, x0, 1.0, n, err);
+  eng.par.basis = c.basis; eng.par.smallKin = 0; eng.par.antiLocking = 0; eng.par.gravity[1] = -9.81;
+  eng.fc.fixMask[0] = eng.fc.fixMask[1] = 1u; eng.fc.fixMask[2] = 3u;
+  int64_t id = 0;
+  auto add = [&](double X, double Y) {
+    const double q[2] = {X, Y};
+    return eng.addParticle(id++, 1, 1, 1900.0, 0.25, q, lp, zero, 0, err) >= 0;
+  };
+  for (double y = c.top; y > 0.0; y -= 0.5)
+    for (int i = 0; i < 2 * c.nx; i++) if (!add(0.5 * (i + 0.5), y)) return 1;
+  for (int i = 0; i < c.cn; i++)
+    for (int j = 0; j < c.cm; j++) if (!add(c.cx + i * c.sp, c.cy + j * c.sp)) return 1;
+  ElasticMats mats(2, 1.0e7, 0.3);
+  MFConfig cfg;
+  cfg.quasiStatic = c.dt == 0.0; cfg.massCutoff = 0.05; cfg.tol = 1e-6; cfg.twoLevel = twoLevel; cfg.coarseAfter = 0;
+  DenseCoarseSolver lu;
+  MFStepInput in;
+  in.coarseSolver = &lu;
+  if (eng.advanceMatrixFree(c.dt == 0.0 ? 0.02 : c.dt, 1.0, mats, cfg, in, m, err) != 0) return 1;
+  patterns = lu.patterns;
+  x = eng.P.x;
+  return 0;
+}
+bool looseCheck(const LooseCase &c)
+{
+  std::vector<double> x[2];
+  MFStats m[2];
+  std::string err[2];
+  int patterns = 0;
+  bool ok = true;
+  for (int k = 0; k < 2; k++) ok = runLoose(c, k == 1, x[k], m[k], patterns, err[k]) == 0 && ok;
+  double d = 0.0;
+  for (size_t i = 0; ok && i < x[0].size(); i++) d = std::max(d, std::fabs(x[1][i] - x[0][i]));
+  ok = ok && d < 1e-5 && m[1].coarseBuilds > 0 && m[1].coarseFallbacks == 0 && m[1].krylovIters < m[0].krylovIters &&
+       patterns == c.patterns;
+  std::printf("[%s] loose %-8s %-8s: Newton %d, %d | Krylov %d -> %d, builds %d, set up %d, fallbacks %d | dx %.1e %s\n",
+              ok ? "PASS" : "FAIL", c.name, basisName(c.basis), m[0].newtonIters, m[1].newtonIters, m[0].krylovIters,
+              m[1].krylovIters, m[1].coarseBuilds, patterns, m[1].coarseFallbacks, d, err[1].c_str());
+  return ok;
+}
+
+// WP-1500: when a build is renewed, on a yielding slope of 4,080 particles (`fine` 2). `friction`:
+// c 10 and 30 degrees without dilation instead of J2, and the last step shakes the slope.
+MFConfig slopeConfig(bool full = true)
+{
+  MFConfig cfg;
+  cfg.quasiStatic = true; cfg.tol = 1e-5; cfg.twoLevel = true; cfg.tangentFull = full;
+  return cfg;
+}
+int runSlope(int steps, double load, int coarseAfter, int maxNewton, MFCoarseSolver &lu, MFStats &m, std::string &err,
+             bool friction = false, int fine = 2, MFConfig cfg = slopeConfig(), const int **iterate = nullptr)
+{
+  Engine eng;
+  const double x0[2] = {0.0, 0.0}, h = 1.25 / fine, s = h / 2, lp[3] = {s / 2, s / 2, s / 2}, zero[3] = {0, 0, 0};
+  const int n[2] = {32 * fine, 14 * fine};
+  eng.setGrid(2, x0, h, n, err);
+  eng.par.basis = BASIS_GIMP; eng.par.antiLocking = 1; eng.par.gravity[1] = -30.0;
+  eng.fc.fixMask[0] = eng.fc.fixMask[1] = 1u; eng.fc.fixMask[2] = 3u;
+  int64_t id = 0;
+  for (int i = 0; i < 2 * n[0]; i++) {
+    const double X = (i + 0.5) * s, top = X <= 15.0 ? 15.0 : X >= 25.0 ? 5.0 : 30.0 - X;
+    for (int k = 0; (k + 0.5) * s < top; k++) {
+      const double q[3] = {X, (k + 0.5) * s, 0.0};
+      if (eng.addParticle(id++, 1, 1, 2.0, s * s, q, lp, zero, 0, err) < 0) return 1;
+    }
+  }
+  NonAssocDPMats mats(2, eng.P.size(), 5.0e4, 0.3, friction ? 10.0 : 50.0, friction ? 30.0 : 0.0, 0.0);
+  if (!friction) mats.kF = 50.0;                           // friction angle zero: J2
+  if (iterate) *iterate = &mats.linearized;
+  cfg.maxNewton = maxNewton; cfg.coarseAfter = coarseAfter;
+  MFStepInput in;
+  in.coarseSolver = &lu;
+  for (int st = 0; st < steps; st++) {
+    m = MFStats();
+    const bool shake = friction && st == steps - 1;
+    if (shake) { cfg.quasiStatic = false; eng.par.gravity[0] = 9.0 * std::sin(0.4 * 3.14159265358979323846); }
+    if (eng.advanceMatrixFree(shake ? 0.1 : 1.0, shake ? load : load * (st + 1), mats, cfg, in, m, err) != 0) return 1;
+  }
+  return 0;
+}
+// The second Newton iterate meets an aged build whose cycles amplify `bad` times and then do nothing. With 1 it is
+// renewed after 16 iterations too many, and the new build amplifies nine times, which must not count as ten; with
+// more it is let go after the second. `aged` counts its cycles.
+class ScriptedSolver : public DenseCoarseSolver {
+ public:
+  int good = 1 << 30, bad = 1, builds = 0, solves = 0, aged = 0;
+  bool factor(int n, const std::vector<int> &ptr, const std::vector<int> &row, const std::vector<double> &val, bool np) override
+  {
+    builds++;
+    solves = -1;                                           // the known solution of factor()
+    return DenseCoarseSolver::factor(n, ptr, row, val, np);
+  }
+  bool solve(const std::vector<double> &b, std::vector<double> &x) override
+  {
+    DenseCoarseSolver::solve(b, x);
+    const int at = solves++ - (builds == 1 ? good : 0);
+    if (builds == 1 && at >= 0) aged++;
+    const double f = at < 0 ? 1.0 : builds == 1 ? (at < bad ? -50.0 : 0.0) : (builds == 2 && bad == 1 && at < 9) ? -50.0 : 1.0;
+    for (double &a : x) a *= f;
+    return true;
+  }
+};
+// WP-1500: which Newton iterates begin on an aged build. The material counts the iterates, so the solver knows how old
+// the build is that it serves, and the script makes its cycles useless (no correction) or amplifying by that age. Few
+// iterations a solve on a slope that hardly yields: many iterates, far from collapse, so the schedule is the rule's alone.
+enum ScheduleDeck { AGED_AMPLIFIES, AGED_IDLES, AGED_BETTER_THEN_IDLES, BUILT_IN_A_SOLVE, FIRST_AMPLIFIES };
+class ScheduleSolver : public DenseCoarseSolver {
+ public:
+  explicit ScheduleSolver(ScheduleDeck d) : deck(d) {}
+  const int *iterate = nullptr;
+  std::vector<int> age;                                    // by iterate, of the build it begins on; -1 = none
+  bool factor(int n, const std::vector<int> &ptr, const std::vector<int> &row, const std::vector<double> &val, bool np) override
+  {
+    if (before < 0) before = *iterate - 1;                 // the first build is made in the first iterate
+    made = *iterate - before;
+    builds++;
+    known = true;                                          // the known solution of factor(); no increments in a first step
+    return DenseCoarseSolver::factor(n, ptr, row, val, np);
+  }
+  bool solve(const std::vector<double> &b, std::vector<double> &x) override
+  {
+    DenseCoarseSolver::solve(b, x);
+    if (known) { known = false; return true; }
+    const int it = *iterate - before, old = it - made;
+    if ((int)age.size() <= it) { age.resize((size_t)it + 1, -1); cycles = 0; }
+    if (age[it] < 0) age[it] = old;
+    cycles++;
+    double f = 1.0;
+    if (deck == AGED_AMPLIFIES && old > 0) f = -50.0;
+    if (deck == FIRST_AMPLIFIES && builds == 1) f = -50.0;
+    if (deck == AGED_IDLES && old > 0) f = 0.0;
+    if (deck == AGED_BETTER_THEN_IDLES && (old > 4 || (old == 0 && cycles <= 7))) f = 0.0;
+    for (double &a : x) a *= f;
+    return true;
+  }
+ private:
+  ScheduleDeck deck;
+  int before = -1, made = 0, cycles = 0, builds = 0;
+  bool known = false;
+};
+bool scheduleCheck(ScheduleDeck deck, bool full)
+{
+  const int perSolve[] = {2, 6, 8, 8, 14};
+  const char *name[] = {"lost builds", "worth of a build", "no credit", "no measure", "new one lost"};
+  MFConfig cfg = slopeConfig(full);
+  cfg.tol = 1e-10; cfg.gmresRestart = perSolve[deck]; cfg.maxRestarts = 1; cfg.tangentPinned = true;
+  ScheduleSolver lu(deck);
+  MFStats m;
+  std::string err;
+  bool ok = runSlope(1, 0.3, deck == BUILT_IN_A_SOLVE ? 3 : 0, 32, lu, m, err, false, 1, cfg, &lu.iterate) == 0 &&
+            m.coarseFallbacks == 0 && m.fdFallbackSteps == 0;
+  const std::vector<int> &age = lu.age;                    // iterates count from 1
+  const int n = (int)age.size() - 1;
+  int oldest = 0, first = 0;                               // the first build serves `first` iterates
+  for (int i = 1; i <= n; i++) oldest = std::max(oldest, age[i]);
+  while (first < n && age[first + 1] == first) first++;
+  if (deck == AGED_AMPLIFIES) {                            // each lost build makes the next 4, 8, 16 iterates build their own
+    ok = ok && n >= 17;
+    for (int i = 1; i <= n; i++) ok = ok && (age[i] > 0) == (i == 2 || i == 7 || i == 16);
+  } else if (deck == AGED_IDLES) {                         // some 4 iterations too many a solve: 8 are reached in 2 or 3
+    ok = ok && n >= 9 && oldest <= 5 && first >= 2 && first + 2 <= n && age[first + 1] == 0 &&
+         age[first + 2] == 1;                              // the build after it starts from none again
+  } else if (deck == AGED_BETTER_THEN_IDLES) {             // the good solves of ages 1 to 4 must not pay for the later ones
+    ok = ok && first >= 6 && first <= 12 && n > first;
+  } else {                                                 // the build made after 3 iterations of a solve, or after a new one
+    ok = ok && n >= 3 && age[1] == 0 && age[2] == 0 && age[3] == 1;   // was lost in it, serves that solve only
+  }
+  std::printf("[%s] reuse schedule, %-16s tangent=%-7s: fallbacks %d, first build serves %d, age by iterate", ok ? "PASS" : "FAIL",
+              name[deck], full ? "full" : "reduced", m.coarseFallbacks, first);
+  for (int i = 1; i <= n; i++) std::printf(" %d", age[i]);
+  std::printf(" %s\n", err.c_str());
+  return ok;
+}
+bool reuseCheck()
+{
+  std::string err;
+  MFStats m;
+  DenseCoarseSolver lu;
+  // near collapse, where aged builds often fail: the whole rule on real matrices, a build counted as 8 iterations. The
+  // bound leaves room for another compiler's Newton path, so it does not see single parts; the schedules below do
+  bool ok = runSlope(2, 0.243, 80, 60, lu, m, err) == 0 && m.krylovIters + 8 * m.coarseBuilds < 2000 && m.coarseFallbacks == 0;
+  std::printf("[%s] reuse near collapse: Newton %d, Krylov %d, builds %d, fallbacks %d %s\n", ok ? "PASS" : "FAIL",
+              m.newtonIters, m.krylovIters, m.coarseBuilds, m.coarseFallbacks, err.c_str());
+  // a slope with friction is shaken: the first iterate is elastic and builds after 80 iterations, the next ones slide.
+  // That first build must not serve them. A build costs about 8 iterations; one for every iterate makes 353 in all
+  MFStats f;
+  const bool sliding = runSlope(2, 0.6, 80, 40, lu, f, err, true, 3) == 0 && f.krylovIters + 8 * f.coarseBuilds < 440 &&
+                       f.coarseFallbacks == 0;
+  std::printf("[%s] reuse with friction, shaken: Newton %d, Krylov %d, builds %d, fallbacks %d %s\n", sliding ? "PASS" : "FAIL",
+              f.newtonIters, f.krylovIters, f.coarseBuilds, f.coarseFallbacks, err.c_str());
+  bool rule = true;
+  for (int full = 1; full >= 0; full--) {                  // `mpm tangent`
+    const MFConfig cfg = slopeConfig(full != 0);
+    ScriptedSolver one, two, three;
+    runSlope(1, 0.3, 0, 1, one, m, err, false, 2, cfg);    // one iterate only, to count its cycles
+    two.good = three.good = m.krylovIters;
+    three.bad = 100;
+    err.clear();
+    // the build that was lost makes the next four iterates build their own, and those are all there are
+    MFStats r, q;
+    const bool renewed = runSlope(1, 0.3, 0, 25, two, r, err, false, 2, cfg) == 0 && two.builds == r.newtonIters &&
+                         two.aged > 16 && two.aged < 25 && r.coarseFallbacks == 0 &&
+                         runSlope(1, 0.3, 0, 25, three, q, err, false, 2, cfg) == 0 && three.builds == q.newtonIters &&
+                         three.aged == 2 && q.coarseFallbacks == 0;
+    std::printf("[%s] reuse renewed in a solve, tangent=%s: first iterate %d cycles; aged %d and %d; Newton %d and %d, builds %d and %d,"
+                " fallbacks %d and %d %s\n", renewed ? "PASS" : "FAIL", full ? "full" : "reduced", two.good, two.aged, three.aged,
+                r.newtonIters, q.newtonIters, two.builds, three.builds, r.coarseFallbacks, q.coarseFallbacks, err.c_str());
+    rule = rule && renewed;
+    for (ScheduleDeck d : {AGED_AMPLIFIES, AGED_IDLES, AGED_BETTER_THEN_IDLES, BUILT_IN_A_SOLVE, FIRST_AMPLIFIES}) rule = scheduleCheck(d, full != 0) && rule;
+  }
+  return ok && sliding && rule;
+}
+
 int runCoarseSuite()
 {
   int rc = 0, exact = 0, reduced = 0;
+  for (int nd = 2; nd <= 3; nd++)
+    for (Basis b : {BASIS_GIMP, BASIS_BSPLINE2, BASIS_BSPLINE3})
+      for (FoldDeck deck : {FOLD_FULL, FOLD_FACE, FOLD_ODD_FACE, FOLD_AIR, FOLD_HOLES, FOLD_GAP}) if (!foldCheck(nd, b, deck)) rc = 1;
+  const LooseCase loose[] = {{"clump", BASIS_GIMP, 12, 9, 3.97, 6.05, 6.03, 0.45, 2, 2, 1, 0.0},
+                             {"clump", BASIS_BSPLINE3, 12, 9, 3.97, 6.05, 6.03, 0.45, 2, 2, 1, 0.0},
+                             {"block", BASIS_GIMP, 12, 12, 3.97, 4.05, 6.03, 0.5, 8, 4, 2, 0.0},
+                             {"block", BASIS_BSPLINE2, 12, 12, 3.73, 4.96, 6.11, 0.5, 6, 4, 2, 0.0},
+                             {"shaken", BASIS_BSPLINE2, 12, 12, 3.73, 4.96, 6.11, 0.5, 6, 4, 2, 1.0}};
+  for (const LooseCase &c : loose) if (!looseCheck(c)) rc = 1;
+  if (!reuseCheck()) rc = 1;
   const CoarseCase cases[] = {
       {2, BASIS_GIMP, 1, 0, -2.0, false, true},     {2, BASIS_GIMP, 1, 0, -2.0, true, true},
       {2, BASIS_LINEAR, 0, 0, -2.0, true, true},    {2, BASIS_BSPLINE2, 1, 0, -2.0, true, false},
