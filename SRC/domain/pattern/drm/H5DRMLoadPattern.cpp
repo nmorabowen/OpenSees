@@ -60,6 +60,7 @@
 #include <Element.h>
 #include <ElementIter.h>
 #include <DRMHigherOrderNode.h>   // Ladruno (ADR-88)
+#include <classTags.h>            // Ladruno #1639
 
 
 #define numNodeDOF 3  // Only nodes with 3-dofs per node can be used in DRM... :/
@@ -693,6 +694,11 @@ void H5DRMLoadPattern::do_intitialization()
     while ((element_ptr = element_iter()) != 0)
     {
         int element_tag = element_ptr->getTag();
+        // Ladruno #1639: the elements of an MPM host are no part of the box. Their nodes are the grid of one step: the
+        // fallback below took those within 10 of a station, and later steps then loaded particles that touch nothing
+        const int class_tag = element_ptr->getClassTag();
+        if (class_tag == ELE_TAG_LadrunoMPMPoint || class_tag == ELE_TAG_LadrunoMPMSeamTie)
+            continue;
         const ID& element_nodelist = element_ptr->getExternalNodes();
         int nnodes = element_nodelist.Size();
         DRMHigherOrderNode* higherOrder = dynamic_cast<DRMHigherOrderNode*>(element_ptr);

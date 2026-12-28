@@ -198,6 +198,9 @@ RECIPES = {
     "UniformExcitation": Recipe(
         lambda ops, drv: ops.pattern("UniformExcitation", 9, 1, "-accel", 8)),
     "MultipleSupport": Recipe(lambda ops, drv: ops.pattern("MultipleSupport", 9)),
+    # its file is opened at the first load, which a refusal comes before
+    "H5DRM": Recipe(lambda ops, drv: ops.pattern(
+        "H5DRM", 9, "none.h5drm", 1.0, 1.0, 0.01, 1, *(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0), 0.0, 0.0, 0.0)),
     "fix": Recipe(_mpm("fix", "ymax", "x")),
     "wall": Recipe(_mpm("wall", "ymin", 0.3), deck={"floor": False}),
     "contact": Recipe(_mpm("contact", 1, 2, "-mu", 0.3), deck={"stack": True}),

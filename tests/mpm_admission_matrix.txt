@@ -62,6 +62,8 @@ set traction                honours  refuses  honours  honours  honours     refu
 set plate                   honours  refuses  honours  honours  honours     refuses    refuses
 set UniformExcitation       refuses  refuses  refuses  refuses  refuses     refuses    refuses
 set MultipleSupport         refuses  refuses  refuses  refuses  refuses     refuses    refuses
+# Without a seam. With `mpm seam` the implicit driver honours it: tests/test_ladruno_mpm_h5drm.py
+set H5DRM                   refuses  refuses  refuses  refuses  refuses     refuses    refuses
 
 # ---- grid conditions ----------------------------------------------------------------------------
 set fix                     honours  honours  honours  honours  honours     honours    honours

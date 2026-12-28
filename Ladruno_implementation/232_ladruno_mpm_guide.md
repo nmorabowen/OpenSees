@@ -130,6 +130,7 @@ A value equal to the default is not a setting.
 | `pfix`, `porePressure`, `particlePressure` with no two-phase body | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
 | `pressureBlend` ≠ 1, `pressureCutoff` ≠ 0.05 with no two-phase body | warns | warns | warns | warns | warns | warns | warns |
 | `pattern UniformExcitation`, `MultipleSupport` | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
+| `pattern H5DRM` ¹⁴ | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
 
 ¹ These also depend on where the material is: next list.
 ² It has limits that no message reports: see "Multi-body contact in mode F". The run warns once per
@@ -154,6 +155,10 @@ solver with `-jvp fd`, which builds none.
 above that a matrix-free run refuses (a seam, two-phase bodies) stay refused.
 ¹³ It acts on the particles only, so a model with a seam or a free FE DOF is refused; so is a two-phase body on a
 B-spline basis, whose image pressure at an impervious face cannot follow the record.
+¹⁴ It loads the nodes of finite elements. With `mpm seam` in the assembled implicit driver these nodes are solved
+with the particles, so there it is honoured: the elements around the material carry the motion to it. Particles that
+fill a hole in the ground followed the free field to 1.2 %, with one tied node per grid cell. `pattern DRMLoadPattern`
+(classic Tcl) is refused, with a seam too: nobody has tried it there.
 
 **Checks on where the material is.** They warn once per epoch, except where the list says refused:
 
@@ -1245,6 +1250,8 @@ mpm seam pile -remove
   grid's basis at the node's step-start position (the hat under `linear` and `gimp`, the
   B-spline otherwise, folded at a `fix` face), with the mode-A cutoff (on weights) and the 232f
   renormalisation, so a node near the soil surface ties only to grid nodes that carry mass.
+- **One tied node per cell at least,** where a face of elements holds the soil. With nodes two cells apart the soil hangs
+  on points: a block of 4 cells swayed at half its frequency.
 - **What it carries.** The grid is reset every step, so the tie keeps the accumulated slip s
   (and, under `-enforce al`, the multiplier λ, updated once per step) as the particle keeps its
   stress. Neither is reset when the node changes cells. `-k auto` reads α times the largest

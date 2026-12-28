@@ -206,19 +206,29 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
       " is refused with a two-phase body, a plate or a traction (no tested composition with the u-p"
       " coupling; interface P7 (5))",
       "every driver but route S honours it on single-phase bodies with no plate");
-  std::string quake;
+  std::string quake, h5drm, oldDrm;
   if (Domain *dom = this->getDomain()) {
     LoadPatternIter &pats = dom->getLoadPatterns();
     while (LoadPattern *pat = pats()) {
       const int ct = pat->getClassTag();
-      if (quake.empty() && (ct == PATTERN_TAG_UniformExcitation || ct == PATTERN_TAG_MultiSupportPattern))
-        quake = std::string(ct == PATTERN_TAG_UniformExcitation ? "`pattern UniformExcitation " :
-                                                                  "`pattern MultipleSupport ") +
-                std::to_string(pat->getTag()) + "`";
+      const std::string tag = " " + std::to_string(pat->getTag()) + "`";
+      if (quake.empty() && ct == PATTERN_TAG_UniformExcitation) quake = "`pattern UniformExcitation" + tag;
+      if (quake.empty() && ct == PATTERN_TAG_MultiSupportPattern) quake = "`pattern MultipleSupport" + tag;
+      if (ct == PATTERN_TAG_H5DRM) h5drm = "`pattern H5DRM" + tag;
+      if (ct == PATTERN_TAG_DRMLoadPattern) oldDrm = "`pattern DRMLoadPattern" + tag;
     }
   }
+  const std::string useBase = "use `mpm baseAcceleration <x|y|z> <tsTag>`";
   row(quake.c_str(), !quake.empty(), 0u, 0u, " does not act on the particles",
-      "no MPM driver honours a ground-motion pattern; use `mpm baseAcceleration <x|y|z> <tsTag>`");
+      "no MPM driver honours a ground-motion pattern; " + useBase);
+  // #1639: the domain reduction patterns load the nodes of finite elements. With `mpm seam` (assembled drivers only: its
+  // row above) these nodes are solved with the particles, so H5DRM shakes both. The older pattern was never tried there
+  const std::string feOnly = " loads the nodes of finite elements only, and nothing ties the particles to them";
+  row(h5drm.c_str(), !h5drm.empty(), seamRows.empty() ? 0u : DRV_A, 0u,
+      seamRows.empty() ? feOnly : std::string(" is a motion in time, and a quasi-static step has no inertia"),
+      "it needs `mpm seam` in mode implicit with the assembled solver. Without finite elements " + useBase);
+  row(oldDrm.c_str(), !oldDrm.empty(), 0u, 0u, seamRows.empty() ? feOnly : std::string(" was never tested with `mpm seam`"),
+      "no MPM driver honours it; use `pattern H5DRM` with `mpm seam`, or `mpm baseAcceleration <x|y|z> <tsTag>`");
   // #1639: the base acceleration. The next two depend on the model, not on the driver
   row("`mpm baseAcceleration`", !baseRows.empty(), ALL & ~QS, 0u,
       " has no meaning in mode quasiStatic: its pseudo time would run through the record. For a pseudo-static force"
