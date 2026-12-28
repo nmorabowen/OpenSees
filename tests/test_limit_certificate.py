@@ -5593,6 +5593,227 @@ def test_support_lower_is_repaired_by_an_interior_field_of_its_own(monkeypatch):
     assert len(calls) == 2
 
 
+def inclined_rollers(formulation, noise=0.0):
+    """The block between two rollers of ``vm_roller_tension``, of a frictional soil and turned in space, so that each roller row
+    has three entries. The velocity stretches the block and lies 1e-7 outside its flow cone; the interior field dilates it.
+    Without friction every element would add rows; with it the rows of the rollers are the whole system."""
+    problem, arrays, _, _ = stored("vm_roller_tension", ct.LOWER_ID)
+    problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+    problem["regions"][0].update(criterion="drucker_prager", alpha=0.2)
+    x, turn = arrays["nodes"].copy(), np.linalg.qr(np.random.default_rng(5).standard_normal((3, 3)))[0]
+    turn *= np.linalg.det(turn)
+    arrays["nodes"], arrays["t1"] = x @ turn.T, arrays["t1"] @ turn.T
+    ct.rehashed_problem(problem, arrays)
+    widening = 0.0
+    for _ in range(60):                                                             # theta = 3 sqrt(2) alpha |e| of the rates (0, -c, 1)
+        widening = 1.0 - 0.6 * math.sqrt(2.0 * (widening ** 2 + 1.0 - (1.0 - widening) ** 2 / 3.0))
+    fields = [np.column_stack([0.0 * x[:, 0], rate * x[:, 1], x[:, 2]]) @ turn.T for rate in (-widening - 1e-7, 0.5)]
+    fields[1] += noise * np.random.default_rng(6).standard_normal(x.shape)
+    name = "interior_element_velocity" if formulation == ct.JUMP_ID else "interior_velocity"
+    interior = {name: fields[1][arrays["tets"]] if formulation == ct.JUMP_ID else fields[1], "interior_footing_velocity": NO_FOOTING}
+    return (problem, arrays, *upper_result("vm_roller_tension", problem, arrays, fields[0], NO_FOOTING, formulation, **interior))
+
+
+def weighed_layer(noise=0.0):
+    """The dead-gravity layer, at yield, with the interior field at the multiplier 0.1: 14 of its rows are dependent."""
+    problem, arrays, result, fields = stored("vm_dead_gravity_shear_layer", ct.LOWER_ID)
+    interior = np.zeros_like(fields["sigma"])
+    interior[..., 5] = 0.1 + 0.3 * (1.0 - arrays["nodes"][arrays["tets"][:, :4], 2])
+    interior += noise * np.random.default_rng(6).standard_normal(interior.shape)
+    return (problem, arrays, *lower_result("vm_dead_gravity_shear_layer", problem, arrays, result["value"], fields["sigma"],
+                                           extra_fields={"interior_sigma": interior}, interior_value=0.1))
+
+
+def loaded_bar():
+    """A bar at yield under a dead load, with an interior field: no row is dependent, and its proof is by columns."""
+    problem, arrays = case_problem("vm_tension_dead_load", 0)
+    sigma = np.zeros((len(arrays["tets"]), 4, 6))
+    sigma[..., 0] = ct.S3
+    return (problem, arrays, *lower_result("vm_tension_dead_load", problem, arrays, 0.6 * ct.S3, sigma,
+                                           extra_fields={"interior_sigma": 0.5 * sigma}, interior_value=0.1 * ct.S3))
+
+
+# Repairs by a supplied interior field: the candidate, how the sparse route proves its kappa_eq, the rows it proves
+# dependent, the factorisations up to the end of the first projection, and the sweeps that the interior field needs.
+REPAIRS = {
+    "layer": (lambda: weighed_layer(1e-9), "eigen_normal_rows", 14, 5, 1),
+    "press": (lambda: leaning_press(interior_value=0.3), "eigen_normal_rows", 4, 4, 0),
+    "bar": (loaded_bar, "eigen_normal_columns", 0, 2, 0),
+    "rollers": (lambda: inclined_rollers(ct.CONTROL_ID, 1e-9), "eigen_normal_rows", 0, 3, 1),
+    "rollers, jumps": (lambda: inclined_rollers(ct.JUMP_ID), "eigen_normal_rows", 0, 3, 1),
+}
+
+
+@pytest.mark.parametrize("name", REPAIRS)
+def test_a_repair_takes_one_proof_and_one_more_factorisation(name, monkeypatch):
+    """0.3.2 (17.3 step 5, 17.4 step 4): the interior field is projected and tested, and its scales need no kappa_eq. The proof
+    is made once, for the candidate, and the certificate describes it. The interior field costs one factorisation for all its
+    sweeps, or none by columns. No factor is alive when the next one is built, also when the final scales of an Upper need a
+    proof of their own."""
+    import weakref
+    proofs, factors, projected, alive = [], [], [], weakref.WeakSet()
+    real_proof, real_factor, real_project = lc.Conditioning.__init__, lc.FrontalLDL.__init__, lc.project
+
+    def proved(self, *args, **kwargs):
+        real_proof(self, *args, **kwargs)
+        proofs.append(self)
+
+    def factorised(self, *args, **kwargs):
+        assert not len(alive), "one factorisation in memory at a time"
+        real_factor(self, *args, **kwargs)
+        alive.add(self)
+        factors.append(self.n)
+
+    def project(system, scale, x, zero, solver):
+        assert solver is proofs[0] or (proofs[0]._dense is None and proofs[0]._lu is None), "nor the decomposition of the dense route"
+        out = real_project(system, scale, x, zero, solver)
+        projected.append((type(solver), out[2], len(factors)))
+        return out
+    make, method, dependent, count, sweeps = REPAIRS[name]
+    data = make()
+    monkeypatch.setattr(lc.Conditioning, "__init__", proved)
+    monkeypatch.setattr(lc.FrontalLDL, "__init__", factorised)
+    monkeypatch.setattr(lc, "project", project)
+    dense = certified(*data)
+    assert len(proofs) == 1 and len(projected) == 2 and not factors and dense.method["kappa"]["method"] == "dense_svd"
+    proofs.clear(), projected.clear()
+    outcome = certified(*data, dense_entries_max=0)
+    assert outcome.certificate["checks"]["repair_mu"] > 0.0 and outcome.method["interior_field"]["source"] == "result"
+    assert outcome.certificate["value_certified"] == pytest.approx(dense.certificate["value_certified"], rel=1e-8)
+    one = int(method == "eigen_normal_rows")
+    assert [kind for kind, _, _ in projected] == [lc.Conditioning, lc.InteriorSolver] and projected[1][1] >= sweeps
+    assert [made for _, _, made in projected] == [count, count + one] and len(factors) == count + one
+    proof, = proofs
+    assert proof.method == method and proof.dependent == dependent
+    assert outcome.method["kappa"]["kappa_upper"] == outcome.certificate["checks"]["kappa_eq"] == proof.kappa
+    assert outcome.method["kappa"]["completeness"] == proof.completeness and outcome.method["dependent_rows"]["proofs"] == proof.proofs
+    if data[2]["bound"] == "upper":
+        proofs.clear(), factors.clear()
+        monkeypatch.setattr(lc.Conditioning, "for_scales", lambda self, scale: None)
+        again = certified(*data, dense_entries_max=0)
+        assert len(proofs) == 2 and len(factors) == count + one + 2 and again.certificate["checks"]["kappa_eq"] == proofs[1].kappa
+
+
+@pytest.mark.parametrize("name,formulation,options,method,dependent", [
+    ("vm_plate_shear", ct.LOWER_ID, {}, "dense_svd", 40), ("vm_plate_shear", ct.LOWER_ID, {"dense_entries_max": 0}, "eigen_normal_rows", 40),
+    ("vm_plate_shear", ct.CONTROL_ID, {"dense_entries_max": 0}, "eigen_normal_rows", 40),
+    ("vm_plate_shear", ct.JUMP_ID, {"dense_entries_max": 0}, "eigen_normal_rows", 12),
+    ("upper3d_fixed_phi20", ct.CONTROL_ID, {"dense_entries_max": 0}, "eigen_normal_columns", 0),
+    ("upper3d_fixed_phi20", ct.JUMP_ID, {}, "dense_svd", 0), ("upper3d_fixed_phi20", ct.JUMP_ID, {"dense_entries_max": 0}, "eigen_normal_columns", 0),
+    ("apex face", ct.JUMP_ID, {}, "dense_svd", 0), ("apex face", ct.JUMP_ID, {"dense_entries_max": 0}, "eigen_normal_rows", 0),
+])
+def test_interior_projection_is_the_one_a_proof_of_its_own_would_make(name, formulation, options, method, dependent):
+    """0.3.2: on every route of the first proof, for both bounds and with an apex face, the solver gives the minimum-norm
+    projection in the scales of the interior field: the one of the dense decomposition that these scales get when they are
+    proved themselves, as version 0.3.1 did."""
+    apex = None
+    if name == "apex face":
+        entry, = [item for item in ct.NEGATIVE if item["id"] == "apex_zero_omits_a_condition"]
+        problem, arrays, result, fields, _ = ct.apply_negative(entry)
+    else:
+        problem, arrays = case_problem(name, 1 if name == "vm_plate_shear" else 0)
+    model = lc.Model(problem, arrays)
+    query = lc.Query(model, problem["queries"][0])
+    if formulation == ct.LOWER_ID:
+        system = lc.LowerSystem(model, query)
+        scales = system.scales(1.0, 1.0), system.scales(3.0, 0.02)
+    else:
+        if name == "apex face":
+            apex = lc.apex_zero_entries(model, result, fields)
+            assert len(apex)
+        system = lc.UpperSystem(model, query, formulation, apex)
+        turning = np.zeros(system.n)
+        turning[system.nv:].reshape(-1, 6)[:, 3:] = 50.0
+        turning[0] = 1.0
+        scales = system.scales(np.zeros(system.n)), system.scales(turning)
+    assert not np.any(system.rhs), "so that 0 satisfies the rows, and a field of noise is all departure"
+    zero = lc.literal_zeros(system.enforced, system.rhs)
+    proof = lc.Conditioning(system.enforced, system.rhs, scales[0], zero, **options)
+    assert proof.method == method and proof.dependent == dependent
+    start = 1e-7 * scales[1] * np.random.default_rng(9).standard_normal(system.n)
+    solver = lc.InteriorSolver(system.enforced, scales[1], proof)
+    x, omega, sweeps = lc.project(system, scales[1], start, zero, solver)
+    own, _, _ = lc.project(system, scales[1], start, zero, lc.Conditioning(system.enforced, system.rhs, scales[1], zero))
+    assert omega <= lc.TAU_EQ and sweeps >= 1 and system.move(start, x, scales[1]) > 1e-8
+    assert system.move(x, own, scales[1]) <= 1e-13
+    assert not hasattr(solver, "kappa"), "it proves nothing, and says so"
+    if method == "eigen_normal_rows":
+        proof.factor_bytes_max = 10.0
+        with pytest.raises(MemoryError):
+            lc.InteriorSolver(system.enforced, scales[1], proof).minimum_norm(np.ones(proof.n_rows))
+    other, _, _ = lc.project(system, scales[0], start, zero, lc.Conditioning(system.enforced, system.rhs, scales[0], zero))
+    assert (system.move(other, own, scales[1]) > 1e-10) == (name != "apex face"), "which depends on the scales, unless all are equal"
+
+
+def test_row_left_out_wrongly_keeps_its_residual(monkeypatch):
+    """0.3.2: the interior solver leaves out the rows that the first proof skipped, and omega runs over all rows. A row that is
+    no combination of the others and is left out too makes the interior field invalid; it cannot pass unseen."""
+    data, real = weighed_layer(1e-9), lc.InteriorSolver.__init__
+    left_out = []
+
+    def spoiled(self, matrix, scale, proof):
+        real(self, matrix, scale, proof)
+        keep = self._normal_shift[2]
+        assert len(keep) == proof.n_rows - proof.dependent
+        self._normal_shift = (None, None, np.delete(keep, left_out))
+    monkeypatch.setattr(lc.InteriorSolver, "__init__", spoiled)
+    certified(*data, dense_entries_max=0)
+    for row in (0, 60, 155):
+        left_out[:] = [row]
+        estimate(*data, "interior_field_invalid", dense_entries_max=0)
+
+
+def test_interior_field_needs_no_proof_in_its_own_scales():
+    """0.3.2: rows that only a small scale brings within the rank threshold of one another. No kappa_eq is proved in these
+    scales, and 0.3.1 refused such a run. The field on the rows is what the contract asks for, and that is judged."""
+    import scipy.sparse as sp
+    matrix, rhs, _, zero = near_dependent_block(0.0)
+    column = sp.csr_matrix((np.ones(1), ([59], [0])), shape=(360, 1))
+    matrix = sp.hstack([matrix, column]).tocsr()                              # the dependent row now has an unknown of its own
+    zero, near = np.append(zero, False), np.append(np.ones(360), 1e-7)
+    proof = lc.Conditioning(matrix, rhs, np.ones(361), zero, dense_entries_max=0)
+    assert proof.kappa is not None and proof.dependent == 0
+    own = lc.Conditioning(matrix, rhs, near, zero, dense_entries_max=0)
+    assert own.kappa is None and own.refusal["stage"] == "dependent_rows"
+
+    class System(lc._System):
+        def __init__(self):
+            self.matrix = self.enforced = matrix
+            self.rhs = rhs
+    start = 1e-7 * np.random.default_rng(4).standard_normal(361) * (np.arange(361) >= 60) * (near == 1.0)
+    assert System().omega(start, near) > 1e6 * lc.TAU_EQ
+    x, omega, sweeps = lc.project(System(), near, start, zero, lc.InteriorSolver(matrix, near, proof))
+    assert omega <= lc.TAU_EQ and sweeps >= 1 and System().move(x, start, near) <= T["TOL_PROJECTION_MOVE"]
+
+
+@pytest.mark.parametrize("fault,kind", [(MemoryError("no room"), "capacity"), (RuntimeError("zero pivot"), "conditioning"),
+                                        (np.linalg.LinAlgError("no convergence"), "conditioning")])
+@pytest.mark.parametrize("options", [{}, {"dense_entries_max": 0}])
+def test_interior_solver_that_cannot_be_built_is_a_refusal(options, fault, kind, monkeypatch):
+    """0.3.2 (15.8): the proof of the candidate stands and the solver for the interior field fails: a refusal at the stage
+    ``projection`` that says so, never an estimate."""
+    data, real = weighed_layer(1e-9), lc.MinimumNorm.minimum_norm
+    rows = certified(*data).method["dependent_rows"]
+
+    def fails(*args, **kwargs):
+        raise fault
+
+    def second(self, residual_hat):
+        if isinstance(self, lc.InteriorSolver):
+            monkeypatch.setattr(lc, "_ldl_partial", fails)
+        return real(self, residual_hat)
+    svd, calls = lc.scipy.linalg.svd, []
+    if options:
+        monkeypatch.setattr(lc.MinimumNorm, "minimum_norm", second)
+    else:
+        monkeypatch.setattr(lc.scipy.linalg, "svd", lambda *args, **kwargs: calls.append(1) or (fails() if len(calls) == 2 else svd(*args, **kwargs)))
+    outcome = lc.check(*data, **options)
+    assert outcome.certificate is None and (outcome.refusal["kind"], outcome.refusal["stage"]) == (kind, "projection")
+    assert "of the interior field failed" in outcome.refusal["detail"] and str(fault) in outcome.refusal["detail"]
+    ct.validate_refusal(outcome.refusal, data[0], data[2])
+    assert {key: outcome.refusal["resources"][key] for key in ("n_rows", "n_unknowns")} == {key: rows[key] for key in ("n_rows", "n_unknowns")}
+
+
 def scaled_shear(strength):
     problem, arrays = case_problem("vm_plate_shear")
     problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}

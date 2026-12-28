@@ -1663,7 +1663,41 @@ def _pairwise(terms):
     return terms[0] if terms.shape[0] else np.zeros(terms.shape[1:])
 
 
-class Conditioning:
+class MinimumNorm:
+    """The minimum-norm solver of a reduced, scaled system A_hat (interface 17.3 step 2), as ``project`` uses it.
+
+    It solves with the first of these that is not None: ``_dense``, the kept part of a singular value decomposition, or
+    ``_normal_shift``, the normal matrix of the rows K, its order and K (None for every row), factorised once for all
+    sweeps; and otherwise by LSMR."""
+
+    task = "the minimum-norm correction"        # what a refusal says has failed
+
+    def minimum_norm(self, residual_hat):
+        """The minimum-norm correction of the scaled unknowns for one scaled residual."""
+        if self._dense is not None:
+            u, s, vt = self._dense
+            return vt.T @ ((u.T @ residual_hat) / s)
+        if self._normal_shift is not None:
+            normal, order, keep = self._normal_shift
+            if normal is None:             # not formed yet: that of the kept rows A_K
+                kept = self.a_hat if keep is None else self.a_hat[keep]
+                normal = (kept @ kept.T).tocsc()
+                order = elimination_order(normal)
+                self._normal_shift = (normal, order, keep)
+            if self._lu is None:           # factorised again on first use: only one factorisation is held at a time
+                self._lu = FrontalLDL(normal, order, self.factor_bytes_max)     # positive definite: no shift
+            if keep is None:
+                return self.a_hat.T @ self._lu.solve(residual_hat)
+            # The deleted rows are combinations of the kept ones: the kept rows' correction, checked on all rows after.
+            return self.a_hat[keep].T @ self._lu.solve(residual_hat[keep])
+        return spla.lsmr(self.a_hat, residual_hat, atol=1e-15, btol=1e-15, conlim=1e14, maxiter=20 * max(self.a_hat.shape))[0]
+
+    def release(self):
+        """Drop the factor or the decomposition after its last use, so that the next one does not stand beside it."""
+        self._dense, self._lu = None, None
+
+
+class Conditioning(MinimumNorm):
     """The reduced, scaled system A_hat of interface 17.1 (amendment 1): a proved bound on its conditioning, the
     proofs of its dependent rows, and its minimum-norm solver.
 
@@ -2208,25 +2242,39 @@ class Conditioning:
         self.grey = math.sqrt(value)
         return True
 
+
+class InteriorSolver(MinimumNorm):
+    """The minimum-norm correction for the interior field of a repair, in that field's own scales (interface 17.3 step 5 and
+    17.4 step 4). It proves nothing and has no kappa, because nothing rests on the conditioning in these scales: the interior
+    field is judged by its omega over every row, its move and its admissibility, and the blend by the recheck.
+
+    From ``proof``, the Conditioning of the field to repair, it takes the rows that are combinations of the others: scaling
+    the unknowns does not change which they are. A row left out wrongly keeps its residual, and omega shows it. The route is
+    that of the proof:
+
+    * dense: a decomposition of its own, without the singular values at or below TOL_RANK of the largest;
+    * by rows: one factorisation of A_K A_K^T, with K the rows that the proof kept, or all of them;
+    * by columns: every row counts, and LSMR, because rows that share unknowns would fill A_hat A_hat^T."""
+
+    task = "the minimum-norm correction of the interior field"
+
+    def __init__(self, matrix, scale, proof):
+        self.rows, self.cols, self.scale, self.n_rows = proof.rows, proof.cols, scale[proof.cols], proof.n_rows
+        self.total_rows, self.total_unknowns, self.nnz = proof.total_rows, proof.total_unknowns, proof.nnz
+        self.factor_bytes_max, self.dense = proof.factor_bytes_max, proof.method == "dense_svd"
+        self._dense, self._lu = None, None
+        self._normal_shift = None if proof._normal_shift is None else (None, None, proof._normal_shift[2])
+        if self.n_rows:
+            reduced = (matrix[self.rows][:, self.cols] @ sp.diags(self.scale)).tocsr()
+            self.row_max = abs(reduced).max(axis=1).toarray().reshape(-1)
+            self.a_hat = (sp.diags(1.0 / self.row_max) @ reduced).tocsr()
+
     def minimum_norm(self, residual_hat):
-        """The minimum-norm correction of the scaled unknowns for one scaled residual."""
-        if self._dense is not None:
-            u, s, vt = self._dense
-            return vt.T @ ((u.T @ residual_hat) / s)
-        if self._normal_shift is not None:
-            normal, order, keep = self._normal_shift
-            if normal is None:             # proved on A_hat A_hat^T; the correction solves on the kept rows A_K
-                kept = self.a_hat[keep]
-                normal = (kept @ kept.T).tocsc()
-                order = elimination_order(normal)
-                self._normal_shift = (normal, order, keep)
-            if self._lu is None:           # factorised again on first use: only one factorisation is held at a time
-                self._lu = FrontalLDL(normal, order, self.factor_bytes_max)     # positive definite: no shift
-            if keep is None:
-                return self.a_hat.T @ self._lu.solve(residual_hat)
-            # The deleted rows are combinations of the kept ones: the kept rows' correction, checked on all rows after.
-            return self.a_hat[keep].T @ self._lu.solve(residual_hat[keep])
-        return spla.lsmr(self.a_hat, residual_hat, atol=1e-15, btol=1e-15, conlim=1e14, maxiter=20 * max(self.a_hat.shape))[0]
+        if self.dense and self._dense is None:          # here and not before: whatever fails is a refusal of ``_correction``
+            u, s, vt = scipy.linalg.svd(self.a_hat.toarray(), full_matrices=False)
+            keep = s > TOLERANCES["TOL_RANK"] * s[0]
+            self._dense = u[:, keep], s[keep], vt[keep]
+        return super().minimum_norm(residual_hat)
 
 
 CAPACITY_OPTIONS = ("dense_entries_max", "sparse_rows_max", "block_entries_max", "feasibility_dense_unknowns", "factor_bytes_max")
@@ -2759,7 +2807,7 @@ def _correction(conditioning, residual):
         return conditioning.scale * conditioning.minimum_norm(residual / conditioning.row_max)
     except (MemoryError, RuntimeError, ArithmeticError, np.linalg.LinAlgError) as error:
         raise CapacityRefusal({"kind": "capacity" if isinstance(error, MemoryError) else "conditioning", "stage": "projection",
-                               "detail": f"the minimum-norm correction failed: {type(error).__name__}"
+                               "detail": f"{conditioning.task} failed: {type(error).__name__}"
                                          + (f" ({error})" if str(error) else "")}, _resources(conditioning)) from error
 
 
@@ -3960,6 +4008,7 @@ def _check_lower(run, model, query, result, arrays, final_check):
         # Step 2: exact affine projection, and which evaluation measures what it leaves open.
         x, _, run.report["refinement_sweeps"] = project(system, scale, x, zero, conditioning)
         x = measure.choose(x)
+        conditioning.release()
         run.record_measure(measure, system.omega(x, scale))
         checks["projection_move"] = system.move(x, start, scale)
         if not checks["projection_move"] <= t["TOL_PROJECTION_MOVE"]:
@@ -3974,7 +4023,7 @@ def _check_lower(run, model, query, result, arrays, final_check):
         checks["repair_mu"] = 0.0
         if not np.all(g <= -clearance):
             target = 2.0 * clearance
-            interior = _lower_interior(run, model, query, system, zero, result, arrays)
+            interior = _lower_interior(run, model, query, system, zero, result, arrays, conditioning)
             if isinstance(interior, str):
                 return run.stop(interior)
             g_int = cone(interior)
@@ -4015,8 +4064,9 @@ def _check_lower(run, model, query, result, arrays, final_check):
     return run.passed() if final_check else run.finish([])
 
 
-def _lower_interior(run, model, query, system, zero, result, arrays):
-    """The strictly admissible field of interface 17.3 step 5, projected, or a reason code."""
+def _lower_interior(run, model, query, system, zero, result, arrays, conditioning):
+    """The strictly admissible field of interface 17.3 step 5, projected with its own scales, or a reason code.
+    ``conditioning`` is the proof for the field to repair; the interior field needs none."""
     t = TOLERANCES
     homogeneous = not np.any(model.region_b0) and not np.any(model.t0) and not np.any(query.f0)
     if homogeneous and np.all(model.region_k > 0.0):
@@ -4033,7 +4083,7 @@ def _lower_interior(run, model, query, system, zero, result, arrays):
     if not query.is_ray and not abs(system.value(start) - value) <= t["TOL_VALUE_MATCH"] * abs(value):
         return "interior_field_invalid"
     scale = system.scales(s_ref, value)
-    x, omega, _ = project(system, scale, start, zero, _conditioning(system, scale, zero, run.options))
+    x, omega, _ = project(system, scale, start, zero, InteriorSolver(system.enforced, scale, conditioning))
     if not (system.move(x, start, scale) <= t["TOL_PROJECTION_MOVE"] and omega <= TAU_EQ):
         return "interior_field_invalid"
     return x
@@ -4076,6 +4126,7 @@ def _check_upper(run, model, query, result, arrays, final_check):
     else:
         # Step 2: exact affine projection.
         x, checks["omega_eq"], run.report["refinement_sweeps"] = project(system, scale, x, zero, conditioning)
+        conditioning.release()
         checks["projection_move"] = system.move(x, start, scale)
         if not checks["projection_move"] <= t["TOL_PROJECTION_MOVE"]:
             return run.stop("projection_move_too_large")
@@ -4089,7 +4140,7 @@ def _check_upper(run, model, query, result, arrays, final_check):
         checks["repair_mu"] = 0.0
         repair = (state.signed > t["TOL_CONE_MARGIN"] * state.kind_scale) & ~state.in_z
         if np.any(repair):
-            interior = _upper_interior(run, state, system, zero, arrays, name, repair)
+            interior = _upper_interior(conditioning, state, system, zero, arrays, name, repair)
             if isinstance(interior, str):
                 return run.stop(interior)
             x_int, signed_int = interior
@@ -4137,9 +4188,9 @@ def _check_upper(run, model, query, result, arrays, final_check):
     return run.passed() if final_check else run.finish([])
 
 
-def _upper_interior(run, state, system, zero, arrays, name, repair):
-    """The relative-interior field of interface 17.4 step 4, projected and checked, or a reason code. ``state`` is that of
-    the field to repair."""
+def _upper_interior(conditioning, state, system, zero, arrays, name, repair):
+    """The relative-interior field of interface 17.4 step 4, projected with its own scales and checked, or a reason code.
+    ``conditioning`` and ``state`` are those of the field to repair; the interior field needs no proof of its own."""
     t = TOLERANCES
     if f"interior_{name}" not in arrays:
         return "no_admissible_correction"
@@ -4148,7 +4199,7 @@ def _upper_interior(run, state, system, zero, arrays, name, repair):
     if not own.in_range(own.value):                       # the ranges of 19.6.1, an undefined value included
         return "interior_field_invalid"
     scale = system.scales(start)
-    x, omega, _ = project(system, scale, start, zero, _conditioning(system, scale, zero, run.options))
+    x, omega, _ = project(system, scale, start, zero, InteriorSolver(system.enforced, scale, conditioning))
     if not (system.move(x, start, scale) <= t["TOL_PROJECTION_MOVE"] and omega <= TAU_EQ):
         return "interior_field_invalid"
     own = UpperState(state.model, system, state.query, x)
