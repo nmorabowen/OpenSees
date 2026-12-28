@@ -50,11 +50,9 @@ _DIST = str(_WT / "dist" / "bin")
 if not os.path.isfile(os.path.join(_DIST, "opensees.pyd")):
     pytest.skip(f"worktree engine not built: {_DIST}", allow_module_level=True)
 
-from _engine import bind_worktree_engine  # noqa: E402
-ops = bind_worktree_engine(_DIST)
-
 sys.path.insert(0, str(_HERE))
 import wp135_pdmy_decks as W  # noqa: E402
+import _mkl_cnr as C  # noqa: E402
 
 pytestmark = [pytest.mark.zone_a]
 
@@ -65,18 +63,16 @@ PDMY = ["PressureDependMultiYield", "PressureDependMultiYield02",
 
 def _scenario(name, timeout=120.0):
     """Run one scenario in a child interpreter; never hangs the session."""
+    # MKL pinned to its reproducible path (tests/_mkl_cnr.py): the crossing
+    # step H1 reads moves with MKL's per-CPU kernel otherwise.
     t0 = time.perf_counter()
     try:
-        r = subprocess.run(
-            [sys.executable, "-S", str(_HERE / "wp135_pdmy_decks.py"), _DIST, "run", name],
-            capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        res, out = C.python_child(_HERE / "wp135_pdmy_decks.py", _DIST, "run", name,
+                                  timeout=timeout)
     except subprocess.TimeoutExpired:
         pytest.fail(f"{name}: still inside analyze() after {timeout:.0f} s "
                     "(the pre-WP-135 substep grind)")
-    out = (r.stdout or "") + (r.stderr or "")
-    line = [ln for ln in out.splitlines() if ln.startswith("RESULT ")]
-    assert r.returncode == 0 and line, out[-3000:]
-    return json.loads(line[-1][7:]), out, time.perf_counter() - t0
+    return res, out, time.perf_counter() - t0
 
 
 # ---------------------------------------------------------------- H1
@@ -124,9 +120,12 @@ def test_h4_step_cutting_takes_the_pair_past_the_crossing():
 
 # ---------------------------------------------------------------- B1
 def test_b1_pdmy01_02_byte_identical_to_unmodified_build():
+    # In a child with MKL pinned (tests/_mkl_cnr.py): the baseline is
+    # MKL's reproducible path, which an in-process run cannot select.
     base = json.loads((_HERE / "wp135_pdmy_byteid_baseline.json").read_text())
     assert set(base) == set(W.CASES)
-    for name, fn in W.CASES.items():
-        got = W.to_hex(fn(ops))
+    allgot, _, _ = _scenario("byteid")
+    for name in W.CASES:
+        got = allgot[name]
         assert got["n"] == base[name]["n"], name
         assert got == base[name], f"{name}: not byte-identical to the unmodified build"
