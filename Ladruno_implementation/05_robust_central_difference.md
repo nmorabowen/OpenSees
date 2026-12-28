@@ -169,8 +169,12 @@ It does **not** solve for `a₀` — Δt is unset and the SOE is unfactored ther
   limit and warns once when `dt` exceeds it and the limit is smaller than the one last reported
   — or each time with `-verbose`, surviving `revertToLastStep()`, without touching `-recompute`'s
   step counter; the first step that is compared uses the mark up, also when the solution then
-  refuses that step. Any mismatch (`reset`, `restore`, `setNodeVel`, new node, removed `fix`, or a
-  prior failed step) starts anew via the starter.
+  refuses that step. `ladrunoDomainRestored()` (inherited by `CentralDifferenceSMS` and
+  `CentralDifferenceSMSConsistent`) clears `firstStep`, `dt_old`, `hasLastCommitted`, and
+  `eqnByNode` (and calls the base version) so `restore`, `reset`, and `InitialStateAnalysis off`
+  always start anew via the starter — even when restored `(u, v)` match the prior commit or
+  `initialize` sits between `restore` and `analyze`. Any other mismatch (`setNodeVel`, new node,
+  removed `fix`, or a prior failed step) likewise starts anew via the starter.
   **Limits:** (a) parallel systems of equations (`MumpsParallel`, `MPIDiagonal`, `Distributed*`,
   `Petsc`) always start anew so ranks never diverge on the collective starter solve; (b)
   `-projectICs` starts the model anew with `rigidLink beam` and with any tie added during the

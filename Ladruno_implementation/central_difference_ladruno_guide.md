@@ -421,7 +421,11 @@ restored and `firstStep` stays `false` (so mid-run model changes do not restart
 the leap-frog scheme; `CentralDifferenceSMS` and
 `CentralDifferenceSMSConsistent` inherit this). A fresh start is the default
 (cleared before `seedFromCommitted()`/`enforceIC()` so any early error exit
-leaves a fresh start). Otherwise (`reset`, `restore`, `setNodeVel`, new node,
+leaves a fresh start). `ladrunoDomainRestored()` (inherited by the two SMS
+subclasses) clears `firstStep`, `dtOld`, `hasLastCommitted`, and `eqnByNode`
+(and calls the base version) so `restore`, `reset`, and
+`InitialStateAnalysis off` always start anew — including across
+`restore -> initialize -> analyze`. Otherwise (`setNodeVel`, new node,
 removed `fix`, or a prior failed step), `firstStep = true` starts the whole
 model anew. **Limits:** parallel systems of equations always start anew (to
 prevent collective-solve hangs); `-projectICs` starts the model anew with

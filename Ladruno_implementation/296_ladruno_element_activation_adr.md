@@ -104,19 +104,13 @@ user's: `fix`/`sp`/`equalDOF`, `eleLoad` (Domain::addElementalLoad calls
 `domainChange()`), a load pattern carrying SPs, `wipeAnalysis`, new nodes or
 elements. A plain pattern of nodal loads, `remove loadPattern` without SPs,
 and `loadConst` do not (verified in `Domain.cpp`). Under WP-1528 (R2, `#1592`), `reset`
-and `InitialStateAnalysis off` now dispatch in three groups when no static
-analysis is active: nothing after `reset` for integrators already right when
-reverted (`Newmark`, `LadrunoHHT`, `LadrunoGeneralizedAlpha`, `KRAlphaExplicit`
-— which do get `domainChange()` after `InitialStateAnalysis off`, because that
-command does not call `integrator->revertToStart()`), a one-line rebuild
-warning with no domain change for the thirteen multi-step/TP integrators (`TRBDF2`,
-`TRBDF3`, `BackwardEuler`, `Houbolt`, `ParkLMS3`, `HHT_TP`, `HHTGeneralized_TP`,
-`AlphaOS_TP`, `AlphaOSGeneralized_TP`, `HHTGeneralizedExplicit_TP`,
-`HHTHSIncrReduct_TP`, `HHTHSIncrLimit_TP`, `HHTHSFixedNumIter_TP`), both an
-announced change and the warning for `HHTExplicit_TP`, and an analysis-only
-change (without moving `dbGeoTag`) for all other transient integrators (which
-opens a new MPCO stage per announced change, while `.ladruno` keeps one stage).
-Static analyses remain unaffected after both commands. Recorded as a quirk.
+and `InitialStateAnalysis off` still do not move the Domain stamp (so `recorder mpco`
+and `recorder ladruno` keep a single stage and `save -> reset/InitialStateAnalysis off -> restore`
+stays in place); when a transient analysis is active, they call
+`DirectIntegrationAnalysis::ladrunoDomainRestored(1, false)` (after
+`integrator->revertToStart()` for `reset`), with no warning printed, so every
+transient integrator repeats the first run bit for bit. Static analyses remain
+unaffected after both commands. Recorded as a quirk.
 
 **D3 — Orphan DOFs get a diagonal-only stamp.** A node whose every attached
 element is inactive has an all-zero row: the system is singular (PARDISO

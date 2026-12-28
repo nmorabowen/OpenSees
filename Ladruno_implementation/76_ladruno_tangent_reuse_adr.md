@@ -465,11 +465,9 @@ some fork model can actually opt in, which §3 makes unlikely.
   `region -rayleigh` and modal damping never reach it (§4.1) — so the
   [[LEDGER_quirks]] warning survives the fix and must keep saying so.
   *(Follow-up, WP-1528 / #1589: `ModifiedNewton` and `ExpressNewton` now override
-  `domainChanged()` to re-arm `factorOnce` from `2` to `1` on every announced
-  change — so after `reset` not for `Newmark`, `LadrunoHHT`,
-  `LadrunoGeneralizedAlpha`, and `KRAlphaExplicit`, and after neither `reset`
-  nor `InitialStateAnalysis off` for the thirteen integrators that only print
-  the rebuild warning; the non-topology scope limit above still applies.)*
+  `domainChanged()` alongside WP-1505's `ladrunoDomainRestored()` to re-arm
+  `factorOnce` from `2` to `1` on every domain change, `reset`, `InitialStateAnalysis off`,
+  and `restore`; the non-topology scope limit above still applies.)*
 - Pair it with an **additive one-time warning** on the vanilla `-factoronce` path: R4
   widened the population that can reach the staleness trap, and a fork class does not
   help users who do not know it exists. Note the failure mode is solver-dependent and

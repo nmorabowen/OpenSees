@@ -239,10 +239,11 @@ suppress inertia in the residual).
 - `domainChanged()` — allocate/seed state, preserve `(Vhalf, Aprev, dtOld, prevKE, cflStepCount)`
   across mid-run model changes on serial systems of equations when every free direction's
   committed `(u, v)` matches the last committed step bit for bit (defaulting to fresh start
-  before `seedFromCommitted()`/`enforceIC()`, starting anew on parallel SOEs, `reset`,
-  `restore`, `setNodeVel`, new free DOFs, `-projectICs` with `rigidLink beam` or any tie added
-  during the run, partial-tie add/remove under `Transformation`, or a failed step — WP-1528 R1,
-  `#1591`; note that when forces or masses jump at a kept change the velocity misses `dt/2`
+  before `seedFromCommitted()`/`enforceIC()`, overriding `ladrunoDomainRestored()` — inherited
+  by the two SMS subclasses — so `restore`, `reset`, and `InitialStateAnalysis off` always start
+  anew including across `restore -> initialize -> analyze`, and starting anew on parallel SOEs,
+  `setNodeVel`, new free DOFs, `-projectICs` with `rigidLink beam` or any tie added during the
+  run, partial-tie add/remove under `Transformation`, or a failed step — WP-1528 R1, `#1591`; note that when forces or masses jump at a kept change the velocity misses `dt/2`
   times the acceleration jump once per change and keeps that error, and `modalDamping` with
   equation reordering still drifts in `setupModal()`, `#1594`), and run the $\Delta t_{cr}$
   eigensolve unconditionally (so the query is valid pre-analyze).
