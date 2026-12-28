@@ -117,16 +117,16 @@ the retained shear acts (#1543), and the native law takes the side of a small co
 
 ## On a wall
 
-The shell option `-drillingNL` hides the comparison. It forms a damage from the ratio of two round-off errors
-(#1415), so the wrapper does not repeat itself either. The 400-shell wall of the profiling deck `d6a`, 17 steps of 0.25 mm,
-largest relative difference of the base shear over the steps:
+The native law gives the base shear of the wrapper to nine digits, with either drilling. The 400-shell wall of the profiling deck
+`d6a`, 17 steps of 0.25 mm, largest relative difference of the base shear over the steps:
 
-| Drilling | wrapper against itself, preload x (1 + 1e-10) and x (1 + 1e-6) | native against wrapper |
-|---|---|---|
-| `-drillingNL` | 3e-3 | 2e-3 |
-| linear | 3e-7 | 4e-12 |
+| Drilling | wrapper against itself, preload x (1 + 1e-10) | x (1 + 1e-6) | native against wrapper |
+|---|---|---|---|
+| `-drillingNL` | 3e-11 | 3e-7 | 4e-10 |
+| linear | 3e-11 | 3e-7 | 4e-12 |
 
-To compare two runs digit by digit, leave `-drillingNL` out.
+Before WP-1499 the option `-drillingNL` hid the comparison: it formed a damage from the ratio of two round-off errors (#1415), so
+the wrapper was 3e-3 from itself and 2e-3 from the native law. To compare two runs of an older build digit by digit, leave it out.
 
 ## On a building
 
