@@ -2158,12 +2158,20 @@ resetModel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
 {
 	theDomain.revertToStart();
 
+	int reverted = 0;
 	if (theTransientIntegrator != 0) {
-		theTransientIntegrator->revertToStart();
+		reverted = theTransientIntegrator->revertToStart();
 	}
-	// Ladruno (WP-1528 R2): signal a kept transient analysis after revertToStart().
+	// Ladruno (WP-1528 R2): signal a kept transient analysis after revertToStart();
+	// print the unimplemented-revertToStart line only when no transient analysis got the signal.
+	bool signaled = false;
 	if (theStaticAnalysis == 0 && theTransientAnalysis != 0) {
 		theTransientAnalysis->ladrunoDomainRestored(1, false);
+		signaled = true;
+	}
+	if (reverted < 0 && !signaled) {
+		opserr << "ERROR: revertToStart() method not yet implemented " << endln
+		       << " for the chosen type of integrator. " << endln;
 	}
 	
 	return TCL_OK;

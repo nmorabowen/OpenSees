@@ -756,11 +756,14 @@ int CentralDifferenceLadruno::revertToStart(void)
     return 0;
 }
 
-// Ladruno (WP-1528 R1): after `restore`, `reset`, or `InitialStateAnalysis off`,
+// Ladruno (WP-1528 R1): after `restore` (when the restored state differs from
+// the current committed state), `reset`, or `InitialStateAnalysis off`,
 // the next setup must start anew via the first-step starter (never keeping the
-// prior run's half-step velocity). Clearing firstStep and hasLastCommitted here
-// also closes `restore -> initialize -> analyze`, where `initialize` calls
-// commit() before any newStep(). Inherited by CentralDifferenceSMS and
+// prior run's half-step velocity). When nothing was committed since that save
+// or restore, `ladrunoDomainRestored` is not called and the run goes on with
+// its digits. Clearing firstStep and hasLastCommitted here also closes
+// `restore -> initialize -> analyze`, where `initialize` calls commit() before
+// any newStep(). Inherited by CentralDifferenceSMS and
 // CentralDifferenceSMSConsistent.
 void CentralDifferenceLadruno::ladrunoDomainRestored(void)
 {

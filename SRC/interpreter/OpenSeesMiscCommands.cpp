@@ -1392,7 +1392,7 @@ int OPS_convertTextToBinary()
     return textToBinary(inputFile, outputFile);
 }
 
-extern void OPS_LadrunoAfterRevertToStart(void);   // Ladruno (WP-1528 R2)
+extern bool OPS_LadrunoAfterRevertToStart(void);   // Ladruno (WP-1528 R2)
 
 int OPS_InitialStateAnalysis()
 {
