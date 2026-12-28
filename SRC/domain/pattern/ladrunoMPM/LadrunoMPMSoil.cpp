@@ -346,6 +346,16 @@ LadrunoMPMPattern::stressNotBack(const NDMaterial *m) const
          (isDruckerPragerTag(m->getClassTag()) || m->getClassTag() == ND_TAG_LadrunoJ2);
 }
 
+// #1578: no record of a material carries the tangent of its last step. Between a restore and the next step
+// LadrunoHS and LadrunoSANISAND have their stress, but like the two above they answer the elastic tangent.
+bool
+LadrunoMPMPattern::tangentNotBack(const NDMaterial *m) const
+{
+  return restoredSinceStep && stepped && !hostSendsMaterials() && m != 0 &&
+         m->getClassTag() != ND_TAG_ElasticIsotropicPlaneStrain2d &&
+         m->getClassTag() != ND_TAG_ElasticIsotropicThreeDimensional;
+}
+
 // D16: sigma_zz. 3D: the particle's sig[2]. Plane strain: the material's getStressZZ()
 // (an in-plane rotation leaves it invariant); the Q2 offset has no zz component.
 int
@@ -398,7 +408,12 @@ LadrunoMPMPattern::particleResponse(const std::vector<std::string> &args, bool s
     else for (int k = 0; k < d.Size(); k++) out.push_back(d(k));
     delete r;
   }
-  if (answered && !sizeOnly && std::any_of(mats.begin(), mats.end(), [this](NDMaterial *m) { return stressNotBack(m); }))
+  if (answered && !sizeOnly && (args[0] == "tangent" || args[0] == "Tangent") &&
+      std::any_of(mats.begin(), mats.end(), [this](NDMaterial *m) { return tangentNotBack(m); }))
+    opserr << "WARNING mpm particleResponse -- no step since the restore: the materials do not save their tangent,"
+              " which reads as elastic until the next step\n";
+  else if (answered && !sizeOnly &&
+           std::any_of(mats.begin(), mats.end(), [this](NDMaterial *m) { return stressNotBack(m); }))
     opserr << "WARNING mpm particleResponse -- no step since the restore: DruckerPrager and LadrunoJ2 do not save"
               " their stress, strain and tangent, which read as 0 or elastic until the next step (`mpm particleData"
               " sig` has the stress)\n";

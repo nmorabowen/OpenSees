@@ -1324,9 +1324,8 @@ LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err)
   for (int p = 0; p < N; p++) {
     NDMaterial *m = (p < (int)mats.size()) ? mats[p] : 0;
     if (m == 0) { err = "particle " + std::to_string(p) + " has no material"; return -1.0; }
-    if (stressNotBack(m)) {                         // #1578
-      err = "no step since the restore, and DruckerPrager and LadrunoJ2 do not save their tangent:"
-            " ask again after the next step";
+    if (tangentNotBack(m)) {                        // #1578
+      err = "no step since the restore, and the materials do not save their tangent: ask again after the next step";
       return -1.0;
     }
     double gap = 0.0;
