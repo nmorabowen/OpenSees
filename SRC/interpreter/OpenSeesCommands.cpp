@@ -2604,7 +2604,7 @@ int OPS_eigenAnalysis()
     return 0;
 }
 
-// Ladruno (WP-1528 R2 B3): expose active transient integrator classTag to
+// Ladruno (WP-1528 R2): expose active transient integrator classTag to
 // OpenSeesMiscCommands.cpp (OPS_InitialStateAnalysis) without widening headers.
 // Only reports a tag when NO static analysis is active (the transient integrator
 // pointer stays set after `analysis Static` without wipeAnalysis).
@@ -2627,7 +2627,7 @@ int OPS_resetModel()
     if (theTransientIntegrator != 0) {
 	theTransientIntegrator->revertToStart();
     }
-    // Ladruno (WP-1528 R2 B3): three-group post-revertToStart dispatch when no
+    // Ladruno (WP-1528 R2): three-group post-revertToStart dispatch when no
     // static analysis is in use.
     if (theDomain != 0) {
 	theDomain->ladrunoAfterRevertToStart(
@@ -3823,7 +3823,7 @@ int OPS_restore()
 	return -1;
     }
 
-    // Ladruno (WP-1528 R3 B5): warn when restore runs with a kept transient
+    // Ladruno (WP-1528 R3): warn when restore runs with a kept transient
     // analysis whose integrator domainChange() does not repair.
     Domain* theDomain = OPS_GetDomain();
     if (theDomain != 0 && cmds->getStaticAnalysis() == 0 &&

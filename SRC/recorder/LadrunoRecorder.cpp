@@ -980,7 +980,7 @@ unsigned long long LadrunoRecorder::topologyFingerprint() const
 		Node* n = 0;
 		while ((n = it()) != 0) {
 			const unsigned long long ser = n->getLadrunoSerial();
-			if (ser == 0ULL) return 0ULL;   // WP-1528 R4 A4: unstamped object -> always rebuild
+			if (ser == 0ULL) return 0ULL;   // WP-1528 R4: unstamped object -> always rebuild
 			mix((unsigned long long)(long long)n->getTag());
 			mix(ser);
 		}
@@ -990,7 +990,7 @@ unsigned long long LadrunoRecorder::topologyFingerprint() const
 		Element* e = 0;
 		while ((e = it()) != 0) {
 			const unsigned long long ser = e->getLadrunoSerial();
-			if (ser == 0ULL) return 0ULL;   // WP-1528 R4 A4: unstamped object -> always rebuild
+			if (ser == 0ULL) return 0ULL;   // WP-1528 R4: unstamped object -> always rebuild
 			mix((unsigned long long)(long long)e->getTag());
 			mix(ser);
 		}
@@ -1000,7 +1000,7 @@ unsigned long long LadrunoRecorder::topologyFingerprint() const
 		Pressure_Constraint* pc = 0;
 		while ((pc = it()) != 0) {
 			const unsigned long long ser = pc->getLadrunoSerial();
-			if (ser == 0ULL) return 0ULL;   // WP-1528 R4 A4: unstamped object -> always rebuild
+			if (ser == 0ULL) return 0ULL;   // WP-1528 R4: unstamped object -> always rebuild
 			mix((unsigned long long)(long long)pc->getTag());
 			mix(ser);
 		}

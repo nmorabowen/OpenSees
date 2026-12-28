@@ -313,7 +313,7 @@ static inline double cdl_reported(double damped, double undamped)
     return undamped;
 }
 
-// Ladruno (WP-1528 R1 B1): detect parallel systems of equations from the SOE
+// Ladruno (WP-1528 R1): detect parallel systems of equations from the SOE
 // classTag (not an MPI build flag alone). With a parallel SOE, ranks hold
 // different local node subsets and deciding canPreserve per rank would desync
 // the collective starter solve and hang; always start anew on parallel SOEs.
@@ -361,7 +361,7 @@ int CentralDifferenceLadruno::domainChanged()
     // resizing/reseeding so we can compare every free direction's committed (u, v)
     // against the last committed state using eqnByNode (which still holds the old
     // equation numbering). Only runs on an actual domainChanged() — zero cost in commit().
-    // Parallel SOEs always start anew (B1).
+    // Parallel SOEs always start anew.
     const bool parallelSOE = cdl_isParallelSOE(theLinSOE);
     const double savedDtOld = dtOld;
     const bool tryPreserve =
@@ -375,7 +375,7 @@ int CentralDifferenceLadruno::domainChanged()
         oldAprev = *Aprev;
     }
 
-    // Ladruno (WP-1528 R1 A3): default to a fresh start BEFORE seedFromCommitted()
+    // Ladruno (WP-1528 R1): default to a fresh start BEFORE seedFromCommitted()
     // and enforceIC() so any early return (e.g. enforceIC violation -> -1, or OOM)
     // never leaves full-step v_n sitting in Vhalf with firstStep == false.
     firstStep = true;
@@ -599,7 +599,7 @@ int CentralDifferenceLadruno::domainChanged()
     }
     if (!canPreserve && compute_critical_timestep == 2)   // recompute cadence: mark fresh-needed
         compute_critical_timestep = 1;
-    // Ladruno (WP-1528 R1 B2/G2): only with -cfl, mark the next newStep() to
+    // Ladruno (WP-1528 R1): only when dt_cr checking is active, mark the next newStep() to
     // compare deltaT against the new limit (whether the state was kept or not)
     // without touching -recompute's step count.
     if (compute_critical_timestep != 0)
@@ -726,7 +726,7 @@ int CentralDifferenceLadruno::revertToLastStep(void)
     firstStep = true;
     dtOld = 0.0;
     hasLastCommitted = false;
-    // Ladruno (WP-1528 R1 G2): keep an unreported cflWarnPending across a
+    // Ladruno (WP-1528 R1): keep an unreported cflWarnPending across a
     // refused step so the next valid step still checks dt against the new limit.
     updateCount = 0;
     prevKE = committedPrevKE;                     // keep the -divergence breaker armed
@@ -870,7 +870,7 @@ int CentralDifferenceLadruno::newStep(double _deltaT)
                 cflLastReportedLimit = dt_cr;
             }
         } else if (cflWarnPending) {
-            // Ladruno (WP-1528 R1 G2): -cfl without -verbose after a non-first
+            // Ladruno (WP-1528 R1): dt_cr check without -verbose after a non-first
             // change whose limit fell below the last reported limit.
             const double effLim = (smsEffectiveLimit > 0.0) ? smsEffectiveLimit : dt_cr;
             if (effLim > 0.0 && deltaT > effLim && effLim < cflLastReportedLimit) {
@@ -890,7 +890,7 @@ int CentralDifferenceLadruno::newStep(double _deltaT)
         cflFirstComputation = false;
         cflWarnPending = false;
     } else if (cflWarnPending && compute_critical_timestep != 0) {
-        // Ladruno (WP-1528 R1 B2/G2): only with -cfl, compare deltaT against the
+        // Ladruno (WP-1528 R1): only when dt_cr checking is active, compare deltaT against the
         // new limit just computed in domainChanged() without touching -recompute's
         // step count. Print when dt > limit and limit < last reported (or every
         // time with -verbose).
@@ -1164,7 +1164,7 @@ int CentralDifferenceLadruno::commit(void)
     if (rc < 0)
         return rc;
 
-    // Ladruno (WP-1528 R1 & R5, G1): record the committed step size and mark
+    // Ladruno (WP-1528 R1 & R5): record the committed step size and mark
     // that Ut, Vfull, Vhalf, Aprev hold the last committed state ONLY when an
     // actual step ran (firstStep == false; `initialize` calls commit() with no
     // step and must not arm preservation or dtOld).

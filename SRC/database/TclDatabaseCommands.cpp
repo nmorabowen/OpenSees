@@ -77,7 +77,7 @@ int
 restore(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv);
 
 extern FE_Datastore *theDatabase;
-extern void Tcl_LadrunoAfterRestore();   // Ladruno (WP-1528 R3 B5)
+extern void Tcl_LadrunoAfterRestore();   // Ladruno (WP-1528 R3)
 
 int
 TclAddDatabase(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv, 
@@ -237,7 +237,7 @@ restore(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
       return TCL_ERROR;
     }
 
-    Tcl_LadrunoAfterRestore();   // Ladruno (WP-1528 R3 B5)
+    Tcl_LadrunoAfterRestore();   // Ladruno (WP-1528 R3)
     
     return TCL_OK;
 }

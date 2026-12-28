@@ -194,7 +194,7 @@ Subdomain::addNode(Node * node)
   
   bool result = internalNodes->addComponent(node);
   if (result == true) {
-      this->ladrunoStamp(node);   // Ladruno (WP-1528 R4 A4): monotonic identity
+      this->ladrunoStamp(node);   // Ladruno (WP-1528 R4): monotonic identity
       node->setDomain(this);
       this->domainChange();    
   }
@@ -226,7 +226,7 @@ Subdomain::addExternalNode(Node *thePtr)
     bool result = externalNodes->addComponent(newDummy);
     if (result == true) {
       //	result = realExternalNodes->addComponent(thePtr);
-	this->ladrunoStamp(newDummy);   // Ladruno (WP-1528 R4 A4): monotonic identity
+	this->ladrunoStamp(newDummy);   // Ladruno (WP-1528 R4): monotonic identity
 	newDummy->setDomain(this);
 	this->domainChange();    
     }

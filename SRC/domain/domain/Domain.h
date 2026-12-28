@@ -276,11 +276,11 @@ class Domain
     virtual bool getDomainChangeFlag(void);    
     virtual void domainChange(void);    
     virtual void setDomainChangeStamp(int newStamp);
-    // Ladruno (WP-1528 R3 B7): database list key getters/setters for debug hooks
+    // Ladruno (WP-1528 R3): database list key getters/setters for debug hooks
     // that save and restore the Domain stamp around temporary grid objects.
     int getDbGeoTag(void) const { return dbGeoTag; }
     void setDbGeoTag(int newTag) { dbGeoTag = newTag; }
-    // Ladruno (WP-1528 R4 B6): monotonic object-addition serial counter (survives wipe/restore)
+    // Ladruno (WP-1528 R4): monotonic object-addition serial counter (survives wipe/restore)
     unsigned long long getLadrunoNextSerial(void) const { return ladrunoNextSerial; }
     // Ladruno (WP-1528 R2/R3): shared three-group post-revertToStart helper for
     // `reset` and `InitialStateAnalysis off`, plus `restore` kept-analysis warning.
@@ -340,7 +340,7 @@ class Domain
     virtual int buildEleGraph(Graph *theEleGraph);
     virtual int buildNodeGraph(Graph *theNodeGraph);
 
-    // Ladruno (WP-1528 R4 A4): stamp added objects from Domain, PartitionedDomain, Subdomain
+    // Ladruno (WP-1528 R4): stamp added objects from Domain, PartitionedDomain, Subdomain
     void ladrunoStamp(Element *e);
     void ladrunoStamp(Node *n);
     void ladrunoStamp(Pressure_Constraint *p);
@@ -376,7 +376,7 @@ class Domain
     int    dbGeoTag = 0;              // Ladruno (WP-1528 R3): database list key (stays at restored key until currentGeoTag moves)
     unsigned long long ladrunoNextSerial = 1ULL; // Ladruno (WP-1528 R4): monotonic serial across wipe/restore (0 = never added)
     bool   hasDomainChangedFlag;      // a bool flag used to indicate if GeoTag needs to be ++
-    bool   hasDbListChangedFlag = false; // Ladruno (WP-1528 R3 G4): true only when Domain lists changed (not reset/ISA-only announcement)
+    bool   hasDbListChangedFlag = false; // Ladruno (WP-1528 R3): true only when Domain lists changed (not reset/ISA-only announcement)
     int    theDbTag;                   // the Domains unique database tag == 0
     int    lastGeoSendTag;            // the value of currentGeoTag when sendSelf was last invoked
     int dbEle, dbNod, dbSPs, dbPCs, dbMPs, dbEQs, dbLPs, dbParam; // database tags for storing info

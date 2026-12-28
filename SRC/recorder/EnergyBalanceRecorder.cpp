@@ -428,7 +428,7 @@ EnergyBalanceRecorder::buildCache(void)
     // (recorders never receive domainChanged(); see header).
     cachedNumElements = theDomain->getNumElements();
     cachedNumNodes = theDomain->getNumNodes();
-    cachedNextSerial = theDomain->getLadrunoNextSerial();   // Ladruno (WP-1528 R4 B6)
+    cachedNextSerial = theDomain->getLadrunoNextSerial();   // Ladruno (WP-1528 R4)
 
     // Ladruno ADR-69 P2: resolve the -ownedNodes region into a node set.
     // A missing region warns and owns NO nodes (loud, visible misconfig -
@@ -472,7 +472,7 @@ EnergyBalanceRecorder::record(int commitTag, double timeStamp)
         }
     }
 
-    // Ladruno ADR-69 P2.1 / WP-1528 (R4 B6): removal/addition safety. Nothing
+    // Ladruno ADR-69 P2.1 / WP-1528 (R4): removal/addition safety. Nothing
     // routes domainChanged() to recorders (Domain::record() calls them directly;
     // the analysis propagates domain changes only to its own components), and
     // Domain::hasDomainChanged() is stateful (the Analysis consumes it), so

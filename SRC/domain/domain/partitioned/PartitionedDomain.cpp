@@ -232,7 +232,7 @@ PartitionedDomain::addElement(Element *elePtr)
 
   bool result = elements->addComponent(elePtr);
   if (result == true) {
-    this->ladrunoStamp(elePtr);   // Ladruno (WP-1528 R4 A4): monotonic identity
+    this->ladrunoStamp(elePtr);   // Ladruno (WP-1528 R4): monotonic identity
     elePtr->setDomain(this);
     elePtr->update();
     this->domainChange();
@@ -1131,7 +1131,10 @@ PartitionedDomain::hasDomainChanged(void)
 int
 PartitionedDomain::analysisStep(double dT)
 {
-  // first we need to see if any subdomain has changed & mark the change in domain
+  // Ladruno (WP-1528 R2/R3): propagate a change to every subdomain (upstream
+  // checked domainChangedAnySubdomain == false inside the true branch, so the
+  // loop never ran) and only call Domain::domainChange() when a subdomain
+  // originated the change (preserving analysis-only flags on process 0).
   bool domainChangedAnySubdomain = this->getDomainChangeFlag();
   if (domainChangedAnySubdomain == false) {
     // do the same for all the subdomains
@@ -1143,14 +1146,15 @@ PartitionedDomain::analysisStep(double dT)
         domainChangedAnySubdomain = theSub->getDomainChangeFlag();
       }
     }
+    if (domainChangedAnySubdomain == true)
+      this->Domain::domainChange();
   }
 
   if (domainChangedAnySubdomain == true) {
-    this->Domain::domainChange();
     if (theSubdomains != 0) {
       ArrayOfTaggedObjectsIter theSubsIter(*theSubdomains);
       TaggedObject *theObject;
-      while (((theObject = theSubsIter()) != 0) && (domainChangedAnySubdomain == false)) {
+      while ((theObject = theSubsIter()) != 0) {
         Subdomain *theSub = (Subdomain *)theObject;
         theSub->domainChange();
       }
@@ -1179,7 +1183,10 @@ PartitionedDomain::analysisStep(double dT)
 int
 PartitionedDomain::eigenAnalysis(int numModes, bool generalized, bool findSmallest)
 {
-  // first we need to see if any subdomain has changed & mark the change in domain
+  // Ladruno (WP-1528 R2/R3): propagate a change to every subdomain (upstream
+  // checked domainChangedAnySubdomain == false inside the true branch, so the
+  // loop never ran) and only call Domain::domainChange() when a subdomain
+  // originated the change (preserving analysis-only flags on process 0).
   bool domainChangedAnySubdomain = this->getDomainChangeFlag();
   if (domainChangedAnySubdomain == false) {
     // do the same for all the subdomains
@@ -1191,14 +1198,15 @@ PartitionedDomain::eigenAnalysis(int numModes, bool generalized, bool findSmalle
         domainChangedAnySubdomain = theSub->getDomainChangeFlag();
       }
     }
+    if (domainChangedAnySubdomain == true)
+      this->Domain::domainChange();
   }
 
   if (domainChangedAnySubdomain == true) {
-    this->Domain::domainChange();
     if (theSubdomains != 0) {
       ArrayOfTaggedObjectsIter theSubsIter(*theSubdomains);
       TaggedObject *theObject;
-      while (((theObject = theSubsIter()) != 0) && (domainChangedAnySubdomain == false)) {
+      while ((theObject = theSubsIter()) != 0) {
         Subdomain *theSub = (Subdomain *)theObject;
         theSub->domainChange();
       }
@@ -1583,7 +1591,7 @@ PartitionedDomain::addSubdomain(Subdomain *theSubdomain)
 
   bool result = theSubdomains->addComponent(theSubdomain);
   if (result == true) {
-    this->ladrunoStamp(theSubdomain);   // Ladruno (WP-1528 R4 G5)
+    this->ladrunoStamp(theSubdomain);   // Ladruno (WP-1528 R4): monotonic identity
     theSubdomain->setDomain(this);
     this->domainChange();
   }

@@ -91,7 +91,7 @@ void* OPS_ModifiedNewton()
   // which is the failure mode this fork's ledger keeps recording. The unknown-token
   // warning below makes it self-diagnosing in the meantime.
   //
-  // Ladruno (WP-1528 R3 B4): `ModifiedNewton::domainChanged()` now re-arms
+  // Ladruno (WP-1528 R3): `ModifiedNewton::domainChanged()` now re-arms
   // `factorOnce` (2 -> 1) when the LinearSOE is resized/emptied, matching
   // `Linear.h` (previously `-factoronce` stayed stuck at 2 after a change).
   while (OPS_GetNumRemainingInputArgs() > 0) {

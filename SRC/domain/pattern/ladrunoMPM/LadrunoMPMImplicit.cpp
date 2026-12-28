@@ -840,7 +840,7 @@ LadrunoMPMPattern::HookVisit::HookVisit(LadrunoMPMPattern &host)
 {
   if (!active) return;
   stamp = h.getDomain()->hasDomainChanged();
-  dbStamp = h.getDomain()->getDbGeoTag();   // WP-1528 R3 B7: preserve database list key too
+  dbStamp = h.getDomain()->getDbGeoTag();   // WP-1528 R3: preserve database list key too
   matOwnedByEle = h.matOwnedByEle;
   gridVels = h.gridVels;
   alPend = h.alPend;
@@ -916,7 +916,7 @@ LadrunoMPMPattern::HookVisit::~HookVisit()
   if (putStampBack) {
     dom->hasDomainChanged();
     dom->setDomainChangeStamp(stamp);
-    dom->setDbGeoTag(dbStamp);   // WP-1528 R3 B7: restore dbGeoTag independently of currentGeoTag
+    dom->setDbGeoTag(dbStamp);   // WP-1528 R3: restore dbGeoTag independently of currentGeoTag
   }
 }
 

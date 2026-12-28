@@ -524,7 +524,7 @@ Domain::addElement(Element *element)
   // add the element to the container object for the elements
   bool result = theElements->addComponent(element);
   if (result == true) {
-    this->ladrunoStamp(element);   // Ladruno (WP-1528 R4 A4): monotonic identity
+    this->ladrunoStamp(element);   // Ladruno (WP-1528 R4): monotonic identity
     element->setDomain(this);
     element->update();
     // finally check the ele has correct number of dof
@@ -563,7 +563,7 @@ Domain::addNode(Node * node)
   
   bool result = theNodes->addComponent(node);
   if (result == true) {
-      this->ladrunoStamp(node);   // Ladruno (WP-1528 R4 A4): monotonic identity
+      this->ladrunoStamp(node);   // Ladruno (WP-1528 R4): monotonic identity
       node->setDomain(this);
       this->domainChange();
 
@@ -719,7 +719,7 @@ Domain::addPressure_Constraint(Pressure_Constraint *pConstraint)
         return false;
     } 
 
-    this->ladrunoStamp(pConstraint);   // Ladruno (WP-1528 R4 A4): monotonic identity
+    this->ladrunoStamp(pConstraint);   // Ladruno (WP-1528 R4): monotonic identity
     pConstraint->setDomain(this);
     this->domainChange();  
 
@@ -1212,7 +1212,7 @@ Domain::clearAll(void) {
   
   // rest the flag to be as initial
   hasDomainChangedFlag = false;
-  hasDbListChangedFlag = false;   // Ladruno (WP-1528 R3 G4)
+  hasDbListChangedFlag = false;   // Ladruno (WP-1528 R3)
   nodeGraphBuiltFlag = false;
   eleGraphBuiltFlag = false;
   
@@ -1226,7 +1226,7 @@ Domain::clearAll(void) {
 
   // rest the flag to be as initial
   hasDomainChangedFlag = false;
-  hasDbListChangedFlag = false;   // Ladruno (WP-1528 R3 G4)
+  hasDbListChangedFlag = false;   // Ladruno (WP-1528 R3)
   nodeGraphBuiltFlag = false;
   eleGraphBuiltFlag = false;
 
@@ -3153,7 +3153,7 @@ Domain::ladrunoStamp(Pressure_Constraint *p)
 static bool
 ladrunoIsUnrepairableTransientIntegrator(int tag)
 {
-    // Ladruno (WP-1528 R2 B3/G3 / R3 B5): the thirteen transient integrators
+    // Ladruno (WP-1528 R2 / R3): the thirteen transient integrators
     // that remember older steps or old loads and cannot be repaired by
     // domainChange().
     switch (tag) {
@@ -3181,7 +3181,7 @@ Domain::ladrunoAfterRevertToStart(int transientIntegratorClassTag,
                                   const char *cmdName,
                                   bool integratorReverted)
 {
-    // Ladruno (WP-1528 R2 B3/E1/G3/G4): shared three-group helper for `reset`
+    // Ladruno (WP-1528 R2 / R3): shared three-group helper for `reset`
     // and `InitialStateAnalysis off` (Tcl and Python).
     if (transientIntegratorClassTag < 0)
         return;
@@ -3208,7 +3208,7 @@ Domain::ladrunoAfterRevertToStart(int transientIntegratorClassTag,
         return;
     }
 
-    // Ladruno (WP-1528 R2 G3): HHTExplicit_TP is mostly repaired by the
+    // Ladruno (WP-1528 R2): HHTExplicit_TP is mostly repaired by the
     // announced change but not completely — print the rebuild warning AND
     // fall through to announce the change.
     if (transientIntegratorClassTag == INTEGRATOR_TAGS_HHTExplicit_TP) {
@@ -3230,7 +3230,7 @@ Domain::ladrunoAfterRevertToStart(int transientIntegratorClassTag,
 void
 Domain::ladrunoWarnRestoreIntegrator(int transientIntegratorClassTag)
 {
-    // Ladruno (WP-1528 R3 B5/G3): warn when `restore` runs with a kept transient
+    // Ladruno (WP-1528 R3): warn when `restore` runs with a kept transient
     // analysis whose integrator domainChange() does not completely repair
     // (the thirteen Group-2 integrators plus HHTExplicit_TP).
     if (ladrunoIsUnrepairableTransientIntegrator(transientIntegratorClassTag) ||
@@ -3245,7 +3245,7 @@ void
 Domain::domainChange(void)
 {
     hasDomainChangedFlag = true;
-    hasDbListChangedFlag = true;   // Ladruno (WP-1528 R3 G4): Domain lists/model changed
+    hasDbListChangedFlag = true;   // Ladruno (WP-1528 R3): Domain lists/model changed
     if (theAEMBlockStress != 0)
       theAEMBlockStress->markDirty();   // Ladruno: ADR-310 P4b
 }
@@ -3265,13 +3265,13 @@ Domain::hasDomainChanged(void)
     // last call to this method has changed, increment the integer
     // and reset the flag
     bool result = hasDomainChangedFlag;
-    bool listChanged = hasDbListChangedFlag;   // Ladruno (WP-1528 R3 G4)
+    bool listChanged = hasDbListChangedFlag;   // Ladruno (WP-1528 R3)
     hasDomainChangedFlag = false;
     hasDbListChangedFlag = false;
     if (result == true) {
 	currentGeoTag++;
 	if (listChanged)
-	    dbGeoTag = currentGeoTag;   // Ladruno (WP-1528 R3 G4): move db list key only when lists changed
+	    dbGeoTag = currentGeoTag;   // Ladruno (WP-1528 R3): move db list key only when lists changed
 	nodeGraphBuiltFlag = false;
 	eleGraphBuiltFlag = false;
     }
@@ -4266,7 +4266,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
   const int oldGeoTag = currentGeoTag;
   const int curMatchTag = isDatastore ? dbGeoTag : currentGeoTag;
 
-  // Ladruno (WP-1528 R3 A2): guard every early failure return so a failed
+  // Ladruno (WP-1528 R3): guard every early failure return so a failed
   // restore advances currentGeoTag >= max(old, restored) + 1. Only a failed
   // rebuild (after clearAll()) zeroes dbGeoTag and lastChannel; a failed
   // in-place restore leaves the live component list intact so a subsequent
@@ -4295,7 +4295,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
   if (curMatchTag == 0 || lastChannel != theChannel.getTag() || domainData(0) != curMatchTag) {
 
-    // Ladruno (WP-1528 R3 A1/A2): leave lastChannel = 0 through the rebuild
+    // Ladruno (WP-1528 R3): leave lastChannel = 0 through the rebuild
     // (clearAll() zeroes it, matching upstream so a second restore after a
     // rebuilding restore rebuilds too — essential for static saves, load-pattern
     // additions, and cross-process reuse).
@@ -4340,7 +4340,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
     // clear out the all the components in the current domain
     this->clearAll();
-    // Ladruno (WP-1528 R3 A1/A2): lastChannel and dbGeoTag stay 0 until the
+    // Ladruno (WP-1528 R3): lastChannel and dbGeoTag stay 0 until the
     // successful end (lastChannel stays 0 after a rebuild, as upstream). Advance
     // currentGeoTag right after clearAll() so any early failure return also
     // leaves a fresh number >= max(old, restored).
@@ -4694,11 +4694,11 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
     lastGeoSendTag = currentGeoTag;
     hasDomainChangedFlag = false;
-    hasDbListChangedFlag = false;   // Ladruno (WP-1528 R3 G4)
+    hasDbListChangedFlag = false;   // Ladruno (WP-1528 R3)
 
   } else {
 
-    // Ladruno (WP-1528 R3 A2): arm failGuard on in-place component recv too
+    // Ladruno (WP-1528 R3): arm failGuard on in-place component recv too
     if (isDatastore)
       failGuard.armed = true;
 
@@ -4798,7 +4798,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
   }
 
   // now set the domains lastGeoSendTag and currentDomainChangedFlag
-  failGuard.armed = false;   // Ladruno (WP-1528 R3 A2): succeeded
+  failGuard.armed = false;   // Ladruno (WP-1528 R3): succeeded
   if (isDatastore) {
     // Ladruno (WP-1528 R3): after every database restore (rebuild or in-place),
     // advance currentGeoTag to max(old, restored) + 1 so kept analyses (#1540)
@@ -4809,7 +4809,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     currentGeoTag = ((oldGeoTag > dbGeoTag) ? oldGeoTag : dbGeoTag) + 1;
     lastGeoSendTag = dbGeoTag;
     hasDomainChangedFlag = false;
-    hasDbListChangedFlag = false;   // Ladruno (WP-1528 R3 G4)
+    hasDbListChangedFlag = false;   // Ladruno (WP-1528 R3)
   } else {
     dbGeoTag = currentGeoTag;   // Ladruno (WP-1528 R3): parallel stays unchanged
     lastGeoSendTag = currentGeoTag;

@@ -54,7 +54,7 @@ class ModifiedNewton: public EquiSolnAlgo
 
     int solveCurrentStep(void);    
     int getNumIterations(void);
-    // Ladruno (WP-1528 R3 B4): re-arm -factorOnce (2 -> 1) when domainChanged()
+    // Ladruno (WP-1528 R3): re-arm -factorOnce (2 -> 1) when domainChanged()
     // empties/resizes the LinearSOE, matching Linear.h.
     int domainChanged(void) { if (factorOnce == 2) factorOnce = 1; return 0; }
 

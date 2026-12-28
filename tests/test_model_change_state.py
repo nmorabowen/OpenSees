@@ -341,7 +341,7 @@ def _build_aem_wall(nx: int = 4, ny: int = 4, alpha_m: float = 0.0,
 
 @pytest.mark.parametrize("alpha_m", [0.0, 500.0])
 def test_r1_cdl_preserves_state_across_changes_and_silent_elements(alpha_m):
-    """R1 (H5): empty domainChange() and silent element add/remove over 3000 steps
+    """R1 (#1591): empty domainChange() and silent element add/remove over 3000 steps
     (with active joint cracking / max damage > 0) give the exact same digits as an
     uninterrupted run, with and without mass damping, under Plain and RCM."""
     dt = 2.0e-6
@@ -813,7 +813,7 @@ def test_r1_cdl_starts_anew_on_set_node_vel_new_node_unfix_and_failed_step():
 
 
 def test_r1_a3_failed_ic_projection_does_not_corrupt_vhalf():
-    """R1 (A3): if enforceIC() fails in domainChanged() (e.g. LadrunoProjection
+    """R1 (#1591): if enforceIC() fails in domainChanged() (e.g. LadrunoProjection
     refusing an inconsistent equalDOF tie), removing the tie and continuing must
     start cleanly instead of mistaking the seeded full-step velocity for Vhalf."""
     dt = 0.01
@@ -867,7 +867,7 @@ def test_r1_a3_failed_ic_projection_does_not_corrupt_vhalf():
 
 
 def test_r1_g1_initialize_after_refused_step_or_reset_does_not_arm_preservation():
-    """R1 (G1): `initialize` calls commit() with no step taken (firstStep is true).
+    """R1 (#1591): `initialize` calls commit() with no step taken (firstStep is true).
     It must NOT set dtOld or hasLastCommitted, so after a refused step (-cflAbort)
     or `reset` + new node, `initialize` followed by `domainChange` starts anew
     instead of keeping full-step velocity as Vhalf."""
@@ -916,21 +916,22 @@ def test_r1_g1_initialize_after_refused_step_or_reset_does_not_arm_preservation(
             scale = float(np.max(np.abs(u_fresh)))
             assert scale > 1.0e-5
             rel_err = float(np.max(np.abs(u_init - u_fresh))) / scale
-            assert rel_err <= 1.0e-12, f"G1 ({case}): initialize vs fresh rel_err={rel_err:.3e}"
+            assert rel_err <= 1.0e-12, f"initialize ({case}): initialize vs fresh rel_err={rel_err:.3e}"
     finally:
         ops.wipe()
 
 
 def test_r1_b2_verbose_cfl_warning_after_kept_change():
-    """R1 (B2/G2): stability warning rules after model changes:
-    1. Without -cfl (no options, or -verbose alone): 0 'expect INSTABILITY' lines
-       even when dt > dt_cr and empty domainChanges run.
+    """R1 (#1591): stability warning rules after model changes:
+    1. Without a dt_cr option (no options, or -verbose alone): 0 'expect INSTABILITY'
+       lines even when dt > dt_cr and empty domainChanges run.
     2. With -cfl alone: prints exactly 1 warning when a stiffer element drops
-       dt_cr below dt, and 0 extra warnings on subsequent empty domainChanges
+       dt_cr below dt, and 0 extra warnings on 3 subsequent empty domainChanges
        at the same limit.
-    3. With -cfl -verbose (and -recompute 500 -verbose): prints warning after a
-       stiffer element, including when a refused step (dt < 0) lies in between,
-       and prints on each empty change while dt > dt_cr."""
+    3. With -cfl -verbose (and -recompute 500 -verbose): prints a warning after
+       a stiffer element (including when a refused step dt < 0 lies in between),
+       and with -cfl -verbose prints 3 more warnings on 3 subsequent empty
+       domainChanges (4 total)."""
     # 1. No -cfl (no option or -verbose alone) -> 0 instability lines
     for opts in ("", "'-verbose'"):
         sep = f", {opts}" if opts else ""
@@ -984,12 +985,20 @@ for _ in range(3):
     assert n_warn == 1, f"-cfl alone expected exactly 1 warning, got {n_warn}:\n{res_cfl.stderr}"
 
     # 3. -cfl -verbose (and -recompute 500 -verbose), including with a refused step between
-    for extra, refused_between in (
-        ("'-cfl', '-verbose'", False),
-        ("'-cfl', '-verbose'", True),
-        ("'-recompute', 500, '-verbose'", False),
+    #    and 3 subsequent empty changes (3 extra warnings with -cfl -verbose -> 4 total).
+    for extra, refused_between, empty_changes, want_warns in (
+        ("'-cfl', '-verbose'", False, 3, 4),
+        ("'-cfl', '-verbose'", True, 0, 1),
+        ("'-recompute', 500, '-verbose'", False, 0, 1),
     ):
         refuse_line = "assert ops.analyze(1, -0.03) < 0\n" if refused_between else ""
+        empty_block = (
+            f"for _ in range({empty_changes}):\n"
+            "    ops.domainChange()\n"
+            "    assert ops.analyze(1, 0.03) == 0\n"
+            if empty_changes
+            else ""
+        )
         code = f"""
 ops.wipe()
 ops.model('basic', '-ndm', 1, '-ndf', 1)
@@ -1006,11 +1015,13 @@ ops.analysis('Transient', '-noWarnings')
 assert ops.analyze(40, 0.03) == 0
 ops.element('truss', 2, 1, 2, 1.0, 2, '-rho', 2.0)
 {refuse_line}assert ops.analyze(1, 0.03) == 0
-"""
+{empty_block}"""
         res = _run_py_sub(code)
         assert res.returncode == 0, res.stderr
-        assert "exceeds the central-difference stability limit" in res.stderr, (
-            f"Missing -verbose CFL warning after change ({extra}, refused={refused_between}):\n{res.stderr}"
+        got_warns = res.stderr.count("exceeds the central-difference stability limit")
+        assert got_warns == want_warns, (
+            f"Expected {want_warns} -verbose CFL warning(s) ({extra}, refused={refused_between}, "
+            f"empty={empty_changes}), got {got_warns}:\n{res.stderr}"
         )
 
 
@@ -1020,7 +1031,7 @@ ops.element('truss', 2, 1, 2, 1.0, 2, '-rho', 2.0)
     reason="OpenSeesMP or mpiexec not found",
 )
 def test_r1_b1_parallel_soe_starts_anew_without_hanging(tmp_path):
-    """R1 (B1/H3): with a parallel LinearSOE (system Mumps on 2 ranks) and uneven
+    """R1 (#1591): with a parallel LinearSOE (system Mumps on 2 ranks) and uneven
     ghost nodes across ranks, an empty domainChange starts all ranks anew
     instead of letting one rank keep state while another runs the starter
     (which hung the parallel solve). Uses a Windows Job Object (or POSIX process
@@ -1170,7 +1181,7 @@ def test_r2_reset_repeats_same_digits_for_repaired_transient_integrators(name, a
 def test_r2_reset_warns_and_does_not_announce_for_multistep_integrators(
     name, args, algo, base_u1, base_u2
 ):
-    """R2 (C2/B3/G3): the twelve Python-reachable Group-2 integrators (out of
+    """R2 (#1592): the twelve Python-reachable Group-2 integrators (out of
     thirteen, with ParkLMS3 unreachable from Python) do not announce a domain
     change on reset, print the one-line warning naming `reset`, match stored
     base digits over 25 steps (not a multiple of 2 or 3), and differ from a
@@ -1216,7 +1227,7 @@ print('RES', json.dumps({{'u1': u1, 'u2': u2, 'u2_dc': u2_dc}}))
 
 
 def test_r2_g3_hht_explicit_tp_warns_and_announces(tmp_path):
-    """R2/R3 (G3): HHTExplicit_TP is mostly repaired by the announced change but
+    """R2/R3 (#1592, #1540): HHTExplicit_TP is mostly repaired by the announced change but
     not completely, so reset and InitialStateAnalysis off both announce the change
     AND print the rebuild warning, and kept-analysis restore prints the warning."""
     db_path = str(tmp_path / "g3_hht_exp_tp")
@@ -1240,7 +1251,7 @@ assert ops.analyze(5, 1.0e-3) == 0
 ops.InitialStateAnalysis('off')
 ops.restore(1)
 ops.wipe()
-print('G3', json.dumps({{'u1': u1, 'u2': u2}}))
+print('HHT_EXP_TP', json.dumps({{'u1': u1, 'u2': u2}}))
 """
     res = _run_py_sub(code)
     assert res.returncode == 0, res.stderr
@@ -1250,13 +1261,13 @@ print('G3', json.dumps({{'u1': u1, 'u2': u2}}))
         "build the analysis again after InitialStateAnalysis off"
     ) in res.stderr
     assert "WARNING restore: integrator remembers older steps; build the analysis again after restore" in res.stderr
-    data = json.loads(res.stdout.split("G3 ", 1)[1])
+    data = json.loads(res.stdout.split("HHT_EXP_TP ", 1)[1])
     # Must match the announced-change result (~u1), NOT base no-change (~0.002864)
     assert data["u2"] == pytest.approx(data["u1"], rel=1e-12, abs=1e-15)
 
 
 def test_r2_group1_noop_static_guard_and_isa_command_name(tmp_path):
-    """R2 (B3):
+    """R2 (#1592):
     1. Group-1 integrators (Newmark, LadrunoHHT, LadrunoGeneralizedAlpha,
        KRAlphaExplicit) announce no domainChange on reset (MPCO stays at 1 stage)
        and print no warning.
@@ -1348,7 +1359,7 @@ ops.wipe()
 def test_r2_b4_modified_and_express_newton_factor_once_after_reset_and_restore(
     tmp_path, algo_name, algo_args
 ):
-    """R2/R3 (B4): ModifiedNewton -factorOnce and ExpressNewton -factorOnce reset
+    """R2/R3 (#1592, #1540): ModifiedNewton -factorOnce and ExpressNewton -factorOnce reset
     factorOnce (2 -> 1) in domainChanged(), so reset (with HHT) and in-place
     restore (with Newmark) do not fail with a singular unformed matrix."""
     db_path = str(tmp_path / f"b4_{algo_name}")
@@ -1423,7 +1434,7 @@ def test_r2_b4_modified_and_express_newton_factor_once_after_reset_and_restore(
     ("KRAlphaExplicit", (0.9,), "Linear"),
 ])
 def test_r2_e2_initial_state_analysis_off_group1_python(name, args, algo):
-    """R2 (E1/E2): InitialStateAnalysis off does not call integrator->revertToStart(),
+    """R2 (#1592): InitialStateAnalysis off does not call integrator->revertToStart(),
     so the four Group-1 integrators (Newmark, LadrunoHHT, LadrunoGeneralizedAlpha,
     KRAlphaExplicit) must receive domainChange() and repeat the exact digits."""
     try:
@@ -1470,7 +1481,7 @@ def test_r2_e2_initial_state_analysis_off_group1_python(name, args, algo):
     reason="classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)",
 )
 def test_r2_e2_initial_state_analysis_off_group1_tcl(tmp_path):
-    """R2 (E1/E2, Tcl): InitialStateAnalysis off reproduces exact digits for all
+    """R2 (#1592, Tcl): InitialStateAnalysis off reproduces exact digits for all
     four Group-1 integrators (Newmark, LadrunoHHT, LadrunoGeneralizedAlpha,
     KRAlphaExplicit) in classic Tcl."""
     tcl_script = """
@@ -1526,7 +1537,7 @@ exit
         timeout=60,
     )
     out = proc.stdout + "\n" + proc.stderr
-    assert proc.returncode == 0, f"Tcl E2 failed:\n{out}"
+    assert proc.returncode == 0, f"Tcl ISA-off check failed:\n{out}"
     seen = {}
     for ln in out.splitlines():
         if ln.strip().startswith("E2_TCL "):
@@ -1537,7 +1548,7 @@ exit
         "LadrunoHHT",
         "LadrunoGeneralizedAlpha",
         "KRAlphaExplicit",
-    }, f"Missing E2 Tcl results:\n{out}"
+    }, f"Missing ISA-off Tcl results:\n{out}"
     for lbl, (u1, u2) in seen.items():
         assert abs(u1) > 1.0e-6
         assert u2 == pytest.approx(u1, rel=1e-12, abs=1e-15), f"Tcl {lbl}: u2={u2} != u1={u1}"
@@ -1582,7 +1593,7 @@ def test_r2_initial_state_analysis_off_python():
     reason="classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)",
 )
 def test_r2_tcl_reset_isa_and_restore_warnings(tmp_path):
-    """R2/R3 (C4, B3, B5): Tcl reset, InitialStateAnalysis off, and kept-analysis
+    """R2/R3 (#1592, #1540): Tcl reset, InitialStateAnalysis off, and kept-analysis
     restore warnings for Group-2 integrators."""
     db_tcl = str((tmp_path / "tcl_b5_db").as_posix())
     tcl_script = f"""
@@ -1914,7 +1925,7 @@ print('OUT2', json.dumps({{'nodes': ops.getNodeTags(), 'eles': ops.getEleTags(),
 
 
 def test_r3_a1_cross_process_static_gravity_and_pattern_saves(tmp_path):
-    """R3 (A1): after a rebuilding restore in a new process, lastChannel stays 0
+    """R3 (#1540, #1541): after a rebuilding restore in a new process, lastChannel stays 0
     so subsequent restores rebuild cleanly:
     1. Static gravity save -> another process restores 3x, runs same motion,
        removes pattern -> identical peak displacement all 3 times.
@@ -1971,9 +1982,9 @@ ops.wipe()
 """)
     assert p2a.returncode == 0, p2a.stderr
     peaks = json.loads(p2a.stdout.split("PEAKS ", 1)[1])
-    assert peaks[0] == pytest.approx(0.0303828620239251, rel=1e-10), f"A1 case 1 ref mismatch: {peaks}"
-    assert peaks[1] == pytest.approx(peaks[0], rel=1e-12, abs=1e-15), f"A1 case 1 drifted: {peaks}"
-    assert peaks[2] == pytest.approx(peaks[0], rel=1e-12, abs=1e-15), f"A1 case 1 drifted: {peaks}"
+    assert peaks[0] == pytest.approx(0.0303828620239251, rel=1e-10), f"cross-process case 1 ref mismatch: {peaks}"
+    assert peaks[1] == pytest.approx(peaks[0], rel=1e-12, abs=1e-15), f"cross-process case 1 drifted: {peaks}"
+    assert peaks[2] == pytest.approx(peaks[0], rel=1e-12, abs=1e-15), f"cross-process case 1 drifted: {peaks}"
 
     # Case 2: another process, 3x (restore 1, add distinct motion without removing)
     p2b = _run_py_sub(f"""
@@ -2002,7 +2013,7 @@ ops.wipe()
         peaks2,
         (0.0303828620239251, 0.04498630940935709, 0.059170052946170504),
     ):
-        assert got == pytest.approx(want, rel=1e-10), f"A1 case 2 peak mismatch: got {peaks2}"
+        assert got == pytest.approx(want, rel=1e-10), f"cross-process case 2 peak mismatch: got {peaks2}"
 
     # Case 3: Process 1 save(1) -> Process 2 restore(1) + add pattern 5 + save(2) ->
     # Process 3 restore(2)
@@ -2061,7 +2072,7 @@ ops.wipe()
 
 @pytest.mark.parametrize("how", ["rebuilt", "kept"])
 def test_r3_a2_failed_restore_followed_by_good_restore(tmp_path, how):
-    """R3 (A2): after a restore fails mid-rebuild, currentGeoTag >= max(old, restored)+1
+    """R3 (#1540, #1541): after a restore fails mid-rebuild, currentGeoTag >= max(old, restored)+1
     and lastChannel/dbGeoTag stay 0, so a subsequent good restore rebuilds cleanly
     with all patterns intact and does not crash a kept analysis."""
     db_path = str(tmp_path / f"a2_{how}")
@@ -2099,12 +2110,12 @@ if '{how}' == 'rebuilt':
     ana()
 assert ops.analyze(5, 0.01) == 0
 u_got = ops.nodeDisp(2, 1)
-print('A2', json.dumps({{'pats': pats, 'eles': eles, 'u_ref': u_ref, 'u_got': u_got}}))
+print('FAIL_RESTORE', json.dumps({{'pats': pats, 'eles': eles, 'u_ref': u_ref, 'u_got': u_got}}))
 ops.wipe()
 """
     res = _run_py_sub(code)
     assert res.returncode == 0, res.stderr
-    data = json.loads(res.stdout.split("A2 ", 1)[1])
+    data = json.loads(res.stdout.split("FAIL_RESTORE ", 1)[1])
     assert data["pats"] == [1], f"Missing pattern after good restore: {data}"
     assert sorted(data["eles"]) == [1, 2]
     assert data["u_got"] == pytest.approx(data["u_ref"], rel=1e-12, abs=1e-15)
@@ -2116,7 +2127,7 @@ ops.wipe()
     ("HHT_TP", (0.9,)),
 ])
 def test_r3_b5_restore_warns_for_multistep_kept_analysis(tmp_path, name, args):
-    """R3 (B5): restore with a kept Group-2 transient analysis prints the
+    """R3 (#1540): restore with a kept Group-2 transient analysis prints the
     one-line rebuild warning naming `restore`, and stays silent when a Static
     analysis is active."""
     db_path = str(tmp_path / f"b5_{name}")
@@ -2165,7 +2176,7 @@ ops.wipe()
 
 
 def test_r3_b7_mpm_debug_hook_keeps_db_geo_tag_across_restore(tmp_path):
-    """R3 (B7): MPM matrix-free debug hook (tangentCheck) restores both
+    """R3 (#1540, #1541): MPM matrix-free debug hook (tangentCheck) restores both
     currentGeoTag and dbGeoTag, so save -> restore -> hook -> restore stays
     in place without rebuilding the Domain or losing recorder rows."""
     db_path = str(tmp_path / "b7_mpm")
@@ -2205,7 +2216,7 @@ ops.wipe()
 def test_r3_g4_reset_and_isa_off_do_not_rebuild_domain_on_later_restore(
     tmp_path, how, integ_kind
 ):
-    """R3 (G4): `reset` and `InitialStateAnalysis off` announce an analysis
+    """R3 (#1540, #1541): `reset` and `InitialStateAnalysis off` announce an analysis
     change without moving dbGeoTag, so save -> reset/ISA-off -> restore stays in
     place (no Domain rebuild warning, Parameter survives, all recorder rows kept).
     A real change (adding an element) before OR after `reset` still moves dbGeoTag."""
@@ -2252,14 +2263,14 @@ assert ops.analyze(10, {dt}) == 0
 u_after = ops.nodeDisp(2, 1)
 p2 = ops.getParamTags()
 ops.wipe()
-print('G4', json.dumps({{'u_ref': u_ref, 'u_after': u_after, 'p1': p1, 'p2': p2}}))
+print('INPLACE', json.dumps({{'u_ref': u_ref, 'u_after': u_after, 'p1': p1, 'p2': p2}}))
 """
     res = _run_py_sub(code)
     assert res.returncode == 0, res.stderr
     assert "rebuilds the domain" not in res.stderr.lower(), (
-        f"G4 ({how}, {integ_kind}) needlessly rebuilt Domain:\n{res.stderr}"
+        f"in-place restore ({how}, {integ_kind}) needlessly rebuilt Domain:\n{res.stderr}"
     )
-    data = json.loads(res.stdout.split("G4 ", 1)[1])
+    data = json.loads(res.stdout.split("INPLACE ", 1)[1])
     assert data["p1"] == [7] and data["p2"] == [7], f"Parameter lost: {data}"
     assert data["u_after"] == pytest.approx(data["u_ref"], rel=1e-12, abs=1e-15)
     n_rows = sum(1 for _ in open(rec_file, "r", encoding="utf-8"))
@@ -2357,7 +2368,7 @@ def test_r4_ladruno_recorder_detects_same_tag_replacements_by_serial(tmp_path):
 
 
 def test_r4_energy_balance_recorder_hourglass_cache_same_tag_replacement(tmp_path):
-    """R4 (B6): EnergyBalanceRecorder -v2 hourglass cache checks the Domain serial
+    """R4 (#1595): EnergyBalanceRecorder -v2 hourglass cache checks the Domain serial
     counter (O(1) per step) rather than Element* pointers or only previously cached
     entries, so replacing uri -> stdBrick -> std -> uri under the same tag rebuilds
     hgCache and matches eleResponse(1, 'hourglassEnergy') on every URI row."""
@@ -2444,13 +2455,13 @@ ops.wipe()
         )
 
 
-# ci-coverage: local-only -- needs OpenSeesSP
+# ci-coverage: local-only -- needs OpenSeesSP and mpiexec
 @pytest.mark.skipif(
-    SP_EXE is None,
-    reason="OpenSeesSP executable not found",
+    SP_EXE is None or MPIEXEC is None,
+    reason="OpenSeesSP or mpiexec not found",
 )
 def test_r4_a4_opensees_sp_same_tag_replacement_and_hourglass(tmp_path):
-    """R4 (A4): PartitionedDomain::addElement stamps serial numbers so OpenSeesSP
+    """R4 (#1595): PartitionedDomain::addElement stamps serial numbers so OpenSeesSP
     handles same-tag element replacement under recorder ladruno and
     EnergyBalance -v2 without crashing or losing stages."""
     rec_path = tmp_path / "sp_r4.ladruno"
@@ -2592,7 +2603,7 @@ exit
     reason="OpenSeesSP or mpiexec not found",
 )
 def test_r4_g5_opensees_sp_two_processes_fix_keeps_single_stage(tmp_path):
-    """R4 (G5): PartitionedDomain::addSubdomain stamps the subdomain serial so
+    """R4 (#1595): PartitionedDomain::addSubdomain stamps the subdomain serial so
     2-process OpenSeesSP does not open a needless MODEL_STAGE in process 0's
     .ladruno file when a fix is added mid-run."""
     rec_base = (tmp_path / "sp2_g5").as_posix()
@@ -2652,6 +2663,158 @@ exit
     with h5py.File(p0_file, "r") as hf:
         stages = [k for k in hf.keys() if k.startswith("MODEL_STAGE")]
     assert len(stages) == 1, f"Expected 1 MODEL_STAGE in {p0_file.name} after fix, got {len(stages)}: {stages}"
+
+
+# ci-coverage: local-only -- needs OpenSeesSP and mpiexec
+@pytest.mark.skipif(
+    SP_EXE is None or MPIEXEC is None,
+    reason="OpenSeesSP or mpiexec not found",
+)
+@pytest.mark.parametrize(
+    "cmd_label,cmd_tcl",
+    [
+        ("reset", "reset"),
+        ("isa_off", "InitialStateAnalysis on\nInitialStateAnalysis off"),
+    ],
+)
+def test_r2_opensees_sp_two_processes_reset_and_isa_off(tmp_path, cmd_label, cmd_tcl):
+    """R2 (#1592): PartitionedDomain::analysisStep propagates an analysis change
+    from process 0 to all subdomains so 2-process OpenSeesSP with HHT does not
+    hang after `reset` or `InitialStateAnalysis off`, and the second 5 steps
+    reproduce the first 5 steps."""
+    deck = tmp_path / f"sp2_{cmd_label}.tcl"
+    deck.write_text(
+        f"""
+proc run_steps {{name}} {{
+    set r {{}}
+    for {{set k 0}} {{$k < 5}} {{incr k}} {{
+        if {{[analyze 1 1.0e-3] != 0}} {{ puts "FAILED"; exit 1 }}
+        lappend r [string trim [nodeDisp 36 1]]
+    }}
+    puts "ROW $name $r"
+    flush stdout
+}}
+model basic -ndm 2 -ndf 2
+for {{set k 0}} {{$k < 36}} {{incr k}} {{
+    node [expr {{$k + 1}}] [expr {{double($k % 9)}}] [expr {{double($k / 9)}}]
+}}
+foreach n {{1 10 19 28}} {{ fix $n 1 1 }}
+nDMaterial ElasticIsotropic 1 1.0e4 0.2 1.0
+for {{set k 0}} {{$k < 24}} {{incr k}} {{
+    set a [expr {{1 + $k % 8 + 9 * ($k / 8)}}]
+    element quad [expr {{$k + 1}}] $a [expr {{$a + 1}}] [expr {{$a + 10}}] [expr {{$a + 9}}] 1.0 PlaneStrain 1
+}}
+timeSeries Constant 1
+pattern Plain 1 1 {{ load 36 1.0 0.0 }}
+constraints Transformation
+numberer Plain
+system Mumps
+algorithm Linear
+integrator HHT 0.9
+analysis Transient
+run_steps first
+{cmd_tcl}
+run_steps second
+wipe
+puts "DONE"
+exit
+""",
+        encoding="utf-8",
+    )
+    sp_env = _tcl_env(SP_EXE)
+    sp_env["PATH"] = str(MPIEXEC.parent) + os.pathsep + str(SP_EXE.parent) + os.pathsep + sp_env.get("PATH", "")
+    log_path = tmp_path / f"sp2_{cmd_label}.log"
+    rc, timed_out, out = _run_in_job(
+        [str(MPIEXEC), "-n", "2", str(SP_EXE), str(deck)],
+        env=sp_env,
+        log_path=log_path,
+        timeout=30,
+    )
+    if timed_out:
+        pytest.fail(f"2-process OpenSeesSP ({cmd_label}) hung (>30s):\n{out}")
+    assert rc == 0 and "DONE" in out, f"2-process OpenSeesSP ({cmd_label}) failed (rc={rc}):\n{out}"
+    import re
+    found = re.findall(r"ROW (\w+)((?: [-+.\de]+)+)", out)
+    rows = {name: [float(x) for x in nums.split()] for name, nums in found}
+    assert "first" in rows and "second" in rows and len(rows["first"]) == 5 and len(rows["second"]) == 5, (
+        f"Missing ROW output ({cmd_label}):\n{out}"
+    )
+    ref_max = max(abs(x) for x in rows["first"])
+    rel = max(abs(a - b) for a, b in zip(rows["first"], rows["second"])) / ref_max
+    assert rel < 1.0e-9, f"2-process OpenSeesSP ({cmd_label}) mismatch rel={rel:.3e}: {rows}"
+
+
+@pytest.mark.parametrize("kind", ["Truss", "TrussSection", "InertiaTruss"])
+@pytest.mark.parametrize("order", ["oldfirst", "newfirst"])
+def test_r3_truss_sendself_does_not_leak_initial_displacement(tmp_path, kind, order):
+    """R3 (#1505): Truss, TrussSection, and InertiaTruss zero the initial-displacement
+    slots in their static sendSelf buffer when an element has no initial displacement,
+    so saving a truss added at a displaced node never leaks its offset into another
+    truss in either save order."""
+    db_path = (tmp_path / f"truss_{kind}_{order}").as_posix()
+    code = f"""
+import json, re, sys
+ops.wipe()
+ops.model('basic', '-ndm', 2, '-ndf', 2)
+ops.uniaxialMaterial('Elastic', 1, 100.0)
+if {kind!r} == 'TrussSection':
+    ops.section('Uniaxial', 1, 1, 'P')
+for t, x in ((1, 0.0), (2, 1.0), (3, 0.0), (4, 1.0)):
+    ops.node(t, x, 0.0 if t < 3 else 5.0)
+for t in (1, 3):
+    ops.fix(t, 1, 1)
+for t in (2, 4):
+    ops.fix(t, 0, 1)
+old_tag, new_tag = (2, 1) if {order!r} == 'newfirst' else (1, 2)
+def add_ele(tag, i, j):
+    if {kind!r} == 'Truss':
+        ops.element('Truss', tag, i, j, 1.0, 1)
+    elif {kind!r} == 'TrussSection':
+        ops.element('TrussSection', tag, i, j, 1)
+    else:
+        ops.element('InertiaTruss', tag, i, j, 2.0)
+add_ele(old_tag, 3, 4)
+ops.setNodeDisp(2, 1, 0.25, '-commit')
+add_ele(new_tag, 1, 2)
+ops.database('File', {db_path!r})
+ops.save(1)
+ops.wipe()
+ops.model('basic', '-ndm', 2, '-ndf', 2)
+ops.database('File', {db_path!r})
+ops.restore(1)
+if {kind!r} in ('Truss', 'TrussSection'):
+    ops.timeSeries('Constant', 1)
+    ops.pattern('Plain', 1, 1)
+    ops.load(2, 1.0, 0.0)
+    ops.load(4, 1.0, 0.0)
+    ops.constraints('Plain'); ops.numberer('Plain'); ops.system('FullGeneral')
+    ops.algorithm('Newton'); ops.test('NormDispIncr', 1.0e-12, 20)
+    ops.integrator('LoadControl', 1.0); ops.analysis('Static')
+    assert ops.analyze(1) == 0
+    print('RES', json.dumps({{'new': ops.nodeDisp(2, 1), 'old': ops.nodeDisp(4, 1)}}))
+else:
+    sys.stderr.write('<<OLD>>\\n'); sys.stderr.flush()
+    ops.printModel('-ele', old_tag)
+    sys.stderr.write('<<NEW>>\\n'); sys.stderr.flush()
+    ops.printModel('-ele', new_tag)
+    sys.stderr.write('<<END>>\\n'); sys.stderr.flush()
+    print('RES', json.dumps({{'ok': True}}))
+"""
+    res = _run_py_sub(code)
+    assert res.returncode == 0, res.stderr
+    if kind in ("Truss", "TrussSection"):
+        data = json.loads(res.stdout.split("RES ", 1)[1])
+        assert data["new"] == pytest.approx(0.26, abs=1.0e-12), f"{kind} ({order}) new bar wrong: {data}"
+        assert data["old"] == pytest.approx(0.01, abs=1.0e-12), f"{kind} ({order}) old bar leaked offset: {data}"
+    else:
+        old_blk = res.stderr.split("<<OLD>>", 1)[1].split("<<NEW>>", 1)[0]
+        new_blk = res.stderr.split("<<NEW>>", 1)[1].split("<<END>>", 1)[0]
+        assert "initialDisplacements: 0 0" in old_blk or "initialDisplacements:" not in old_blk, (
+            f"InertiaTruss ({order}) old bar leaked initialDisplacements:\n{old_blk}"
+        )
+        assert "initialDisplacements: 0.25 0" in new_blk, (
+            f"InertiaTruss ({order}) new bar lost initialDisplacements:\n{new_blk}"
+        )
 
 
 # ---------------------------------------------------------------------------
