@@ -1652,6 +1652,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
       break;
     }
     stepped = true;
+    if (noStepSinceRestore) pencilDt = -1.0;                  // route S: that limit came from the elastic tangent
     noStepSinceRestore = false;                               // #1578
     // ---- 8. Domain::commit: committed time, commit tag, recorders ----------
     { OPS_PROFILE_SCOPE("commit");
