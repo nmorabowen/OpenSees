@@ -31,9 +31,10 @@ TclModelBuilder.cpp before debugging the physics.
 `getResistingForceIncInertia` uses `0*v_node + gnd_velocity` — the node-velocity damping
 force C*v NEVER enters the element residual; under Newmark damping then acts only through the
 a1*C term in the effective tangent, giving an energy-inconsistent solve (the recorder's
-DW = int v'Cv dt books the full ideal dashpot power and RES exposes the ~0.5*W gap). EXPLICIT
-integrators assemble the damping force from getDamp() directly and are consistent. For
-implicit absorbing runs prefer ASDAbsorbingBoundary; for Lysmer prefer explicit. NOT a
+DW = int v'Cv dt books the full ideal dashpot power and RES exposes the ~0.5*W gap). Explicit
+integrators are no way out (corrected 2026-12-28): no integrator makes LysmerTriangle absorb as
+coded, a shear pulse comes back whole. See #1646 and section 4.6 of
+[[lysmer_asd_absorbing_boundaries_guide]]; use ASDAbsorbingBoundary in both kinds of run. NOT a
 recorder bug — the recorder is the instrument that surfaced it.
 
 **`UniformExcitation` input work HIDES INSIDE the EnergyBalance recorder's IE column (IE = -DW

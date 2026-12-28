@@ -274,15 +274,15 @@ dir`, `dir` = 1, 2 or 3 for global x, y, z) feeds a prescribed velocity into the
 element, accumulated into `gnd_velocity` via `addLoad` and reset each `zeroLoad`. It was
 meant as the "dashpot + incident velocity" input path without full DRM.
 
-**What the code does is something else (#1646, measured 2026-12-28).** Three things are
+**What the code does is something else (#1646, measured 2026-12-28).** Four things are
 wrong, and none of them gives a warning:
 
 1. **The dashpot force is not in the residual.**
    [`getResistingForceIncInertia`](SRC/element/absorbentBoundaries/LysmerTriangle.cpp)
    uses `velocity = 0*v_node + gnd_velocity`. `C·v_node` reaches only the tangent
    (`getDamp`), so an integrator that takes the damping force from the residual does not
-   see the dashpot. Reflection of a shear pulse at the foot of an elastic column (+1 =
-   free base, 0 = absorbed, −1 = fixed):
+   see the dashpot. Reflection of a shear pulse at the foot of an elastic column with
+   ν = 0.25 (+1 = free base, 0 = absorbed, −1 = fixed; the −0.30 becomes −0.45 at ν = 0.45):
 
    | integrator | `LysmerTriangle`, stage 0 | `ASDAbsorbingBoundary3D "B"`, stage 1 |
    |---|---|---|
@@ -295,6 +295,9 @@ wrong, and none of them gives a warning:
    each spread over x, y and z.
 3. **The loader pushes the wrong way, and once.** `C·v_gnd` is returned as a *resisting*
    force, so the soil receives `−C·v_gnd`. An incident wave needs `+2·ρV·v_inc` (§2.3).
+4. **The nodes share the facet wrongly.** `Bmat` holds 0.5 at each of the three nodes, where
+   the mean over a triangle needs 1/3. With the index order of item 2 put right, the dashpot
+   would still be 2.25 times too strong, and the foot would reflect −0.38.
 
 Until #1646 is fixed, use an ASD bottom face for the input and for the absorption.
 
