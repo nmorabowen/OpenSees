@@ -2,7 +2,7 @@
 
 test_ladruno_mpm_coarse_grid.py holds the preconditioner alone. Here:
 
-- the coarse matrix is P^T K P of the product that the step solves with, under both settings of `mpm tangent`,
+- a coarse matrix, when it is built, is P^T K P of the product of that Newton iterate, under both settings of `mpm tangent`,
   with F-bar, with particles that open and close (`mpm opening closed`), and beside a body a thousand times
   denser, where the cut-off compares weights;
 - it changes the way to the answer, not the answer, in each of these;
@@ -175,7 +175,8 @@ def _steps(ops, steps):
 @pytest.mark.parametrize("tangent", TANGENTS)
 @pytest.mark.parametrize("deck", DECKS)
 def test_the_coarse_matrix_is_that_of_the_current_tangent(ops, deck, tangent):
-    """Every entry of the assembled P^T K P against P^T (K (P x)), at every Newton iteration of the run."""
+    """Every entry of the assembled P^T K P against P^T (K (P x)), at every build of the run. One build serves
+    several Newton iterates (WP-1500), so the others are not compared."""
     build, steps, _ = DECKS[deck]
     build(ops, tangent, *TWO)
     ops.mpm("debug", "coarseCheck", 1)
@@ -231,11 +232,11 @@ def test_the_answer_does_not_change(ops, deck, tangent):
     assert c1["mfKrylovIters"] < c0["mfKrylovIters"]
 
 
-# A miss, measured 2026-12-24: with particles that open and close the count of one step differs by up to 3,
-# either way, while the 60 steps together take 8 to 10 % fewer. The law has a kink where a particle opens or
-# closes, so the path of a step depends on what each linear solve leaves: `-precond diag` against `block`,
-# with no coarse grid at all, differs by up to 3 in one step as well.
-_KINK = pytest.mark.xfail(strict=True, reason="WP-1483 with `mpm opening closed`: up to 3 Newton iterations a step apart")
+# A miss, measured 2026-12-27 with WP-1500: with particles that open and close, 26 of the 240 steps differ by more
+# than one, 4 of them by 3 or more, the largest by 5 (opening-fbar, reduced). The law has a kink where a particle
+# opens or closes, so the path of a step depends on what each linear solve leaves: `-precond diag` against `block`,
+# with no coarse grid at all, differed by up to 3 in one step as well (2026-12-24).
+_KINK = pytest.mark.xfail(strict=True, reason="WP-1483 with `mpm opening closed`: up to 5 Newton iterations a step apart")
 
 
 @pytest.mark.parametrize("tangent", TANGENTS)
@@ -295,6 +296,29 @@ def test_every_layout_restores_with_and_without_the_record(ops, ask, opening, wr
     assert _all(ops) == saved
     _steps(ops, after)
     assert _all(ops) == end
+
+
+def test_a_change_of_tangent_leaves_no_coarse_matrix_behind(ops, tmp_path):
+    """A coarse matrix serves several Newton iterates (WP-1500) but never a later step, so after `mpm tangent` the
+    run goes on to the bits of a restored one, whose engine has never held a matrix of the other tangent."""
+    db = str(tmp_path / "db")
+    _slope(ops, "full", *TWO)
+    _steps(ops, GROW[:3])
+    ops.database("File", db)
+    err, text = _try(lambda: ops.save(1))
+    assert err is None, text
+    ends = []
+    for restored in (False, True):
+        if restored:
+            err, text = _restored(ops, db)
+            assert err is None, text
+        assert _i(ops, "tangent") == 1
+        ops.mpm("tangent", "reduced")
+        before = _i(ops, "mfCoarseBuilds")
+        _steps(ops, GROW[3:])
+        assert _i(ops, "mfCoarseBuilds") > before
+        ends.append(_all(ops))
+    assert ends[0] == ends[1]
 
 
 @pytest.mark.parametrize("deck", ["slope", "footing", "opening-fbar"])
