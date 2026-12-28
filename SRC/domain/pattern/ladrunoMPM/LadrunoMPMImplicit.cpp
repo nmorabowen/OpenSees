@@ -112,6 +112,9 @@ LadrunoMPMPattern::mpmBodyForce(int p)
     bfBuf[a] = lambda * f;
     // WP-232i B11: the particle body force per unit mass, NOT scaled by the load factor
     if ((int)eng.bodyForce.size() >= nd * (p + 1)) bfBuf[a] += mp * eng.bodyForce[nd * p + a];
+    // #1639: the base acceleration, last and not through Params::bodyAcc: lambda (m g + pforce) in another order
+    // changes the last bits of every model
+    if (!baseRows.empty()) bfBuf[a] -= mp * eng.par.baseAcc[a];
   }
   return bfBuf.data();
 }
@@ -1927,6 +1930,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
     }
     if (rc != 0) break;
     stepped = true;
+    advanceBase(stepT0, dom->getCurrentTime());                // #1639
     if (eng.par.antiLocking) eng.countAntiLocking(alPend);     // WP-232j (F1)
     done++;
     nAccepted++;
@@ -2361,6 +2365,13 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     liveTag[x] = (int)u.get();
     liveTags.insert(liveTag[x]);
   }
+  // #1639: no pack of this build holds base rows (sendSelf refuses the save), so the restored model has none. A
+  // restore can reach a live host that has some
+  if (!baseRows.empty())
+    opserr << "WARNING mpm restart pack -- the saved model has no `mpm baseAcceleration`: the rows on "
+           << baseAxes().c_str() << " are removed; give them again\n";
+  clearBaseAcceleration();
+  for (double &q : baseVel) q = 0.0;
   gridVels.clear();
   const int ng = (int)u.get();
   for (int i = 0; i < ng && !u.bad; i++) {

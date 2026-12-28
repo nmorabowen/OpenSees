@@ -65,6 +65,7 @@
 #define LadrunoMPMPattern_h
 
 #include <LoadPattern.h>
+#include <TimeSeries.h>
 #include "LadrunoMPMCore.h"
 #include "LadrunoMPMIO.h"
 #include "../../../element/ladrunoMPMPoint/LadrunoMPMPoint.h"
@@ -79,7 +80,6 @@
 #include <vector>
 
 class NDMaterial;
-class TimeSeries;
 class Channel;
 class FEM_ObjectBroker;
 class OPS_Stream;
@@ -159,6 +159,12 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // between any two `mpm analyze` calls; the velocity only before the first step.
   int setParticleBodyForce(const std::vector<double> &b, std::string &err);
   int setParticleVelocity(const std::vector<double> &v, std::string &err);
+  // #1639 `mpm baseAcceleration <x|y|z> <tsTag> [-factor f] [-start t0] | off`: the acceleration of the base along an
+  // axis, a = f s(t - t0). Takes over ts; between any two `mpm analyze` calls
+  void setBaseAcceleration(int axis, TimeSeries *ts, double factor, double t0);
+  void clearBaseAcceleration(void);
+  // `mpm info baseAcceleration`: a per axis, then the base velocity per axis, both at the committed time
+  void baseInfo(std::vector<double> &out) const;
   // WP-232i: a B-spline grid face with both `fix` and `wall` is refused (B5); a
   // gridvel box reaching the ghost layer behind a `fix` face too (B10). "" = fine.
   std::string bsplineFaceConflict() const;
@@ -397,6 +403,22 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   Mats                   *adapter;
   TimeSeries             *series;     // owned by LoadPattern; non-owning view
   double                  lambda;
+  // #1639: the rows of `mpm baseAcceleration`, one per axis at most, each with its own copy of the series. Not in
+  // the restart pack yet: sendSelf refuses a save while there is one
+  struct BaseRow {
+    int    axis = 0;
+    double factor = 1.0, t0 = 0.0;
+    std::unique_ptr<TimeSeries> ts;
+    bool   entered = false;                 // a step was accepted with it in this epoch
+  };
+  std::vector<BaseRow>    baseRows;
+  double                  baseVel[3] = {0.0, 0.0, 0.0};   // of the base, by the trapezoidal rule over the accepted parts
+  const BaseRow          *baseRow(int axis) const;        // or 0
+  std::string             baseAxes(void) const;
+  static std::string      baseKey(const char *what, int axis) { return std::string("base ") + what + " " + "xyz"[axis]; }
+  void                    baseAccelerationAt(double t, double a[3]) const;
+  void                    advanceBase(double t0, double t1);
+  void                    baseMessages(double t, double h);   // LadrunoMPMAdmission.cpp: lines and warnings
   bool                    inStep;
   bool                    stepped;
   int64_t                 nextLatticeId;

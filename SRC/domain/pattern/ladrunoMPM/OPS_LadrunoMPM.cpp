@@ -51,6 +51,11 @@
 //                                         two bodies (mode F; tests/mpm_contact_interface.md)
 //   mpm gravity <g..>
 //   mpm timeSeries <tsTag>                load factor of the body force (default 1)
+//   mpm baseAcceleration <x|y|z> <tsTag> [-factor <f>] [-start <t0>] | off   #1639: the record of an
+//                                         earthquake, a = f s(t - t0) along one axis; the model is solved
+//                                         in the frame of the base. Not scaled by `mpm timeSeries`, and
+//                                         not frozen by `loadConst`
+//   mpm info baseAcceleration             -> a per axis, then the base velocity per axis, now
 //   mpm damping local <alpha>
 //   mpm flip <alphaF> | mpm massCutoff <c> | mpm safety <s>
 //   mpm criticalTimeStep                  -> dt_c
@@ -681,6 +686,38 @@ bool contactDebugQuery(const ladruno_mpm::Engine &E, const std::string &which, s
 // WP-232l (tests/mpm_twophase_interface.md P1): LadrunoUP's flags and defaults, unknown flags
 // fatal. mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rf> (-perm <k..> | -permH <k..> -gammaW <gw>)
 //   [-alpha <a>] [-Ks <Ks>] [-stab auto [<a0>] | off | <alpha>] [-fluidBody <b..>] [-dynSeepage off]
+int cmdBaseAcceleration(LadrunoMPMPattern *h)              // #1639
+{
+  const std::string usage = "baseAcceleration <x|y|z> <tsTag> [-factor <f>] [-start <t0>] | off";
+  if (OPS_GetNumRemainingInputArgs() < 1) return fail(usage);
+  std::string first;
+  if (!readText("baseAcceleration <axis | off>", first)) return -1;
+  if (first == "off") {
+    if (leftover("baseAcceleration off takes nothing else") < 0) return -1;
+    h->clearBaseAcceleration();
+    return 0;
+  }
+  OPS_ResetCurrentInputArg(-1);
+  const int axis = readAxis("baseAcceleration <axis>", h->engine().ndm());
+  if (axis < 0) return -1;
+  int ts;
+  if (!readInt(ts)) return fail(usage);
+  double factor = 1.0, t0 = 0.0;
+  while (OPS_GetNumRemainingInputArgs() > 0) {
+    std::string opt;
+    if (!readText("baseAcceleration <option>", opt)) return -1;
+    double *to = opt == "-factor" ? &factor : opt == "-start" ? &t0 : 0;
+    if (to == 0) { OPS_ResetCurrentInputArg(-1); break; }
+    if (!readDoubles(1, to) || !std::isfinite(*to))
+      return fail("baseAcceleration " + opt + " needs a finite number. Refused, nothing changed");
+  }
+  if (leftover(usage) < 0) return -1;
+  TimeSeries *s = OPS_getTimeSeries(ts);       // a copy
+  if (s == 0) return fail("baseAcceleration -- no time series " + std::to_string(ts) + ". Refused, nothing changed");
+  h->setBaseAcceleration(axis, s, factor, t0);
+  return 0;
+}
+
 int cmdTwoPhase(LadrunoMPMPattern *h)
 {
   const int nd = h->engine().ndm();
@@ -1335,6 +1372,7 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
                                                      a[1] == "dtHistory" || a[1] == "gridNodeTags" ||
                                                      a[1] == "materials" ||
                                                      a[1] == "volume" ||       // WP-320
+                                                     a[1] == "baseAcceleration" ||   // #1639
                                                      a[1] == "gridPressure")) ||  // WP-232l route S
                  (sub == "debug" && a.size() > 1 && a[1] == "contact" &&       // WP-232m (§7)
                   (a.size() == 2 || (a.size() == 3 && (a[2] == "rows" || a[2] == "nodes" ||
@@ -1443,6 +1481,7 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
   if (a[1] == "dtHistory") { out = h->dtHistory(); return 1; }
   if (a[1] == "gridNodeTags") { h->gridNodeTags(out); return 1; }
   if (a[1] == "materials") { h->materialsInfo(out); return 1; }       // WP-232k (D16)
+  if (a[1] == "baseAcceleration") { h->baseInfo(out); return 1; }     // #1639
   if (a[1] == "volume") {                                              // WP-320
     double v[4];
     h->volumeInfo(v);
@@ -1487,7 +1526,7 @@ int OPS_LadrunoMPM(void)
   g_nArgs = OPS_GetNumRemainingInputArgs();      // WP-1435 (R1): for the leftover check
   if (g_nArgs < 1)
     return fail("<grid|body|particles|units|output|shift|particle|velocity|particleVelocity|particleBodyForce|"
-                "stress|fix|wall|contact|gravity|timeSeries|damping|flip|"
+                "stress|fix|wall|contact|gravity|timeSeries|baseAcceleration|damping|flip|"
                 "massCutoff|safety|criticalTimeStep|analyze|reset|info|particleData|debug|mode|solver|gridvel|"
                 "condForce|pforce|emptyNodes|cut|tagBase|rayleigh|antiLocking|opening|stage|particleResponse|"
                 "particleAcceleration|kinematics|tangent|plate|traction|twoPhase|particlePressure|porePressure|"
@@ -1652,6 +1691,7 @@ int OPS_LadrunoMPM(void)
     h->setTimeSeries(s);
     return 0;
   }
+  if (sub == "baseAcceleration") return cmdBaseAcceleration(h);     // #1639
   if (sub == "damping") {
     std::string kind;
     if (!readText("damping <local>", kind)) return -1;
@@ -2027,6 +2067,7 @@ int OPS_LadrunoMPM(void)
     if (ok && what.compare(0, 6, "mfWall") == 0) return outDouble((double)c);   // #1590: an int ends after 36 minutes
     if (ok) return outInt((int)c);
     return fail("info -- numParticles, epoch, basis, antiLocking, antiLockingCounts, opening, volume, time, summary, materials,"
+                " baseAcceleration,"
                 " g2p, acceptedSteps, retries, dtHistory, domainChanges, connectivityChanges,"
                 " gridNodes, gridNodeTags, gridPressure, twoPhase <body>, mode, tangent, matrixFree,"
                 " mfNewtonIters, mfKrylovIters, mfResEvals, mfMatVecs, mfFdFallbacks, mfNonMonotone,"

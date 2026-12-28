@@ -1991,7 +1991,8 @@ int OPS_LadrunoMutation()   // Ladruno
                               "ADMSKIP", "ARGDROP",                                   // Ladruno WP-1435 (A6): 17 and 18
                               "GAPFORGET", "OPENDILATE",                              // Ladruno WP-320: 19 and 20
                               "MATGEO", "MCUTGLOBAL", "MATMID", "MATFBAR", "MCUTLOCAL",    // Ladruno WP-318: 21 to 25
-                              "OLDNORMAL", "NOFALLBACK", "HELDNOISE"};   // Ladruno WP-319: 26, 27, 28
+                              "OLDNORMAL", "NOFALLBACK", "HELDNOISE",               // Ladruno WP-319: 26, 27, 28
+                              "BASESIGN", "BASELAMBDA", "BASESTART", "BASENOFLUID"};   // Ladruno #1639: 29 to 32
 
     // Ladruno: derive the count from the table. This loop was a hardcoded
     // `i < 5`, so adding a family to the table above without also bumping the

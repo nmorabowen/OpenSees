@@ -103,6 +103,11 @@ static_assert(ladruno_mpm::MUT_MCUTLOCAL == LADRUNO_MUT_MCUTLOCAL, "MPM mutation
 static_assert(ladruno_mpm::MUT_C_OLDNORMAL == LADRUNO_MUT_OLDNORMAL, "MPM mutation code OLDNORMAL drifted");
 static_assert(ladruno_mpm::MUT_C_NOFALLBACK == LADRUNO_MUT_NOFALLBACK, "MPM mutation code NOFALLBACK drifted");
 static_assert(ladruno_mpm::MUT_C_HELDNOISE == LADRUNO_MUT_HELDNOISE, "MPM mutation code HELDNOISE drifted");
+// #1639: the base acceleration's mutants
+static_assert(ladruno_mpm::MUT_B_SIGN == LADRUNO_MUT_BASESIGN, "MPM mutation code BASESIGN drifted");
+static_assert(ladruno_mpm::MUT_B_LAMBDA == LADRUNO_MUT_BASELAMBDA, "MPM mutation code BASELAMBDA drifted");
+static_assert(ladruno_mpm::MUT_B_START == LADRUNO_MUT_BASESTART, "MPM mutation code BASESTART drifted");
+static_assert(ladruno_mpm::MUT_B_NOFLUID == LADRUNO_MUT_BASENOFLUID, "MPM mutation code BASENOFLUID drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -462,6 +467,17 @@ LadrunoMPMPattern::applyLoad(double pseudoTime)
   if (!inStep) return;
   if (isConstant != 0)                  // `loadConst` freezes the factor, as for any pattern
     lambda = (series != 0) ? series->getFactor(pseudoTime) : 1.0;
+  // #1639: the base acceleration at the same time, so it follows every integrator, cut and retry. `loadConst` does
+  // NOT freeze it (outside the test on isConstant), unlike stock UniformExcitation: the usual deck is ramp,
+  // loadConst, shake
+  if (!baseRows.empty()) {
+    const bool atStart = LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_B_START;
+    baseAccelerationAt(atStart ? pseudoTime - this->getDomain()->getDT() : pseudoTime, eng.par.baseAcc);
+    if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_B_SIGN)
+      for (double &a : eng.par.baseAcc) a = -a;
+    if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_B_LAMBDA)
+      for (double &a : eng.par.baseAcc) a *= lambda;
+  }
   // Mode A: a prescribed-velocity grid condition prescribes du = v (t - t0) on
   // the reset grid (interface section 5): valueC = (t - t0) v through applyConstraint.
   if (theMode != MODE_EXPLICIT) {
@@ -505,6 +521,83 @@ LadrunoMPMPattern::getLoadFactor(void)
   return lambda;
 }
 
+// ---------------------------------------------------------------------------
+//  #1639: `mpm baseAcceleration` (what the drivers refuse and warn about: LadrunoMPMAdmission.cpp)
+// ---------------------------------------------------------------------------
+const LadrunoMPMPattern::BaseRow *
+LadrunoMPMPattern::baseRow(int axis) const
+{
+  for (const BaseRow &r : baseRows)
+    if (r.axis == axis) return &r;
+  return 0;
+}
+
+// The axes that carry a row, for a message: "x, z"
+std::string
+LadrunoMPMPattern::baseAxes(void) const
+{
+  std::string s;
+  for (int d = 0; d < 3; d++)
+    if (baseRow(d) != 0) s += std::string(s.empty() ? "" : ", ") + "xyz"[d];
+  return s;
+}
+
+// One row per axis; the axis given again replaces its row. The host owns ts
+void
+LadrunoMPMPattern::setBaseAcceleration(int axis, TimeSeries *ts, double factor, double t0)
+{
+  BaseRow row;
+  row.axis = axis;
+  row.factor = factor;
+  row.t0 = t0;
+  row.ts.reset(ts);
+  warnedOnce.erase(baseKey("time", axis));                // another record
+  for (BaseRow &r : baseRows)
+    if (r.axis == axis) { r = std::move(row); return; }
+  baseRows.push_back(std::move(row));
+}
+
+// The base keeps the velocity it has: only its acceleration ends
+void
+LadrunoMPMPattern::clearBaseAcceleration(void)
+{
+  baseRows.clear();
+  for (double &a : eng.par.baseAcc) a = 0.0;
+}
+
+// a_d(t) = f s(t - t0), 0 before t0 and on an axis with no row
+void
+LadrunoMPMPattern::baseAccelerationAt(double t, double a[3]) const
+{
+  for (int d = 0; d < 3; d++) a[d] = 0.0;
+  for (const BaseRow &r : baseRows)
+    if (t >= r.t0) a[r.axis] = r.factor * r.ts->getFactor(t - r.t0);
+}
+
+// One accepted part of a step, from the committed time t0 to the committed time t1. The rows are read again: under
+// HHT and GeneralizedAlpha eng.par.baseAcc holds the value of the alpha time
+void
+LadrunoMPMPattern::advanceBase(double t0, double t1)
+{
+  if (baseRows.empty()) return;
+  double a0[3], a1[3];
+  baseAccelerationAt(t0, a0);
+  baseAccelerationAt(t1, a1);
+  for (int d = 0; d < 3; d++) baseVel[d] += 0.5 * (t1 - t0) * (a0[d] + a1[d]);
+  for (BaseRow &r : baseRows) r.entered = true;
+}
+
+// `mpm info baseAcceleration`: a per axis, then the velocity of the base per axis, at the committed time
+void
+LadrunoMPMPattern::baseInfo(std::vector<double> &out) const
+{
+  double a[3];
+  baseAccelerationAt(this->getDomain()->getCurrentTime(), a);
+  const int nd = eng.ndm();
+  out.assign(a, a + nd);
+  out.insert(out.end(), baseVel, baseVel + nd);
+}
+
 // Database save / restore (WP-232f, interface §6; WP-301, interface §6.9). Mode A between
 // `mpm analyze` calls, once the first mode-A step has made the particle elements (they carry
 // the materials). Mode F between `mpm analyze` calls once particles exist, before the first step
@@ -539,6 +632,18 @@ LadrunoMPMPattern::sendSelf(int commitTag, Channel &theChannel)
               " `mpm analyze` step (interface §6). Mode F saves before its first step too.\n";
     return -1;
   }
+  // #1639: the restart pack has no place for the rows yet, and a restored model that no longer shakes looks right.
+  // The base velocity is only read by `mpm info baseAcceleration`: a warning is enough
+  if (!baseRows.empty()) {
+    opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- database save refused: `mpm baseAcceleration` ("
+           << baseAxes().c_str() << ") cannot be saved yet, and the restored model would not shake. To save, give"
+              " `mpm baseAcceleration off` first and the rows again after the save\n";
+    return -1;
+  }
+  if (baseVel[0] != 0.0 || baseVel[1] != 0.0 || baseVel[2] != 0.0)
+    opserr << "WARNING LadrunoMPMPattern " << this->getTag() << " -- the base velocity (" << baseVel[0] << ", "
+           << baseVel[1] << ", " << baseVel[2] << ") of `mpm baseAcceleration` is not saved: `mpm info"
+              " baseAcceleration` starts from 0 after a restore\n";
   const int N = modeF ? eng.P.size() : 0;
   if (modeF && (int)mats.size() != N) {
     opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- internal: " << (int)mats.size()
@@ -1628,6 +1733,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         rc = -1;
         break;
       } }
+    advanceBase(t0, dom->getCurrentTime());          // #1639
     // WP-319 (A4.5, A5.4): the friction the `fix` takes away, said once per epoch, at the first
     // step that has a node where friction is lost. Here on the calling thread after an accepted
     // step; accepted == 1: ctLast can also hold an older, refused attempt.
@@ -2032,6 +2138,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
           break;
         }
       }
+      advanceBase(t0, dom->getCurrentTime());        // #1639
       OPS_PROFILE_STEP(dom->getCommitTag(), dom->getCurrentTime(), hActual, 1);
       if (writeAfterStep(err) < 0) {
         opserr << "ERROR mpm analyze (matrixFree) -- particle output: " << err.c_str() << "\n";
@@ -2138,6 +2245,10 @@ LadrunoMPMPattern::reset(void)
     if (m != 0) m->revertToStart();   // review item 6: a hand-removed particle element took its material
   lambda = 1.0;
   eng.bodyForce.clear();            // WP-232i B11: a loading, re-set by the caller
+  // #1639: the rows stay, as gravity and the series do; the base is at rest again
+  for (double &q : baseVel) q = 0.0;
+  for (double &a : eng.par.baseAcc) a = 0.0;
+  for (BaseRow &r : baseRows) r.entered = false;
   // Before any accepted step the particles ARE the initial state, bodies and
   // initial conditions included: keep them (c2 review 3).
   if (!stepped || !haveSnapshot) return 0;

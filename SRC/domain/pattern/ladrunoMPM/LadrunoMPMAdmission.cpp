@@ -218,9 +218,21 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
     }
   }
   row(quake.c_str(), !quake.empty(), 0u, 0u, " does not act on the particles",
-      "no MPM driver honours a ground-motion pattern; work in the frame of the base: before every step give"
-      " `mpm gravity` the base acceleration with its sign reversed and the weight, both, because it replaces the whole"
-      " vector (`mpm gravity <-a> 0 -g`), with the factor of `mpm timeSeries` at 1");
+      "no MPM driver honours a ground-motion pattern; use `mpm baseAcceleration <x|y|z> <tsTag>`");
+  // #1639: the base acceleration. The next two depend on the model, not on the driver
+  row("`mpm baseAcceleration`", !baseRows.empty(), ALL & ~QS, 0u,
+      " has no meaning in mode quasiStatic: its pseudo time would run through the record. For a pseudo-static force"
+      " use `mpm gravity`");
+  if (out.empty() && !baseRows.empty()) {
+    std::string fe;
+    if (!seamRows.empty()) fe = "seam row '" + seam + "'";
+    else if (this->domainHasFreeDOF(fe)) fe = "free FE DOF: " + fe;
+    if (!fe.empty())
+      out = "`mpm baseAcceleration` acts on the particles only; the FE nodes would not be shaken (" + fe + ")";
+    else if (tp && ladruno_mpm::isBSpline(eng.par.basis))   // pi is stored per unit load factor (buildPSup)
+      out = "`mpm baseAcceleration`: the image pressure of a B-spline face does not follow the base motion; use"
+            " gimp or linear";
+  }
   bool anyForce = false;
   for (double f : pforce) anyForce = anyForce || f != 0.0;
   row("`mpm pforce`", anyForce, ASSEMBLED | FREE, 0u,
@@ -318,6 +330,61 @@ LadrunoMPMPattern::stepMassCutoff(unsigned drv) const
   return ghostGamma >= 0.0 ? 0.0 : modeAMassCutoff();
 }
 
+// #1639: what a base acceleration means in this model, said at the step [t, t + h] that is about to run: how the
+// record is read (one line per axis), then the models that are valid and probably not meant. Once per epoch each.
+void
+LadrunoMPMPattern::baseMessages(double t, double h)
+{
+  const int nd = eng.ndm();
+  // The base of the model is the face that gravity points to; none without gravity. The sides are the faces that are
+  // not across the vertical, which is the last axis then
+  int up = nd - 1, base = -1;
+  for (int d = nd - 1; d >= 0; d--)
+    if (std::fabs(eng.par.gravity[d]) > std::fabs(eng.par.gravity[up])) up = d;
+  if (eng.par.gravity[up] != 0.0) base = 2 * up + (eng.par.gravity[up] > 0.0 ? 1 : 0);
+
+  for (const BaseRow &r : baseRows) {
+    const int a = r.axis;
+    const unsigned bit = 1u << a;
+    const std::string x(1, "xyz"[a]);
+    // Only the base decides, never a side: a fixed base with sides that are free to move is a WITHIN record. An
+    // absorbing base (#1326) will make it an OUTCROP record
+    if (warnedOnce.insert(baseKey("record", a)).second) {
+      std::string line = "mpm baseAcceleration " + x + ": ";
+      if (base >= 0 && (eng.fc.fixMask[base] & bit))
+        line += std::string("read as the motion of the base (WITHIN record), because ") + faceName(base) + " fixes " + x;
+      else
+        line += "cannot tell whether the record is an outcrop or a within motion";
+      opserr << line.c_str() << "\n";
+    }
+    // A step earlier than the row's start is not in the record yet, and the round-off of a sum of steps is not a time
+    if (!r.entered && t - r.t0 > 1e-6 * h)
+      warnOnce(baseKey("time", a), "the record on " + x + " is entered at its time " + num(t - r.t0) +
+                                       "; use -start to shift it");
+    bool held = false;
+    for (int f = 0; f < 2 * nd; f++) {
+      held = held || (eng.fc.fixMask[f] & bit) || eng.fc.wallMu[f] > 0.0 || (eng.fc.wallMu[f] >= 0.0 && f / 2 == a);
+      if (f / 2 == a && a != up && (eng.fc.fixMask[f] & bit))
+        warnOnce(baseKey(faceName(f), a),
+                 std::string(faceName(f)) + " fixes the shaking direction " + x + ": the motion near it is wrong, and"
+                 " for a level site 10 heights long even at the centre by half or more. Keep the sides far away");
+    }
+    for (const GridVel &g : gridVels) {
+      if (!g.affine && (g.freeMask & bit)) continue;
+      held = true;
+      bool moves = !g.affine && g.v[a] != 0.0;
+      for (int j = 0; j < nd; j++) moves = moves || (g.affine && g.L[nd * a + j] != 0.0);
+      if (moves)
+        warnOnce(baseKey("gridvel", a) + " " + g.name,
+                 "gridvel '" + g.name + "' moves " + x + " and so does mpm baseAcceleration: its velocity is relative"
+                 " to the moving base");
+    }
+    if (!held)
+      warnOnce(baseKey("held", a), "nothing holds component " + x + ": the model falls as a rigid body relative to the"
+                                   " base");
+  }
+}
+
 // The step [t, t + h] that starts now. 0, or -1 with the refusal in err; nothing is changed.
 int
 LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &err)
@@ -327,6 +394,8 @@ LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &
   const double hg = G.h, farGap = FAR_GAP * hg * GAP_TOL;
   const double cut = stepMassCutoff(drv);
   const bool weights = (drv & (DRV_F | DRV_FC | DRV_S)) == 0u;
+
+  if (!baseRows.empty()) baseMessages(t, h);               // #1639
 
   // R4: a gridvel box, at its first step
   for (GridVel &g : gridVels) {
