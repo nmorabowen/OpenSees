@@ -713,6 +713,7 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
   }
   began = true;
   restoredSinceStep = true;                  // #1512: the Domain's stamp went back to the saved number
+  noStepSinceRestore = true;                 // #1578
   restoreReleased = releaseOwnMaterials();   // WP-301 (Q1): a restore without `wipe`
   restoreCount++;                            // WP-301 (round 4): restoreProbe
   this->setTag(hdr(0));
@@ -1650,6 +1651,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
       break;
     }
     stepped = true;
+    noStepSinceRestore = false;                               // #1578
     // ---- 8. Domain::commit: committed time, commit tag, recorders ----------
     { OPS_PROFILE_SCOPE("commit");
       if (dom->commit() < 0) {
@@ -1998,6 +2000,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
 
       // Accepted sub-step: update host counters, condForce, Domain::commit, output
       stepped = true;
+      noStepSinceRestore = false;                             // #1578
       nAccepted++;
       nG2P++;
       epochSteps++;

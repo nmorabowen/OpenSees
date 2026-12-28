@@ -1241,7 +1241,7 @@ LadrunoMPMPattern::routeSLoads(ladruno_mpm::UPStep &u)
 // g_n / v^2 and gives too short a one. The water part keeps V. After a restore the kind follows from the gap alone, and
 // a received DruckerPrager has its elastic tangent, which is the initial one: the same matrix.
 double
-LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err)
+LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err, bool asked)
 {
   const ladruno_mpm::Grid &G = eng.grid;
   const ladruno_mpm::Particles &P = eng.P;
@@ -1324,7 +1324,7 @@ LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err)
   for (int p = 0; p < N; p++) {
     NDMaterial *m = (p < (int)mats.size()) ? mats[p] : 0;
     if (m == 0) { err = "particle " + std::to_string(p) + " has no material"; return -1.0; }
-    if (tangentNotBack(m)) {                        // #1578
+    if (asked && tangentNotBack(m)) {               // #1578
       err = "no step since the restore, and the materials do not save their tangent: ask again after the next step";
       return -1.0;
     }

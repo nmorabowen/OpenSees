@@ -551,7 +551,9 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int         routeSConstants(ladruno_mpm::UPStep &u, std::string &err);
   void        routeSLoads(ladruno_mpm::UPStep &u);
  public:
-  double      pencilTimeStep(bool undrained, std::string &err);   // `criticalTimeStep drainedPencil`
+  // `criticalTimeStep drainedPencil`. asked: the command asks, and gets no answer from a tangent that did not come
+  // back (#1578); route S asks for its own step limit, and must be able to take the first step after a restore
+  double      pencilTimeStep(bool undrained, std::string &err, bool asked = false);
   const std::vector<double> &gridPressure(void) const { return lastGridP; }
  private:
   struct PSup;
@@ -628,6 +630,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // prepareStep and the analysis: a stamp that reads the same although the Domain changed is raised once more
   void   freshDomainStamp(int analysisStamp);
   bool   restoredSinceStep = false;         // #1512: recvSelf ran since the last call of freshDomainStamp
+  bool   noStepSinceRestore = false;        // #1578: ... and no step is complete since then (a failed one is none)
   // #1510: the mode-A debug hooks make particle elements and grid nodes. An assembled host keeps them for its next
   // step. A matrix-free host has none, and `save` refuses it with some: for the time of one hook this object
   // lends it copies of its materials, and then puts back everything the hook touched

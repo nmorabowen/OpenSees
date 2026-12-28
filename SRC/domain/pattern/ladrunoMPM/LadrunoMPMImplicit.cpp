@@ -1925,6 +1925,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
     }
     if (rc != 0) break;
     stepped = true;
+    noStepSinceRestore = false;               // #1578
     if (eng.par.antiLocking) eng.countAntiLocking(alPend);     // WP-232j (F1)
     done++;
     nAccepted++;

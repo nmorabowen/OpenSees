@@ -337,12 +337,12 @@ LadrunoMPMPattern::unsymmetricSoil(void) const
   return "";
 }
 
-// #1578: the records of DruckerPrager and LadrunoJ2 carry no stress (tests/mpm_interface.md, section 6.9). In
-// assembled mode A such a particle has none between a restore and the next step, and its material answers 0.
+// #1578: the records of DruckerPrager and LadrunoJ2 carry no stress (tests/mpm_interface.md, section 6.9). In every
+// solver such a particle has none between a restore and the next complete step, and its material answers 0.
 bool
 LadrunoMPMPattern::stressNotBack(const NDMaterial *m) const
 {
-  return restoredSinceStep && stepped && !hostSendsMaterials() && m != 0 &&
+  return noStepSinceRestore && stepped && m != 0 &&
          (isDruckerPragerTag(m->getClassTag()) || m->getClassTag() == ND_TAG_LadrunoJ2);
 }
 
@@ -351,7 +351,7 @@ LadrunoMPMPattern::stressNotBack(const NDMaterial *m) const
 bool
 LadrunoMPMPattern::tangentNotBack(const NDMaterial *m) const
 {
-  return restoredSinceStep && stepped && !hostSendsMaterials() && m != 0 &&
+  return noStepSinceRestore && stepped && m != 0 &&
          m->getClassTag() != ND_TAG_ElasticIsotropicPlaneStrain2d &&
          m->getClassTag() != ND_TAG_ElasticIsotropicThreeDimensional;
 }
