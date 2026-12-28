@@ -83,6 +83,14 @@ MassScalingEnergyRegistry::clearNodal(const void *o)
     }
 }
 
+void
+MassScalingEnergyRegistry::endNodalMass()
+{
+    if (theNodalMass != 0)
+        theNodalMass->takeOff();
+    this->clearNodal(nodalOwner);
+}
+
 AddedNodeMass *
 MassScalingEnergyRegistry::nodalMass(const Domain *theDomain) const
 {

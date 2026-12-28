@@ -143,6 +143,7 @@ extern "C" int         OPS_ResetInputNoBuilder(ClientData clientData, Tcl_Interp
 // analysis model
 #include <AnalysisModel.h>
 #include <LadrunoRestored.h>   // Ladruno #1540
+#include <LadrunoMassScalingEnergy.h>   // Ladruno #1648
 
 // convergence tests
 #include <CTestNormUnbalance.h>
@@ -2070,6 +2071,7 @@ wipeAnalysis(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
       theTransientAnalysis->clearAll();
       delete theTransientAnalysis;  
   }
+  Ladruno::MassScalingEnergyRegistry::instance().endNodalMass();   // Ladruno #1648: a transient integrator that lost its analysis to `analysis Static` is not deleted above
 
   // NOTE : DON'T do the above on theVariableTimeStepAnalysis
   // as it and theTransientAnalysis are one in the same
@@ -6783,6 +6785,8 @@ specifyIntegrator(ClientData clientData, Tcl_Interp *interp, int argc,
   TransientIntegrator *prevTI = theTransientIntegrator;
 
   int res = ladrunoSpecifyIntegratorImpl(clientData, interp, argc, argv);
+  if (theTransientIntegrator != 0 && theTransientIntegrator != prevTI && theTransientAnalysis == 0)
+    Ladruno::MassScalingEnergyRegistry::instance().endNodalMass();   // Ladruno #1648: no analysis has the old integrator, so nobody deletes it
 
   bool created = (theStaticIntegrator != 0 && theStaticIntegrator != prevSI) ||
                  (theTransientIntegrator != 0 && theTransientIntegrator != prevTI);

@@ -90,7 +90,7 @@ class AddedNodeMass;
 
 class MassScalingEnergyRegistry {
 public:
-    // ladruno-lint: wipe-ok owner-scoped: every publisher (CentralDifferenceSMS, CentralDifferenceSMSConsistent, ExplicitBathe) calls clear(this)/clearNodal(this) in its destructor, and wipe deletes the integrator, so no entry outlives its model (WP-115).
+    // ladruno-lint: wipe-ok owner-scoped: every publisher (CentralDifferenceSMS, CentralDifferenceSMSConsistent, ExplicitBathe) clears its entry in its destructor. `wipe` and `wipeAnalysis` do not delete a transient integrator that `analysis Static` left without an analysis: wipeAnalysis ends its node mass with endNodalMass() (#1648), but the blocks of a consistent one stay until the next one publishes.
     static MassScalingEnergyRegistry &instance();
 
     // Publish/replace the active consistent-SMS integrator's per-element node-major
@@ -118,6 +118,10 @@ public:
     // semantics as publish()/clear() above, on an independent owner token.
     void publishNodal(const void *owner, const std::map<int, Vector> &diag, AddedNodeMass *mass);
     void clearNodal(const void *owner);
+
+    // Ends the added node mass that is there, whoever owns it: off the nodes, and no entry. For an integrator that nobody
+    // will delete. If somebody does, its destructor finds nothing to do.
+    void endNodalMass();
 
     // The added node mass that is on this Domain now, or 0.
     AddedNodeMass *nodalMass(const Domain *theDomain) const;
