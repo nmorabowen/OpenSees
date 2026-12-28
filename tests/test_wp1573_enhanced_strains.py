@@ -238,12 +238,13 @@ def test_an_interruption_leaves_no_trace(mesh, layers, algorithm, event, tmp_pat
 @pytest.mark.parametrize('cells, size, steps, limit', [
     (2, 50.0, 400, 0.01), (2, 50.0, 550, 0.01), (4, 25.0, 200, 0.01), (4, 25.0, 400, 0.01), (8, 12.5, 425, 0.05)])
 def test_a_softening_bar_dissipates_its_fracture_energy(cells, size, steps, limit, monkeypatch):
-    """The bar of test_ladrunoRCConcrete_meshobj cracks in its weak end. Its energy is that of the same
-    bar without the enhanced strains, which is the fracture energy that the law was given. With Newton
-    the default shells gave twice that (1081 against 540): their enhanced strains stood still at a
-    residual of up to 7e-2. Several numbers of steps, for the solver has to find its way out of the
-    uniform state, which balances but is not stable: one that stays there gives 884 or 1081 with some.
-    With 8 cells it scatters with the number of steps, by up to 3.4 % of the 540 here."""
+    """Implicit, with the default tangent. The bar of test_ladrunoRCConcrete_meshobj cracks in its weak
+    end. Its energy is that of the same bar without the enhanced strains, which is the fracture energy
+    that the law was given. With Newton the default shells gave twice that (1081 against 540): their
+    enhanced strains stood still at a residual of up to 7e-2. Several numbers of steps, for the solver
+    has to find its way out of the uniform state, which balances but is not stable: one that stays there
+    gives 884 or 1081 with some. With 8 cells it scatters with the number of steps, by up to 3.4 % of
+    the 540 here."""
     import test_ladrunoRCConcrete_meshobj as bar
     energy = []
     for options in ((), ('-noeas',)):
@@ -354,9 +355,8 @@ def test_a_cyclic_wall_does_not_depend_on_the_algorithm(monkeypatch):
     assert abs(a - b).max() < 1e-6 * abs(a).max()
 
 
-def _refusing_shell(seed, tolerance, algorithm='Newton'):
-    """One distorted shell, all its displacements prescribed, in 20 steps up to the first that is refused.
-    The largest IMPL-EX error of each accepted step."""
+def _prescribed_shell(seed, *law):
+    """One distorted concrete shell, all its displacements prescribed."""
     rng = np.random.default_rng(seed)
     P = np.array([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], float)
     P[:, [0, 2]] += 0.12 * rng.uniform(-1, 1, (4, 2))
@@ -364,7 +364,7 @@ def _refusing_shell(seed, tolerance, algorithm='Newton'):
     ops.model('basic', '-ndm', 3, '-ndf', 6)
     for n, p in enumerate(P, 1):
         ops.node(n, *map(float, p))
-    ops.nDMaterial('ASDConcrete3D', 1, 3e7, 0.2, *LAWS, '-implex', '-implexControl', tolerance, 0.01)
+    ops.nDMaterial('ASDConcrete3D', 1, 3e7, 0.2, *LAWS, *law)
     ops.nDMaterial('PlateFromPlaneStress', 2, 1, 1.25e7)
     ops.section('LayeredShell', 10, 4, *(2, 0.05) * 4)
     ops.element('ASDShellQ4', 1, 1, 2, 3, 4, 10)
@@ -374,6 +374,11 @@ def _refusing_shell(seed, tolerance, algorithm='Newton'):
         for dof in range(1, 7):
             ops.sp(n, dof, float(2e-3 * rng.uniform(-1, 1)) if dof in (1, 3) else 0.0)
     ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Transformation')
+
+
+def _refusing_shell(seed, tolerance, algorithm='Newton'):
+    """The shell above in 20 steps up to the first that is refused. The largest IMPL-EX error of each accepted step."""
+    _prescribed_shell(seed, '-implex', '-implexControl', tolerance, 0.01)
     ops.test('FixedNumIter', 3)
     ops.algorithm(algorithm)
     ops.integrator('LoadControl', 1 / 60)
@@ -398,6 +403,31 @@ def test_a_refusal_of_the_law_refuses_the_step(seed, algorithm):
     assert len(_refusing_shell(seed, 0.05, algorithm)) == first
     # and a tolerance that the balanced shell keeps refuses nothing
     assert _refusing_shell(seed, 1.5 * max(balanced[:first + 1]), algorithm)[:first + 1] == pytest.approx(balanced[:first + 1], rel=1e-6)
+
+
+def test_an_open_shell_is_left_at_its_internal_strains():
+    """Where the law jumps, a solve can end out of balance. The sections and the internal DOFs have to be those of the
+    same state. After a refused step the shell makes its strains from its internal DOFs alone, so they must be the
+    strains of the open state."""
+    left = []
+    for seed in (22, 35, 97, 117, 120, 123):
+        _prescribed_shell(seed, '-crackPlanes', 8, 8, 45.0)
+        ops.test('FixedNumIter', 1)
+        ops.algorithm('Linear')
+        ops.integrator('LoadControl', 1 / 20)
+        ops.analysis('Static', '-noWarnings')
+        for _ in range(20):
+            assert ops.analyze(1) == 0
+            if _open_residual() > 1e-8:
+                break
+        left.append(_open_residual())
+        strains = np.array(ops.eleResponse(1, 'strains'))
+        ops.algorithm('Newton')
+        ops.test('NormDispIncr', -1.0, 2, 0)        # no step passes
+        assert ops.analyze(1) != 0
+        assert abs(np.array(ops.eleResponse(1, 'strains')) - strains).max() < 1e-12 * abs(strains).max()
+    print('OPEN', left)
+    assert sum(r > 1e-4 for r in left) >= 3         # or this test tests nothing
 
 
 def test_a_law_that_jumps_does_not_stop_the_wall(monkeypatch):
@@ -527,3 +557,142 @@ def test_the_stiffness_follows_a_new_modulus(between):
     old, new, changed = step(3e7), step(1e7), step(3e7, 1e7)
     assert abs(old - new).max() > 0.5 * abs(new).max()
     assert abs(changed - new).max() < 1e-9 * abs(new).max()
+
+
+def test_an_elastic_wall_pushed_in_one_step_has_its_stresses():
+    """Prescribed displacements in one step of `Newton`: the older builds left the enhanced strains out of the first
+    step. Displacements and reactions were right, the stresses 11 to 27 % off (walls of 4 x 4 and 12 x 12 shells)."""
+    answers = []
+    for algorithm in ('Newton', 'KrylovNewton'):
+        _wall('distorted', 'elastic')
+        for n in TOP:
+            for dof in range(1, 7):
+                ops.sp(n, dof, 2e-3 if dof == 1 else 0.0)
+        ops.system('UmfPack'); ops.numberer('RCM'); ops.constraints('Transformation')
+        ops.test('NormDispIncr', 1e-11, 50, 0); ops.algorithm(algorithm)
+        ops.integrator('LoadControl', 1.0); ops.analysis('Static', '-noWarnings')
+        assert ops.analyze(1) == 0
+        assert ops.nodeDisp(TOP[0], 1) == pytest.approx(2e-3)
+        assert _open_residual() < 1e-9, algorithm
+        answers.append(np.array([_forces(e) for e in ops.getEleTags()]))
+    assert abs(answers[0] - answers[1]).max() < 1e-9 * abs(answers[1]).max()
+
+
+def test_an_imperfect_panel_has_one_curve_after_its_peak(monkeypatch):
+    """PV27 of Vecchio and Collins on one shell, one node moved by 1e-4 of the side. After the peak the panel opens one
+    crack. Before, `Newton` stayed uniform (3.73 MPa at a shear strain of 0.012) and `KrylovNewton` did not (0.71)."""
+    import test_ladrunoRCConcrete_wp316_guards as panel
+    node, algorithm = ops.node, ops.algorithm
+    curves = []
+    for name in ('Newton', 'KrylovNewton'):
+        with monkeypatch.context() as m:
+            m.setattr(panel.ops, 'node', lambda n, x, y, z: node(n, x * (1.0001 if n == 3 else 1.0), y, z))
+            m.setattr(panel.ops, 'algorithm', lambda *a: algorithm(name))
+            path, done = panel._panel('PV27', panel.MCFT + ['-crackedNu', 0.0], 240)
+        assert done, (name, path[-1])
+        curves.append(np.array(path)[:, 1])
+    print('PANEL', [c.max() for c in curves], [c[-1] for c in curves])
+    assert curves[0].max() > 6.0
+    assert abs(curves[0] - curves[1]).max() < 0.01 * curves[0].max()
+    assert max(c[-1] for c in curves) < 1.0
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason='with -implex a softening shell dissipates too much, less so '
+                   'with smaller steps: 921 with 500, 669 with 4000 (ledger quirk of WP-1499)')
+def test_a_softening_bar_with_implex(monkeypatch):
+    """The bar above with -implex. Before WP-1573 it dissipated 1116 with 500 steps and 1084 with 4000; `-noeas` gives
+    574 and 542."""
+    import test_ladrunoRCConcrete_meshobj as bar
+    material, element = ops.nDMaterial, ops.element
+    monkeypatch.setattr(bar.ops, 'nDMaterial', lambda kind, tag, *a: material(kind, tag, *a, '-implex'))
+    energy = []
+    for options in ((), ('-noeas',)):
+        monkeypatch.setattr(bar.ops, 'element', lambda kind, tag, *a, o=options: element(kind, tag, *a, *o))
+        _, e, done = bar._run_bar(8, 4, 12.5, True, nsteps=500)
+        if done != 500:
+            pytest.fail('the push stopped at step %d' % done)
+        energy.append(e)
+    print('ENERGY', 'implex', energy)
+    assert energy[0] == pytest.approx(energy[1], rel=0.05)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason='with the exact tangent a softening shell can stay in its '
+                   'uniform state and dissipate up to twice its fracture energy (ledger quirk of WP-1499)')
+@pytest.mark.parametrize('law, cells, size, steps, uneven', [
+    ('LadrunoRCConcrete', 8, 12.5, 400, 0.0), ('LadrunoRCConcrete', 8, 12.5, 500, 0.0),
+    ('LadrunoRCConcrete', 4, 25.0, 400, 0.0), ('ASDConcrete3D', 8, 12.5, 400, 1e-4)])
+def test_a_softening_bar_with_the_exact_tangent(law, cells, size, steps, uneven, monkeypatch):
+    """The bar above with the tangent that belongs to the stresses, which is not positive definite once the concrete
+    softens. A step with it stays in the uniform state, balanced but not stable: 817 to 941 in place of 540. The energy
+    is right with the default tangent, or with `-noeas`. `uneven`: the nodes inside the bar are moved by up to this
+    part of a cell."""
+    import test_ladrunoRCConcrete_meshobj as bar
+    material, node = ops.nDMaterial, ops.node
+    random = np.random.default_rng(1)
+
+    def moved(tag, x, y, z):
+        dx, dy = uneven * size * random.uniform(-1.0, 1.0, 2)
+        node(tag, x + dx * (0.0 < x < cells * size), y + dy * (0.0 < y < cells // 2 * size), z)
+    monkeypatch.setattr(bar.ops, 'node', moved)
+
+    def exact(kind, tag, *a):
+        return material(law, tag, *a, '-dualTangent' if law == 'LadrunoRCConcrete' else '-tangent')
+    monkeypatch.setattr(bar.ops, 'nDMaterial', exact)
+    _, energy, done = bar._run_bar(cells, cells // 2, size, True, nsteps=steps)
+    print('ENERGY', law, cells, steps, energy)
+    assert done == steps
+    assert energy == pytest.approx(540.0, rel=0.1)
+
+
+def _plastic_shell(steps):
+    """One distorted shell of bars without hardening in four directions, pushed far onto their plateau."""
+    ops.wipe()
+    ops.model('basic', '-ndm', 3, '-ndf', 6)
+    for n, (x, y) in enumerate(((0.0, 0.0), (1.3, 0.12), (1.0, 1.22), (-0.15, 0.92)), 1):
+        ops.node(n, x, y, 0.0)
+    ops.uniaxialMaterial('ElasticPP', 3, 200e6, 5e-4)
+    layers = []
+    for tag, angle in enumerate((0.0, 90.0, 45.0, -45.0), 4):
+        ops.nDMaterial('PlateRebar', tag, 3, angle)
+        layers += [tag, 0.05]
+    ops.section('LayeredShell', 10, 4, *layers)
+    ops.element('ASDShellQ4', 1, 1, 2, 3, 4, 10)
+    ops.timeSeries('Linear', 1)
+    ops.pattern('Plain', 1, 1)
+    for n, (u, v) in enumerate(((5e-3, 5e-3), (-5e-3, 5e-3), (8e-3, -5e-3), (-8e-3, -5e-3)), 1):
+        for dof, value in enumerate((u, v, 0.0, 0.0, 0.0, 0.0), 1):
+            ops.sp(n, dof, value)
+    ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Transformation')
+    ops.test('NormDispIncr', 1e-12, 50); ops.algorithm('Newton')
+    ops.integrator('LoadControl', 1.0 / steps); ops.analysis('Static', '-noWarnings')
+
+
+@pytest.mark.parametrize('steps', [1, 5, 40])
+def test_a_shell_of_yielded_bars_balances(steps):
+    """With all bars on their plateau there is no stiffness left to iterate with, and the solver takes the initial one.
+    That converges slowly: 3e-6 is left after one step, where a solver without it leaves 0.33. Before the element had
+    a solver, 5 and 40 steps ended with strains of 1e14."""
+    _plastic_shell(steps)
+    worst = 0.0
+    for _ in range(steps):
+        assert ops.analyze(1) == 0
+        worst = max(worst, _open_residual())
+    print('YIELDED', steps, worst, abs(np.array(ops.eleResponse(1, 'strains'))).max())
+    assert worst < 1e-4
+
+
+def test_the_initial_stiffness_can_be_asked_for_twice():
+    """`Newton -initial` with betaK0 asks a cracked wall for its initial stiffness twice in a row. A second one made of
+    the matrices of the first and the tangents of the cracked state took 541 iterations instead of 522."""
+    _wall('distorted', 'concrete', rho=0.5)
+    for n in TOP:
+        ops.load(n, 6000.0, 0, 0, 0, 0, 0)
+    ops.rayleigh(0.0, 0.0, 1e-3, 0.0)
+    _analysis(('Newmark', 0.5, 0.25), 'Newton', 'Transient', 1e-9, 4000)
+    ops.algorithm('Newton', '-initial')
+    iterations = 0
+    for step in range(24):
+        assert ops.analyze(1, 0.004) == 0, step
+        iterations += ops.testIter()
+    print('ITERATIONS', iterations)
+    assert iterations <= 525

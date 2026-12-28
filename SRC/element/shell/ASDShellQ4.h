@@ -234,7 +234,7 @@ private:
     int AGQIsolve();   // Ladruno WP-1573
     void AGQIresidual(double* R, double* scale);
     int AGQItry(const double* q, double* R, double* scale);
-    void AGQIstiffness(double K[4][4]);
+    void AGQIstiffness(double K[4][4], bool initial = false);
     void AGQIbeginGaussLoop(const ASDShellQ4LocalCoordinateSystem& reference_cs);
 
 private:

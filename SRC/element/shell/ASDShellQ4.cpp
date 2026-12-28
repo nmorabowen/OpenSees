@@ -1378,7 +1378,7 @@ const Matrix& ASDShellQ4::getInitialStiff()
     if (m_eas) {
         m_eas->KQQ_inv = KQQ_inv;
         m_eas->KQU = KQU;
-        m_eas->condensed = false;   // Ladruno WP-1573
+        m_eas->condensed = false;   // Ladruno WP-1573: KUQ and D are now those of the initial tangent
     }
     return LHS;
 }
@@ -2502,6 +2502,7 @@ int ASDShellQ4::calculateAll(Matrix& LHS, Vector& RHS, int options)
             }
 
             // Ladruno WP-1573: made of the same tangents, those of the last call serve again
+            // (the pass starts again: Damping::update() works from the committed values, so twice is the same)
             if (m_eas && m_eas->condensed && !sameTangent(D, m_eas->D[igauss])) {
                 m_eas->condensed = false;
                 return calculateAll(LHS, RHS, options);
@@ -2654,6 +2655,7 @@ void ASDShellQ4::AGQIinitialize()
 // - secant corrections, for the laws whose tangent is not that of their stress;
 // - the negative eigenvalues of the stiffness made positive where its step would raise the work
 //   (softening): this leads away from a uniform softening shell, which is not stable;
+// - the initial stiffness where there is none left (all points on a plateau);
 // - shorter steps where the work of the residual along the step changes sign and stays large.
 // A law can jump (ASDConcrete3D -crackPlanes, where the crack plane changes). Then there may be no
 // q that balances the shell, and q stays before the jump, without a look at the other side of it.
@@ -2673,9 +2675,15 @@ int ASDShellQ4::AGQIsolve()
         return 0;
 
     // In a slab the membrane forces are what the layers leave over, down to round-off. The terms
-    // are then those of the layers: 3 M / h, with h from the elastic stiffness of the section
+    // are then those of the layers: 3 M / h, with h from the elastic stiffness of the section in x, and
+    // at most 4 times the smallest 3 / h of xx, yy, xy (a section with next to no bending stiffness in x)
     const Matrix& C0 = m_sections[0]->getInitialTangent();
     double bending = C0(3, 3) != 0.0 ? 3.0 * std::sqrt(std::abs(C0(0, 0) / C0(3, 3)) / 12.0) : 0.0;
+    double cap = bending;
+    for (int i = 0; i < 3; i++)
+        if (C0(i, i) != 0.0 && C0(i + 3, i + 3) != 0.0)
+            cap = std::min(cap, 4.0 * 3.0 * std::sqrt(std::abs(C0(i, i) / C0(i + 3, i + 3)) / 12.0));
+    bending = cap;
     if (r <= tolerance * (scale[0] + bending * scale[1]))
         return 0;
 
@@ -2706,6 +2714,10 @@ int ASDShellQ4::AGQIsolve()
         if (!(w > 0.0)) {
             solveAbs4(K, R, d);
             w = dot4(R, d);
+        }
+        if (!(w > 0.0)) {
+            AGQIstiffness(K, true);
+            w = solve4(K, R, d) ? dot4(R, d) : 0.0;
             if (!(w > 0.0))
                 break;
         }
@@ -2802,15 +2814,15 @@ int ASDShellQ4::AGQItry(const double* q, double* R, double* scale)
     return result;
 }
 
-// Ladruno WP-1573: K = int(BQ^T D BQ) at the current state of the sections
-void ASDShellQ4::AGQIstiffness(double K[4][4])
+// Ladruno WP-1573: K = int(BQ^T D BQ) at the current state of the sections, or with their initial tangent
+void ASDShellQ4::AGQIstiffness(double K[4][4], bool initial)
 {
     auto& G = ASDShellQ4Globals::instance();
     for (int a = 0; a < 4; a++)
         for (int b = 0; b < 4; b++)
             K[a][b] = 0.0;
     for (int g = 0; g < 4; g++) {
-        const Matrix& D = m_sections[g]->getSectionTangent();
+        const Matrix& D = initial ? m_sections[g]->getInitialTangent() : m_sections[g]->getSectionTangent();
         double B[3][4];   // BQ in the axes of the section
         for (int i = 0; i < 3; i++)
             for (int k = 0; k < 4; k++)
@@ -2992,9 +3004,9 @@ bool ASDShellQ4::ladrunoThreadSafeForm(void) const
 //     the one write, the nonlinear-drilling damage, is a pure function of the
 //     state it reads, so a repeated evaluation is idempotent.
 // NOT with the AGQI enhanced strains (the default; `-noeas` turns them off):
-// every calculateAll() re-forms the condensation state m_eas->{KQU, KUQ,
-// KQQ_inv, Q_residual} and an LHS-only call leaves Q_residual ZERO, while the
-// next update() starts from it. So the KIND of the last evaluation before the next
+// calculateAll() re-forms the condensation state m_eas->{KQU, KUQ, KQQ_inv}
+// when a node or a section tangent changed, and Q_residual always; an LHS-only
+// call leaves Q_residual ZERO, while the next update() starts from it. So the KIND of the last evaluation before the next
 // step persists into the trajectory, and evaluating fewer times (the check's
 // getResistingForceIncInertia ends on a tangent) would change the answer: since
 // WP-1573 only within the tolerance of AGQIsolve(), but still not by zero.
