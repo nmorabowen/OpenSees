@@ -160,7 +160,62 @@ at most 2.3 %, except `RelativeNormUnbalance` at 16 threads: 17 %, because its i
 
 ## 2. What makes the wall building iterate
 
-Not measured yet.
+**The concrete is not the cause.** With `-implex` in the concrete, in the bars and in the hinges, one solve per step gives the converged answer in all 24 steps of
+the ramp. As modelled, three things add solves: the energy test, `LoadControl`, and the `Hysteretic` hinges when they change branch.
+
+Model: 21,234 shells, 7,008 `LadrunoIMKBeam`, 24 steps to a roof displacement of about 1 m, 1 thread, reproducible MKL **[M]**. "Ramp" is a transient push, "static" is
+`LoadControl`, "static by `Newmark`" is the same static push driven by `Newmark` without mass. Iterations are read from the saved norm of every iteration. The residual
+norm mixes N and N mm (as in section 1), and the energy is in N mm.
+
+**Separate causes, steps 1 to 11** (up to 200 mm of roof displacement), iterations until the residual norm is below 100, one change at a time:
+
+| Change to the model | Ramp | Static | Static by `Newmark` |
+|---|---:|---:|---:|
+| none (bars `-implex`, hinges `Hysteretic`, linear drilling) | 11 | **22** | 11 |
+| `-drillingNL` in the core, as in production | 11 | 23 | |
+| hinges `-implex` | 11 | 22 | 11 |
+| bars elastic | 11 | | |
+| **bars implicit** (`ASDSteel1D` without `-implex`) | **43** | | |
+| `-noeas` also outside the core | 11 | 22 | |
+| enhanced strains in the core (with hinges `-implex`) | 11 | | |
+
+**All 24 steps**, iterations until the energy is below the tolerance:
+
+| Model | 1e-9 (the model's test) | 1 | Steps 1 to 12 / 13 to 24 at 1 |
+|---|---:|---:|---:|
+| ramp, linear drilling | 61 | 40 | 12 / 28 |
+| ramp, `-drillingNL` | 59 | 38 | 13 / 25 |
+| ramp, hinges `-implex`, `-noeas` outside the core | at least 2 per step | **24** | 12 / 12 |
+| static, linear drilling | 82 | 59 | 24 / 35 |
+| static, `-drillingNL` | 88 | 68 | 26 / 42 |
+
+- **The test of the model, `EnergyIncr` 1e-9, always asks for one more solve.** One good solve leaves 4e-5 to 1e-1 N mm, which is round-off for this model but far above 1e-9.
+- **`LoadControl` adds one solve to every step**, for the reason given in section 1: the first solve uses the tangent of the old law. The same push driven by `Newmark` does not
+  need it, and the roof displacement agrees to 7e-9.
+- **The hinges add the rest, from about 200 mm on.** When some of them change branch, the residual after one solve jumps from about 1 to 5e7. With `-implex` hinges it stays at 2 or less.
+- **Implicit bars would add much more:** 4 to 6 iterations per step once the wall cracks. The model already uses `-implex` bars.
+- **Drilling and enhanced strains do not add solves** in steps 1 to 11.
+
+**What one solve per step costs in accuracy today.** `algorithm Linear` against the converged run, roof displacement **[M]**. Two converged runs that differ by 1e-10 in the
+preload agree to 2e-9:
+
+| Push | Worst of 24 steps | Last step |
+|---|---:|---:|
+| ramp | 3.0e-3 | 3.0e-3 |
+| ramp, hinges `-implex` | **1.7e-9** | 6e-10 |
+| static by `Newmark` | 1.1e-2 | 3.3e-4 |
+| static, `LoadControl` | 8.1e-2 | 1.7e-2 |
+
+- **The first two rows are the error a one-pass algorithm would have**: it cannot follow a hinge that changes branch inside the step.
+- **`-implex` hinges are not free.** Up to 200 mm they change the roof displacement by 1.3e-5, but at the last step by 16 %. These 24 steps are coarse (production uses 400), and
+  the error of the extrapolation falls with the step. How fast was not measured.
+
+**Limits of this section.**
+
+- The first job lost its displacement histories, so the errors above are of the roof only. Its tight tolerance, 1, is below the round-off of the building past 200 mm. Those runs stopped
+  between steps 11 and 14, which is why the first table ends at step 11. A repeat with a tolerance of 100 is prepared.
+- In the static push, the residual after the first solve of step 1 is 3e9 with linear drilling and 8e5 with `-drillingNL`. I do not know why. Both need the second solve.
+- `-drillingNL` changes the answer itself: 11 % within the first 11 steps and 34 % at the last one, in the ramp. #1570 has changed that option since.
 
 ## 3. What one pass would save
 
