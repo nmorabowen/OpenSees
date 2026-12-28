@@ -147,6 +147,8 @@ reference scripts were not read. Decisions are numbered (D*n.m*) so a review can
    cases file's `retry_bar_reference` schedule; the accepted sequence is logged
    (`mpm info dtHistory`). `mpm cut <factor> <maxCuts>` (default 2, 4); exhausted →
    `mpm analyze` fails with the particles at the last accepted step. Nothing to undo.
+   The matrix-free solver (WP-298) cuts step by step instead: the next step begins with the full dt and
+   counts its cuts from 1. Its `mpm info mf*` work counters and times include the failed attempts (#1590).
 9. Return < 0 after a commit began (`Domain::commit` returned −1 on a refusal → −4): the run is
    aborted (W17); `mpm reset` clears it.
 10. After the last step: `Domain::flushRecorders()`.

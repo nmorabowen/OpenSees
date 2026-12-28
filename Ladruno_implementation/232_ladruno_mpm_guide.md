@@ -337,8 +337,13 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
   Δλ = dt (and its clamp to [dt, dt]) and puts your Δλ, min and max back afterwards; it says so once
   per call when that changes your value. The host's time series is evaluated at that pseudo time.
 - **Retry.** A step that fails before any commit (Newton divergence, an inverted particle, a trial
-  centre leaving the grid) is cut by `mpm cut <factor> <maxCuts>` (default 2, 4) and retried — no
-  regrowth: the cut dt holds to the end of that `mpm analyze`, which still ends at t₀ + n·dt.
+  centre leaving the grid) is cut by `mpm cut <factor> <maxCuts>` (default 2, 4) and retried. Every
+  cut prints one line: the time, the new dt, and which cut of how many. The two solvers differ in how
+  long a cut lasts. In the assembled one there is no regrowth: the cut dt holds to the end of that
+  `mpm analyze`, which still ends at t₀ + n·dt, and `<maxCuts>` is for the whole call. In the
+  matrix-free one the cut dt holds to the end of the step that failed; the next step begins with the full
+  dt, and `<maxCuts>` is for each step. The line of the matrix-free solver also says why the attempt
+  failed and what it cost (#1590).
   `mpm info dtHistory` lists the accepted steps. A failure after a commit began aborts the run
   (`mpm reset`); a material refusal at commit leaves the particles unmoved (ADR W17).
 - **Tangent.** `mpm tangent full` (the default, WP-318) assembles the derivative of the particle
@@ -426,7 +431,8 @@ blocks, and the size of the last one. Measurements: `298_mpm_matrix_free_implici
 | `mpm rayleigh <alphaM> <betaK>` | Rayleigh damping on the particle elements (applied at once to live ones; `0 0` clears it) |
 | `mpm tangent full\|reduced` | the particle matrix under the hypo kinematics (default `full`), above; `mpm info tangent` → 1 / 0 |
 | `mpm emptyNodes`, `mpm cut`, `mpm tagBase` | above |
-| `mpm info g2p\|acceptedSteps\|retries\|domainChanges\|connectivityChanges\|gridNodes\|mode` | counters (`g2p` counts G2P passes, one per accepted step) |
+| `mpm info g2p\|acceptedSteps\|retries\|domainChanges\|connectivityChanges\|gridNodes\|mode` | counters (`g2p` counts G2P passes, one per accepted step; `retries` the failed attempts that were cut, and in the assembled solver also the last one when the cuts run out) |
+| `mpm info mfNewtonIters\|mfKrylovIters\|mfResEvals\|mfMatVecs\|mfFdFallbacks\|mfNonMonotone\|mfCoarseBuilds\|mfCoarseFallbacks`, `mpm info mfWallP2GUs\|mfWallResUs\|mfWallMatVecUs\|mfWallCoarseUs` | the work of the matrix-free solver since the start or the last `mpm reset`: counts, and times in µs. Failed attempts are included (#1590), so a run with cut steps shows what it really cost. `mfCoarseDofs`, like `gridNodes`, belongs to the last accepted step |
 | `mpm info dtHistory\|gridNodeTags` | lists |
 | `mpm debug failAttempt <k> [<m>] [afterTrial]` / `mpm debug reseed default\|always\|skip` / `mpm debug tangentCheck <scale> <eps>` | test hooks: fail the first m attempts of step k (`afterTrial`: after the material update, so the retry starts from a reverted trial state); the element tangent K against central differences K_FD, as [largest, mean ‖K − K_FD‖ / max(‖K‖, ‖K_FD‖), index of the largest, its ‖K‖, count, elements entering an opening or open (WP-320: left out of the first four), the largest ‖K_FD‖ / ‖K_e‖ over those, the smallest ‖K‖ / ‖K_e‖ over the others]; K is the one of the current `mpm tangent`, and a two-phase particle is checked on its displacement block (WP-318); recreate every node each step, or skip `domainChange()` on a step with no support change (wrong on purpose: W1). `tangentCheck`, `affineCheck`, `particleBlocks` and `assemble` need particle elements: under `mpm solver matrixFree` they make them for the call and leave the host as they found it (#1510) |
 
