@@ -38,6 +38,7 @@
 
 #include <OPS_Stream.h>
 #include <Vector.h>
+#include <set>   // Ladruno #1540
 
 class Element;
 class Node;
@@ -281,9 +282,9 @@ class Domain
     // another state. 2: components were deleted and made anew. Asked once by the `restore` command, which tells the analyses; 0 after that.
     int ladrunoTakeRestored(void) {const int what = ladrunoRestored; ladrunoRestored = 0; return what;}
     void ladrunoPatternRebuilt(void) {ladrunoRestored = 2;}   // LoadPattern::recvSelf: it deleted SP_Constraints
-    void ladrunoStateChanged(void) {ladrunoStateTag = -1;}    // a command changed a committed state without commit(): setNodeVel -commit
+    void ladrunoStateChanged(void) {ladrunoStateTags.clear();}    // a command changed a committed state without commit(): setNodeVel -commit
     // Ladruno #1541: the datastore met an error that no component reported. The model is a part of a save
-    void ladrunoRestoreFailed(void) {ladrunoPartOfSave = true; ladrunoStateTag = -1; if (ladrunoRestored == 0) ladrunoRestored = 1;}
+    void ladrunoRestoreFailed(void) {ladrunoPartOfSave = true; ladrunoStateTags.clear(); if (ladrunoRestored == 0) ladrunoRestored = 1;}
 
 
     // methods for output
@@ -417,7 +418,7 @@ class Domain
     int lastChannel;
 
     int ladrunoRestored = 0;          // Ladruno #1540: see ladrunoTakeRestored
-    int ladrunoStateTag = -1;         // Ladruno #1540: the save that holds the committed state of now; -1: none
+    std::set<int> ladrunoStateTags;   // Ladruno #1540: the numbers of all saves that hold the committed state of now, in the database `lastChannel`
     bool ladrunoPartOfSave = false;   // Ladruno #1541: a restore began and did not end well; such a model cannot be saved
 
     // Integer array: index[i] = tag of component i
