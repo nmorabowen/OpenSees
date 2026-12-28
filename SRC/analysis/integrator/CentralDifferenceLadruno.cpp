@@ -172,7 +172,9 @@ CentralDifferenceLadruno::CentralDifferenceLadruno()
       committedPrevKE(0.0),
       cflUseTangent(false), cflRecomputeEvery(0), cflStepCount(0),
       committedCflStepCount(0),
-      cflFirstComputation(true), cflWarnPending(false), lumping(CTSLumping::Diagonal), betaKWarned(false),
+      cflFirstComputation(true), cflWarnPending(false),
+      cflLastReportedLimit(std::numeric_limits<double>::infinity()),
+      lumping(CTSLumping::Diagonal), betaKWarned(false),
       smsEffectiveLimit(0.0),
       theProjector(0), massBuilt(false), Aproj(0),
       useMassCache(true), massTangentValid(false), massCacheNoted(false),
@@ -211,7 +213,9 @@ CentralDifferenceLadruno::CentralDifferenceLadruno(
       prevKE(0.0), committedPrevKE(0.0), cflUseTangent(cflUseTangent_),
       cflRecomputeEvery(cflRecomputeEvery_), cflStepCount(0),
       committedCflStepCount(0),
-      cflFirstComputation(true), cflWarnPending(false), lumping(lumping_), betaKWarned(false),
+      cflFirstComputation(true), cflWarnPending(false),
+      cflLastReportedLimit(std::numeric_limits<double>::infinity()),
+      lumping(lumping_), betaKWarned(false),
       smsEffectiveLimit(0.0),
       theProjector(0), massBuilt(false), Aproj(0),
       useMassCache(true), massTangentValid(false), massCacheNoted(false),
@@ -595,10 +599,10 @@ int CentralDifferenceLadruno::domainChanged()
     }
     if (!canPreserve && compute_critical_timestep == 2)   // recompute cadence: mark fresh-needed
         compute_critical_timestep = 1;
-    // Ladruno (WP-1528 R1 B2): after a kept change, check deltaT against the new
-    // limit on the next newStep() (and warn under -verbose) without touching
-    // cflStepCount of -recompute.
-    if (canPreserve)
+    // Ladruno (WP-1528 R1 B2/G2): only with -cfl, mark the next newStep() to
+    // compare deltaT against the new limit (whether the state was kept or not)
+    // without touching -recompute's step count.
+    if (compute_critical_timestep != 0)
         cflWarnPending = true;
 
     const double inf = std::numeric_limits<double>::infinity();
@@ -722,7 +726,8 @@ int CentralDifferenceLadruno::revertToLastStep(void)
     firstStep = true;
     dtOld = 0.0;
     hasLastCommitted = false;
-    cflWarnPending = false;
+    // Ladruno (WP-1528 R1 G2): keep an unreported cflWarnPending across a
+    // refused step so the next valid step still checks dt against the new limit.
     updateCount = 0;
     prevKE = committedPrevKE;                     // keep the -divergence breaker armed
     cflStepCount = committedCflStepCount;         // keep the -recompute cadence
@@ -737,6 +742,7 @@ int CentralDifferenceLadruno::revertToStart(void)
     dtOld = 0.0;
     hasLastCommitted = false;
     cflWarnPending = false;
+    cflLastReportedLimit = std::numeric_limits<double>::infinity();
     eqnByNode.clear();
     eqnTableCoversAll = false;
     updateCount = 0;
@@ -849,38 +855,61 @@ int CentralDifferenceLadruno::newStep(double _deltaT)
                 // cried "expect INSTABILITY" on every correctly-scaled run). Compare
                 // dt against the POST-SCALING effective limit instead (dtTarget
                 // capped by any excluded / self-reported element that still governs).
-                if (deltaT > smsEffectiveLimit)
+                if (deltaT > smsEffectiveLimit) {
                     opserr << "  WARNING dt = " << deltaT
                            << " exceeds the POST-SCALING effective stable step "
                            << smsEffectiveLimit
                            << " (dtTarget capped by excluded/self-reported elements)"
                               " - expect INSTABILITY.\n";
-            } else if (dt_cr > 0.0 && deltaT > dt_cr)
-                opserr << "  WARNING dt = " << deltaT
-                       << " exceeds the central-difference stability limit " << dt_cr
-                       << " - expect INSTABILITY.\n";
-        }
-        cflFirstComputation = false;
-        cflWarnPending = false;
-    } else if (cflWarnPending) {
-        // Ladruno (WP-1528 R1 B2): compare deltaT against the new limit just
-        // computed in domainChanged() without touching -recompute's step count.
-        cflWarnPending = false;
-        if (cflFirstComputation || verbose) {
-            const double dt_cr = cdl_reported(damped_minimum_critical_timestep,
-                                              undamped_minimum_critical_timestep);
-            if (smsEffectiveLimit > 0.0) {
-                if (deltaT > smsEffectiveLimit)
-                    opserr << "  WARNING dt = " << deltaT
-                           << " exceeds the POST-SCALING effective stable step "
-                           << smsEffectiveLimit
-                           << " (dtTarget capped by excluded/self-reported elements)"
-                              " - expect INSTABILITY.\n";
+                    cflLastReportedLimit = smsEffectiveLimit;
+                }
             } else if (dt_cr > 0.0 && deltaT > dt_cr) {
                 opserr << "  WARNING dt = " << deltaT
                        << " exceeds the central-difference stability limit " << dt_cr
                        << " - expect INSTABILITY.\n";
+                cflLastReportedLimit = dt_cr;
             }
+        } else if (cflWarnPending) {
+            // Ladruno (WP-1528 R1 G2): -cfl without -verbose after a non-first
+            // change whose limit fell below the last reported limit.
+            const double effLim = (smsEffectiveLimit > 0.0) ? smsEffectiveLimit : dt_cr;
+            if (effLim > 0.0 && deltaT > effLim && effLim < cflLastReportedLimit) {
+                if (smsEffectiveLimit > 0.0)
+                    opserr << "  WARNING dt = " << deltaT
+                           << " exceeds the POST-SCALING effective stable step "
+                           << smsEffectiveLimit
+                           << " (dtTarget capped by excluded/self-reported elements)"
+                              " - expect INSTABILITY.\n";
+                else
+                    opserr << "  WARNING dt = " << deltaT
+                           << " exceeds the central-difference stability limit " << dt_cr
+                           << " - expect INSTABILITY.\n";
+                cflLastReportedLimit = effLim;
+            }
+        }
+        cflFirstComputation = false;
+        cflWarnPending = false;
+    } else if (cflWarnPending && compute_critical_timestep != 0) {
+        // Ladruno (WP-1528 R1 B2/G2): only with -cfl, compare deltaT against the
+        // new limit just computed in domainChanged() without touching -recompute's
+        // step count. Print when dt > limit and limit < last reported (or every
+        // time with -verbose).
+        cflWarnPending = false;
+        const double dt_cr = cdl_reported(damped_minimum_critical_timestep,
+                                          undamped_minimum_critical_timestep);
+        const double effLim = (smsEffectiveLimit > 0.0) ? smsEffectiveLimit : dt_cr;
+        if (effLim > 0.0 && deltaT > effLim && (verbose || effLim < cflLastReportedLimit)) {
+            if (smsEffectiveLimit > 0.0)
+                opserr << "  WARNING dt = " << deltaT
+                       << " exceeds the POST-SCALING effective stable step "
+                       << smsEffectiveLimit
+                       << " (dtTarget capped by excluded/self-reported elements)"
+                          " - expect INSTABILITY.\n";
+            else
+                opserr << "  WARNING dt = " << deltaT
+                       << " exceeds the central-difference stability limit " << dt_cr
+                       << " - expect INSTABILITY.\n";
+            cflLastReportedLimit = effLim;
         }
     }
 
@@ -1135,11 +1164,14 @@ int CentralDifferenceLadruno::commit(void)
     if (rc < 0)
         return rc;
 
-    // Ladruno (WP-1528 R1 & R5): record the committed step size and mark that
-    // Ut, Vfull, Vhalf, Aprev hold the last committed state (zero per-step
-    // table work; eqnByNode is built only in domainChanged()).
-    dtOld = deltaT;
-    hasLastCommitted = true;
+    // Ladruno (WP-1528 R1 & R5, G1): record the committed step size and mark
+    // that Ut, Vfull, Vhalf, Aprev hold the last committed state ONLY when an
+    // actual step ran (firstStep == false; `initialize` calls commit() with no
+    // step and must not arm preservation or dtOld).
+    if (!firstStep) {
+        dtOld = deltaT;
+        hasLastCommitted = true;
+    }
     return rc;
 }
 
@@ -1209,6 +1241,8 @@ int CentralDifferenceLadruno::recvSelf(int cTag, Channel &theChannel, FEM_Object
                    << "code " << lc << " (using Diagonal)\n";
     }
 
+    cflWarnPending = false;
+    cflLastReportedLimit = std::numeric_limits<double>::infinity();
     return 0;
 }
 

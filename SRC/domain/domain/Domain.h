@@ -376,6 +376,7 @@ class Domain
     int    dbGeoTag = 0;              // Ladruno (WP-1528 R3): database list key (stays at restored key until currentGeoTag moves)
     unsigned long long ladrunoNextSerial = 1ULL; // Ladruno (WP-1528 R4): monotonic serial across wipe/restore (0 = never added)
     bool   hasDomainChangedFlag;      // a bool flag used to indicate if GeoTag needs to be ++
+    bool   hasDbListChangedFlag = false; // Ladruno (WP-1528 R3 G4): true only when Domain lists changed (not reset/ISA-only announcement)
     int    theDbTag;                   // the Domains unique database tag == 0
     int    lastGeoSendTag;            // the value of currentGeoTag when sendSelf was last invoked
     int dbEle, dbNod, dbSPs, dbPCs, dbMPs, dbEQs, dbLPs, dbParam; // database tags for storing info

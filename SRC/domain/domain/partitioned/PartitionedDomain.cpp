@@ -1583,6 +1583,7 @@ PartitionedDomain::addSubdomain(Subdomain *theSubdomain)
 
   bool result = theSubdomains->addComponent(theSubdomain);
   if (result == true) {
+    this->ladrunoStamp(theSubdomain);   // Ladruno (WP-1528 R4 G5)
     theSubdomain->setDomain(this);
     this->domainChange();
   }

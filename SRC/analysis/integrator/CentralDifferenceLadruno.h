@@ -309,7 +309,8 @@ private:
     int    cflStepCount;       // step counter for periodic recompute
     int    committedCflStepCount; // cflStepCount at newStep() entry (revert cadence)
     bool   cflFirstComputation;// gate the detailed report to the first computation
-    bool   cflWarnPending;     // Ladruno (WP-1528 R1 B2): compare dt vs new dt_cr on next newStep after a kept change
+    bool   cflWarnPending;     // Ladruno (WP-1528 R1 B2/G2): compare dt vs new dt_cr on next newStep after any change (-cfl)
+    double cflLastReportedLimit; // Ladruno (WP-1528 R1 G2): smallest/last stability limit reported by the warning
     CTSLumping lumping;        // element-mass lumping for the dt_cr pencil (-lump)
     bool   betaKWarned;        // emit the beta-K-trap warning at most once
     double smsEffectiveLimit;  // post-scaling effective stable step pushed by an SMS
