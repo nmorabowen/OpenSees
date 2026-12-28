@@ -408,10 +408,10 @@ LadrunoMPMPattern::particleResponse(const std::vector<std::string> &args, bool s
     else for (int k = 0; k < d.Size(); k++) out.push_back(d(k));
     delete r;
   }
-  if (answered && !sizeOnly && (args[0] == "tangent" || args[0] == "Tangent") &&
+  if (answered && !sizeOnly && args[0].find("angent") != std::string::npos &&   // also consistentTangent, dualTangent, ...
       std::any_of(mats.begin(), mats.end(), [this](NDMaterial *m) { return tangentNotBack(m); }))
     opserr << "WARNING mpm particleResponse -- no step since the restore: the materials do not save their tangent,"
-              " which reads as elastic until the next step\n";
+              " which reads as elastic or 0 until the next step\n";
   else if (answered && !sizeOnly &&
            std::any_of(mats.begin(), mats.end(), [this](NDMaterial *m) { return stressNotBack(m); }))
     opserr << "WARNING mpm particleResponse -- no step since the restore: DruckerPrager and LadrunoJ2 do not save"
