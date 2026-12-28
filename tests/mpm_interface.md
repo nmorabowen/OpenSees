@@ -326,6 +326,10 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   live-host path stay quiet. Nothing else changes.
   `mpm debug restoreProbe` returns [`recvSelf` calls on this host object, the own materials the
   last one released] (a test hook).
+- **The database** (WP-1505; not MPM's, and the same for every model). `<db>.save.<k>` holds `unfinished` from the
+  first record of save k to its last file, then `finished`. `restore k` refuses an unfinished number before the
+  Domain is touched, and any file that is cut; both name the file. A number without the file is a save of an older
+  build and is read as before. The Domain is restored in place only when its components are the ones of the save.
 - **A record that fails** (a material that does not arrive, a broker miss, a particle with no
   material: corrupt in mode F) makes `restore` return an error, and the host keeps no partial
   material block: `mpm analyze` and `mpm criticalTimeStep` then refuse instead of reading a
@@ -379,8 +383,12 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   rows (6 and above can), the restore prints one WARNING, because the run that wrote it had another
   contact normal (A4.5 has the line); without rows it says nothing. If it brings a DruckerPrager particle
   with (1 - theta) H not 0, one WARNING says that its back stress has the wrong sign (#1457) and that the run
-  must be done again from the start: at the restore in mode F and matrix-free, at the first command that
-  relinks the elements in assembled mode A. `mpm debug packVersion` takes 1 to 11.
+  must be done again from the start: at the restore in mode F and matrix-free; in assembled mode A at the first
+  step after it, at `mpm debug assemble`, and at a save before that step, whose new pack has version 11 and
+  would hide it (WP-1505). `mpm debug packVersion` takes 1 to 11.
+- **The end of a pack** (WP-1505, #1505). Every version is read to its last number and no further, and a stored length
+  has to fit into what is left: `ERROR mpm restart pack -- version <v>, <n> numbers: it ends early | it has numbers
+  left over (<k> read): refused as corrupt`. A version that adds fields must raise the number.
 - **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the
@@ -394,13 +402,17 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   closes the payload: `-coarseIncrements`, `-coarseAfter`, the displacement increments of the last accepted
   steps (at most three, by grid node) and the coarse counters of `mpm info`. The increments ARE saved: they
   shape the coarse space, so without them the restored run would take other iterations than the uninterrupted
-  one. A build before WP-1483 reads 2 as node blocks, stops before the record and runs on. The record must stay
+  one. A build before WP-1483 reads 2 as node blocks, stops before the record and runs on (from WP-1505 on a build
+  refuses numbers that are left over). The record must stay
   the last of the payload: a later pack version puts its own fields before it.
 - **What the restored host answers.** At the restore point every host-held query equals the
   uninterrupted run's, bit for bit; the material-derived ones (`particleData sigZZ`,
   `particleResponse`) equal it after every continued step (some vanilla materials restore their
   committed state but not their stress or tangent caches, e.g. DruckerPrager's `mSigma` / `mCep`;
-  the next step recomputes them). `mpm reset` after a restore returns to the state at the first
+  the next step recomputes them). In assembled mode A with DruckerPrager or LadrunoJ2 that is said until the next
+  step (WP-1505): `particleResponse` answers with a WARNING, `particleData sigZZ` is NaN, and `criticalTimeStep
+  drainedPencil` is refused. `eleForce`, `reactions` and `eigen` on particle elements are not usable there, the
+  first two without a message. `mpm reset` after a restore returns to the state at the first
   `mpm analyze` (the snapshot is in the pack); the Domain clock is the user's (`setTime`).
 
 ## 7. Grid conditions

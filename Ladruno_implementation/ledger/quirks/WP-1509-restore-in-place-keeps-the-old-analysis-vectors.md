@@ -3,6 +3,7 @@ wp: WP-1509
 pr: "#1579"
 title: "A restore into a live finite element model: an analysis that was not rebuilt keeps its old vectors"
 date: 2026-12-25
+status: "fixed-by WP-1505"
 ---
 ### `restore` without `wipe` and with the same transient analysis: a wrong answer, or a crash
 
@@ -26,3 +27,24 @@ date: 2026-12-25
   each step (`LadrunoMPMPattern::freshDomainStamp`). Plain `analyze` still does; that is #1540.
 - **For code that restores a Domain:** a stamp that goes backwards does not mean "changed". Compare it with what the
   analysis holds (`ladrunoDomainStamp()`), or raise it past that.
+
+#### Follow-up (WP-1505): repaired for plain `analyze` too (#1540)
+
+`restore` now tells the live analysis what it did (`Domain::ladrunoTakeRestored`, `LadrunoRestored.h`):
+
+- **Same objects, another state:** a transient analysis sets itself up again at the next step. A static one needs nothing.
+- **Objects made anew:** both drop their pointers at once, so `integrator`, `algorithm`, `eigen` and `analyze` are safe.
+  `printA`, `printB` and `ladrunoTrialResidualNorm` read the set-up without a step, so they refuse until the next `analyze`.
+- **No step since the save:** nothing is set up again, because that alone would change the next step of CentralDifference.
+
+A kept analysis gives the same bits as one that is built again, and the run without a restore for every integrator that needs no
+more than the state at t. **What no database holds:** the last steps of a multistep integrator (`TRBDF2`, `Houbolt`,
+`BackwardEuler`: they start again), the direction of a path-following one and the half-step velocity of
+`CentralDifferenceNoDamping` (a WARNING), and the step size that `LoadControl` had adapted (3 % off in one deck, no message, open).
+
+**For a new integrator or algorithm:** if it keeps something through `domainChanged()` (a last step, a matrix that is
+factored once), override `ladrunoDomainRestored()` and drop it there. Eight `_TP` integrators did. The same eight still go on
+from a wrong state when the analysis is built again in mid run, with a restore or without one; that is open.
+
+**With OpenSeesMP** every rank has to restore the same way: if one rank opens the database again and another restores in place, a
+static analysis is set up on one rank only and the run hangs (it ended with a segmentation fault before).

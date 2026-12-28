@@ -454,19 +454,33 @@ run the particle elements either: they move only inside `mpm analyze`.
 
 **Restart.** `database File <name>`, `save <n>` between `mpm analyze` calls (after the first
 mode-A step), then `restore <n>` — in the same process after `wipe` and `model basic …`, or in a
-new one — rebuild your analysis and continue. Without `wipe`, `mpm analyze` can go on with the analysis
-you have: it gives the same bits as a new one (#1512; before, it could end the process with a segmentation
-fault). Plain `analyze` still needs a new one. Keep the whole analysis or build it all again: `integrator`
-alone, after such a restore or after `mpm reset`, can end the process (stock OpenSees, #1540). A restore
+new one — rebuild your analysis and continue. Without `wipe`, `mpm analyze` and plain `analyze` can go on
+with the analysis you have: they give the same bits as a new one (#1512, #1540; before, a kept analysis gave
+wrong answers or ended the process), and you can change one part of it, `integrator` alone too. After
+`mpm reset`, `integrator` alone can still end the process: build the whole analysis again there. A restore
 without `wipe` right after the save, with no step in between, gives the run without a restore bit for bit
 (#1539; before, the old grid conditions stayed beside the new ones, and the answer was wrong without a message
 where a `gridvel` moved or ended). The particle state, the elements and their
-materials, the grid nodes and the counters come back; re-issue `mpm output`. Right after a restore and
-until the next step, `mpm debug seam` returns zeros and `nodeReaction` of a tied node is 0 (a call of
-`reactions` then gives the node's other forces, without the tie's). In both modes, a database older than pack
+materials, the grid nodes and the counters come back; re-issue `mpm output`.
+
+*Between a restore and the next step* every command works, `parameter`, `mpm rayleigh`, `criticalTimeStep`
+and `save` included (#1578, #1465; before, some ended the process and `save` was refused). A few answers are
+not there yet, because no database holds them: `eleForce` and `reactions` on particle elements give 0 without a
+message after `wipe`, and `eigen` gives no usable value; `mpm debug seam` returns zeros and `nodeReaction` of a
+tied node is 0 (a call of `reactions` then gives the node's other forces, without the tie's). With DruckerPrager
+or LadrunoJ2 `mpm particleResponse stress` says in a WARNING that it reads 0, `mpm particleData sigZZ` is NaN and
+the drained pencil refuses. The next step puts all of them right. In both modes, a database older than pack
 version 11 whose DruckerPrager has `H` not 0 and `theta` below 1 carries a back stress of the wrong sign
-(#1457): one WARNING says so, at the restore or, for the assembled solver, at the first `mpm analyze`, and
-where the material has yielded the run must be done again from the start.
+(#1457): one WARNING says so, at the restore or, for the assembled solver, where the state is first used
+(`mpm analyze`, `mpm debug assemble`, a new save), and where the material has yielded the run must be done
+again from the start.
+
+**The files of a database (WP-1505).** `<name>.save.<n>` says whether save n was finished. `restore` refuses a
+number that was not (a full disk, a killed process, a refused save) and any file with its end missing, and names
+the file. Keep that file with the others when you copy a save. A save over an old number destroys the old state
+before the new one is whole, so **alternate two numbers** in a long run: `save 1`, `save 2`, `save 1`, … Older
+databases restore as before; when a number was saved again after a refused save in an older build, a WARNING says
+that its state can be wrong. A build before WP-1505 cannot read a new database.
 
 **Restart in mode F (WP-301).** The same commands, between `mpm analyze` calls, before the first
 step too; there is no analysis to rebuild. The particles, their materials (the host sends them
