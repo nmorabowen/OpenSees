@@ -326,6 +326,12 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   live-host path stay quiet. Nothing else changes.
   `mpm debug restoreProbe` returns [`recvSelf` calls on this host object, the own materials the
   last one released] (a test hook).
+- **The database** (WP-1505; not MPM's, and the same for every model). `<db>.save.<k>` holds `unfinished` from the
+  first record of save k to its last file, then `finished`. `restore k` refuses an unfinished number before the
+  Domain is touched, and any file that is cut; both name the file. A number without the file is a save of an older
+  build and is read as before. The Domain is restored in place only when its components are the ones of the save **and**
+  its change stamp is the saved one: a `domainChange()` between the save and the restore leads to a rebuild, on purpose,
+  also when the components are the same (`ladrunoActivate`, #1514).
 - **A record that fails** (a material that does not arrive, a broker miss, a particle with no
   material: corrupt in mode F) makes `restore` return an error, and the host keeps no partial
   material block: `mpm analyze` and `mpm criticalTimeStep` then refuse instead of reading a
@@ -379,14 +385,21 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   rows (6 and above can), the restore prints one WARNING, because the run that wrote it had another
   contact normal (A4.5 has the line); without rows it says nothing. If it brings a DruckerPrager particle
   with (1 - theta) H not 0, one WARNING says that its back stress has the wrong sign (#1457) and that the run
-  must be done again from the start: at the restore in mode F and matrix-free, at the first command that
-  relinks the elements in assembled mode A. `mpm debug packVersion` takes 1 to 11.
-- **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4); the last step's
+  must be done again from the start: at the restore in mode F and matrix-free; in assembled mode A at the first
+  step after it, at `mpm debug assemble`, and at a save before that step, whose new pack has version 11 and
+  would hide it (WP-1505). `mpm debug packVersion` takes 1 to 11.
+- **The end of a pack** (WP-1505, #1505). Every version is read to its last number and no further, and a stored length
+  has to fit into what is left: `ERROR mpm restart pack -- version <v>, <n> numbers: it ends early | it has numbers
+  left over (<k> read): refused as corrupt`. A version that adds fields must raise the number.
+- **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4, with a new file name: the old
+  name empties the file); after `wipe`, and when the restore makes the model anew, `info dtHistory` (empty) and the
+  counters that LadrunoSANISAND keeps (`ladrunoSubsteps`, `implexGuards`, `avgImplexError`: they start again); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the
-  drained pencil is recomputed); Parameters (`Parameter::sendSelf` is a no-op in OpenSees:
-  after `wipe`, or a restore that rebuilt the Domain, re-issue `parameter … loadPattern <tag> …`;
-  on the live path they stay, above). `ladrunoThreads` is a process knob: set it after a
+  drained pencil is recomputed, and route S computes its limit once more after the first complete step, WP-1505); Parameters (a database holds none, WP-1505, #1252: `Domain` sends 0 of them to a
+  datastore and reads none, whatever an old database says; after `wipe`, a restore in a new process or one that rebuilt
+  the Domain, re-issue `parameter … loadPattern <tag> …`; on the live path they stay, above, and need not be removed
+  before a save). `ladrunoThreads` is a process knob: set it after a
   restore in a fresh process (the threaded engine keeps no state between steps).
 - **The two-level preconditioner's record** (WP-1483, #1483; it has no version of its own, and follows the
   blocks of whatever version from 7 on is written, today 11). With `mpm solver
@@ -395,13 +408,30 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   steps (at most three, by grid node) and the coarse counters of `mpm info`. The increments ARE saved: they
   shape the coarse space, so without them the restored run would take other iterations than the uninterrupted
   one. The coarse matrix and its factor are not saved: every step builds its own (WP-1500). A build before
-  WP-1483 reads 2 as node blocks, stops before the record and runs on. The record must stay the last of the
-  payload: a later pack version puts its own fields before it.
+  WP-1483 reads 2 as node blocks, stops before the record and runs on (from WP-1505 on a build refuses numbers
+  that are left over). The record must stay the last of the payload: a later pack version puts its own fields
+  before it.
 - **What the restored host answers.** At the restore point every host-held query equals the
-  uninterrupted run's, bit for bit; the material-derived ones (`particleData sigZZ`,
-  `particleResponse`) equal it after every continued step (some vanilla materials restore their
-  committed state but not their stress or tangent caches, e.g. DruckerPrager's `mSigma` / `mCep`;
-  the next step recomputes them). `mpm reset` after a restore returns to the state at the first
+  uninterrupted run's, bit for bit, but for those under "Not restored"; the material-derived ones
+  (`particleData sigZZ`, `particleResponse`) equal it after every continued step (some vanilla materials
+  restore their committed state but not their stress or tangent caches, e.g. DruckerPrager's `mSigma` /
+  `mCep`; the next step recomputes them). Two materials are not exact there: LadrunoHS with `-smallStrain`
+  (up to 2e-10 off) and LadrunoSANISAND (#1631: `alpha_in` and the reseats of the first step, with `-implex` the stress
+  too; `dualTangent`, for more than the first step).
+  Every mode and solver says what is not there until a step is complete; one that is refused or fails does not
+  count (WP-1505). `particleResponse` answers with a WARNING
+  - for any response of DruckerPrager and LadrunoJ2;
+  - for every response with `angent` in its name (`tangent`, `consistentTangent`, …) of every material but
+    `ElasticIsotropic`, because no material saves its tangent;
+  - for any response of LadrunoHS with `-implex` after a step in stage 1: the record has the corrected stress, the run
+    answers the extrapolated one;
+  - for `implexError` and `implexDetail` (also `ImplexError`, `ImplexDetail`) of LadrunoSANISAND with `-implex` in stage 1,
+    which read 0.
+
+  `particleData sigZZ` is NaN in plane strain for DruckerPrager, LadrunoJ2 and that LadrunoHS. `criticalTimeStep
+  drainedPencil` and `undrainedPencil` are refused for every material but `ElasticIsotropic`; route S's own step limit
+  is not, or it could take no first step. A save that was made before the first step gives none of these messages.
+  `eleForce`, `reactions` and `eigen` on particle elements are not usable there, the first two without a message. `mpm reset` after a restore returns to the state at the first
   `mpm analyze` (the snapshot is in the pack); the Domain clock is the user's (`setTime`).
 
 ## 7. Grid conditions

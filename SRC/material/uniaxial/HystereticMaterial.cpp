@@ -192,7 +192,8 @@ HystereticMaterial::HystereticMaterial():
 UniaxialMaterial(0, MAT_TAG_Hysteretic),
 pinchX(0.0), pinchY(0.0), damfc1(0.0), damfc2(0.0), beta(0.0),
 mom1p(0.0), rot1p(0.0), mom2p(0.0), rot2p(0.0), mom3p(0.0), rot3p(0.0),
-mom1n(0.0), rot1n(0.0), mom2n(0.0), rot2n(0.0), mom3n(0.0), rot3n(0.0)
+mom1n(0.0), rot1n(0.0), mom2n(0.0), rot2n(0.0), mom3n(0.0), rot3n(0.0),
+energyA(0.0)   // Ladruno #1505: recvSelf fills it
 {
 
 }
@@ -619,6 +620,12 @@ HystereticMaterial::recvSelf(int commitTag, Channel &theChannel,
     TloadIndicator = CloadIndicator;
     Tstress = Cstress;
     Tstrain = Cstrain;
+
+    // Ladruno #1505: energyA is not in the record, and an object that the broker made had whatever was in its memory. It follows from the
+    // backbone as in the constructor. A live object keeps its own: updateParameter changes the backbone and not energyA
+    if (energyA == 0.0)
+      energyA = 0.5 * (rot1p*mom1p + (rot2p-rot1p)*(mom2p+mom1p) + (rot3p-rot2p)*(mom3p+mom2p) +
+		       rot1n*mom1n + (rot2n-rot1n)*(mom2n+mom1n) + (rot3n-rot2n)*(mom3n+mom2n));
   }
 
   // Set envelope slopes
