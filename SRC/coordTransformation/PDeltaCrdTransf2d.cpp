@@ -75,12 +75,12 @@ void* OPS_PDeltaCrdTransf2d()
     Vector jntOffsetI(2), jntOffsetJ(2);
     double *iptr=&jntOffsetI(0), *jptr=&jntOffsetJ(0);
     bool fullTangent = false;
-    while(OPS_GetNumRemainingInputArgs() > 0) {   // Ladruno #1652: no option is left unread
+    while(OPS_GetNumRemainingInputArgs() > 0) {   // Ladruno #1652: no option is skipped without a word
 	std::string type = OPS_GetString();
 	if(type == "-jntOffset") {
 	    if(OPS_GetNumRemainingInputArgs() < 4) {
-		opserr<<"WARNING geomTransf PDelta "<<tag<<": -jntOffset wants 4 numbers\n";
-		return 0;
+		opserr<<"WARNING geomTransf PDelta "<<tag<<": -jntOffset wants 4 numbers; SKIPPED, no offsets\n";
+		continue;
 	    }
 	    numData = 2;
 	    if(OPS_GetDoubleInput(&numData,iptr) < 0) return 0;
@@ -89,8 +89,7 @@ void* OPS_PDeltaCrdTransf2d()
 	    fullTangent = true;
 	} else if(!ladrunoIsNumber(type)) {   // a number without an option was always skipped
 	    opserr<<"WARNING geomTransf PDelta "<<tag<<": unknown option "<<type.c_str()
-		  <<", want <-jntOffset dXi dYi dXj dYj> <-fullTangent>\n";
-	    return 0;
+		  <<" SKIPPED, want <-jntOffset dXi dYi dXj dYj> <-fullTangent>\n";
 	}
     }
 

@@ -361,19 +361,51 @@ def _takes(ndm, *args):
 
 
 @pytest.mark.parametrize("ndm", [2, 3])
-def test_no_option_is_lost(ndm):
+def test_who_takes_the_option(ndm):
     vec, off = (() if ndm == 2 else (1.0, 0.0, 0.0)), ("-jntOffset", *OFFSETS[ndm])
     assert _takes(ndm, "PDelta", 1, *vec)
     assert _takes(ndm, "PDelta", 1, *vec, FULL)
     assert _takes(ndm, "PDelta", 1, *vec, FULL, *off)
     assert _takes(ndm, "PDelta", 1, *vec, *off, FULL)
-    assert not _takes(ndm, "PDelta", 1, *vec, "-fullTangnet")
-    assert not _takes(ndm, "PDelta", 1, *vec, "-fullTangnet", *off)
-    assert not _takes(ndm, "PDelta", 1, *vec, *off[:-1])
     for other in ("Linear", "Corotational"):
         assert _takes(ndm, other, 1, *vec, *off)
         assert not _takes(ndm, other, 1, *vec, FULL)
         assert not _takes(ndm, other, 1, *vec, *off, FULL)
+
+
+SKIPPED = {"short": lambda off: off[:-1], "word": lambda off: ("-fullTangnet",), "empty": lambda off: ("",),
+           "word and offsets": lambda off: ("-fullTangnet", *off), "none": lambda off: (), "offsets": lambda off: off}
+
+
+def deck_skipped(ops, tmp):
+    out = {}
+    for ndm in (2, 3):
+        for how, args in SKIPPED.items():
+            ops.wipe()
+            ops.model("basic", "-ndm", ndm, "-ndf", 3 if ndm == 2 else 6)
+            for n, x in enumerate(ENDS["inclined"][ndm], 1):
+                ops.node(n, *x)
+            H.mark("%d %s" % (ndm, how))
+            ops.geomTransf("PDelta", 1, *(() if ndm == 2 else (0.3, -1.0, 0.2)),
+                           *args(("-jntOffset", *OFFSETS[ndm])))
+            ops.element("elasticBeamColumn", 1, 1, 2, *((A, E, IZ) if ndm == 2 else (A, E, G, J, IY, IZ)), 1)
+            for d, v in enumerate(U[ndm][len(U[ndm]) // 2:], 1):
+                ops.setNodeDisp(2, d, v, "-commit")
+            out["%d %s" % (ndm, how)] = [float(x) for x in ops.basicStiffness(1)] + [
+                float(x) for x in ops.eleResponse(1, "globalForce")]
+    H.mark("end")
+    return out
+
+
+def test_words_that_python_skips_are_named_and_the_model_stays(tmp_path):
+    """Python always skipped an unknown word and a short -jntOffset. Scripts have them: they run as before."""
+    r, text = H.child(ME, "skipped", tmp_path)
+    for ndm in (2, 3):
+        for how in SKIPPED:
+            key, same = "%d %s" % (ndm, how), "offsets" if "offsets" in how else "none"
+            assert r[key] == r["%d %s" % (ndm, same)], key
+            assert ("SKIPPED" in H.between(text, key)) == (how not in ("none", "offsets")), key
+        assert r["%d none" % ndm] != r["%d offsets" % ndm]
 
 
 def test_numbers_after_a_2d_transformation_are_still_skipped():
@@ -552,6 +584,86 @@ def test_eigen_with_a_symmetric_solver_warns(tmp_path):
             assert abs(lam / r["-fullGenLapack False"] - 1.0) < 1.0e-8, key
     assert r["default True"] and r["-symmBandLapack True"]
     assert r["strict"] == [], "-strictSymmetry has to refuse this eigen"
+
+
+# --------------------------------------------------------------------------- #
+#  Commands that work on the modes, or take the stiffness for symmetric       #
+# --------------------------------------------------------------------------- #
+
+def _roots(m, c, k):
+    """The roots of (s^2 m + s c + k) x = 0 with a positive imaginary part, lowest first."""
+    n = len(m)
+    s = np.linalg.eigvals(np.block([[np.zeros((n, n)), np.eye(n)],
+                                    [-np.linalg.solve(m, k), -np.linalg.solve(m, c)]]))
+    return np.array(sorted((x for x in s if x.imag > 0.0), key=abs))
+
+
+@pytest.mark.parametrize("dashpot", [0.0, 150.0])
+def test_complex_modes_of_a_leaning_portal(dashpot):
+    """All six modes, so the projection loses nothing. The stiffness comes from differences of the forces."""
+    side = 1000.0
+    u = np.array(_portal(False, side=side))
+    assert u[0] / 3.5 > 0.015
+    h = 1.0e-5
+    k = np.array([(_forces(u + h * e) - _forces(u - h * e)) / (2.0 * h) for e in np.eye(6)]).T
+    c = np.zeros((6, 6))
+    c[0, 0] = dashpot
+    want = _roots(np.diag(MASS * 2), c, k)
+    got = {}
+    for full in (False, True):
+        _portal(full, side=side, system=("UmfPack",))
+        if dashpot:                                   # from the top of the left column to the ground
+            ops.node(5, 0.0, 3.5)
+            ops.fix(5, 1, 1, 1)
+            ops.uniaxialMaterial("Viscous", 1, dashpot, 1.0)
+            ops.element("zeroLength", 5, 5, 3, "-mat", 1, "-dir", 1)
+        ops.eigen("-fullGenLapack", 6)
+        r = np.array(ops.complexEigen()).reshape(-1, 7)
+        got[full] = r[:, 3] + 1j * r[:, 4]
+        assert len(got[full]) == len(want)
+    miss = {full: max(abs(g / want - 1.0)) for full, g in got.items()}
+    assert miss[True] < 1.0e-6, miss
+    assert miss[False] > 10.0 * miss[True], miss
+
+
+def deck_ritz(ops, tmp):
+    out = {}
+    for full in (False, True):
+        _portal(full, system=("UmfPack",), name=ops)
+        H.mark("ritzVectors %s" % full)
+        ops.ritzVectors(4, "-dir", 1, 2)
+        out["ritzVectors %s" % full] = True
+        ops.eigen("-fullGenLapack", 2)
+        print()                                       # a message of -fullGenLapack ends without a new line
+        H.mark("residualModes %s" % full)
+        ops.residualModes("-dir", 1, 2)
+        out["residualModes %s" % full] = True
+        for name in ("ProfileSPD", "Pardiso"):
+            try:
+                ops.wipe()
+                ops.system(name)
+            except Exception:
+                continue                              # not in this build
+            _portal(full, name=ops)
+            ops.wipeAnalysis()
+            ops.constraints("Plain")
+            ops.numberer("Plain")
+            ops.system(name, "-strictSymmetry")
+            ops.integrator("LoadControl", 0.0)
+            ops.analysis("Static")
+            H.mark("strict %s %s" % (name, full))
+            out["strict %s %s" % (name, full)] = H.ok(ops.ritzVectors, 4, "-dir", 1, 2)
+    H.mark("end")
+    return out
+
+
+def test_ritz_vectors_warn(tmp_path):
+    r, text = H.child(ME, "ritz", tmp_path)
+    assert "strict ProfileSPD True" in r
+    for key, ran in r.items():
+        full = key.endswith("True")
+        assert ran == (not full or not key.startswith("strict")), key
+        assert ("UNSYMMETRIC" in H.between(text, key)) == full, key
 
 
 # --------------------------------------------------------------------------- #
