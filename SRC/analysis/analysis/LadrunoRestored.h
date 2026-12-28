@@ -54,7 +54,7 @@ ladrunoAfterRestore(bool failed, Domain &theDomain, StaticAnalysis *theStatic, D
       if (theStatic != 0)
 	theStatic->ladrunoSetUpAgain();
       if (theTransient != 0)
-	theTransient->ladrunoSetUpAgain();
+	theTransient->ladrunoSetUpAgain(what);
       if (onlyOnce)
 	opserr << "WARNING restore - `system MPIDiagonal` can be set up only once (#950): build the analysis again (`wipeAnalysis`)"
 	          " before the next step\n";

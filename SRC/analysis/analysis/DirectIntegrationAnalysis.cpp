@@ -419,6 +419,16 @@ DirectIntegrationAnalysis::eigen(int numMode, bool generalized, bool findSmalles
 
 
 
+// Ladruno #1540. Once in a restore: from ladrunoDomainRestored, or from ladrunoSetUpAgain when that one had nothing to do.
+static void
+ladrunoSayHalfStepLost(const TransientIntegrator &integrator)
+{
+    if (integrator.getClassTag() == INTEGRATOR_TAGS_CentralDifferenceNoDamping)
+	opserr << "WARNING restore - CentralDifferenceNoDamping: a database does not hold its velocity at half a step."
+	          " The run goes on with the committed nodal velocity in its place\n";
+}
+
+
 // Ladruno #1540. See StaticAnalysis::ladrunoDomainRestored. A transient integrator holds the last response too: also after a restore in
 // place it is set up again, and what it keeps through a domainChanged() is told that the past of the run is another one now.
 void
@@ -427,9 +437,7 @@ DirectIntegrationAnalysis::ladrunoDomainRestored(int what)
     if (what == 0)
 	return;
 
-    if (theIntegrator->getClassTag() == INTEGRATOR_TAGS_CentralDifferenceNoDamping)
-	opserr << "WARNING restore - CentralDifferenceNoDamping: a database does not hold its velocity at half a step."
-	          " The run goes on with the committed nodal velocity in its place\n";
+    ladrunoSayHalfStepLost(*theIntegrator);
 
     if (what == 2) {
 	theAnalysisModel->clearAll();
@@ -442,9 +450,12 @@ DirectIntegrationAnalysis::ladrunoDomainRestored(int what)
 
 
 // Ladruno #1540. For OpenSeesMP (LadrunoRestored.h). The set-up empties the matrix, so an algorithm that factors once has to do it again.
+// It takes the velocity at half a step also where the restore changed nothing (0), and ladrunoDomainRestored was silent there.
 void
-DirectIntegrationAnalysis::ladrunoSetUpAgain(void)
+DirectIntegrationAnalysis::ladrunoSetUpAgain(int what)
 {
+    if (what == 0)
+	ladrunoSayHalfStepLost(*theIntegrator);
     theAlgorithm->ladrunoDomainRestored();
     domainStamp = 0;
 }
