@@ -25,6 +25,10 @@ The owner decides go or stop at the end.
 
 Every figure is marked **[M]** measured, **[E]** estimated from measurements, or **[C]** read from the code.
 
+**Build.** Every run of this note uses `685818f8d` (`ladruno` with #1538), so that all numbers compare. #1570, merged later as `0997e3845`, is not
+in it. It changes default shells after a refused step and with `betaK0`, and `-drillingNL`, so rows with `-drillingNL` can come out differently on
+the present `ladruno`. No run of this note has a refused step or `betaK0`.
+
 ## 1. Convergence tests at equal error
 
 **A residual test removes the extra iteration, and no new code is needed for that.** On the L wall `Newton` then takes 27 % less time per
@@ -77,7 +81,8 @@ An error of 0 means the same iterates as the reference, so the same digits.
 | default, `-drillingNL` | 37 -> 22 | 36 -> 22 | 1.4e-3 (S), 8.8e-4 (L) |
 
 With default shells "converged" does not mean "equal": on S, `Newton` and `KrylovNewton` both pass a tight residual test and are 3.6e-3
-apart, against less than 1e-14 with `-noeas`. That is #1573, not the test.
+apart, against less than 1e-14 with `-noeas`. That is #1573, not the test, and `Newton` is the one that is off (section 4). The reference of the default
+shells above is itself a `Newton` run, so their rows compare iterations only, and say nothing about the error against the true solution.
 
 ### `LoadControl` needs one iteration more than it should
 
@@ -163,4 +168,32 @@ Not measured yet.
 
 ## 4. What one pass would need from the element (#1573)
 
-Not written yet.
+**The enhanced strains do not need a second pass. They need the residual of the same state to survive until the update.** S wall, default shells, linear
+drilling, 17 static load steps with `Newmark` without mass, difference from `ModifiedNewton` with `NormDispIncr` 1e-9 mm **[M]**:
+
+| Algorithm, test | Order of the calls before an update | Iterations per step | Default shells | `-noeas` |
+|---|---|---:|---:|---:|
+| `Linear` | tangent, then residual | 1 | **1.4e-13** | 2.6e-13 |
+| `KrylovNewton`, `NormDispIncr` 1e-9 | residual last, from the second iteration on | 2 to 10 | 1.4e-11 | |
+| `Newton`, `NormUnbalance` 1e-2 N | residual, then tangent | 1 | **3.6e-3** | 2.6e-13 |
+| `Newton`, `NormDispIncr` 1e-9 | residual, then tangent | 2 | **3.6e-3** | |
+
+`Newton` does not improve with more iterations: every tangent call clears `Q_residual`, and the update that follows moves the enhanced strains without it.
+The global residual cannot show it, because the element condenses the open internal residual into its forces **[C]**. With `Linear` the
+residual call comes last and leaves both `Q_residual` and the condensation matrices of the same state, and one solve closes everything.
+
+**What a one-pass step has to find in the element at its update:**
+
+1. **The law of the new step, before the forces and the tangent.** At a commit the stress changes from the extrapolated to the implicit one, and the next step
+   extrapolates again. So the internal residual at the start of a step is not zero, and the one left by the last force call of the old step
+   belongs to another law. It must be formed again, at the committed strains, with the new law.
+2. **`Q_residual`, `KQQ_inv` and `KQU` of that same state, together.** Of the two fixes discussed in #1573, forming `Q_residual` in the tangent call gives this in
+   any order of the calls. Keeping the one of the last force call gives it only if that call was made at the same trial state and with the same law.
+3. **No other call in between that clears it.** With `betaK0` the residual asks for the initial stiffness and `Q_residual` is lost, also after #1570 **[C]**, not measured
+   here.
+4. **A check that sees the internal residual**, if the algorithm checks at all. The global one does not.
+
+Elastic default shells, such as those outside the core of the building, are not affected: their law does not change between steps, so the internal residual
+stays zero **[C]**.
+
+No code should rely on the order of the calls in `Linear`: it works today by accident of that order, and #1573 will change it.
