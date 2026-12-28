@@ -58,3 +58,10 @@ what the record holds. Emptying it loses the objects. Deleting them inside `recv
 still points at them (Penalty, Lagrange, Transformation), and nothing tells it, because raising the Domain's stamp there would
 send the next restore through `Domain::clearAll`. So the host keeps the tags, and the next step removes the constraints before
 it makes its own and raises the stamp.
+
+#### Follow-up (WP-1505)
+
+An assembled mode-A host links its elements and materials when the restore ends, in place or after `wipe` (`linkRestored`,
+#1578), not at the next `mpm analyze`. Before, every command in between met a host without materials: `parameter`,
+`criticalTimeStep` or `mpm rayleigh` ended the process or did nothing, and `save` was refused (#1465). The live path is also left when
+the components of the Domain are not the ones of the save (#1541).

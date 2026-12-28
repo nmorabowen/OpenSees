@@ -951,7 +951,7 @@ LadrunoMPMPattern::createElements(std::string &err)
 
 // After a database restore: the elements are in the Domain, the host is new.
 int
-LadrunoMPMPattern::relinkElements(std::string &err, bool say)
+LadrunoMPMPattern::relinkElements(std::string &err)
 {
   Domain *dom = this->getDomain();
   const int N = eng.P.size();
@@ -981,15 +981,14 @@ LadrunoMPMPattern::relinkElements(std::string &err, bool say)
     return -1;
   }
   if (restoreOpenings(err) < 0) return -1;            // WP-320 (section 7)
-  if (say) warnOldBackStress();
   elementsRestored = false;
   return 0;
 }
 
 // #1457 repaired the sign of DruckerPrager's kinematic hardening. On `ladruno` it came with version 11, so
 // an older pack brings back stresses that went the wrong way, and the run cannot go on from them. Called
-// where the restored materials are complete: here (assembled mode A, at the first command that needs them)
-// and in recvSelfBody (mode F, matrix-free). `mpm reset` clears the version first, so it says nothing.
+// in recvSelfBody (mode F, matrix-free), and in assembled mode A where the restored state is used: the first step,
+// `mpm debug assemble`, a new save. `mpm reset` clears the version first, so it says nothing.
 void
 LadrunoMPMPattern::warnOldBackStress(void) const
 {
@@ -1765,6 +1764,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
     opserr << "ERROR mpm analyze -- " << err.c_str() << "\n";
     return -1;
   }
+  if (restoredSinceStep && !hostSendsMaterials()) warnOldBackStress();
   if ((int)mats.size() != N) {
     opserr << "ERROR mpm analyze -- internal: " << (int)mats.size() << " particle materials for "
            << N << " particles; refused\n";
@@ -1927,6 +1927,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
     }
     if (rc != 0) break;
     stepped = true;
+    noStepSinceRestore = false;               // #1578
     if (eng.par.antiLocking) eng.countAntiLocking(alPend);     // WP-232j (F1)
     done++;
     nAccepted++;
@@ -1989,8 +1990,9 @@ struct Unpacker {
   bool bad = false;
   explicit Unpacker(const Vector &x) : v(x) {}
   double get() { if (i >= v.Size()) { bad = true; return 0.0; } return v(i++); }
-  std::string gets() { const int n = (int)get(); std::string s; for (int k = 0; k < n && !bad; k++) s.push_back((char)(int)get()); return s; }
-  template <class T> void getv(std::vector<T> &out) { const int n = (int)get(); out.resize(n > 0 ? n : 0); for (int k = 0; k < n && !bad; k++) out[k] = (T)get(); }
+  int count() { const int n = (int)get(); if (n >= 0 && n <= v.Size() - i) return n; bad = true; return 0; }   // #1505
+  std::string gets() { const int n = count(); std::string s; for (int k = 0; k < n && !bad; k++) s.push_back((char)(int)get()); return s; }
+  template <class T> void getv(std::vector<T> &out) { const int n = count(); out.resize(n); for (int k = 0; k < n && !bad; k++) out[k] = (T)get(); }
 };
 
 void putParticles(Packer &k, const ladruno_mpm::Particles &P)
@@ -2545,7 +2547,7 @@ LadrunoMPMPattern::unpackState(const Vector &in)
       std::unique_ptr<SeamRow> r(new SeamRow());
       r->name = u.gets();
       r->kind = (int)u.get();
-      const int nn = (int)u.get();
+      const int nn = u.count();
       if (nn < 1 || r->name.empty() || (r->kind != 0 && r->kind != 1) || names.count(r->name) != 0) {
         opserr << "ERROR mpm restart pack -- seam row " << i << " is not a valid row: refused as corrupt\n";
         return -1;
@@ -2653,7 +2655,11 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     mfCoarseBuildsTotal = (long)u.get(); mfCoarseFallbackTotal = (long)u.get(); mfCoarseDofs = (int)u.get();
     mfWallCoarseUs = (long long)u.get();
   }
-  if (u.bad) return -1;
+  if (u.bad || u.i != in.Size()) {                  // #1505: every version is read to its last number, and no further
+    opserr << "ERROR mpm restart pack -- version " << ver << ", " << in.Size() << " numbers: "
+           << (u.bad ? "it ends early" : "it has numbers left over") << " (" << u.i << " read): refused as corrupt\n";
+    return -1;
+  }
   if (ver < 11 && nc > 0)                          // A4.5: another contact law from here on
     opserr << "WARNING mpm restart pack -- version " << ver << " is older than 11 and carries " << nc
            << " contact row(s): the run goes on with the closest-point contact normal (WP-319), not"

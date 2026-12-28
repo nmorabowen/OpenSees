@@ -1787,12 +1787,8 @@ LadrunoMPMPoint::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &
   index = -1;
   trialValid = false;
   needUpdate = true;
-  if (this->getDomain() != 0) {            // into a live element
-    refetchNodes();
-    st = COMMITTED;
-  } else {
-    st = RESTORED;                         // through the broker, before addElement
-  }
+  if (this->getDomain() != 0) refetchNodes();   // into a live element
+  st = RESTORED;                           // the Domain's update() after a restore makes it COMMITTED
   return 0;
 }
 

@@ -1097,7 +1097,7 @@ PDeltaCrdTransf2d::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &the
                 if (flag == 1) {
                     if (nodeIInitialDisp == 0)
                         nodeIInitialDisp = new double[3];
-                    for (i=6, j=0; i<=7; i++, j++)
+                    for (i=6, j=0; i<=8; i++, j++)      // Ladruno #1541: was 7, the rotation was lost
                         nodeIInitialDisp[j] = data(i);
                 }
                 

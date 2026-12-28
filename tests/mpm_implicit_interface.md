@@ -209,6 +209,11 @@ grows over all calls of `mpm analyze`, and `mpm reset` does not clear it (#1635)
 > `MFConfig`, the matrix-free counters); a matrix-free host sends its particle materials itself and
 > saves before its first step too, and a pack below 7 restores on the assembled solver with a
 > WARNING: `tests/mpm_interface.md` §6.9.
+>
+> **WP-1505 (2026-12-27, #1578, #1465):** the restored host links its elements and their materials
+> when the restore ends, in place or after `wipe`. Every command between the restore and the next
+> step finds them, and `save` is admitted there. A save before the first step of a run stays refused.
+> What the record does not hold, and what is said about it: `tests/mpm_interface.md` §6.9.
 
 - The slice-1 refusal (`LadrunoMPMPattern.cpp:185-197`) stays in mode F and is lifted in mode A.
 - **Host `sendSelf`:** grid, parameters, faces, `gridvel` and `pforce` definitions, mode and options,
@@ -220,9 +225,10 @@ grows over all calls of `mpm analyze`, and `mpm reset` does not clear it (#1635)
   tag, db tag and its own `sendSelf`. Save only between `mpm analyze` calls (COMMITTED).
 - **Restore:** the stamp moves every step, so `Domain::recvSelf` takes its clear-and-rebuild
   branch (`Domain.cpp:4094`) through the broker. A RESTORED element answers the `update()` that
-  `Domain::addElement` makes (`:520`) with 0, then behaves as COMMITTED; the host re-links its
-  elements (tag eleBase + p, class-tag checked) at the next `mpm analyze`. `recvSelf` into a live
-  element drops every cache.
+  `Domain::addElement` makes (`:520`) with 0, then behaves as COMMITTED; the host links its
+  elements (tag eleBase + p, class-tag checked) at the end of its own `recvSelf`, or in `setDomain`
+  when the Domain is made anew (WP-1505; before, at the next `mpm analyze`). `recvSelf` into a live
+  element drops every cache and makes it RESTORED until the Domain's `update()`.
 - **Broker:** `getNewElement` (`FEM_ObjectBrokerAllClasses.cpp:935`) ← `ELE_TAG_LadrunoMPMPoint`;
   `getNewLoadPattern` (`:2771`) ← `PATTERN_TAG_LadrunoMPM` (the overlay case `:2793` is the model).
 
