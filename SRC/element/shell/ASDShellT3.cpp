@@ -159,6 +159,11 @@ namespace
     constexpr int OPT_RHS = (1 << 2);
     constexpr int OPT_LHS_IS_INITIAL = (1 << 3);
 
+    // Ladruno WP-1499 (#1415): -drillingNL reads a damage only from the strain components
+    // that carry more than this share of the elastic energy of the increment, whatever their
+    // sign: a symmetric wall answers the same to a push from either side
+    constexpr double NLDRILL_MIN_SHARE = 1.0e-6;
+
     // gauss quadrature data (mid-edge)
     const static std::vector<double> XI = { 0.5, 0.0, 0.5 };
     const static std::vector<double> ETA = { 0.5, 0.5, 0.0 };
@@ -879,8 +884,8 @@ int ASDShellT3::revertToLastCommit()
     for (int i = 0; i < 3; i++)
         success += m_sections[i]->revertToLastCommit();
     if (m_drill_mode == DrillingDOF_NonLinear) {
-        m_nldrill->stress_comm = m_sections[0]->getStressResultant();
-        m_nldrill->strain_comm = m_sections[0]->getSectionDeformation();
+        // Ladruno WP-1499 (#1499): stress_comm and strain_comm are those of the commit already;
+        // the section still holds the rejected strain here, until the next update
         m_nldrill->damage = m_nldrill->damage_comm;
     }
 
@@ -1283,6 +1288,7 @@ int  ASDShellT3::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
     }
     if (use_nldrill)
         m_nldrill = new NLDrillingData();
+    m_drill_mode = use_nldrill ? DrillingDOF_NonLinear : DrillingDOF_Elastic;   // Ladruno WP-1499
 
     // clear local x
     if (m_local_x) {
@@ -1850,17 +1856,24 @@ int ASDShellT3::calculateAll(Matrix& LHS, Vector& RHS, int options)
                 if (m_drill_mode == DrillingDOF_NonLinear) {
                     drill_dstrain = m_sections[igauss]->getSectionDeformation();
                     drill_dstrain.addVector(1.0, m_nldrill->strain_comm, -1.0);
+                    m_nldrill->damage = m_nldrill->damage_comm;   // Ladruno WP-1499 (#1415): not that of a rejected iterate
                     if (drill_dstrain.Norm() > 1.0e-10) {
                         drill_dstress = m_sections[igauss]->getStressResultant();
                         drill_dstress.addVector(1.0, m_nldrill->stress_comm, -1.0);
                         const Matrix& C0 = m_sections[igauss]->getInitialTangent();
                         drill_dstress_el.addMatrixVector(0.0, C0, drill_dstrain, 1.0);
                         double drill_damage = m_nldrill->damage_comm;
+                        // Ladruno WP-1499 (#1415): not from the ratio of two round-off errors
+                        double energy = 0.0;
+                        for (int j = 0; j < 8; ++j)
+                            energy += std::abs(drill_dstress_el(j) * drill_dstrain(j));
                         for (int j = 0; j < 8; ++j) {
-                            double dx = drill_dstrain(j);
-                            if (dx > 0.0) {
+                            double dy0 = drill_dstress_el(j);
+                            double work = dy0 * drill_dstrain(j);
+                            if (j > 2 && j < 6)
+                                work = -work;   // the section writes its bending stiffness with a minus sign
+                            if (work > NLDRILL_MIN_SHARE * energy) {
                                 double dy = drill_dstress(j);
-                                double dy0 = drill_dstress_el(j);
                                 drill_damage = std::max(drill_damage, 1.0 - dy / dy0);
                             }
                         }
@@ -1956,7 +1969,7 @@ int ASDShellT3::calculateAll(Matrix& LHS, Vector& RHS, int options)
             // Add drilling stiffness = Bd'*Kd*Bd * dA (LHS)
             if (m_reduced_integration) {
                 double drill_tang = m_drill_stiffness;
-                if (m_drill_mode == DrillingDOF_NonLinear)
+                if (m_drill_mode == DrillingDOF_NonLinear && !(options & OPT_LHS_IS_INITIAL))   // Ladruno WP-1499
                     drill_tang *= (1.0 - m_nldrill->damage_comm);
                 for (int i = 0; i < 18; i++) {
                     for (int j = 0; j < 18; j++) {

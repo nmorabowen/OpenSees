@@ -45,11 +45,14 @@ PIN_SERIES = {
     "steel1d": (0.003857867181141603, 628.4265637716794, 0.01769578122159322, 0.027576003292393195),
     "steel1d_buckling": (-0.0038715423769730443, 625.6915246053911, -0.01841388692612251, -0.028599692227835347),
 }
+# The wall was pinned again by WP-1499 (linux): it uses -drillingNL, whose damage came from round-off in
+# the elastic steps (#1415) and from the current tangent (#1331). That moved the shear by up to 1.2 %; without
+# -drillingNL the wall is bit-identical before and after, with and without the clock.
 PIN_WALL = {
-    "hysteretic": [228.086600, 458.552548, 677.185979, 819.964142, 911.344068, 899.139394, 925.137560, 986.126299,
-        1112.583954, 1199.452698, 1229.286634, 1199.832595],
-    "asd": [228.709860, 457.826183, 675.618801, 819.652630, 911.197921, 898.994315, 925.453445, 986.852900,
-        1112.994407, 1199.837470, 1231.201601, 1197.273465],
+    "hysteretic": [229.941272, 459.882539, 679.783243, 821.665818, 910.360317, 902.819282, 936.620339, 991.782401,
+        1102.432622, 1190.395738, 1240.989112, 1193.905766],
+    "asd": [229.941272, 459.882539, 679.783243, 821.665818, 910.360317, 902.819282, 936.620339, 991.782391,
+        1102.432618, 1190.395736, 1240.989108, 1193.905594],
 }
 
 
@@ -64,13 +67,13 @@ def test_no_flag_series_numbers(mat):
 
 @pytest.mark.parametrize("rebar", sorted(PIN_WALL))
 def test_no_flag_wall_numbers(rebar):
-    """The band is 1 %, not round-off: in plane stress the sign of a normal stress of about 1e-17 decides
-    the frozen tension projector of ASDConcrete3D, so a 1e-10 change of the preload, or another BLAS thread
-    count, moves this base shear by up to 0.5 % in any build. `step` moves it by 3.9 % (measured, step 5, both
-    walls), so the band can tell the two apart. The exact comparison is
+    """The band is 1e-4: linux and Windows, one and four BLAS threads, and a preload changed by 1e-12 to 1e-6 of
+    itself agree to 1e-6. It was 1 % until WP-1499, when the `-drillingNL` of these shells formed a damage from the
+    ratio of two round-off errors (#1415) and the same changes moved this base shear by up to 1 %. `step` moves it
+    by 3.7 % (measured, step 5, both walls). The exact comparison is
     test_no_flag_is_bit_identical_to_the_unmodified_build."""
     r = decks.wall(ops, rebar=rebar)
-    assert r["shear"] == pytest.approx(PIN_WALL[rebar], rel=1e-2)
+    assert r["shear"] == pytest.approx(PIN_WALL[rebar], rel=1e-4)
     on = decks.wall(ops, "step", rebar=rebar)
     assert max(abs(a / b - 1.0) for a, b in zip(on["shear"], r["shear"])) > 2.5e-2
 
@@ -125,9 +128,10 @@ def test_wall_threads_equal_serial(clock):
 # ------------------------------------------------------------------------------------------------ step
 @pytest.mark.parametrize("rebar", ["hysteretic", "asd"])
 def test_step_wall_takes_two_iterations_at_every_step(rebar):
+    """Two at most: the elastic steps before the first crack take one (WP-1499)."""
     r = decks.wall(ops, "step", rebar=rebar)
     assert r["damage"] > 0.9, "the wall did not crack"
-    assert r["its"] == [2] * len(r["its"]), r["its"]
+    assert max(r["its"]) == 2 and r["its"][2:] == [2] * len(r["its"][2:]), r["its"]
     off = decks.wall(ops, None, rebar=rebar)
     assert max(off["its"]) >= 8, ("the control lost the defect", off["its"])
 

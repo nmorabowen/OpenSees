@@ -293,11 +293,10 @@ def test_warning_where_the_flag_does_nothing(tmp_path, use, warns):
 
 
 # ------------------------------------------------------------------------------------------------ wall
-@pytest.mark.parametrize("drilling, band", [((), 1.0e-6), (("-drillingNL",), 0.01)], ids=["linear", "nonlinear"])
-def test_wall(drilling, band):
-    """The WP-260 wall in ASDShellQ4 + LayeredShell + PlateFromPlaneStress. With `-drillingNL` the base shear of the
-    wrapper itself moves by up to 1.2 % when the preload changes in the tenth digit: the element forms a damage from the
-    ratio of two round-off errors (#1415). Hence the two bands."""
+@pytest.mark.parametrize("drilling", [(), ("-drillingNL",)], ids=["linear", "nonlinear"])
+def test_wall(drilling):
+    """The WP-260 wall in ASDShellQ4 + LayeredShell + PlateFromPlaneStress. The laws are 3e-13 apart, and 7e-10 with
+    `-drillingNL`, which needed a band of 1 % until its damage stopped coming from round-off (#1415, WP-1499)."""
     seen = {}
 
     def flags(o, n):
@@ -310,7 +309,7 @@ def test_wall(drilling, band):
     assert max(b["its"]) <= 3, b["its"]
     assert b["damage"] > 0.9
     for i, (x, y) in enumerate(zip(a["shear"], b["shear"]), 1):
-        assert y == pytest.approx(x, rel=band), (i, a["shear"], b["shear"])
+        assert y == pytest.approx(x, rel=1.0e-6), (i, a["shear"], b["shear"])
 
 
 def test_wall_threads_equal_serial():

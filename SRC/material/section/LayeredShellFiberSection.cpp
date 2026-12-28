@@ -148,7 +148,8 @@ thread_local ID      LayeredShellFiberSection::array(8) ;   // Ladruno WP-192
 LayeredShellFiberSection::LayeredShellFiberSection( ) : 
 SectionForceDeformation( 0, SEC_TAG_LayeredShellFiberSection ), 
 nLayers(0), sg(nullptr), wg(nullptr), h(0.0), theFibers(nullptr), strainResultant(8),
-stressResultant(stressResultantData, 8), tangent(tangentData, 8, 8)   // Ladruno WP-308
+stressResultant(stressResultantData, 8), tangent(tangentData, 8, 8),   // Ladruno WP-308
+initialTangent(initialTangentData, 8, 8)   // Ladruno WP-1499
 {
 
 }
@@ -161,7 +162,8 @@ LayeredShellFiberSection::LayeredShellFiberSection(
                                    NDMaterial **fibers ) :
 SectionForceDeformation( tag, SEC_TAG_LayeredShellFiberSection ),
 strainResultant(8),
-stressResultant(stressResultantData, 8), tangent(tangentData, 8, 8)   // Ladruno WP-308
+stressResultant(stressResultantData, 8), tangent(tangentData, 8, 8),   // Ladruno WP-308
+initialTangent(initialTangentData, 8, 8)   // Ladruno WP-1499
 {
   this->nLayers = iLayers;
   sg = new double[iLayers];
@@ -199,6 +201,7 @@ stressResultant(stressResultantData, 8), tangent(tangentData, 8, 8)   // Ladruno
 void LayeredShellFiberSection::enableCacheIfStored( )
 {
   this->invalidateCache( ) ;
+  initialTangentValid = false ;   // Ladruno WP-1499
   cacheEnabled = !parameterSeen && theFibers != 0 && nLayers > 0 ;
   for (int i = 0; i < nLayers && cacheEnabled; i++ )
     cacheEnabled = theFibers[i] != 0 && theFibers[i]->ladrunoResponseStored( ) ;
@@ -549,6 +552,31 @@ const Matrix&  LayeredShellFiberSection::getSectionTangent( )
   if ( cacheEnabled && tangentValid )
     return this->tangent ;
 
+  this->formTangent( tangent, false ) ;   // Ladruno WP-1499
+
+  tangentValid = true ;
+
+  return this->tangent ;
+}
+
+
+//send back the initial tangent 
+const Matrix&  LayeredShellFiberSection::getInitialTangent( )
+{
+  if ( cacheEnabled && initialTangentValid )
+    return this->initialTangent ;
+
+  this->formTangent( initialTangent, true ) ;
+
+  initialTangentValid = true ;
+
+  return this->initialTangent ;
+}
+
+
+// Ladruno WP-1499: the sum over the layers of their tangents, current or initial
+void  LayeredShellFiberSection::formTangent( Matrix &tangent, bool initial )
+{
   static thread_local Matrix dd(5,5) ;   // Ladruno WP-192
 
 //  static Matrix Aeps(5,8) ;
@@ -602,7 +630,7 @@ const Matrix&  LayeredShellFiberSection::getSectionTangent( )
 
       //compute the tangent
 
-      dd = theFibers[i]->getTangent( ) ;
+      dd = initial ? theFibers[i]->getInitialTangent( ) : theFibers[i]->getTangent( ) ;
 
       dd *= weight ;
 
@@ -707,10 +735,6 @@ const Matrix&  LayeredShellFiberSection::getSectionTangent( )
       tangent(7,7) +=     dd(3,3) ;
 
   } //end for i
-
-  tangentValid = true ;   // Ladruno WP-308
-
-  return this->tangent ;
 }
 
 
