@@ -3,8 +3,8 @@
 ASDShellQ4, ShellMITC4 and ShellMITC4Thermal turned the shear strains of the natural
 axes to the local axes with the directions of the natural axes at the centre of the
 element. On a trapezoid or any other quad that is not a parallelogram those axes turn
-from point to point, so a constant shear came out 1 to 4 % wrong, and a mesh whose
-elements stay distorted did not converge.
+from point to point, so a constant shear came out wrong (19 % as a vector on the trapezoid
+below) and a mesh whose elements stay distorted did not converge.
 
 Oracles: with w linear and the rotations constant the shear strain is
 (dw/dx + ry, dw/dy - rx) everywhere, so Q = 5/6 G h gamma; the plate stiffness written
@@ -122,13 +122,14 @@ def _area(xy):
     return 0.5 * ((cx - ax) * (dy - by) - (dx - bx) * (cy - ay))
 
 
-def _stiffness():
+def _stiffness(initial=False):
     ops.constraints("Plain")
     ops.numberer("Plain")
     ops.system("FullGeneral")
     ops.test("NormDispIncr", 1.0, 1, 0, 2)
     ops.algorithm("Linear")
-    ops.integrator("GimmeMCK", 0.0, 0.0, 1.0)
+    # the third factor takes getTangentStiff, the fourth getInitialStiff
+    ops.integrator("GimmeMCK", 0.0, 0.0, *((0.0, 1.0) if initial else (1.0, 0.0)))
     ops.analysis("Transient", "-noWarnings")
     ops.analyze(1, 0.0)      # the free element is singular: only the assembled matrix is of use
     k = np.array(ops.printA("-ret"))
@@ -194,13 +195,15 @@ def _dvorkin_bathe(xy):
     return K
 
 
+@pytest.mark.parametrize("initial", (False, True), ids=("tangent", "initial"))
 @pytest.mark.parametrize("quad", QUADS)
 @pytest.mark.parametrize("shell", ("ASD-noeas", "MITC4", "MITC4Thermal"))
-def test_stiffness_is_that_of_dvorkin_and_bathe(shell, quad):
+def test_stiffness_is_that_of_dvorkin_and_bathe(shell, quad, initial):
+    """The MITC4 shells write the shear a second time in getInitialStiff."""
     xy = QUADS[quad]
     _model(shell, [(x, y, 0.0) for x, y in xy], [(0, 1, 2, 3)])
     plate = [6 * n + d for n in range(4) for d in (2, 3, 4)]
-    K, ref = _stiffness()[np.ix_(plate, plate)], _dvorkin_bathe(xy)
+    K, ref = _stiffness(initial)[np.ix_(plate, plate)], _dvorkin_bathe(xy)
     assert abs(K - ref).max() < 1e-11 * abs(ref).max()
 
 
