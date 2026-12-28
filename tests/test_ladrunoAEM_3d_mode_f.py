@@ -1026,11 +1026,14 @@ def test_mode_f_3d_aligned_blocks_clip_alpha_clamped():
 def test_mode_f_3d_aligned_blocks_dy_1mm_control():
     """Issue #1601 control: with a 1 mm sideways offset (dy = 1 mm), clipping
     alpha is already inside [0, 1], so the trajectory and contact work match
-    the pre-fix baseline."""
+    the pre-fix baseline. Tolerances allow cross-compiler/libm rounding because
+    the tipping trajectory depends on the last digits; bit-exact agreement
+    before and after the repair was verified on one machine and compiler and is
+    recorded in the pull request text."""
     try:
         r1, cw1, disp1 = _run_aligned_tip_3d(1.0, 0.001)
-        assert r1 == pytest.approx(0.6204428984158832, rel=1.0e-12)
-        assert cw1 == pytest.approx(4.921835079624965, rel=1.0e-12)
+        assert r1 == pytest.approx(0.6204428984158832, rel=1.0e-5)
+        assert cw1 == pytest.approx(4.921835079624965, rel=1.0e-5)
         assert disp1 == pytest.approx(
             [
                 0.3074093525634476,
@@ -1040,10 +1043,10 @@ def test_mode_f_3d_aligned_blocks_dy_1mm_control():
                 2.434627142258548,
                 -0.0003699608323297808,
             ],
-            rel=1.0e-12,
-            abs=1.0e-15,
+            abs=1.0e-6,
+            rel=0.0,
         )
         max_r = max(_run_aligned_tip_3d(0.700 + 0.005 * i, 0.001)[0] for i in range(121))
-        assert max_r == pytest.approx(0.7463208602732722, rel=1.0e-12)
+        assert max_r == pytest.approx(0.7463208602732722, rel=1.0e-5)
     finally:
         ops.wipe()
