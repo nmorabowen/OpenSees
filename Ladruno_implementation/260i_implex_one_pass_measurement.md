@@ -108,6 +108,20 @@ Read from the code **[C]**, `n` iterations of `Newton`:
 So after a residual test (n = 1), new code can still remove one tangent, one factorization, one solve and one update under
 `DisplacementControl`, one update under `Newmark`, and the second iteration under `LoadControl`. Section 3 puts times on these.
 
+### A limit of any one-solve step: `modalDamping`
+
+One solve is exact only if the tangent holds everything the force depends on. Modal damping often is not in it. The damping force is then taken at the
+predicted velocity, which has the wrong sign, and **the motion grows instead of decaying while every step returns 0** (#1534: 5 % asked,
+-5.0 % obtained with `Linear` and +5.0 % with `Newton`).
+
+- **`Newmark`:** wrong with every solver that has no `addColA` **[C]**. `Pardiso`, used by all the models of this note, is one of them; only the band, profile and full solvers have
+  it. The warning printed there says that results are unaffected, which is true only for an algorithm that iterates.
+- **`HHT`, `GeneralizedAlpha`, `TRBDF2`:** wrong with every solver.
+- **Rayleigh damping** is in the tangent and is not affected.
+
+So `Linear`, and any one-pass algorithm that does not check the residual, must not be used with `modalDamping` there. `Newton` with a residual test
+is right: it takes the further iteration that the missing term needs. The models of this note have no modal damping; the ramp of the building has Rayleigh damping.
+
 **Not measured yet:** times per step at 1 and 16 threads.
 
 ## 2. What makes the wall building iterate
