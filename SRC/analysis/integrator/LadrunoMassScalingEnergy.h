@@ -72,6 +72,9 @@
 // publish/clear lifecycle, kept on its own owner token because the lumped and
 // consistent publishers are different integrator objects.
 //
+// #1648. FE_Datastore asks here for the added node mass of its Domain: a database
+// holds the bare masses, and a restore writes them to the nodes of a run that goes on.
+//
 // Header pulls only <map>, <Matrix.h>, <Vector.h> (no Domain/Element) so it is cheap
 // to include from the header-only energy kernel without a dependency cycle.
 
@@ -79,7 +82,11 @@
 #include <Matrix.h>
 #include <Vector.h>
 
+class Domain;
+
 namespace Ladruno {
+
+class AddedNodeMass;
 
 class MassScalingEnergyRegistry {
 public:
@@ -107,10 +114,13 @@ public:
     // ---- ADR-69 P3: lumped (DT2MS-style) SMS nodal injection ----
     // Publish/replace the active lumped-SMS integrator's per-node additive diagonal
     // ΔM (node tag -> Vector(ndf)), exactly the `injected` map it committed to the
-    // Domain via applyMassScaling(+1). Same wholesale-replace + owner-guard
+    // Domain via `mass`, a member of the owner. Same wholesale-replace + owner-guard
     // semantics as publish()/clear() above, on an independent owner token.
-    void publishNodal(const void *owner, const std::map<int, Vector> &diag);
+    void publishNodal(const void *owner, const std::map<int, Vector> &diag, AddedNodeMass *mass);
     void clearNodal(const void *owner);
+
+    // The added node mass that is on this Domain now, or 0.
+    AddedNodeMass *nodalMass(const Domain *theDomain) const;
 
     // Fast guard for the recorder's nodal loop (mirrors active()).
     bool activeNodal() const { return !theNodalDiag.empty(); }
@@ -123,7 +133,7 @@ public:
     double nodalScalingKE(int nodeTag, const Vector &vel) const;
 
 private:
-    MassScalingEnergyRegistry() : owner(0), nodalOwner(0) {}
+    MassScalingEnergyRegistry() : owner(0), nodalOwner(0), theNodalMass(0) {}
     MassScalingEnergyRegistry(const MassScalingEnergyRegistry &);
     MassScalingEnergyRegistry &operator=(const MassScalingEnergyRegistry &);
 
@@ -132,6 +142,7 @@ private:
 
     const void *nodalOwner;            // current lumped publisher (ADR-69 P3)
     std::map<int, Vector> theNodalDiag; // node tag -> injected diagonal ΔM
+    AddedNodeMass *theNodalMass;       // the owner's; 0 without an owner
 };
 
 } // namespace Ladruno

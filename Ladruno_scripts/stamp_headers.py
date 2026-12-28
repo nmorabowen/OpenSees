@@ -116,6 +116,7 @@ GLOBS = [
     "SRC/analysis/integrator/CentralDifferenceSMSConsistent.*",
     "SRC/analysis/integrator/LadrunoMassLumping.h",
     "SRC/analysis/integrator/LadrunoMassScaling.h",
+    "SRC/analysis/integrator/LadrunoAddedNodeMass.h",
     "SRC/analysis/integrator/LadrunoConsistentRefine.h",
     "SRC/analysis/integrator/LadrunoMassScalingEnergy.*",
     "SRC/analysis/integrator/LadrunoEnergyChannels.h",
