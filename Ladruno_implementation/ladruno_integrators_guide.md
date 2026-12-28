@@ -264,6 +264,14 @@ No positional argument. Validated by the CDL-1…10 battery
 boundary at $\omega\Delta t = 2$, damped decay, wave speed $\sqrt{E/\rho}$,
 rigid-body momentum, first-step correctness, βK collapse, ~1% energy closure.
 
+**Mass scaling.** `CentralDifferenceSMS dtTarget` is this integrator with selective mass scaling: it adds mass to the nodes of
+the elements whose own step is below `dtTarget` (`ExplicitBatheSMS` and `ExplicitBathe -sms` do the same on § 4). The added
+mass is on the nodes from the first step until the integrator is gone, so `nodeMass` and `eigen` see it in between, but a
+database does not: `save` writes the masses of the model, and `restore` works in the run, under a new analysis and in a new
+process. A `mass` command in the run gives the mass of the model, without the added part: do not compute it from `nodeMass`.
+A database that a build before #1648 wrote in mid run has the added mass in it, and a new analysis on it scales twice: write
+the save again.
+
 ---
 
 ## 4. `ExplicitBathe` — Noh–Bathe composite (classTag 33000)
