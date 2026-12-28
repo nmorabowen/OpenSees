@@ -141,6 +141,10 @@ limits are the owner's: 1e-6 with linear drilling, and with `-drillingNL` twice 
 | `-drillingNL` | static | 7.1e-10 | 2.0e-7 | 1.4e-9 | **missed** in 8 steps of 24 |
 | `-drillingNL` | ramp | 4.8e-9 | 1.00e-8 | 9.6e-9 | **missed** at step 1 |
 
+**The two rows with linear drilling come from a build with #1498 and have to be repeated** (found in WP-260i, 2026-12-27). In that build a `-noeas` shell forms part of its drilling term with the Jacobian of the shell that
+ran before it. Both laws ran the same faulty building on one thread, so they are compared fairly, but not on the right building: its first period is 1.926 s instead of 1.984 s.
+The rows with `-drillingNL` and the times below are not reached by #1498. #1570 fixes it on `ladruno` (`0997e3845`), and changes `-drillingNL` for other reasons.
+
 The owner [accepted the three misses][owner] on 2026-12-27. The largest difference is 0.002 mm in a
 movement of about 1 m. Their causes:
 
