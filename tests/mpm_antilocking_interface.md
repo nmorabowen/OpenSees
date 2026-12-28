@@ -318,3 +318,17 @@ call. The hook now copies the current tangent first; the element tangent never h
 `tests/test_ladruno_mpm_implicit_gates.py::L4_R3_MISS`: the anti-locking tangent is as consistent as
 off's at plastic states (r1, r2), the J5 bookkeeping is inert, GIMP has no images, and the fork's
 own FE B-bar takes as many failed attempts per step on the same ladder (887 at r3).
+
+## 13. Amendment, the F-bar beside other loads (2026-12-28, #1614)
+
+This adds to section 4, which names no load.
+
+1. **Refused at `mpm analyze`:** `fbar` with a two-phase body, with a plate, and in route S (which a two-phase body, a
+   plate, `pfix` or a traction selects in explicit mode).
+2. **Honoured in assembled mode A with `mpm traction`.** A traction adds nodal forces and nothing else: with one of
+   0 Pa every particle field and the counts are those of the run without it, bit for bit. Until #1614 the step with a
+   traction had no F-bar, and nothing said so.
+3. **Packs.** The version stays 11. A pack of version 6 or more with the setting on, a traction, accepted steps and no
+   particle flag was written by such a build. The first `mpm analyze` or `mpm debug assemble` after the restore says it
+   once: `WARNING mpm restart pack -- it was written with `mpm antiLocking fbar` and a traction by a build that left the
+   F-bar off ... (#1614)`. A run whose traction came after its first steps has the flags, so it cannot be recognised.

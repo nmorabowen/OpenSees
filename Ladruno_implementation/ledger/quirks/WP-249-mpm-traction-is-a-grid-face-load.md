@@ -32,3 +32,8 @@ Still a grid-face load, but no longer silent. `mpm analyze` warns once per epoch
 surface is more than 0.25 h from the face, or when part of the box has no particle next to it, with
 the share. It refuses the step when less than 99 % of the load reaches nodes with mass. A box wider
 than the material puts part of the load beyond it on the edge nodes, so it overloads the edge.
+
+#### Follow-up (WP-1614)
+
+The nodal forces of mode A come from `LadrunoMPMPattern::assembleTractions` now, which `prepareStep` and
+`prepareStepUP` call. A single-phase model with a traction runs in `prepareStep`, with the F-bar. Same rows, same forces.
