@@ -23,6 +23,9 @@ status: "fixed-by WP-1499"
 - **In a real model** (wall building, `-noeas` with linear drilling, WP-260i and WP-1573, 2026-12-27):
   - **One thread: wrong with no warning.** First period 1.926 s instead of 1.984 s, roof
     displacement of the first ramp step 6.4 % too small.
+  - **It grows once the wall yields.** The same pushes on `685818f8d` and on `0997e3845`, step by step:
+    displacements 7 % too small up to about 0.2 m, then 25 % at 1.3 m on the ramp, and 28, 46 and
+    61 % at 0.8, 1.8 and 3.1 m in the static push. These two builds differ by more than the fix.
   - **Several threads: gravity does not converge.** `Newton` failed in 6 of 6 runs on 16 threads and
     in every run on 4 (`NormDispIncr` stays at 0.9 after 30 iterations).
   - **`-drillingNL` is not affected,** on the same old build: over 24 ramp steps the roof
