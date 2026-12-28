@@ -556,8 +556,11 @@ mpm analyze 8000 0.005
 - **Output.** Shake with one long `mpm analyze` and `mpm output ... -every N`: every call writes its last step, so a loop of
   one-step calls writes them all. A step is 13 doubles a particle with the default fields in 3D (52 MB for 500,000
   particles, before compression).
-- **Saving.** The restart pack does not hold the record yet, so `save` refuses a model with one. Give
-  `mpm baseAcceleration off`, save, and give the rows again; after a restore, too. The base velocity is not saved.
+- **The motion of the base in the file.** `mpm output` writes `baseAcceleration` and `baseVelocity` beside the energies
+  (`RESULTS/ON_DOMAIN`), if the record is there at the first step of the stage; given later, it is left out with a
+  warning. After a gravity phase give the record and then a new `mpm output`: a file for the shaking alone.
+- **Save and restore.** The database holds the record and the velocity of the base, so a run goes on in the middle of the
+  shaking. `Pulse` and `Ramp` cannot be read back from a database: `save` refuses them, give such a motion as a `Path`.
 
 **After the run** read the counters above:
 
@@ -765,7 +768,7 @@ material velocity at that node.
 | `mpm debug shape <x..> [-lp ..] -folded` | per own node: id, then per component `S′`, `∇S′` (the images' fold) |
 | `mpm debug shape1d <h> <lp> <r> -basis bspline2\|bspline3` | the 1D factor (default `gimp`) |
 
-**Restart format.** The host's restart pack is version 11. Versions 1 to 10 still restore in mode A: a
+**Restart format.** The host's restart pack is version 12. Versions 1 to 11 still restore in mode A: a
 pack holds what its build knew, so version 1 comes back with no particle body force. A run with `-precond
 twoLevel` adds one record at the very end, under any version from 7 on. Mode F needs
 version 6 or later (WP-301).
@@ -841,7 +844,7 @@ a matrix-free run with `-jvp fd` (which builds no matrix), never used the settin
 | `mpm particleData antiLocking` | per particle, the last accepted step's path: 0, 1 averaged, 2 fallback |
 | `mpm debug affineCheck <A: ndm²> <b: ndm>` | L1 hook: the affine field A x + b on every support node; returns [max rel change, max \|Δε̂\|, averaged, fallback, refused] |
 | `mpm debug tangentCheck <scale> <eps> -antiLocking off` | the 232f tangent check with the F-bar suppressed on the same elements (L2) |
-| `mpm debug packVersion 1\|2\|3\|4\|5\|6\|7\|8\|9\|10\|11` | the restart layout of the next database save only (test hook). 11 is the current one. A host that needs more than was asked writes the current layout with a WARNING: mode F or a contact row needs 6 (WP-301), the matrix-free solver 7 (WP-303), `mpm opening closed` 9 (WP-320); with a seam row a version below 8 is refused (WP-232n) |
+| `mpm debug packVersion 1\|2\|3\|4\|5\|6\|7\|8\|9\|10\|11\|12` | the restart layout of the next database save only (test hook). 12 is the current one. A host that needs more than was asked writes the current layout with a WARNING: mode F or a contact row needs 6 (WP-301), the matrix-free solver 7 (WP-303), `mpm opening closed` 9 (WP-320); with a seam row a version below 8 is refused (WP-232n), with a row of `mpm baseAcceleration` one below 12 (#1639) |
 | `mpm debug failDump <path> [<k>] \| off` | on every mode-A attempt that fails before commit, append the k particles with the largest residual at their support nodes: time, attempt, id, x, residual, trial stress, tangent norm / initial, apex flag (< 1e-2), path, det ΔF_c / det ΔF |
 
 **When to use it.** Plasticity with isochoric or nearly isochoric flow (J2, Tresca, Drucker–Prager

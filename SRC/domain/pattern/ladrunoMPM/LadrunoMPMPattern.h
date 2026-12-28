@@ -404,8 +404,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   Mats                   *adapter;
   TimeSeries             *series;     // owned by LoadPattern; non-owning view
   double                  lambda;
-  // #1639: the rows of `mpm baseAcceleration`, one per axis at most, each with its own copy of the series. Not in
-  // the restart pack yet: sendSelf refuses a save while there is one
+  // #1639: the rows of `mpm baseAcceleration`, one per axis at most, each with its own copy of the series
   struct BaseRow {
     int    axis = 0;
     double factor = 1.0, t0 = 0.0;
@@ -413,6 +412,10 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     bool   entered = false;                 // a step was accepted with it in this epoch
   };
   std::vector<BaseRow>    baseRows;
+  // A restore reads the rows from the pack (unpackState) and then their series from the database, through the broker
+  // (recvSelfBody). A row enters baseRows with its series, so no command meets one without
+  struct BaseRowIn { BaseRow row; int seriesClass = 0, seriesDb = 0; };
+  std::vector<BaseRowIn>  baseRowsIn;
   double                  baseVel[3] = {0.0, 0.0, 0.0};   // of the base, by the trapezoidal rule over the accepted parts
   const BaseRow          *baseRow(int axis) const;        // or 0
   std::string             baseAxes(void) const;
@@ -443,6 +446,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::vector<std::string> outGridVels;    // gridvelForce: these gridvels, in this order
   bool                    outContact = false;   // contactCounts / Impulse / Work
   bool                    outLateWarned = false;   // a row / gridvel added after the stage opened
+  bool                    outBase = false;      // #1639: baseAcceleration / baseVelocity
+  bool                    outBaseWarned = false;
   bool                    heldFrictionSaid = false;   // WP-319 (A4.5): the friction warning of this epoch
 
   bool                    aborted;         // a commit refusal aborted the run (W17); `mpm reset` clears it

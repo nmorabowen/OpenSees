@@ -4,8 +4,8 @@ The model is solved in the frame of the base, so every particle takes the body f
 a deck did it by hand: one `mpm gravity` before every step. That loop is the reference here wherever it can say the same
 (A2, A4, A6); the closed forms are a free fall (A1), an elastic column on a rigid base (A5) and Newmark's sliding block (A9).
 
-The names A1 to A12 are those of the issue's test plan. Not here: the restart pack and the output file (A10 and A11 in part),
-which a later change brings; until then a model with rows cannot be saved, and the last tests hold that.
+The names A1 to A12 are those of the issue's test plan. The restart and the output file (A10 and A11) are in
+test_ladruno_mpm_base_acceleration_io.py.
 """
 from __future__ import annotations
 
@@ -758,43 +758,6 @@ def test_a12_a_record_that_is_entered_late(ops):
         assert "is entered at" not in _runs(ops, 2, dt)
         ops.mpm("baseAcceleration", "x", 8)
         assert len(_named(_runs(ops, 1, dt), re.escape(says % (6 * dt)), "WARNING")) == 1
-
-
-# --------------------------------------------------------------------------- #
-#  Saving: refused until the restart pack holds the rows                      #
-# --------------------------------------------------------------------------- #
-
-@pytest.mark.parametrize("drv", ["explicit", "implicit", "mfImplicit"])
-def test_a_model_with_a_record_is_not_saved_in_silence(ops, drv, tmp_path):
-    """The restored model would no longer shake. `off` lets the save through, with a word about the velocity of the base. The
-    model that comes back has no rows, whatever the host had; the host that is kept, not built anew, says so."""
-    dt = DT[drv]
-    _shaken(ops, drv)
-    _analysis(ops, drv)
-    ops.mpm("analyze", 4, dt)
-    before = (_state(ops), _info(ops))
-    ops.database("File", str(tmp_path / "shaken"))
-    err, text = _try(lambda: ops.save(1))
-    said = _named(text, "database save refused: `mpm baseAcceleration` \\(x\\)", "ERROR")
-    assert len(said) == 1 and "`mpm baseAcceleration off`" in said[0], text
-    assert (_state(ops), _info(ops)) == before
-    ops.mpm("analyze", 1, dt)                            # the run goes on
-    ops.mpm("baseAcceleration", "off")
-    vel = _info(ops)[1]
-    assert vel[0] == 5 * dt
-    ops.database("File", str(tmp_path / "still"))
-    _, text = _try(lambda: ops.save(1))
-    assert "database save refused" not in text
-    assert len(_named(text, "base velocity .* is not saved", "WARNING")) == 1, text
-    saved = _state(ops)
-    for steps in (0, 2):
-        ops.mpm("baseAcceleration", "x", 8)
-        if steps:
-            ops.mpm("analyze", steps, dt)
-        _, text = _try(lambda: ops.restore(1))
-        assert _state(ops) == saved and _info(ops) == ([0.0, 0.0], [0.0, 0.0])
-        if drv == "implicit" and steps == 0:             # the one restore in place of these six
-            assert len(_named(text, "`mpm baseAcceleration`: the rows on x are removed", "WARNING")) == 1, text
 
 
 # --------------------------------------------------------------------------- #

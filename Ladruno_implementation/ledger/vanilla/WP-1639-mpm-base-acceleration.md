@@ -3,10 +3,11 @@ wp: WP-1639
 title: "WP-1639: mpm baseAcceleration -- vanilla rows"
 date: 2026-12-28
 table: "main"
-files: ["`CMakeLists.txt`", "`SRC/interpreter/OpenSeesOutputCommands.cpp`", "`SRC/tcl/commands.cpp`", "`SRC/tcl/tclMain.cpp`", "`SRC/interpreter/PythonModule.cpp`"]
+files: ["`CMakeLists.txt`", "`SRC/database/FE_Datastore.h`", "`SRC/interpreter/OpenSeesOutputCommands.cpp`", "`SRC/tcl/commands.cpp`", "`SRC/tcl/tclMain.cpp`", "`SRC/interpreter/PythonModule.cpp`"]
 ---
 | `CMakeLists.txt` | ADR-87 D2 mutation plumbing: `LADRUNO_MUTATE_MODE` gains BASESIGN (29), BASELAMBDA (30), BASESTART (31) and BASENOFLUID (32), MPM only. Marked `# Ladruno #1639`. | WP-1639 (issue #1639) |
 | `SRC/interpreter/OpenSeesOutputCommands.cpp` | `ladrunoMutation`'s mode-name table, which is indexed by code, names modes 29 to 32. Marked `// Ladruno #1639`. | WP-1639 (issue #1639) |
+| `SRC/database/FE_Datastore.h` | One inline accessor, `restoreBroker`: the broker that `restoreState` uses. `getObjectBroker` is declared and never defined. A save asks it whether a restore can make a class. Marked `// Ladruno #1639`. | WP-1639 (issue #1639) |
 | `SRC/tcl/commands.cpp` | The same twin table, in classic Tcl's `ladrunoMutation`. Marked `// Ladruno #1639`. | WP-1639 (issue #1639) |
 | `SRC/tcl/tclMain.cpp` | Generated, not hand-edited: `Ladruno_scripts/patch_banner.py` regenerated the `FEATURES-START/END` block to add the base acceleration line. | WP-1639 (issue #1639) |
 | `SRC/interpreter/PythonModule.cpp` | Generated, not hand-edited: the same `FEATURES-START/END` regeneration via `Ladruno_scripts/patch_banner.py`. | WP-1639 (issue #1639) |
