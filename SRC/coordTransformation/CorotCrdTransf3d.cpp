@@ -2146,7 +2146,7 @@ CorotCrdTransf3d::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theB
   alphaJq = alphaJqcommit;
   
   initialDispChecked = true;
-  triadsReceived = true;
+  triadsReceived = (nodeIPtr == 0);      // a live element is not initialized again
   return 0;  
 }
 

@@ -129,7 +129,7 @@ FE_Datastore::commitState(int commitTag)
     maxlastDbTag(0) = lastDbTag;
     if (this->sendID(0,0,maxlastDbTag) < 0) {
       opserr << "FE_Datastore::commitState - failed to store the max lastDbTag\n";
-      return -1;
+      return -1;                         // Ladruno #1505: a save without it is not whole
     }
   }
   
