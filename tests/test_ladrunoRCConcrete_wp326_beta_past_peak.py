@@ -113,13 +113,20 @@ def test_concrete_crushed_before_it_cracked_is_not_held():
     """Pressed along y past the peak, let go, then sheared. A held beta of 1 would leave this panel stronger than an undamaged one."""
     def run(flags):
         _panel(flags)
-        ops.timeSeries("Path", 7, "-time", 0.0, 1.0, 2.0, 1.0e9, "-values", 0.0, -0.004, -0.0025, -0.0025)
+        ops.timeSeries("Path", 7, "-time", 0.0, 1.0, 2.0, 1.0e9, "-values", 0.0, -0.004, 0.0, 0.0)
+        ops.remove("loadPattern", 1)
         ops.pattern("Plain", 7, 7)
         ops.sp(3, 2, 1.0)
-        ops.remove("loadPattern", 1)
+        ops.sp(2, 2, 0.0)
+        ops.sp(3, 1, 0.0)
         ops.integrator("LoadControl", 0.005)
         ops.analysis("Static")
-        assert ops.analyze(400) == 0
+        assert ops.analyze(200) == 0
+        for _ in range(200):                       # let go until the pressing force is gone
+            ops.reactions()
+            if ops.nodeReaction(3, 2) >= 0.0:
+                break
+            assert ops.analyze(1) == 0
         ops.remove("loadPattern", 7)
         ops.wipeAnalysis()
         ops.loadConst("-time", 0.0)
