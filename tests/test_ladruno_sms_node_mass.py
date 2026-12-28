@@ -6,7 +6,7 @@ the repair the integrator subtracted what it had added once: the added mass was 
 was negative, with return code 0. And `save` wrote the added part into the database.
 
 Now the integrator keeps the mass it found and the one it wrote, and puts the first one back only where the node has the
-second one bit for bit. A database holds the bare masses.
+second one, but for rounding. A database holds the bare masses.
 
 "Before" in a test says what the build before the repair (67b580bc7) gives there, for nodes with `mass` 0.05. A chain without
 `mass` gives the same with 0 for 0.05. "The last digits" is 0.04999999999999982 for 0.05: 0.05 + 3.4 - 3.4.
@@ -97,6 +97,22 @@ def _go(ops, n):
             return out + ["analyze failed"]
         out.append([get(q, 1) for get in (ops.nodeDisp, ops.nodeVel) for q in (1, 3, 6)])
     return out
+
+
+def _newmark(ops):
+    ops.wipeAnalysis()
+    ops.constraints("Plain")
+    ops.numberer("Plain")
+    ops.system("BandGeneral")
+    ops.algorithm("Linear")
+    ops.integrator("Newmark", 0.5, 0.25)
+    ops.analysis("Transient")
+
+
+def _eigen(ops, n):
+    e = ops.eigen("-fullGenLapack", n)
+    print(flush=True)                                      # its warning has no end of line, and the result has to start one
+    return e
 
 
 def _masses(ops):
@@ -436,34 +452,80 @@ def test_a_new_process_reads_the_save(name, tmp_path):
     assert bare == end == [0.05] * len(NODES)
 
 
-def deck_older_build(ops, tmp, name):
-    """A database with the added mass in it, as a build before #1648 made it in mid run. The restore keeps the analysis."""
+def deck_older_build(ops, tmp, name, by):
+    """A database with the added mass in it, as a build before #1648 made it in mid run. The restore keeps the analysis.
+    `by`: the rounding in the saved masses, relative."""
     _start(ops, name, 0.05, tmp / "a")
     _go(ops, 20)
     written = _masses(ops)
     ops.wipeAnalysis()
     for q in NODES:
-        ops.mass(q, written[q])
+        ops.mass(q, written[q] * (1.0 + by))
     ops.save(1)
     for q in NODES:
         ops.mass(q, 0.05)
     _analysis(ops, name)
     first = _go(ops, 30)
     ops.restore(1)
-    out = [written, _masses(ops)]
+    out = [written]
     again = _go(ops, 30)
     out.append(_masses(ops))
     ops.wipeAnalysis()
     return [first, again], out, _masses(ops)
 
 
+@pytest.mark.parametrize("by", [0.0, 2.0e-15, 1.0e-13])
 @pytest.mark.parametrize("name", INTEGRATORS)
-def test_a_database_of_an_older_build_with_the_analysis_kept(name, tmp_path):
-    """Right before the repair too, but for the last digits of the bare mass."""
-    ((first, again), m, end), _ = _child("older_build", tmp_path, name=name)
+def test_a_database_of_an_older_build_with_the_analysis_kept(name, by, tmp_path):
+    """Right before the repair too, but for the last digits of the masses. Such a build left them in the database where it had
+    another added mass before (0.5100000000000008 for 0.51). Compared bit for bit they gave the added mass twice."""
+    ((first, again), m, end), _ = _child("older_build", tmp_path, name=name, by=by)
     assert again == first and "analyze failed" not in first
-    assert m[0] == m[1] == m[2] and m[0][3] > 1.0
+    assert m[0] == m[1] and m[0][3] > 1.0
     assert end == [0.05] * len(NODES)
+
+
+def deck_rounding(ops, tmp, name, by):
+    """The masses are off by the factor 1 + `by`, once for each of the four operations."""
+    def off(m):
+        for q in NODES:
+            ops.mass(q, m[q] * (1.0 + by))
+
+    out, bare = {}, [0.05] * len(NODES)
+    _start(ops, name, 0.05, tmp / "a")
+    _go(ops, 20)
+    written = _masses(ops)
+    off(written)
+    ops.wipeAnalysis()
+    out["at the end"] = [_masses(ops), bare, written]
+
+    _start(ops, name, 0.05, tmp / "b")
+    _go(ops, 20)
+    off(written)
+    ops.save(1)
+    out["after the save"] = [_masses(ops), written, written]
+    ops.wipeAnalysis()
+    ops.restore(1)
+    out["in the database"] = [_masses(ops), bare, written]
+
+    _start(ops, name, 0.05, tmp / "c")
+    _go(ops, 20)
+    off(bare)
+    ops.save(1)
+    ops.restore(1)
+    out["after the restore"] = [_masses(ops), written, bare]
+    return out
+
+
+@pytest.mark.parametrize("by", [1.0e-13, -1.0e-13, 1.0e-10])
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_rounding_is_not_another_mass(name, by, tmp_path):
+    """1e-12 is the limit, relative and for each entry. What is put on the node is exact. A larger difference is another mass.
+    Before: 0.05000000000034 at the end, 3.45 in the database and 0.05 after the restore, whatever the difference."""
+    r, _ = _child("rounding", tmp_path, name=name, by=by)
+    assert len(r) == 4
+    for k, (got, exact, was) in r.items():
+        assert got == (exact if abs(by) < 1.0e-12 else [x * (1.0 + by) for x in was]), k
 
 
 # --------------------------------------------------------------------------- #
@@ -671,6 +733,163 @@ def test_another_mass_scaling_in_its_place(name, tmp_path):
     assert m == [bare, written, written, bare, bare]
 
 
+def deck_after_a_restore(ops, tmp, name):
+    """What `nodeMass` and `eigen` see: after a restore that keeps the analysis, and after `wipeAnalysis`."""
+    _model(ops, 0.05)
+    right = _eigen(ops, 1)
+    ops.database("File", str(tmp / "a"))
+    _analysis(ops, name)
+    ops.save(1)
+    _go(ops, 20)
+    written = _masses(ops)
+    ops.restore(1)
+    out = [right, written, _masses(ops), _eigen(ops, 1)]
+    ops.wipeAnalysis()
+    return out + [_masses(ops), _eigen(ops, 1)]
+
+
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_the_added_mass_is_there_until_wipe_analysis(name, tmp_path):
+    """The analysis is there, and so is its added mass, also after a save from before the first step. For the eigenvalues of
+    the model give `wipeAnalysis` first. Before: the bare masses after the restore, and -3.35 for 0.05 after `wipeAnalysis`."""
+    (right, written, m, e, end, e_end), _ = _child("after_a_restore", tmp_path, name=name)
+    assert m == written and m[3] > 1.0
+    assert e[0] < 0.2 * right[0]
+    assert end == [0.05] * len(NODES)
+    assert e_end == right
+
+
+# --------------------------------------------------------------------------- #
+#  An integrator that outlives its analysis                                   #
+# --------------------------------------------------------------------------- #
+
+def deck_another_model(ops, tmp, name, scaled):
+    """A model without mass scaling, after one with it in the same process, or alone."""
+    if scaled:
+        _model(ops, 0.05)
+        _analysis(ops, name)
+        _go(ops, 20)
+        ops.system("BandGeneral")
+        ops.analysis("Static")                             # deletes the transient analysis, not its integrator
+        if ops.analyze(1) != 0 or ops.nodeMass(3, 1) < 1.0:
+            raise RuntimeError("the deck shows nothing")
+    _model(ops, 0.05)
+    ops.database("File", str(tmp / "a"))
+    ops.recorder("EnergyBalance", "-file", str(tmp / "e.txt"), "-time", "-v2", "-precision", 17)
+    _newmark(ops)
+    out = [_go(ops, 20)]
+    ops.save(1001)
+    out.append(_go(ops, 60))
+    ops.restore(1001)
+    out.append(_masses(ops))
+    out.append(_go(ops, 60))
+    ops.wipeAnalysis()
+    out += [_masses(ops), _eigen(ops, 3)]
+    ops.wipe()
+    return out + [(tmp / "e.txt").read_text()]
+
+
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_the_added_mass_ends_with_the_model(name, tmp_path):
+    """`restore` must not put the added mass of the model that is gone on the nodes of this one, and no KE_ms of it is left.
+    Before: the masses were right, but the energy table had one column more, KE_ms of the old added mass."""
+    r = {}
+    for scaled in (False, True):
+        (tmp_path / str(scaled)).mkdir()
+        r[scaled], _ = _child("another_model", tmp_path / str(scaled), name=name, scaled=scaled)
+    assert r[True] == r[False]
+    assert "analyze failed" not in r[True][0] + r[True][1] + r[True][3]
+    assert r[True][2] == r[True][4] == [0.05] * len(NODES)
+
+
+def deck_static_in_between(ops, tmp, name):
+    _model(ops, 0.05)
+    right = _eigen(ops, 1)
+    ops.database("File", str(tmp / "a"))
+    _analysis(ops, name)
+    ops.save(1)
+    _go(ops, 20)
+    m = [_masses(ops)]
+    ops.analysis("Static")
+    m.append(_masses(ops))
+    ops.analysis("Transient")                              # takes the same integrator again
+    run = _go(ops, 20)
+    m.append(_masses(ops))
+    ops.analysis("Static")
+    ops.restore(1)
+    m.append(_masses(ops))
+    ops.wipeAnalysis()
+    m.append(_masses(ops))
+    e = _eigen(ops, 1)
+    _analysis(ops, name)
+    _go(ops, 5)
+    m.append(_masses(ops))
+    ops.wipeAnalysis()
+    m.append(_masses(ops))
+    _model(ops, 0.05)
+    _analysis(ops, name)
+    _go(ops, 20)
+    ops.domainChange()
+    return m, [_go(ops, 20), run], [right, e]
+
+
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_analysis_static_after_the_mass_scaling(name, tmp_path):
+    """`analysis Static` keeps the added mass, `wipeAnalysis` takes it off. Before: 0.05 for 3.45 after the restore. The end was
+    right by chance, because of that restore; test_classic_tcl_an_integrator_that_nobody_deletes has the same without one."""
+    (m, (want, run), (right, e)), _ = _child("static_in_between", tmp_path, name=name)
+    bare, written = [0.05] * len(NODES), m[0]
+    assert written[3] > 1.0
+    assert m == [written, written, written, written, bare, written, bare]
+    assert run == want and "analyze failed" not in run
+    assert e == right
+
+
+# --------------------------------------------------------------------------- #
+#  recorder Collapse                                                          #
+# --------------------------------------------------------------------------- #
+
+def deck_collapse(ops, tmp, name):
+    """Four beams in a row, node mass 0.5. Element 2 goes in the run and takes half of its mass, 0.1, from its two nodes."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    for q in range(5):
+        ops.node(q, float(q), 0.0, 0.0)
+        ops.mass(q, 0.5, 0.5, 0.5, 0.01, 0.01, 0.01)
+    for q in (0, 4):
+        ops.fix(q, 1, 1, 1, 1, 1, 1)
+    ops.uniaxialMaterial("Elastic", 1, 1.0e4)
+    ops.section("Elastic", 1, 1.0e4, 0.04, 1.0e-3, 1.0e-3, 4.0e3, 1.0e-3)
+    ops.geomTransf("Linear", 1, 0.0, 0.0, 1.0)
+    ops.beamIntegration("Lobatto", 1, 1, 3)
+    for q in range(1, 5):
+        ops.element("forceBeamColumn", q, q - 1, q, 1, 1, "-mass", 1.0)
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    _analysis(ops, name)
+    ops.integrator(*(0.5 if x == 0.02 else x for x in INTEGRATORS[name]))      # 0.02 scales nothing here
+    rc = [ops.analyze(1, 1.0e-4)]
+    m = [ops.nodeMass(2, 1)]
+    ops.recorder("Collapse", "-ele", 2, "-sec", 1, "-crit", "maxStrain", -1.0, "-mass", 0.2,
+                 "-file", str(tmp / "collapse.txt"), "-time")
+    rc += [ops.analyze(1, 1.0e-4) for _ in range(3)]
+    m.append(ops.nodeMass(2, 1))
+    left = ops.getEleTags()
+    ops.wipeAnalysis()
+    return rc, left, m, [ops.nodeMass(q, 1) for q in range(5)]
+
+
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_recorder_collapse_takes_mass_from_the_model(name, tmp_path):
+    """The recorder reads a node mass, changes it and writes it back. Without the added mass being off meanwhile: 148.9 for 49.9
+    in the run and 99.4 for 0.4 at the end. Before, when it was subtracted at the end: right but for the last digits."""
+    (rc, left, m, end), _ = _child("collapse", tmp_path, name=name)
+    assert rc == [0] * 4 and left == [1, 3, 4], "nothing was removed: the deck shows nothing"
+    assert m == pytest.approx([99.5, 49.9], rel=1.0e-12)
+    assert end == [0.5, 0.4, 0.4, 0.5, 0.5]
+
+
 # --------------------------------------------------------------------------- #
 #  The energy recorder and classic Tcl                                        #
 # --------------------------------------------------------------------------- #
@@ -705,7 +924,7 @@ def test_the_energy_of_the_added_mass_with_saves_in_the_run(name, tmp_path):
     assert table["save"] == table["save and restore"] == want
 
 
-TCL = """
+TCL_CHAIN = """
 proc chain {} {
     wipe
     model basic -ndm 1 -ndf 1
@@ -726,6 +945,10 @@ proc run {name n} {
     set rc [analyze $n 0.018]
     puts "$name $rc [nodeDisp 6 1] [nodeVel 6 1] [nodeDisp 3 1] [nodeMass 3 1]"
 }
+proc mass_ {name} {puts "$name [nodeMass 3 1]"}
+"""
+
+TCL = TCL_CHAIN + """
 chain
 database File a
 analysis_
@@ -770,3 +993,68 @@ def test_classic_tcl(name, tmp_path):
     assert v["C2"] == v["C1"]
     assert v["B"] == v["Cbare"] == [0.05]
     assert v["F"] == [0.1]
+
+
+TCL_LOST = TCL_CHAIN + """
+proc lose {} {
+    chain
+    analysis_
+    analyze 20 0.018
+    integrator LoadControl 0.0
+    system BandGeneral
+    analysis Static
+    analyze 1
+}
+lose
+mass_ S1
+wipeAnalysis
+mass_ S2
+analysis_
+analyze 5 0.018
+mass_ S3
+wipeAnalysis
+mass_ S4
+lose
+integrator INTEGRATOR
+mass_ I1
+system Diagonal
+analysis Transient
+analyze 5 0.018
+mass_ I2
+wipeAnalysis
+mass_ I3
+lose
+catch {integrator NoSuchIntegrator}
+mass_ R1
+analysis Transient
+wipeAnalysis
+mass_ R2
+lose
+chain
+database File a
+constraints Plain; numberer Plain; system BandGeneral; algorithm Linear
+integrator Newmark 0.5 0.25
+analysis Transient
+analyze 20 0.018
+save 1
+run N1 60
+restore 1
+mass_ N2
+run N3 60
+puts DECK-END
+"""
+
+
+@H.needs_tcl
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_classic_tcl_an_integrator_that_nobody_deletes(name, tmp_path):
+    """S: `wipeAnalysis` after `analysis Static`. I: another integrator after it; the old one is lost there. R: the same with an
+    integrator that is refused, so the old one stays. N: `wipe` and a model without mass scaling, which `restore` must not
+    give the old added mass. Before: 3.45 for 0.05 in S2, S4, I1 and I3, 6.85 for 3.45 in S3 and I2. N was right."""
+    out = H.tcl(TCL_LOST.replace("INTEGRATOR", " ".join(map(str, INTEGRATORS[name]))), tmp_path)
+    v = {k: H.tcl_values(out, k) for k in ("S1", "S2", "S3", "S4", "I1", "I2", "I3", "R1", "R2", "N1", "N2", "N3")}
+    assert v["S1"][0] > 1.0
+    assert v["S3"] == v["I2"] == v["R1"] == v["S1"]
+    assert v["S2"] == v["S4"] == v["I1"] == v["I3"] == v["R2"] == v["N2"] == [0.05]
+    assert v["N1"][0] == 0 and abs(v["N1"][1]) > 1.0e-4
+    assert v["N3"] == v["N1"] and v["N1"][4] == 0.05

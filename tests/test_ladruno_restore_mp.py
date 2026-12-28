@@ -221,6 +221,76 @@ def test_the_velocity_at_half_a_step_is_lost_on_every_rank(integrator, change, r
         assert len(said) == says, "rank %d says it %d times in %d restores\n%s" % (rank, len(said), restores, text)
 
 
+#: The chain of test_ladruno_sms_node_mass.py, cut at node 3: three trusses on each rank. The `mass` of node 3 is on rank 0.
+SCALED = """
+set pid [getPID]
+set n [expr {$pid ? 6 : 2}]
+proc chain {} {
+  global pid
+  wipe
+  model basic -ndm 1 -ndf 1
+  uniaxialMaterial Elastic 1 1.0e4
+  set a [expr 3*$pid]
+  for {set q $a} {$q <= $a+3} {incr q} { node $q [expr double($q)]; if {$pid == 0 || $q > 3} { mass $q 0.05 } }
+  if {$pid == 0} { fix 0 1 }
+  for {set q [expr $a+1]} {$q <= $a+3} {incr q} { element truss $q [expr $q-1] $q 1.0 1 -rho 0.6 }
+  timeSeries Trig 1 0.0 1.0e9 0.3
+  pattern Plain 1 1 { if {$pid == 1} { load 6 60.0 } }
+}
+proc an {} {
+  wipeAnalysis
+  constraints Plain; numberer ParallelPlain; system MPIDiagonal; algorithm Linear
+  integrator INTEGRATOR
+  analysis Transient
+}
+proc run {k} {
+  global n
+  return "[analyze $k 0.018] [nodeDisp 3 1] [nodeDisp $n 1] [nodeVel 3 1] [nodeVel $n 1] [nodeMass 3 1] [nodeMass $n 1]"
+}
+chain
+database File a$pid
+an
+save 1
+set out [run 60]
+restore 1; an; append out " [run 60]"
+restore 1; an; append out " [run 60]"
+restore 1; wipeAnalysis
+append out " [nodeMass 3 1] [nodeMass $n 1]"
+chain
+database File b$pid
+an
+run 20
+save 1
+an; append out " [run 60]"
+wipeAnalysis
+restore 1
+append out " [nodeMass 3 1] [nodeMass $n 1]"
+an; append out " [run 60]"
+wipeAnalysis
+puts "RESULT$pid $out [nodeMass 3 1] [nodeMass $n 1] END"
+exit
+"""
+
+
+@pytest.mark.parametrize("integrator", ["CentralDifferenceSMS 0.02", "ExplicitBatheSMS 0.54 0.02"])
+def test_the_added_mass_of_a_shared_node(integrator, tmp_path):
+    """#1648. Each rank adds the part of its own elements to its own node 3, and takes off, saves and restores that part only.
+    The analysis is built again after each restore, because `system MPIDiagonal` cannot be set up twice (#950).
+    Before: the run after the first restore blew up, and the process ended where it printed the displacement."""
+    got, _ = _two_ranks(tmp_path, "scaled", SCALED.replace("INTEGRATOR", integrator + " -maxAddedMass 0"))
+    for rank, own in ((0, 0.05), (1, 0.0)):                # the `mass` of node 3 on this rank
+        v, parts = got[rank], []
+        for k in (7, 7, 7, 2, 7, 2, 7, 2):
+            parts.append(v[:k])
+            v = v[k:]
+        first, again, once_more, end, middle, bare, middle_again, middle_end = parts
+        assert first[0] == middle[0] == 0.0 and abs(first[2]) > 1.0e-3 and not v
+        assert again == once_more == first
+        assert middle_again == middle
+        assert first[5:] == middle[5:] == pytest.approx([own + 1.7, 0.05 + (1.7 if rank else 3.4)], rel=1.0e-12)
+        assert end == bare == middle_end == [own, 0.05]
+
+
 def test_another_system_goes_on_after_steps(tmp_path):
     want, _ = _two_ranks(tmp_path, "straight", EXPLICIT % {"system": "Mumps", "between": ""})
     got, _ = _two_ranks(tmp_path, "restored", EXPLICIT % {"system": "Mumps", "between": "analyze 5 0.001\nrestore 1"})
