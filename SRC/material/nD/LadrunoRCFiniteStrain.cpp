@@ -200,8 +200,8 @@ void* OPS_LadrunoRCFiniteStrain(void)
                 "LadrunoRCConcrete; LadrunoRCFiniteStrain has no BeamFiber view.\n";
       return 0;
     }
-    else if (strcmp(opt, "-betaPastPeak") == 0 || strcmp(opt, "-crackOpening") == 0) {   // Ladruno WP-326
-      opserr << "nDMaterial LadrunoRCFiniteStrain error: " << opt << " is an option of LadrunoRCConcrete only.\n";
+    else if (strcmp(opt, "-betaPastPeak") == 0) {   // Ladruno WP-326
+      opserr << "nDMaterial LadrunoRCFiniteStrain error: -betaPastPeak is an option of LadrunoRCConcrete only.\n";
       return 0;
     }
     else if (strcmp(opt, "-crackShearLaw") == 0) {   // Ladruno WP-322

@@ -778,12 +778,9 @@ struct Params {
     // compressive threshold has passed the peak abscissa of the backbone, beta does not fall below the value it had there. A
     // modelling choice: the tests behind the MCFT formula stop at the largest load. The loss after it is left to the falling
     // branch of the backbone, which is scaled to the element size, while the raw e1 of one row of elements is not.
-    // Nothing is held if the formula still gave 1 at the peak: concrete crushed before it cracked keeps the live beta.
+    // Nothing is held if the formula still gave 1 at the peak: concrete crushed before it cracked keeps the live beta. That is a
+    // switch: a point that passes the peak at e1 just above 0.2/betaC holds a beta near 1, one just below holds nothing.
     int    betaPastPeak = 0;               // -betaPastPeak {follow|hold}
-    // Ladruno WP-326: the opening that the vc limit reads. 0 total: the strain across the crack | 1 net: less the compressive
-    // strain along the struts beyond the peak abscissa. A crushed row that slides grows by equal parts in tension and
-    // compression, and that part of the strain across the crack is no opening.
-    int    crackOpening = 0;               // -crackOpening {total|net}
 };
 
 // Strain abscissa of the tension backbone's maximum stress (the crack-onset threshold used by
@@ -1217,8 +1214,10 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
         if (xc_trial > pc.x) { T xn = rc1 * pc.x + rc2 * xc_trial; pc = evaluateAt(P.hc, xn); new_xc = pc.x; }
     }
 
-    // Ladruno WP-326: hold beta from the peak of the crushing curve on. The value belongs to the point of the step where the
-    // threshold passes the peak (threshold and e1 taken as linear within the step), so it does not depend on the step size.
+    // Ladruno WP-326: hold beta from the peak of the crushing curve on. It is a floor: the live beta still counts where it is
+    // larger. The value belongs to the point of the step where the threshold passes the peak, with e1 linear in the growth of
+    // the threshold. That is independent of the step size if the step starts on the surface. A step that starts inside it
+    // (reloading) reads e1 somewhat early; the difference goes to zero with the step.
     double betaHold = in.betaHold; bool betaHeld = false;
     if (P.betaOn && P.betaPastPeak == 1) {
         T hold = in.betaHold;
@@ -1518,19 +1517,14 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
                     eCap1 = value(cap1); eCap2 = value(cap2);
                 }
                 const T t0 = fabs(tau_sm);
-                T w1 = macauley(o1), w2 = macauley(o2);
-                if (P.crackOpening == 1) {                       // WP-326
-                    const T slip = e1 - exx - eyy - backbonePeakAbscissa(P.hc);
-                    if (slip > 0.0) { w1 = macauley(T(w1 - slip)); w2 = macauley(T(w2 - slip)); }
-                }
-                const T over1 = t0 - crackShearLimit(P, f1, T(w1*sth)), over2 = t0 - crackShearLimit(P, f2, T(w2*sth));
+                const T over1 = t0 - crackShearLimit(P, f1, T(macauley(o1)*sth)), over2 = t0 - crackShearLimit(P, f2, T(macauley(o2)*sth));
                 T cut = 0.0;
                 if (over1 > 0.0) cut = crackedShare(P.ht, xPeak, T(m1 - cap1)) * over1;
                 if (over2 > 0.0) { const T cut2 = crackedShare(P.ht, xPeak, T(m2 - cap2)) * over2; if (cut2 > cut) cut = cut2; }
                 il_capped = cut > 0.0;
                 tau_ci = !il_capped ? tau_sm : (tau_sm > 0.0) ? T(tau_sm - cut) : T(tau_sm + cut);
                 betaSr = il_capped ? T(tau_ci / tau_sm) : T(1.0);
-                wmax = in.wmax; if (w1*sth > wmax) wmax = w1*sth;
+                wmax = in.wmax; if (macauley(o1)*sth > wmax) wmax = macauley(o1)*sth;
                 if (value(m2 - cap2) > xPeak) cracked2 = 1.0;
                 tauCr = tau_ci; gammaCr = 2.0*(eyy - exx)*cs + gxy*(c2 - s2);            // output only
                 if constexpr (ladruno_dual::is_dual<T>::value) il_floor = tau_sm;

@@ -1,8 +1,7 @@
 """Ladruno WP-326. -betaPastPeak hold: -beta stops falling once cracked concrete has passed the peak of its crushing curve.
--crackOpening net: the vc crack-shear limit reads the opening without the crushing part of the strain.
 
-The kernel gate is tests/_testbed/rc_beta_past_peak_gpp.cpp (oracles on random walks, tangent, step size, no jump).
-Here: what the command accepts and refuses, a reinforced panel with the options on and off, and the saved state."""
+The kernel gate is tests/_testbed/rc_beta_past_peak_gpp.cpp (two oracles on random walks, tangent, IMPL-EX, step size, no jump).
+Here: what the command accepts and refuses, a reinforced panel with the option on and off, and the saved state."""
 import os
 import shutil
 import subprocess
@@ -24,8 +23,8 @@ VC = ["-crackShearLaw", "vc", "-crackSpacing", 150.0, "-agg", 19.0]
 pytestmark = pytest.mark.zone_a
 
 
-def _mat(tag, *flags, cls="LadrunoRCConcrete"):
-    ops.nDMaterial(cls, tag, E, 0.2, "-Ce", *CE, "-Cs", *CS, "-Cd", *CD, "-Te", *TE, "-Ts", *TS, "-Td", *TD, *flags)
+def _mat(tag, *flags, cls="LadrunoRCConcrete", cs=CS):
+    ops.nDMaterial(cls, tag, E, 0.2, "-Ce", *CE, "-Cs", *cs, "-Cd", *CD, "-Te", *TE, "-Ts", *TS, "-Td", *TD, *flags)
 
 
 def _panel(flags, rho=(0.03, 0.03), fy=420.0):
@@ -52,7 +51,7 @@ def _panel(flags, rho=(0.03, 0.03), fy=420.0):
 
 
 def _shear(path, dg):
-    """[(gamma, shear stress, beta)] and whether every step converged"""
+    """[(gamma, shear stress, beta, held beta)] and whether every step converged"""
     out, g = [], 0.0
     for q in path:
         n = max(1, round(abs(q - g) / dg))
@@ -61,7 +60,7 @@ def _shear(path, dg):
         for k in range(n):
             if ops.analyze(1) != 0:
                 return out, False
-            out.append((g + (q - g) * (k + 1) / n, ops.eleResponse(1, "material", 1, "stress")[2], ops.eleResponse(1, "material", 1, "beta")[0]))
+            out.append((g + (q - g) * (k + 1) / n, *(ops.eleResponse(1, "material", 1, r)[c] for r, c in (("stress", 2), ("beta", 0), ("betaHold", 0)))))
         g = q
     return out, True
 
@@ -71,9 +70,7 @@ def _shear(path, dg):
     (HOLD, "-beta"),
     (BASE + ["-betaPastPeak", "bogus"], "follow"),
     (BASE + ["-betaPastPeak"], "-betaPastPeak"),
-    (BASE + ["-crackOpening", "net"], "-crackShearLaw vc"),
-    (BASE + VC + ["-crackOpening", "bogus"], "total"),
-], ids=["hold without -beta", "unknown word", "no word", "net without vc", "unknown opening"])
+], ids=["hold without -beta", "unknown word", "no word"])
 def test_refused(flags, word, capfd):
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
@@ -83,12 +80,23 @@ def test_refused(flags, word, capfd):
 
 
 @pytest.mark.t1
-@pytest.mark.parametrize("flags", [HOLD, ["-crackOpening", "net"]], ids=["hold", "net"])
-def test_the_finite_strain_class_refuses_the_options(flags, capfd):
+def test_hold_needs_a_crushing_curve_that_falls(capfd):
+    """On a plateau nothing would be lost any more, and beta would stop acting for good."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    flat = CS[:-1] + [FC]
+    _mat(1, *BASE, cs=flat)
+    with pytest.raises(Exception):
+        _mat(2, *BASE, *HOLD, cs=flat)
+    assert "falls after its peak" in capfd.readouterr().err
+
+
+@pytest.mark.t1
+def test_the_finite_strain_class_refuses_the_option(capfd):
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     with pytest.raises(Exception):
-        _mat(1, *BASE, *flags, cls="LadrunoRCFiniteStrain")
+        _mat(1, *BASE, *HOLD, cls="LadrunoRCFiniteStrain")
     assert "LadrunoRCConcrete only" in capfd.readouterr().err
 
 
@@ -101,11 +109,12 @@ def test_panel_same_until_the_struts_pass_their_peak_then_beta_is_held():
         return out
     ref, follow, hold = run(BASE), run(BASE + ["-betaPastPeak", "follow"]), run(BASE + HOLD)
     assert follow == ref
-    split = next(i for i, (p, q) in enumerate(zip(ref, hold)) if p != q)
+    split = next(i for i, (p, q) in enumerate(zip(ref, hold)) if p[:3] != q[:3])
     assert 0 < split < len(ref) - 50, split
-    held = [b for _, _, b in hold[split:]]
+    held = [r[2] for r in hold[split:]]
     assert max(held) - min(held) < 1.0e-12 and ref[-1][2] < 0.9 * held[0], (held[0], ref[-1][2])
-    assert abs(max(t for _, t, _ in hold) / max(t for _, t, _ in ref) - 1.0) < 0.01
+    assert abs(max(r[1] for r in hold) / max(r[1] for r in ref) - 1.0) < 0.01
+    assert hold[0][3] == 0.0 and hold[-1][3] == held[-1] and all(r[3] == 0.0 for r in ref)      # the recorded state
 
 
 @pytest.mark.t1
@@ -142,23 +151,24 @@ def test_concrete_crushed_before_it_cracked_is_not_held():
         out, ok = _shear((2.0e-2,), 4.0e-5)
         assert ok, out[-1]
         return out
-    assert run(BASE + HOLD) == run(BASE)
+    hold, ref = run(BASE + HOLD), run(BASE)
+    assert [r[:3] for r in hold] == [r[:3] for r in ref] and {r[3] for r in hold} == {-1.0}
 
 
 @pytest.mark.t1
-def test_saved_state_carries_the_options_and_the_held_value():
-    """The model that receives the state has never been loaded, and was built WITHOUT the options."""
+def test_saved_state_carries_the_option_and_the_held_value():
+    """The model that receives the state has never been loaded, and was built WITHOUT the option."""
     calls = []
 
     def build():
         calls.append(1)
-        _panel(BASE + (VC + HOLD + ["-crackOpening", "net"] if len(calls) == 1 else []), rho=(0.03, 0.02))
+        _panel(BASE + (VC + HOLD if len(calls) == 1 else []), rho=(0.03, 0.02))
         if len(calls) == 1:
             out, ok = _shear((1.6e-2, 1.5e-2), 4.0e-5)
             assert ok, out[-1]
 
     def probe():
-        return [*ops.eleResponse(1, "material", 1, "stress"), *ops.eleResponse(1, "material", 1, "beta")]
+        return [*ops.eleResponse(1, "material", 1, "stress"), *ops.eleResponse(1, "material", 1, "beta"), *ops.eleResponse(1, "material", 1, "betaHold")]
 
     database_roundtrip(build, probe_nodes=[2, 3], ndf=2, dbname="rc_beta_past_peak", probe_fn=probe)
 
