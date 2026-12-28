@@ -28,6 +28,10 @@
 #include <ID.h>
 #include <OPS_Globals.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
 // upstream defines these two in DispBeamColumn[23]dWithSensitivity.cpp only
 #ifndef ELE_TAG_DispBeamColumn2dWithSensitivity
 #define ELE_TAG_DispBeamColumn2dWithSensitivity 102030
@@ -233,7 +237,24 @@ const DroppedLoad theDroppedLoads[] = {
    noSelfWeight, count(noSelfWeight)},
 };
 
-const int maxErrorLines = 10;   // of ladrunoCheckElementLoad
+const int maxErrorLines = 10;   // of ladrunoCheckElementLoad and ladrunoCheckLoadSpan
+
+// Far above the round-off of dividing or adding up lengths (1e-16 to 1e-13), far below
+// a position someone means: 1e-8 m on a 10 m member. Moving an end by this much changes
+// a uniform load by 1e-9 of its full-span resultant.
+const double spanTolerance = 1.0e-9;
+
+bool onMember(double x)   // false for a NaN
+{
+  return x >= -spanTolerance && x <= 1.0 + spanTolerance;
+}
+
+double snapToEnds(double x)
+{
+  if (std::fabs(x) <= spanTolerance)
+    return 0.0;
+  return std::fabs(x - 1.0) <= spanTolerance ? 1.0 : x;
+}
 
 const DroppedLoad *findLoad(int loadClassTag)
 {
@@ -321,5 +342,53 @@ ladrunoCheckElementLoad(Domain &theDomain, const ID &eleTags, int loadClassTag)
     opserr << "ERROR eleLoad - ... and " << numDropped - maxErrorLines << " more elements\n";
   opserr << "ERROR eleLoad - no load was added by this command. Elements that support it: "
          << load->supported << endln;
+  return -1;
+}
+
+int
+ladrunoSnapLoadSpan(double &aOverL, double &bOverL)
+{
+  if (!onMember(aOverL) || !onMember(bOverL) || aOverL - bOverL > spanTolerance)
+    return -1;
+
+  double a = std::min(std::max(aOverL, 0.0), 1.0);
+  double b = std::max(std::min(std::max(bOverL, 0.0), 1.0), a);
+  // A load shorter than the tolerance at one end of the member keeps its length
+  if (snapToEnds(a) < snapToEnds(b)) {
+    a = snapToEnds(a);
+    b = snapToEnds(b);
+  }
+  aOverL = a;
+  bOverL = b;
+  return 0;
+}
+
+std::string
+ladrunoLoadSpanText(double aOverL, double bOverL)
+{
+  char text[80];
+  std::snprintf(text, sizeof(text), "aOverL = %.12g, bOverL = %.12g", aOverL, bOverL);
+  return text;
+}
+
+int
+ladrunoCheckLoadSpan(Domain &theDomain, const ID &eleTags, double &aOverL, double &bOverL)
+{
+  if (ladrunoSnapLoadSpan(aOverL, bOverL) == 0)
+    return 0;
+
+  const std::string span = ladrunoLoadSpanText(aOverL, bOverL);
+  const int numElements = eleTags.Size();
+  for (int i = 0; i < numElements && i < maxErrorLines; i++) {
+    opserr << "ERROR eleLoad - element " << eleTags(i);
+    Element *theEle = theDomain.getElement(eleTags(i));
+    if (theEle != 0)
+      opserr << " (" << theEle->getClassType() << ")";
+    opserr << ": the ends of the -beamUniform load are not on the member: " << span.c_str() << "\n";
+  }
+  if (numElements > maxErrorLines)
+    opserr << "ERROR eleLoad - ... and " << numElements - maxErrorLines << " more elements\n";
+  opserr << "ERROR eleLoad - no load was added by this command. -beamUniform wants "
+         << "0 <= aOverL <= bOverL <= 1, got " << span.c_str() << endln;
   return -1;
 }

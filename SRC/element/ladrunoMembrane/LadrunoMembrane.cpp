@@ -1660,6 +1660,22 @@ LadrunoMembrane::addLoad(ElementalLoad *theLoad, double loadFactor)
       refused = true;
     }
   }
+  // #1619: a frame drops, and says nothing, a load whose end is not on it. The kernel
+  // clamps the positions, so this is a guard. It fails the step like the refusals above.
+  for (auto &seg : m_unitSubLoads) {
+    if (seg.frameIdx < 0 || seg.frameIdx >= static_cast<int>(m_frameInfos.size()) ||
+        ladrunoSnapLoadSpan(seg.aOverL, seg.bOverL) == 0 || !hasLoad) {
+      continue;
+    }
+    const int frameTag = m_frameInfos[seg.frameIdx].frameTag;
+    if (this->loseLoad(Lost::frame, frameTag)) {
+      opserr << "ERROR LadrunoMembrane " << this->getTag() << " - frame " << frameTag
+             << ": the ends of its slab load are not on the member ("
+             << ladrunoLoadSpanText(seg.aOverL, seg.bOverL).c_str()
+             << "): the slab load on it would be lost. The analysis step fails." << endln;
+    }
+    refused = true;
+  }
   if (refused) {
     return -1;
   }
