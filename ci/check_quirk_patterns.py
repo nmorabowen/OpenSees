@@ -468,8 +468,8 @@ def strip_prefix(stmt):
 # file iteration
 # --------------------------------------------------------------------------
 def _sources(root, stamped_only, needles=None):
-    """(path, raw_lines, cleaned_lines). `needles`: skip files containing none of them
-    (cheap prefilter before the character-level clean)."""
+    """(path, raw_lines, cleaned_lines). `needles`: skip files containing none of them, or
+    those for whose text it is false (cheap prefilter before the character-level clean)."""
     for p in sorted((root / "SRC").rglob("*")):
         if p.suffix not in SUFFIXES or not p.is_file():
             continue
@@ -479,7 +479,7 @@ def _sources(root, stamped_only, needles=None):
             continue
         if stamped_only and STAMP not in text:
             continue
-        if needles and not any(n in text for n in needles):
+        if needles and not (needles(text) if callable(needles) else any(n in text for n in needles)):
             continue
         yield p, text.splitlines(), clean(text)
 
@@ -1004,33 +1004,47 @@ def check_sequence(root, rel, used_waivers=None):
 # --------------------------------------------------------------------------
 # argument-order
 # --------------------------------------------------------------------------
-STEPPED = re.compile(r"(?:\+\+|--)\s*([A-Za-z_]\w*)\b|\b([A-Za-z_]\w*)\s*(?:\+\+|--)")
-CALL_OPEN = re.compile(r"([A-Za-z_]\w*)\s*(?:<[^;(){}]*>\s*)?\(")
+_OPERAND = r"(?:\(\s*\*\s*\w+\s*\)|[A-Za-z_]\w*(?:(?:\.|->)\w+|\[[^][]*\])*)"
+STEPPED = re.compile(rf"(?:\+\+|--)\s*({_OPERAND})|({_OPERAND})\s*(?:\+\+|--|[-+]=(?!=))")
+CALL_OPEN = re.compile(r"(?:([A-Za-z_]\w*)\s*(?:<[^;(){}]*>\s*)?|[\])]\s*)\(")
+COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+
+
+def _stepped(text):
+    return [re.sub(r"\s+", "", s.group(1) or s.group(2)) for s in STEPPED.finditer(text)]
+
+
+def _steps_one_twice(text):
+    """Cheap prefilter: some piece between `;`, `{` and `}` steps one counter twice."""
+    for piece in re.split(r"[;{}]", COMMENT.sub(" ", text)):
+        if piece.count("++") + piece.count("--") + piece.count("+=") + piece.count("-=") > 1:
+            names = _stepped(piece)
+            if len(names) > len(set(names)):
+                return True
+    return False
 
 
 def check_argument_order(root, rel):
-    """One call whose arguments step the same counter more than once: f(v(pos++), v(pos++)).
-    `for (i++, j++)` and the declarators of `int a = v(p++), b = v(p++);` are in order."""
+    """One call whose arguments step the same counter more than once: f(v(pos++), v(pos++)), in a function body,
+    an initializer list or at file scope. `for (i++, j++)` and the declarators of `int a = v(p++), b = v(p++);`
+    are in order. Not found: macros, and one argument that steps what another one only reads."""
     findings = []
-    for path, _raw, cl in _sources(root, stamped_only=False, needles=("++", "--")):
-        for f in functions(cl):
-            for stmt, a, _b in statements(cl, f):
-                if stmt.count("++") + stmt.count("--") < 2:
-                    continue
-                for m in CALL_OPEN.finditer(stmt):
-                    end = _balanced_end(stmt, m.end() - 1)
-                    if m.group(1) in CONTROL or end < 0:
-                        continue
-                    seen = {}
-                    for k, arg in enumerate(_split_args(stmt[m.end():end])):
-                        for s in STEPPED.finditer(arg):
-                            seen.setdefault(s.group(1) or s.group(2), set()).add(k)
-                    for name in sorted(n for n, ks in seen.items() if len(ks) > 1):
-                        findings.append(
-                            f"argument-order {rel(path)}:{a + 1}: {f.name} steps `{name}` in several arguments of "
-                            f"{m.group(1)}(...) -- C++ does not define the order of the arguments, and GCC and MSVC "
-                            "went from right to left: the corotational shells read x, y, z as z, y, x after a "
-                            "restore (#1572). Step it in statements of their own")
+    for path, _raw, cl in _sources(root, stamped_only=False, needles=_steps_one_twice):
+        text = "\n".join(cl)
+        for m in CALL_OPEN.finditer(text):
+            end = _balanced_end(text, m.end() - 1)
+            if m.group(1) in CONTROL or end < 0:
+                continue
+            seen = {}
+            for k, arg in enumerate(_split_args(text[m.end():end])):
+                for name in _stepped(arg):
+                    seen.setdefault(name, set()).add(k)
+            for name in sorted(n for n, ks in seen.items() if len(ks) > 1):
+                findings.append(
+                    f"argument-order {rel(path)}:{text.count(chr(10), 0, m.start()) + 1}: `{name}` is stepped in several "
+                    f"arguments of {m.group(1) or '(...)'}(...) -- C++ does not define the order of the arguments, and GCC "
+                    "and MSVC went from right to left: the corotational shells read x, y, z as z, y, x after a "
+                    "restore (#1572). Step it in statements of their own")
     return findings
 
 

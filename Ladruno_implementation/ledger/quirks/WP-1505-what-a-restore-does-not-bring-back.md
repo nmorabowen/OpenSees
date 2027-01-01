@@ -32,8 +32,9 @@ status: "open"
 | a database with a `save 0` whose file `<database>.IDs.1.0` is damaged | every number is refused; the message names the file | delete that file |
 | `printA` after a change of the model, before the next step | can end the process (#1618). After a `restore` it refuses and nothing ends | one step, then `printA` |
 | an element that `ladrunoActivate off` switched off | is on again (#1514) | switch it off again |
-| `ASDShellQ4`, `ASDShellT3` in place | the process ends (#1581) | `wipe`, then `restore` |
-| the same with `-corotational` | wrong stresses (#1572) | no restore |
+| `ASDShellQ4`, `ASDShellT3` | right since WP-1571 (#1743). Builds before it: in place the process ends (#1581), `-corotational` and `-pDelta` give wrong stresses (#1572, #1571), `-damp` ends the process | a newer build. A database with `-pDelta` written before stays wrong |
+| any element with `-damp` (`Uniform`, `SecStif`) | the memory of the damping is lost (#1742): forces 16 to 42 % too large in the first step in one deck | save when the model is at rest |
+| `-damp` with `damping URD` or `URDbeta` | the `save` ends the process, or the restore is refused after a `wipe` (#1744) | `Uniform` or `SecStif` |
 | `HystereticSM` with `-damage` or `-degEnv` | the peak of the damage and the envelope before the damage are not in the record: 27.2 for 17.3 in one deck, in place too | save before the first damage, or no restore; without these options it is right |
 | a truss that was added to a node that had moved, in a new model | its length comes from the first coordinates: the relative error is about the displacement over the length | a restore in place, when the model did not change after the `save`. With a `domainChange` in between (`mass` needs one) the restore makes the truss anew: force -1.2525 for -1.2389 in one deck |
 | `rayleigh` with `betaKcomm` | see the quirk of WP-1505 on it | `betaKinit` |

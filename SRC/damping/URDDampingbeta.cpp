@@ -136,6 +136,8 @@ URDDampingbeta::setDomain(Domain *domain, int nC)
   theDomain = domain;
   nComp = nC;
   
+  // Ladruno WP-1571: a second call, after a restore in place
+  delete qd; delete qdC; delete q0; delete q0C; delete qL; delete qLC;
   qd = new Vector(nComp);
   qdC = new Vector(nComp);
   q0 = new Vector(nComp);

@@ -9,11 +9,14 @@
 With them: `-damp` crashed in the first step after any restore, because setDomain() skipped
 the damping of a received element.
 
+What the user keeps over a restore into the live model has to go on: recorders, Parameters.
+
 The restored state is compared with the saved one, and the steps after it with those of a run
 that was never interrupted. The nodes carry displacements before the shells are made: an
-element takes them as its zero, and they are what #1571 and #1572 lose.
+element takes them as its zero, and #1571 wrote over them.
 """
 import pytest
+import test_wp1573_enhanced_strains as held
 from _testbed import ops
 
 np = pytest.importorskip('numpy')
@@ -165,6 +168,96 @@ def test_pdelta_keeps_its_frozen_forces(shell, live, tmp_path):
     assert abs(second() - whole).max() < 1e-9 * abs(whole).max()
 
 
+# --- what the user keeps over a restore into the live model ------------------------
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_recorders_go_on_after_a_restore_in_place(shell, tmp_path):
+    """recvSelf() made new sections, and a recorder went on with the deleted ones: layers of another
+    Gauss point in the file, without a message, or a crash."""
+    _strip(shell)
+    _load()
+    _static(4)
+    elements = ops.getEleTags()
+    what = {(g, k): ('material', str(g), 'fiber', str(k), 'stresses')
+            for g in range(1, 5 if shell == 'ASDShellQ4' else 4) for k in range(1, 5)}
+    what[0] = ('material', '1', 'force')
+    for i, w in enumerate(what.values()):
+        ops.recorder('Element', '-file', str(tmp_path / str(i)), '-precision', 17, '-ele', *elements, *w)
+    _save(tmp_path)
+    truth = []
+    for steps in (2, 3):
+        for _ in range(steps):
+            _static(1)
+            truth.append([[v for e in elements for v in ops.eleResponse(e, *w)] for w in what.values()])
+        if steps == 2:
+            ops.restore(1)
+    ops.remove('recorders')
+    for i, w in enumerate(what.values()):
+        file, want = np.loadtxt(tmp_path / str(i)), np.array([row[i] for row in truth])
+        assert file.shape == want.shape
+        assert abs(file - want).max() < 1e-12 * abs(want).max(), w
+
+
+@pytest.mark.parametrize('what', [('E',), ('fiber', '3', 'E')], ids=['section', 'layer'])
+@pytest.mark.parametrize('shell', SHELLS)
+def test_parameters_go_on_after_a_restore_in_place(shell, what, tmp_path):
+    def run(how):
+        _strip(shell, start=False)
+        _load()
+        for e in ops.getEleTags():
+            ops.parameter(e, 'element', e, *what)
+        _static(4)
+        if how == 'restore':
+            _save(tmp_path)
+            _static(2)
+            ops.restore(1)
+        if how != 'unchanged':
+            for e in ops.getEleTags():
+                ops.updateParameter(e, 1.5e4)
+        return _static(3)
+    want = run('no restore')
+    assert abs(want - run('unchanged')).max() > 1e-2 * abs(want).max()
+    assert abs(run('restore') - want).max() < 1e-9 * abs(want).max()
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_a_damping_parameter_goes_on_after_a_restore_in_place(shell, tmp_path):
+    def run(live):
+        folder = tmp_path / str(live)
+        folder.mkdir()
+        _damped(shell, ('SecStif', 0.002))
+        parameter = lambda: [ops.parameter(e, 'element', e, 'dampingFactor', 'x') for e in ops.getEleTags()]
+        if live:
+            parameter()
+        _vibrate(5)
+        _save(folder)
+        if live:
+            _vibrate(3)
+        _restore(live, folder)
+        if not live:
+            parameter()
+        for e in ops.getEleTags():
+            ops.updateParameter(e, 0.01)
+        return _vibrate(5)
+    want = run(False)
+    assert abs(run(True) - want).max() < 1e-9 * abs(want).max()
+
+
+@pytest.mark.parametrize('live', [False, True], ids=['wipe', 'live'])
+@pytest.mark.parametrize('seed, steps', [(58, 7), (167, 4)])
+def test_a_held_shell_comes_back_held(seed, steps, live, tmp_path):
+    """The forces of a held ASDShellQ4 (WP-1573) are those of its sections. That it is held was not in the
+    record, and until the next step its forces were off by 9 and 37 %."""
+    held._plastic_shell(10, *held._random_shell(seed))
+    assert ops.analyze(steps) == 0
+    assert held._open_residual() > 1e-3
+    saved = np.array(ops.eleResponse(1, 'forces'))
+    _save(tmp_path)
+    if live:
+        assert ops.analyze(1) == 0
+    _restore(live, tmp_path)
+    assert abs(np.array(ops.eleResponse(1, 'forces')) - saved).max() < 1e-12 * abs(saved).max()
+
 # --- damping -------------------------------------------------------------------
 
 DT = 0.005
@@ -197,7 +290,13 @@ def _damped(shell, damp):
 @pytest.mark.parametrize('shell', SHELLS)
 def test_damped_shell_goes_on_after_a_restore(shell, damp, tmp_path):
     """It crashed. The memory of the filters is not in the record (#1742), so the path is not that of a run
-    without a restore; but it is the same after a `wipe` and in a live model."""
+    without a restore, only near it; but it is the same after a `wipe` and in a live model."""
+    _damped(shell, damp)
+    _vibrate(10)
+    whole = _vibrate(10)
+    _damped(shell, None)
+    _vibrate(10)
+    undamped = _vibrate(10)
     paths = []
     for live in (False, True):
         folder = tmp_path / str(live)
@@ -209,9 +308,10 @@ def test_damped_shell_goes_on_after_a_restore(shell, damp, tmp_path):
             _vibrate(5)
         _restore(live, folder)
         paths.append(_vibrate(10))
-    size = abs(paths[0]).max()
+    size = abs(whole).max()
     assert size > 1e-4
     assert abs(paths[1] - paths[0]).max() < 1e-9 * size
+    assert abs(paths[0] - whole).max() < 0.03 * size < abs(undamped - whole).max()
 
 
 @pytest.mark.parametrize('shell', SHELLS)
@@ -231,3 +331,34 @@ def test_damping_stresses_of_every_gauss_point(shell):
         assert abs(got - want).max() < 1e-9 * abs(want).max()
     rows = want.reshape(points, 8)
     assert abs(rows - rows[0]).max() > 1e-3 * abs(want).max()      # the points do differ
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_a_shell_without_damping_can_be_asked_for_it(shell, tmp_path):
+    """Both ended the process: the question about the array `m_damping` was always true."""
+    _strip(shell, mass=1e-3)
+    assert not ops.eleResponse(1, 'dampingStresses')
+    ops.parameter(1, 'element', 1, 'dampingFactor', 'x')
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_a_state_without_damping_into_a_model_that_has_it(shell, tmp_path):
+    """A recorder of the damping lives through the restore, the damping does not."""
+    def build():
+        _strip(shell, mass=1e-3, start=False)
+        ops.timeSeries('Constant', 1)
+        ops.pattern('Plain', 1, 1)
+        ops.load(TOP, 0.02, 0.05, 0.0, 0.0, 0.0, 0.0)
+        _vibrate(5)
+    build()
+    whole = _vibrate(5)
+    build()
+    _save(tmp_path)
+    ops.damping('SecStif', 1, 0.002)
+    ops.region(1, '-ele', *ops.getEleTags(), '-damp', 1)
+    ops.recorder('Element', '-file', str(tmp_path / 'damping'), '-ele', 1, 'dampingStresses')
+    _vibrate(3)
+    ops.restore(1)
+    assert abs(_vibrate(5) - whole).max() < 1e-9 * abs(whole).max()
+    ops.remove('recorders')
+    rows = np.loadtxt(tmp_path / 'damping')
+    assert abs(rows[:3]).max() > 0.0 and not rows[3:].any()

@@ -105,6 +105,8 @@ SecStifDamping::setDomain(Domain *domain, int nComp)
 {       
   theDomain = domain;
   
+  // Ladruno WP-1571: a second call, after a restore in place
+  delete qd; delete q0; delete q0C;
   qd = new Vector(nComp);
   q0 = new Vector(nComp);
   q0C = new Vector(nComp);

@@ -12,10 +12,13 @@ import _quirk_testkit as kit  # noqa: E402
 import check_quirk_patterns as cq  # noqa: E402
 
 
-def _run(tmp_path, statement):
-    body = "void Shell::restoreInternalData(const Vector& v, int pos)\n{\n    " + statement + "\n}\n"
-    root = kit.tree(tmp_path, {"SRC/element/Shell.h": body})
+def _file(tmp_path, text):
+    root = kit.tree(tmp_path, {"SRC/element/Shell.h": text})
     return cq.check_argument_order(root, kit.rel(root))
+
+
+def _run(tmp_path, statement):
+    return _file(tmp_path, "void Shell::restoreInternalData(const Vector& v, int pos)\n{\n    " + statement + "\n}\n")
 
 
 @pytest.mark.parametrize("statement", [
@@ -23,10 +26,36 @@ def _run(tmp_path, statement):
     "auto lamv = [&v, &pos](Vector3Type& x) {\n x = Vector3Type(v(pos++),\n v(pos++), v(pos++));\n };",
     "x = Vector3<double>(v(++pos), v(++pos), v(++pos));",
     "node->setTrialDisp(v(pos--), v(pos--));",
+    "set(v(pos += 1), v(pos += 1));",
+    "m[i](pos++, pos++);",
+    "(*m)(pos++, pos++);",
 ])
 def test_flags_a_counter_stepped_in_several_arguments(tmp_path, statement):
     out = _run(tmp_path, statement)
-    assert len(out) == 1 and "`pos`" in out[0], out
+    line = 3 + statement.count("\n", 0, statement.index("Vector3Type(v") if "lamv" in statement else 0)
+    assert len(out) == 1 and "`pos`" in out[0] and f"Shell.h:{line}:" in out[0], out
+
+
+@pytest.mark.parametrize("text", [
+    "Shell::Shell(const Vector& v, int pos)\n : x(v(pos++), v(pos++)), n(0)\n{\n}\n",        # an initializer list
+    "struct Shell {\n  Shell(const Vector& v, int pos) : x(v(pos++), v(pos++)) {}\n};\n",
+    "static int pos = 0;\nstatic Pair both(next(pos++), next(pos++));\n",
+    "struct S {\n  void operator()(int& pos) { set(pos++, pos++); }\n};\n",
+    "auto f(int& pos) -> int\n{ return set(pos++, pos++); }\n",
+])
+def test_flags_it_outside_a_plain_function_body(tmp_path, text):
+    out = _file(tmp_path, text)
+    assert len(out) == 1 and "Shell.h:2:" in out[0], out
+
+
+@pytest.mark.parametrize("name, statement", [
+    ("(*pos)", "set(v((*pos)++), v((*pos)++));"),
+    ("n[0]", "set(v(n[0]++), v(n[0]++));"),
+    ("data.pos", "set(v(data.pos++), v(data.pos++));"),
+])
+def test_flags_counters_that_are_not_plain_names(tmp_path, name, statement):
+    out = _run(tmp_path, statement)
+    assert len(out) == 1 and f"`{name}`" in out[0], out
 
 
 @pytest.mark.parametrize("statement", [
@@ -34,6 +63,9 @@ def test_flags_a_counter_stepped_in_several_arguments(tmp_path, statement):
     "int tag = (int)v(pos++), ms = (int)v(pos++), ss = (int)v(pos++);",      # declarators are in order
     "for (int i = 0, j = 0; i < 3; i++, j++) { a(i) = b(j); }",
     "set(v(pos++), w(other++));",                                            # two counters
+    "set(a.n++, b.n++);",
+    "Foo a(v(pos++)), b(v(pos++));",
+    "for (int i = 0; i < 3; pos++, pos++) { }",
     "data(pos++) = x.w(); data(pos++) = x.x();",
     "// x = Vector3Type(v(pos++), v(pos++), v(pos++));",
 ])
