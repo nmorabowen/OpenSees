@@ -41,6 +41,7 @@
 #include <MaterialResponse.h>
 #include <cmath>
 #include <algorithm>
+#include <cstring>   // Ladruno WP-1575: std::memcmp
 #include <limits>
 #include <string>
 #include <sstream>
@@ -653,7 +654,7 @@ ASDConcrete1DMaterial::HardeningLaw::HardeningLaw(
 	// this will store the real (non-regularized) fracture energy
 	computeFractureEnergy();
 	// store it
-	HardeningLawStorage::instance().store(*this);
+	m_original = HardeningLawStorage::instance().store(*this);   // Ladruno WP-1575 (#1575)
 }
 
 void ASDConcrete1DMaterial::HardeningLaw::regularize(double lch, double lch_ref)
@@ -714,9 +715,11 @@ void ASDConcrete1DMaterial::HardeningLaw::regularize(double lch, double lch_ref)
 
 void ASDConcrete1DMaterial::HardeningLaw::deRegularize()
 {
-	auto source = HardeningLawStorage::instance().recover(m_tag, m_type);
-	if (source)
+	auto source = m_original;   // Ladruno WP-1575 (#1575): not the one stored under the tag, which can be another concrete's
+	if (source) {
 		*this = *source;
+		m_original = source;
+	}
 }
 
 ASDConcrete1DMaterial::HardeningLawPoint ASDConcrete1DMaterial::HardeningLaw::evaluateAt(double x) const
@@ -774,6 +777,26 @@ double ASDConcrete1DMaterial::HardeningLaw::computeMaxStress() const
 	return smax;
 }
 
+bool ASDConcrete1DMaterial::HardeningLaw::isSameLaw(const HardeningLaw& b) const
+{
+	// Ladruno WP-1575 (#1575): by bits, so that a NaN does not make a law differ from itself
+	auto same = [](double x, double y) { return std::memcmp(&x, &y, sizeof(double)) == 0; };
+	if (!(m_tag == b.m_tag && m_type == b.m_type && m_valid == b.m_valid &&
+		m_fracture_energy_is_bounded == b.m_fracture_energy_is_bounded &&
+		m_softening_begin == b.m_softening_begin && m_softening_end == b.m_softening_end &&
+		same(m_fracture_energy, b.m_fracture_energy) &&
+		same(m_xtolerance, b.m_xtolerance) && same(m_ytolerance, b.m_ytolerance) &&
+		m_points.size() == b.m_points.size()))
+		return false;
+	for (std::size_t i = 0; i < m_points.size(); ++i) {
+		const auto& p = m_points[i];
+		const auto& q = b.m_points[i];
+		if (!(same(p.x, q.x) && same(p.y, q.y) && same(p.d, q.d) && same(p.q, q.q)))
+			return false;
+	}
+	return true;
+}
+
 int ASDConcrete1DMaterial::HardeningLaw::serializationDataSize() const
 {
 	// number of points (variable, 4 components each)
@@ -781,7 +804,9 @@ int ASDConcrete1DMaterial::HardeningLaw::serializationDataSize() const
 	// number of fixed data
 	int nn = 10;
 	// we need to save 2 copies
-	return (nn + np * 4) * 2;
+	// Ladruno WP-1575 (#1575): each with its own number of points (the same, as regularization adds none)
+	int np0 = static_cast<int>(original().m_points.size());
+	return nn + np * 4 + nn + np0 * 4;
 }
 
 void ASDConcrete1DMaterial::HardeningLaw::serialize(Vector& data, int& pos)
@@ -836,11 +861,23 @@ void ASDConcrete1DMaterial::HardeningLaw::deserialize(Vector& data, int& pos)
 	};
 	// recover the current
 	lam(*this);
+	m_original.reset();   // Ladruno WP-1575 (#1575)
 	// recover the original
 	HardeningLaw original;
 	lam(original);
+	// Ladruno WP-1575 (#1575): a database of an older build can have the law of another concrete here. Regularization
+	// does not move the points up to the first peak, so they tell. This law is then the nearest to the original.
+	std::size_t last = std::max(std::min(m_softening_begin, original.m_softening_begin), static_cast<std::size_t>(1));
+	bool ours = m_points.size() == original.m_points.size();
+	for (std::size_t i = 0; ours && i <= last && i < m_points.size(); ++i) {
+		const auto& p = m_points[i];
+		const auto& p0 = original.m_points[i];
+		ours = std::abs(p.x - p0.x) <= 1.0e-6 * p0.x && std::abs(p.y - p0.y) <= 1.0e-6 * p0.y;
+	}
+	if (!ours)
+		original = *this;
 	// store if necessary
-	HardeningLawStorage::instance().store(original);
+	m_original = HardeningLawStorage::instance().store(original);   // Ladruno WP-1575 (#1575)
 }
 
 void ASDConcrete1DMaterial::HardeningLaw::adjust()
@@ -972,33 +1009,16 @@ ASDConcrete1DMaterial::HardeningLawStorage& ASDConcrete1DMaterial::HardeningLawS
 	return _instance;
 }
 
-void ASDConcrete1DMaterial::HardeningLawStorage::store(const HardeningLaw& hl)
+ASDConcrete1DMaterial::HardeningLawStorage::PointerType ASDConcrete1DMaterial::HardeningLawStorage::store(const HardeningLaw& hl)
 {
-	if (hl.type() == HardeningLawType::Tension) {
-		auto& item = m_tension[hl.tag()];
-		if (item == nullptr)
-			item = std::make_shared<HardeningLaw>(hl);
+	// Ladruno WP-1575 (#1575): found by its numbers, not by the tag alone
+	auto& items = (hl.type() == HardeningLawType::Tension ? m_tension : m_compression)[hl.tag()];
+	for (const auto& item : items) {
+		if (item->isSameLaw(hl))
+			return item;
 	}
-	else {
-		auto& item = m_compression[hl.tag()];
-		if (item == nullptr)
-			item = std::make_shared<HardeningLaw>(hl);
-	}
-}
-
-ASDConcrete1DMaterial::HardeningLawStorage::PointerType ASDConcrete1DMaterial::HardeningLawStorage::recover(int tag, HardeningLawType type)
-{
-	if (type == HardeningLawType::Tension) {
-		auto it = m_tension.find(tag);
-		if (it != m_tension.end())
-			return it->second;
-	}
-	else {
-		auto it = m_compression.find(tag);
-		if (it != m_compression.end())
-			return it->second;
-	}
-	return nullptr;
+	items.push_back(std::make_shared<const HardeningLaw>(hl));
+	return items.back();
 }
 
 void ASDConcrete1DMaterial::HardeningLawStorage::clear()
@@ -1014,8 +1034,9 @@ void ASDConcrete1DMaterial::HardeningLawStorage::clear()
 // the stored law back over the instance (deRegularize), so without this reset a
 // later model's same-tag ASDConcrete1D silently ran on the FIRST model's laws,
 // elastic modulus included (E=3e6 then E=30e6 under tag 1: a singular truss,
-// u = 0, stress 0). Laws are copied by value, so nothing points into the map;
-// recvSelf re-registers the original law it receives. Called from
+// u = 0, stress 0). Ladruno WP-1575 (#1575): a law now keeps its own original
+// (a shared_ptr), so what is stored under a tag decides nothing any more, and
+// this reset only frees the memory. Called from
 // OPS_clearAllUniaxialMaterial(), the uniaxial wipe hook of OpenSees.exe and
 // both Python interpreters.
 void ladrunoAsdConcrete1DResetStorage(void)

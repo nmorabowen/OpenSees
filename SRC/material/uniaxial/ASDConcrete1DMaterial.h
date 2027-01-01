@@ -96,6 +96,10 @@ public:
 		HardeningLawPoint evaluateAt(double x) const;
 		// get max stress value
 		double computeMaxStress() const;
+		// Ladruno WP-1575 (#1575): the law before regularization
+		inline const HardeningLaw& original() const { return m_original ? *m_original : *this; }
+		// Ladruno WP-1575 (#1575): true if every number is the same, bit for bit
+		bool isSameLaw(const HardeningLaw& b) const;
 		// serialization
 		int serializationDataSize() const;
 		void serialize(Vector& data, int& pos);
@@ -140,13 +144,18 @@ public:
 		// tolerances
 		double m_xtolerance = 1.0e-12;
 		double m_ytolerance = 1.0e-12;
+		// Ladruno WP-1575 (#1575): the law before regularization, one for all its copies. Null in that one itself, and
+		// in a law read without it.
+		std::shared_ptr<const HardeningLaw> m_original;
 	};
 
 	// The Hardening Law Storage. A static storage for original hardening laws
+	// Ladruno WP-1575 (#1575): one copy of each different law, for the points to share. The tag alone does not
+	// tell which law is meant: a restored concrete can have the tag of another one.
 	class HardeningLawStorage {
 	public:
-		using PointerType = std::shared_ptr<HardeningLaw>;
-		using MapType = std::map<int, PointerType>;
+		using PointerType = std::shared_ptr<const HardeningLaw>;
+		using MapType = std::map<int, std::vector<PointerType>>;
 
 	public:
 		HardeningLawStorage() = default;
@@ -156,10 +165,8 @@ public:
 	public:
 		// Access to this singleton
 		static HardeningLawStorage& instance();
-		// store
-		void store(const HardeningLaw& hl);
-		// recover
-		PointerType recover(int tag, HardeningLawType type);
+		// store if necessary, and return the stored one  // Ladruno WP-1575 (#1575)
+		PointerType store(const HardeningLaw& hl);
 		// forget every stored law (on wipe)  // Ladruno #2044
 		void clear();
 

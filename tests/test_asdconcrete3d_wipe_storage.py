@@ -13,6 +13,8 @@ point, uz = -P L/(E A), ux = nu P/(E A), base reactions = P. Model 1 (same tag,
 E = 3e6) is defined and wiped first. `-autoRegularization` with lch_ref != lch
 is required: it is what makes regularize() reach the registry.
 
+Since WP-1575 a law carries its own original, so the registry decides nothing any more; this deck stays as the gate.
+
 The same deck runs through the classic Tcl engine (tests/tcl/
 asdconcrete3d_wipe_storage.tcl), whose `wipe` is a separate code path.
 """

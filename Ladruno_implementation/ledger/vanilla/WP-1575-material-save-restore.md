@@ -1,0 +1,13 @@
+---
+wp: WP-1575
+title: "ASDConcrete3D, ASDConcrete1D and the J2 materials come back from a database as they were"
+date: 2027-01-01
+pr: "#PRNUM"
+files: ["`SRC/material/nD/ASDConcrete3DMaterial.{h,cpp}`", "`SRC/material/uniaxial/ASDConcrete1DMaterial.{h,cpp}`", "`SRC/material/nD/J2Plasticity.{h,cpp}`", "`SRC/material/nD/J2PlaneStrain.cpp`, `J2AxiSymm.cpp`, `J2PlaneStress.cpp`, `J2PlateFiber.cpp`", "`SRC/material/nD/J2BeamFiber2d.cpp`, `J2BeamFiber3d.cpp`"]
+table: "upstreamable"
+---
+| `SRC/material/nD/ASDConcrete3DMaterial.{h,cpp}` | `// Ladruno WP-1575` A hardening law keeps a shared pointer to its original, the one before regularization, and `regularize`, `deRegularize` and `serialize` use that one. They asked a table of the process by material tag, which could hold another concrete's law: after a `restore` over it the next `save` wrote past the end of the record, or the wrong law (#1575). The table stays so that equal laws share one copy. `recvSelf` computes fc/ft as the constructor does (#1414). A record of an older build that holds another concrete's original is recognized by the points up to the first peak, which regularization does not move. The record keeps its layout. Gate: `tests/test_wp1575_asdconcrete_restore.py` (24 of 59 red before). | [#PRNUM](https://github.com/nmorabowen/OpenSees/pull/PRNUM) |
+| `SRC/material/uniaxial/ASDConcrete1DMaterial.{h,cpp}` | `// Ladruno WP-1575` The same as in 3D for the original law (#1575); it has no fc/ft. Same gate. | [#PRNUM](https://github.com/nmorabowen/OpenSees/pull/PRNUM) |
+| `SRC/material/nD/J2Plasticity.{h,cpp}` | `// Ladruno WP-1575` `recvSelf` sets the elastic tangent (`setElasticTangent()`), which holds until the first strain comes in; the elastic constructor sets the tangent and `rho` too (#1497). Gate: `tests/test_wp1575_j2_restore.py`. | [#PRNUM](https://github.com/nmorabowen/OpenSees/pull/PRNUM) |
+| `SRC/material/nD/J2PlaneStrain.cpp`, `J2AxiSymm.cpp`, `J2PlaneStress.cpp`, `J2PlateFiber.cpp` | `// Ladruno WP-1575` The same in their own `recvSelf`, condensed in the two plane stress views; the null constructors pass their class tag, which was 0, so a restored model could not be saved and restored again; `J2PlaneStress` starts its out-of-plane strain at 0 (#1497). Same gate. | [#PRNUM](https://github.com/nmorabowen/OpenSees/pull/PRNUM) |
+| `SRC/material/nD/J2BeamFiber2d.cpp`, `J2BeamFiber3d.cpp` | `// Ladruno WP-1575` `recvSelf` ends with `revertToLastCommit()`: in 2D an elastic step right after a restore committed a hardening of zero. In 3D by reading only. Same gate. | [#PRNUM](https://github.com/nmorabowen/OpenSees/pull/PRNUM) |
