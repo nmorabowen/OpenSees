@@ -616,11 +616,11 @@ element stiffness and resisting force from the basic system to the global-coordi
 transfType -- a string of transformation name\n\
 transfTag -- an integer of tag\n\n\
 * geomTransf('Linear',transfTag[,'-jntOffset',dXi,dYi,dXj,dYj])\n\
-* geomTransf('PDelta',transfTag[,'-jntOffset',dXi,dYi,dXj,dYj])\n\
+* geomTransf('PDelta',transfTag[,'-jntOffset',dXi,dYi,dXj,dYj][,'-fullTangent'])\n\
 * geomTransf('Corotational',transfTag[,'-jntOffset',dXi,dYi,dXj,dYj])\n\
 For 2D problem.\n\n\
 * geomTransf('Linear',transfTag,vecxzX,vecxzY,vecxzZ[,'-jntOffset',dXi,dYi,dZi,dXj,dYj,dZj])\n\
-* geomTransf('PDelta',transfTag,vecxzX,vecxzY,vecxzZ[,'-jntOffset',dXi,dYi,dZi,dXj,dYj,dZj])\n\
+* geomTransf('PDelta',transfTag,vecxzX,vecxzY,vecxzZ[,'-jntOffset',dXi,dYi,dZi,dXj,dYj,dZj][,'-fullTangent'])\n\
 * geomTransf('Corotational',transfTag,vecxzX,vecxzY,vecxzZ[,'-jntOffset',dXi,dYi,dZi,dXj,dYj,dZj])\n\
 For 3D problem.\n\n\
 vecxzX,vecxzY,vecxzZ -- X, Y, and Z components of vecxz, the vector used to define the local x-z \n\

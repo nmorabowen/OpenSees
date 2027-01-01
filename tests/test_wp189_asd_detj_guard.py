@@ -27,11 +27,12 @@ from pathlib import Path
 
 import pytest
 
+from _tcl_exe import tcl_exe
+
 pytestmark = [pytest.mark.zone_a]
 
-REPO = Path(__file__).resolve().parents[1]
-EXE = REPO / "dist" / "bin" / ("OpenSees.exe" if os.name == "nt" else "OpenSees")
-needs_exe = pytest.mark.skipif(not EXE.exists(), reason="dist OpenSees not built")
+EXE = tcl_exe()
+needs_exe = pytest.mark.skipif(EXE is None, reason="classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)")
 
 NODES = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
 RIGHT = [1, 2, 3, 4, 5, 6, 7, 8]

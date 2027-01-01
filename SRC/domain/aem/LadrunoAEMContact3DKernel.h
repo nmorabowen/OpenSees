@@ -666,7 +666,12 @@ public:
                 const bool curIn  = (dCur  >= -1.0e-12);
                 if (curIn != prevIn && nOut < maxOut) {
                     const double denom = dPrev - dCur;
-                    const double alpha = (std::fabs(denom) > 1.0e-24) ? (dPrev / denom) : 0.0;
+                    // Clamp alpha to [0, 1] (#1601): inclusion uses d >= -1e-12 while the
+                    // intersection targets d = 0, so edges nearly coplanar with the side
+                    // plane can otherwise extrapolate far outside the edge.
+                    const double alpha = (std::fabs(denom) > 1.0e-24)
+                                             ? std::clamp(dPrev / denom, 0.0, 1.0)
+                                             : 0.0;
                     polyOut[nOut][0] = prev[0] + alpha * (cur[0] - prev[0]);
                     polyOut[nOut][1] = prev[1] + alpha * (cur[1] - prev[1]);
                     polyOut[nOut][2] = prev[2] + alpha * (cur[2] - prev[2]);

@@ -253,7 +253,7 @@ puts "CASE on=$on off=[expr {$off > 0}]"
 def _tcl_exe():
     root = os.path.dirname(_HERE)
     exe = '.exe' if os.name == 'nt' else ''
-    for p in (os.environ.get('LADRUNO_SERIAL_EXE', ''),
+    for p in (os.environ.get('LADRUNO_SERIAL_EXE', ''), os.environ.get('LADRUNO_TCL_EXE', ''),
               os.path.join(root, 'build', 'Release', 'OpenSees' + exe),
               os.path.join(root, 'build', 'build', 'Release', 'OpenSees' + exe),
               os.path.join(root, 'dist', 'bin', 'OpenSees' + exe)):

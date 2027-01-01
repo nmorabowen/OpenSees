@@ -79,30 +79,19 @@ invoke with `py -3.12 -S` and PYTHONPATH carrying pytest's site-packages
 (project memory "OpenSees Python test env"). Battery runtime ~= 45 s.
 """
 import math
-import os
-import sys
+
+import numpy as np
+import pytest
+
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir
 
 # --------------------------------------------------------------------------
 # hermetic import: this worktree's build, not a stale preloaded pyd
 # --------------------------------------------------------------------------
-_WT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_BIN = os.path.join(_WT, "dist", "bin")
-if os.path.isfile(os.path.join(_BIN, "opensees.pyd")) or os.path.isfile(
-        os.path.join(_BIN, "opensees.so")):
-    os.environ["PATH"] = _BIN + os.pathsep + os.environ.get("PATH", "")
-    if hasattr(os, "add_dll_directory"):
-        os.add_dll_directory(_BIN)
-    sys.path.insert(0, _BIN)
-    import opensees as ops
-    assert os.path.normcase(os.path.dirname(ops.__file__)) == \
-        os.path.normcase(_BIN), (
-        f"stale opensees import: {ops.__file__} (want {_BIN}); "
-        "run with py -3.12 -S so the boot .pth cannot preload another build")
-else:  # CI layout: opensees.so copied next to tests/
-    from _testbed import ops  # noqa: F401
-
-import numpy as np
-import pytest
+_DIST = engine_dir()
+if _DIST is None:
+    pytest.skip(NOT_BUILT, allow_module_level=True)
+ops = bind_worktree_engine(_DIST)
 
 pytestmark = [pytest.mark.zone_a]
 

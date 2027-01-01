@@ -189,6 +189,7 @@ def test_small_steps_after_sliding():
             b = _info()
             per_newton[name].append((b["mfKrylovIters"] - a["mfKrylovIters"])
                                     / (b["mfNewtonIters"] - a["mfNewtonIters"]))
+        assert ops.mpm("info", "retries") == 0           # a lost attempt would enter the ratio (#1590)
     print(f"[WP-1483 small steps] Krylov per Newton {per_newton}")
     assert all(two <= off for two, off in zip(per_newton["twoLevel"], per_newton["node blocks"])), per_newton
 

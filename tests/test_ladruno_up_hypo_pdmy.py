@@ -36,18 +36,17 @@ work, not CI.
 
 Run:  py -3.12 -m pytest tests/test_ladruno_up_hypo_pdmy.py -x -q
 """
-import os
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-_DIST = str(Path(__file__).resolve().parents[1] / "dist" / "bin")
-if not os.path.isfile(os.path.join(_DIST, "opensees.pyd")):
-    pytest.skip(f"worktree engine not built: {_DIST}", allow_module_level=True)
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir
 
-from _engine import bind_worktree_engine  # noqa: E402
+_DIST = engine_dir()
+if _DIST is None:
+    pytest.skip(NOT_BUILT, allow_module_level=True)
+
 ops = bind_worktree_engine(_DIST)
 
 pytestmark = [pytest.mark.zone_b]
@@ -160,9 +159,16 @@ def _footing_run(geom):
         if ok != 0:                      # substep fallback (pdmy-battery policy)
             ops.test("NormDispIncr", 1e-7, 100, 0)
             ops.algorithm("KrylovNewton")
-            ok = 0
-            for _ in range(10):
-                if ops.analyze(1, _DT / 10) != 0:
+            # At 5 % penetration whether _DT / 10 converges depends on
+            # round-off (#1675: yes on MKL's SSE path, no on AVX2), so a
+            # substep that fails is halved, three times at most.
+            done, h, ok = 0.0, 0.1, 0
+            while done < 1.0 - 1e-9:
+                if ops.analyze(1, _DT * h) == 0:
+                    done += h
+                elif h > 0.1 / 8 + 1e-9:
+                    h /= 2
+                else:
                     ok = -1
                     break
             ops.test("NormDispIncr", 1e-8, 60, 0)
