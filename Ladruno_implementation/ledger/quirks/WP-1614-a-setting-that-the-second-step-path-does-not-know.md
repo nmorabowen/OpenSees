@@ -1,7 +1,7 @@
 ---
 wp: WP-1614
 title: "a setting that a second step path does not know fails without a message"
-pr: "TBD"
+pr: "#1694"
 date: 2026-12-28
 status: "fixed"
 ---
