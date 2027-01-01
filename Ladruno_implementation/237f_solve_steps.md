@@ -50,7 +50,7 @@ Each step carries one of three labels:
 | Upper: `V = d` in the stored field | 6.8 | `support` | required | a bound on another quantity |
 | Value from the stored field | 7.1 | always | required | `value_mismatch`, `result_objective` |
 
-**Evidence.** Five sources stand behind the numbers:
+**Evidence.** Six sources stand behind the numbers:
 
 - *Large runs*: footings with one friction angle, one plate and ray queries, up to 25,169 tetrahedra, solved with MKL PARDISO unless `faer` is named.
 - *Small runs*: made for this page with Clarabel 0.11.1 and its built-in linear solvers, 6 to 768 tetrahedra, every field judged by checker 0.3.2.
@@ -62,8 +62,12 @@ Each step carries one of three labels:
 - *Repeats*: the blind programs with the corrections that the reviews led to, on a part of the same problems (8.4). Checker 0.3.2 judged the results
   of the joined runs, the blind runs and the repeats too.
 
-So the main gap is known: **on the built-in solvers, the Upper route of sections 5 and 6 and the Lower exactly as written here are not yet run above
-768 tetrahedra.** The settings `eps` alone solved one Lower of 2,125 with `faer`.
+- *Target runs*: both bounds on the two one-eighth pieces of the target footing, adaptive meshes of 4,463 tetrahedra (fixed walls) and 4,823
+  (rollers), 20 degrees, with `faer` and with the corrections of this version. Checker 0.3.3 judged them (8.4).
+
+So the main gap is known: **on the built-in solvers, the jump Upper of sections 5 and 6 and the Lower are not yet run above 4,823 tetrahedra, and the
+control Upper not above 768.** In the target runs every first attempt sufficed, so the retry, the further attempts, the interior field of 5.8 and its
+tests are still known from small meshes only.
 
 ## 2. Notation
 
@@ -437,12 +441,14 @@ ended as `interior_field_invalid`.
 mu_est = max over the vertices with g > -4e-7 S_ref  of   ( g + 4e-7 S_ref ) / ( g - g_int at that vertex )
 ```
 
-It is an upper estimate. It was 20 to 230 times the checker's repair, because the allowance dominates it. Above 1e-3 the checker refuses the repair.
+It estimates the checker's repair, and it is no bound on it. On small meshes it was 20 to 230 times the repair. On the two pieces of 8.4 it was
+1.9e-5 against repairs of 1.6e-5 and 2.1e-5, so once slightly too low. Above 1e-3 the checker refuses the repair, and the limit of 1e-4 below leaves a
+factor of 10 for such a miss.
 
 **First choice, the dead-load field.** It applies when (4) passed. Keep it when it is sure and `mu_est <= 1e-4`. Otherwise make the second choice as
 well. Of the sure fields store the one with the smaller `mu_est (lambda - interior_value)`, and without a sure one the weak one. *Evidence:* certified
-on all meshes where this field was sure, 12 to 768 tetrahedra, with repairs of at most 7e-6. No sure field had `mu_est` above 1e-4, so the choice
-between two fields is not yet run.
+on all meshes where this field was sure, with repairs of at most 7e-6 on 12 to 768 tetrahedra and of 2.1e-5 on 4,823. No sure field had `mu_est` above
+1e-4, so the choice between two fields is not yet run.
 
 **Second choice, the clearance program of the Lower.** It applies when a field is needed and the first choice does not give one. It finds the field
 with the largest uniform clearance `clr`:
@@ -629,8 +635,8 @@ Accept `solved` and `almost_solved`. Any other end means that there are no class
 *Why plain first.* The term makes the program easy (32 iterations where the plain one crawled for 91 and stopped), but it can hold a condition at zero
 that could open, so a retry is needed. At 7,946 tetrahedra the step took 2,071 s plain and 4,486 s with the term. Plain solves that converge took 12
 to 44 iterations. *Why `patient`.* On the 323 tetrahedra above, attempt 1 ended `AlmostSolved` with Clarabel's defaults and two more solves followed;
-with `patient` it ended `Solved`, with the same 305 conditions at the apex. The large runs used the defaults, so `patient` is not yet run here on a
-large mesh.
+with `patient` it ended `Solved`, with the same 305 conditions at the apex. On the two pieces of 8.4 it ended `Solved` after 28 and 15 iterations. The
+large runs used the defaults, so `patient` is not yet run here above 4,823 tetrahedra.
 
 ### 5.6 The classes
 
@@ -1148,7 +1154,7 @@ open. *Recommended:*
 
 ### 8.4 What was run of these sequences
 
-Everything here ran with `faer` on small meshes, and the checker judged every result.
+Everything here ran with `faer`, on small meshes except for the target runs, and the checker judged every result.
 
 **Joined runs**, by the author of this page: the steps named in section 1, in the order of 8.2, attempt 1 throughout. The footing with fixed walls at
 30 degrees (323 tetrahedra, 305 conditions in `Z`) and at 20 degrees (518), and on 108 tetrahedra a frictional block and the same block with a von
@@ -1185,6 +1191,20 @@ time. All eight results were certified without an interior field and without a r
 - Upper, the clearance step alone: attempt 2 with its retry on 323 tetrahedra gave the same 305 conditions in class apex as attempt 1. The confined
   block of 5.6 was run in the third reviewer's program (section 10).
 
+**Target runs**, with the programs of the repeats: the two pieces of section 1, whose soil has weight and a friction angle of 20 degrees. All were
+certified at attempt 1. The times are wall times, on 20 cores for the Uppers and 16 for the Lowers.
+
+| Piece | Lower | iterations, time | Upper | iterations of clearance, main, opening | their time | peak memory of the Upper |
+|---|---|---|---|---|---|---|
+| fixed walls, 4,463 | 88.0377 | 17, 80 s | 105.1473 | 28, 22, 30 | 264, 204, 217 s | 3.9 GB |
+| rollers, 4,823 | 88.6627 | 17, 101 s | 105.1774 | 15, 23, 24 | 132, 236, 181 s | 4.3 GB |
+
+- Upper: no retry, no condition in class ray, 19 and 36 in class apex, no interior field and no repair. The blend raised the value by 6e-4.
+- Lower: the dead loads were removed exactly (`passed`), and the resulting field served as interior field. Its `mu_est` was 1.9e-5 on both, and the
+  checker's repair 1.6e-5 and 2.1e-5. The clearance program of 4.6, run as well although it was not needed, took 20 iterations (89 and 111 s), and its
+  field was certified too.
+- The programs without the corrections of this version were certified as well: the same values for the Uppers, and for the Lowers within 1e-4.
+
 The values of the control are much higher than those of the jump formulation, 50.2 against 25.2 on one footing of 108 tetrahedra. That is the
 formulation and not the solve.
 
@@ -1213,7 +1233,7 @@ make a bound false. "Choice" means that nobody has calibrated the number.
 | shortcut without interior field | -6e-6 `S_ref` | 4.6 | 2e-6 from §17.3 step 4 with `move_bound <= 1e-6`, and at most 3.5e-6 that a projection move of 1e-6 can add to `g / S_ref` | refusal |
 | interior field sure; refused | -1e-5, -1e-6 `S_ref` | 4.6 | §17.3 step 4: 8e-6 at most, 1e-6 at least | refusal |
 | switch to the averaged field | 1e-3 `\|lambda\|` | 4.6 | a value of 0 is refused; the number is a choice | refusal, or looser by `mu` |
-| allowance and limits of `mu_est` | 4e-7 `S_ref`; 1e-4, 1e-3 | 4.6 | 1e-3 is the checker's; the rest choice; 20 to 230 times the repair | time, looser |
+| allowance and limits of `mu_est` | 4e-7 `S_ref`; 1e-4, 1e-3 | 4.6 | 1e-3 is the checker's; the rest choice; 0.9 to 230 times the repair | time, looser |
 | `cap_L` | formula | 4.6 | unbounded without it | no interior field: refusal |
 | stop of the projection | 1e-14; LSQR 1e-12; 10,000 iterations | 5.2 | 1e-8 to 1e-15 gave the same value | refusal (`projection_move_too_large`) |
 | largest move, candidate | 1e-4 | 5.2 | moves were at most 2.5e-6; choice | refusal; above it the field is another one |
@@ -1249,13 +1269,15 @@ make a bound false. "Choice" means that nobody has calibrated the number.
 
 **Size.**
 
-- The Upper route of sections 5 and 6 on `faer` or `qdldl` above 768 tetrahedra, jump or control. With PARDISO it was run up to 9,059, and then on two
+- The Upper route of sections 5 and 6 on `faer` above 4,823 tetrahedra for the jump formulation and above 768 for the control, and on `qdldl` above 768
+  for either. With PARDISO the jump route was run up to 9,059, and then on two
   meshes of about 24,000 that shared one computer. The one with rollers (24,378) was certified after 5.2 hours, clearance and check included; the one
   with fixed walls (23,702) gave no value within 6 hours.
-- `eps` on a built-in solver above 2,125 tetrahedra; `eps` above 25,169 on any; `eps` with dead loads on a large mesh.
-- The corrections of this version on any large or adaptive mesh: the row factors of 4.3 (768 at most), the clearance program in velocities (323), the
-  retry of all conditions below the cap with a box of 100 (323), the credits with `c_u` (323), the last test of 5.8 (276).
-- `patient` for the clearance program, and the test of 5.8 for the reuse of its field, on a large or adaptive mesh.
+- `eps` on a built-in solver above 4,823 tetrahedra; `eps` above 25,169 on any; `eps` with the dead loads left in on a large mesh.
+- Three corrections of this version on any large or adaptive mesh: the retry of all conditions below the cap with a box of 100 (323 at most), a credit
+  in which `c_u` differs from `|U_s|` (276), the last test of 5.8 (276). The row factors of 4.3 and the clearance program in velocities ran in the
+  target runs, in metres only.
+- The test of 5.8 for the reuse of the clearance field on a large or adaptive mesh.
 - `default` between 1,053 and 2,125 tetrahedra has no systematic data.
 
 **Problems.** In the large runs everything was one region, one friction angle, one footing with one free component, a ray query, a positive value and
@@ -1281,7 +1303,7 @@ above 30 degrees in the reduced route; walls that meet at a tiny angle. A footin
 - The attempts of 4.4 (3 to 5) and 6.5 (2 to 4) as ladders, where a later one rescues an earlier one. In the blind runs the list of 4.4 was gone
   through to its end only where nothing helped.
 - Any condition of class ray in the reduced main solve, and a second main solve that would declare such conditions in `Z`.
-- Above 518 tetrahedra: the remainder in 4.2 (once, on 192), the shifted and scaled clearance program of the Lower (on 12, 192 and 518), `mu_est`. A
+- Above 518 tetrahedra: the remainder in 4.2 (once, on 192). The clearance program of the Lower where it is needed, on a large mesh. A
   choice between two interior fields of a Lower, and storing a weak one.
 - A floor for `rel_j` or in step 2 of the probe that decides anything; `box` = 1e4; the rounds on the face with a box of 100 for a ray form.
 - The status of an `AlmostSolved` at a limit (3.4) inside a whole sequence; the further attempt when `gap_est > acc` (4.5); the limits on the move of
