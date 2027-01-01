@@ -45,8 +45,8 @@ status: "open"
   node after the `restore` and before the analysis (then 0.0080, exact).
 - **The price of that:** a restore that keeps the analysis takes a mass equal to the scaled one of the last set-up for the scaled
   one, also where it is a bare mass by chance. A node without mass that has 3.4 with the added part, then `mass 3 3.4` in the run,
-  `domainChange`, `save` and `restore` before the next step: 3.4 for 6.8 in the run and 0 for 3.4 at the end. The same where a
-  body gives back such a mass before the next set-up. A `dtTarget` that differs in the sixth digit avoids it.
+  `domainChange`, `save` and `restore` before the next step: 3.4 for 6.8 in the run and 0 for 3.4 at the end. Without the
+  `restore` it is right. A `dtTarget` that differs in the sixth digit avoids it.
 - **A script that reads a node mass in the run, changes it and writes it back** gives the added part to the model:
   `mass 3 [expr [nodeMass 3 1] + 0.1]` has 6.95 for 3.55 in the run and 3.55 for 0.15 at the end (right before WP-1648). Give the
   bare mass: `mass 3 0.15`.

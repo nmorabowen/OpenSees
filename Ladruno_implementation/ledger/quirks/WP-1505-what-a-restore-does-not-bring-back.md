@@ -35,6 +35,6 @@ status: "open"
 | `ASDShellQ4`, `ASDShellT3` in place | the process ends (#1581) | `wipe`, then `restore` |
 | the same with `-corotational` | wrong stresses (#1572) | no restore |
 | `HystereticSM` with `-damage` or `-degEnv` | the peak of the damage and the envelope before the damage are not in the record: 27.2 for 17.3 in one deck, in place too | save before the first damage, or no restore; without these options it is right |
-| a truss that was added to a node that had moved, in a new model | its length comes from the first coordinates: the relative error is about the displacement over the length | a restore in place is right |
+| a truss that was added to a node that had moved, in a new model | its length comes from the first coordinates: the relative error is about the displacement over the length | a restore in place, when the model did not change after the `save`. With a `domainChange` in between (`mass` needs one) the restore makes the truss anew: force -1.2525 for -1.2389 in one deck |
 | `rayleigh` with `betaKcomm` | see the quirk of WP-1505 on it | `betaKinit` |
 | mass-proportional `rayleigh` (`alphaM`) on node masses | gone after `wipe` or in a new process (#1606): 0.0138038 for 0.0115267 in one deck. A restore in place keeps it | give `rayleigh` again after the `restore` |
