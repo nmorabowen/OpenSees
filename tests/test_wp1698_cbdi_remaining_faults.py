@@ -8,9 +8,13 @@ another order; central differences.
 
 Signs: My = -(moment of the z load), as in forceBeamColumn, and V = -dM/dx in both planes, the opposite of forceBeamColumn.
 """
+import os
+import subprocess
+
 import numpy as np
 import pytest
 
+from _tcl_exe import REPO, tcl_exe
 from _testbed import ops
 
 pytestmark = [pytest.mark.zone_a]
@@ -564,3 +568,58 @@ def test_a_database_of_an_older_build(name, ndm, tmp_path, capfd):
     ops.database("File", str(path))
     ops.restore(1)
     _equal(_state(), first, rel=1e-9)
+
+
+# --------------------------------------------------------------------------
+# classic Tcl: -iter
+# --------------------------------------------------------------------------
+TCL = """
+foreach name {forceBeamColumnCBDI forceBeamColumnCSBDI} {
+  foreach {kind args} {once {5 1 1 -iter 1 1e-30} often {5 1 1 -iter 100 1e-22}
+                       once-rule {1 Lobatto 1 5 -iter 1 1e-30} often-rule {1 Lobatto 1 5 -iter 100 1e-22}} {
+    wipe
+    model basic -ndm 2 -ndf 3
+    node 0 0.0 0.0
+    node 1 3.0 0.0
+    fix 0 1 1 1
+    section Elastic 1 2.0e8 0.09 6.75e-4
+    geomTransf Linear 1
+    element $name 1 0 1 {*}$args
+    pattern Plain 1 Linear { load 1 -2.0e4 400.0 0.0 }
+    constraints Plain
+    numberer Plain
+    system FullGeneral
+    test NormUnbalance 1e9 50
+    algorithm Linear
+    integrator LoadControl 1.0
+    analysis Static
+    set ok [analyze 2]
+    puts "WP1698 $name $kind $ok [nodeDisp 1 2]"
+  }
+}
+"""
+
+
+@pytest.mark.skipif(tcl_exe() is None, reason="classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)")
+def test_classic_tcl_passes_iter_on(tmp_path):
+    """After one iteration the element is not where it is after many: as in Python."""
+    want = {}
+    for name in BEAMS:
+        for kind, options in (("once", ("-iter", 1, 1e-30)), ("often", ("-iter", 100, 1e-22))):
+            _model(name, 2, (CLAMP2, FREE2), lambda: ops.section("Elastic", 1, E, A, IZ), options=options)
+            ops.load(1, -2.0e4, 400.0, 0.0)
+            _analysis(1.0, tol=1e9, algorithm="Linear")
+            assert ops.analyze(2) == 0
+            want[name, kind] = ops.nodeDisp(1, 2)
+        assert abs(want[name, "once"] / want[name, "often"] - 1) > 1e-6
+
+    deck = tmp_path / "deck.tcl"
+    deck.write_text(TCL, encoding="utf-8")
+    proc = subprocess.run([tcl_exe(), str(deck)], capture_output=True, text=True, timeout=120, cwd=str(REPO),
+                          env=dict(os.environ, LADRUNO_OPENSEES_QUIET="1"), stdin=subprocess.DEVNULL)
+    out = proc.stdout + proc.stderr
+    rows = {tuple(r[1:3]): r[3:] for r in (line.split() for line in out.splitlines() if line.startswith("WP1698"))}
+    assert len(rows) == 8, out[-4000:]
+    for (name, kind), (ok, tip) in rows.items():
+        assert ok == "0"
+        assert float(tip) == pytest.approx(want[name, kind.split("-")[0]], rel=1e-9)
