@@ -774,6 +774,13 @@ struct Params {
     // | 1 vc: the shear the material carries on two orthogonal frozen crack planes is capped at Vecchio & Collins (1986)
     // Eq. 28, with the live width and the live compression across each crack. No slip state, no wear. MPa and mm only.
     int    crackShearLaw = 0;              // -crackShearLaw {legacy|vc}
+    // Ladruno WP-326: beta after the peak of the crushing curve. 0 follow: beta keeps reading the live e1 | 1 hold: once the
+    // compressive threshold has passed the peak abscissa of the backbone, beta does not fall below the value it had there. A
+    // modelling choice: the tests behind the MCFT formula stop at the largest load. The loss after it is left to the falling
+    // branch of the backbone, which is scaled to the element size, while the raw e1 of one row of elements is not.
+    // Nothing is held if the formula still gave 1 at the peak: concrete crushed before it cracked keeps the live beta. That is a
+    // switch: a point that passes the peak at e1 just above 0.2/betaC holds a beta near 1, one just below holds nothing.
+    int    betaPastPeak = 0;               // -betaPastPeak {follow|hold}
 };
 
 // Strain abscissa of the tension backbone's maximum stress (the crack-onset threshold used by
@@ -939,6 +946,9 @@ struct RCHist {
     // --- Ladruno WP-322 (crackShearLaw = vc): largest opening strain across crack 1 and across crack 2, and the part of
     // each that was there beyond the peak of the tension curve before the cracks formed ---
     double eOpen1, eOpen2, eCap1, eCap2;
+    // --- Ladruno WP-326 (betaPastPeak = hold): beta where the threshold passed the peak of the crushing curve; 0 = not yet,
+    // -1 = passed while the formula still gave 1, never held ---
+    double betaHold;
 };
 
 inline void histZero(RCHist& h)
@@ -953,6 +963,7 @@ inline void histZero(RCHist& h)
     h.tsScale = -1.0;
     h.tsEmax = 0.0;
     h.eOpen1 = h.eOpen2 = h.eCap1 = h.eCap2 = 0.0;
+    h.betaHold = 0.0;
 }
 
 // Ladruno WP-322 (crackShearLaw = vc). Shear that one crack can pass [MPa]: Vecchio & Collins (1986) Eq. 28, f = compression
@@ -1201,6 +1212,26 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     } else {
         if (xt_trial > pt.x) { T xn = rc1 * pt.x + rc2 * xt_trial; pt = evaluateAt(P.ht, xn); new_xt = pt.x; }
         if (xc_trial > pc.x) { T xn = rc1 * pc.x + rc2 * xc_trial; pc = evaluateAt(P.hc, xn); new_xc = pc.x; }
+    }
+
+    // Ladruno WP-326: hold beta from the peak of the crushing curve on. It is a floor: the live beta still counts where it is
+    // larger. The value belongs to the point of the step where the threshold passes the peak, with e1 linear in the growth of
+    // the threshold. That is independent of the step size if the step starts on the surface. A step that starts inside it
+    // (reloading) reads e1 somewhat early; the difference goes to zero with the step.
+    double betaHold = in.betaHold; bool betaHeld = false;
+    if (P.betaOn && P.betaPastPeak == 1) {
+        T hold = in.betaHold;
+        if (in.betaHold < 0.0) hold = 0.0;
+        else if (in.betaHold == 0.0) {
+            const double xcPeak = backbonePeakAbscissa(P.hc);
+            if (new_xc > xcPeak) {
+                const T a = (in.xc < xcPeak) ? T((xcPeak - in.xc) / (new_xc - in.xc)) : T(0.0);
+                hold = betaCompr(T(in.eps1 + a * (e1_beta - in.eps1)), P.betaFloor, P.betaC);
+                if (hold < 1.0) betaHold = value(hold);
+                else { betaHold = -1.0; hold = 0.0; }
+            }
+        }
+        if (hold > beta) { beta = hold; betaHeld = true; }
     }
 
     T seff_eq_t = (pt.x - xt_pl) * E;
@@ -1574,6 +1605,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     out.tsScale = value(tsScale);  // Ladruno WP-241 (damage-gated TS onset scale)
     out.tsEmax = value(tsEmax);    // Ladruno WP-321 (start of the closing branch)
     out.eOpen1 = eOpen1; out.eOpen2 = eOpen2; out.eCap1 = eCap1; out.eCap2 = eCap2;   // Ladruno WP-322
+    out.betaHold = betaHold;       // Ladruno WP-326
 
     // tangent. WP-263: built on the double path only. A Dual run (tangentMode 3, via
     // returnMap3DDual) reads the tangent off the derivative part of sig6 instead.
@@ -1611,7 +1643,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             // beta cross-term (algorithmic only, tangentMode 0):
             //   d sigma/d eps += (1-dc_bar) SC (x) [dBeta/deps1 * deps1/deps]
             //   deps1/deps (engineering dual) = [p1x^2, p1y^2, 0, p1x p1y, 0, 0]
-            if (tmode == 0 && P.betaOn && !implexExplicit) {
+            if (tmode == 0 && P.betaOn && !implexExplicit && !betaHeld) {   // WP-326: a held beta is a constant
                 double dbeta = dBetaCompr(e1, P.betaFloor, P.betaC);
                 if (dbeta != 0.0) {
                     double P1[6] = { 0,0,0,0,0,0 };

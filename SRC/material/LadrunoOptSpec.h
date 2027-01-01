@@ -188,6 +188,8 @@ static const OptSpec kLadrunoRCOptions[] = {
   {"-addonPlane", 1, "WP-241"}, {"-crackGate", 1, "WP-241"},
   // Ladruno WP-322: crack-shear law of the fixed cracks (LadrunoRCConcrete only)
   {"-crackShearLaw", 1, "WP-322"},
+  // Ladruno WP-326: beta past the peak of the crushing curve (LadrunoRCConcrete only)
+  {"-betaPastPeak", 1, "WP-326"},
   // Ladruno WP-243: smeared ties of the BeamFiber view (LadrunoRCConcrete only; RCF refuses them)
   {"-ties", 4, "WP-243"}, {"-tieHardening", 1, "WP-243"}, {"-crackCheck", 3, "WP-243"},
   // Ladruno WP-247: what the BeamFiber view does when the lateral balance has no root
