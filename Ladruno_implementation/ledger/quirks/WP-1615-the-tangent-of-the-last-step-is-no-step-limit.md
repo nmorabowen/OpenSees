@@ -27,6 +27,7 @@ status: "fixed in MPM"
   ratio still had the old stiffness, in finite elements too: the two moduli from the last commit are members. Repaired here.
 - **For a test.** A limit that is compared with another output of the same function passes with the wrong stiffness. Compare
   with a pencil that is made by hand, and the result with a run of a tenth of the step.
-- **LadrunoSANISAND with IntScheme 1 amplifies round-off.** A shaken layer, its weight times 1 + 1e-15: after 2200 steps the moves
-  differ by 12 to 21 % in the mean (up to 51 %), with every step size, and so do Linux and Windows. A band on one run of it is
-  passed or missed by chance. Repeat the run with such a change first, and compare steps only where that changes little.
+- **LadrunoSANISAND with IntScheme 1 amplifies round-off.** A shaken layer, its weight times 1 + 1e-15 to 1 + 1e-12: after 2200
+  steps the moves differ by 12 to 21 % in the mean (up to 51 %), with every step size, and so do Linux and Windows. A band on
+  one run of it is passed or missed by chance. Repeat the run with such a change first, and compare steps only where that
+  changes little.

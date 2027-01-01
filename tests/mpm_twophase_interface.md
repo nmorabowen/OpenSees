@@ -745,8 +745,9 @@ the particle-to-cell map changes" in the amendment after T7. s stays: 0.5, and a
   stage or a load raises is seen in the next step, and one that falls gives the longer step at once.
 - **The message.** Where the limit is shorter than the one of the last step because the soil got stiffer, the refusal says so: `…
   (route S: the drained pencil, interface §7c); the last step had the limit <s Δt_d>, made <n> steps ago, and since then the
-  soil got up to <r> times stiffer, by a load, an update or a stage; step refused, nothing changed`. n counts complete steps. It
-  can be 100, and r is the rise since that limit was made.
+  soil got up to <r> times stiffer, by a load, an update or a stage; step refused, nothing changed`. s is the `mpm safety` that
+  the last step had, also when it was changed since. n counts complete steps. It can be 100, and r is the rise since that limit
+  was made.
 - **Why not the current tangent.** It is the one of the last step, and the next step can have another. It is softer than the
   elastic one while the soil yields, and the elastic one is back as soon as the strain turns. After an update, a stage or a
   restore it is not known before a step is made. Measured on the build before this change, and on this one (the peak of a
@@ -770,13 +771,19 @@ the particle-to-cell map changes" in the amendment after T7. s stays: 0.5, and a
   - **LadrunoSANISAND that starts in stage 1 from zero stress** is not covered. Its first limit is the one at `-Pmin`, the soil
     gets much stiffer within the next steps, and the settlements are wrong with return code 0: in 72 decks, with 0.4 of the pencil
     asked every 5 steps, between 0.24 and 3.9 times those of a twentieth of the step (0.47 to 10.3 times before this change).
-    Start it in stage 0 under its weight and then walk to stage 1. A start in stage 1 needs steps far below the limit.
-  - **Particles that move inside their cells** change K_d and the grid mass without a new limit, as before, and in elastic
+    A smaller step is no sure way out: with IntScheme 1, the default, a point that is loaded from zero stress can lock at a wrong
+    stress, which a smaller step makes rarer and does not cure (#1732). Start it in stage 0 under its weight and then walk to
+    stage 1.
+  - **Particles that move inside their cells** (#1731) change K_d and the grid mass without a new limit, as before, and in elastic
     soil too. The jump comes when a row of nodes at a surface passes the mass cut, or when a particle reaches one more node:
     the limit of now then fell by up to 1.35 times in one step. Largest accepted step over that limit, with s = 0.5, in two sets
     of random models: `gimp` 0.58 (3000 models) and 0.62 (3358 models), `bspline2` 0.70, `linear` 0.96 in 3D and 1.17 in 2D
-    (both in the second set). With the basis `linear` a step can thus pass the stability limit itself. Take a
-    smaller `mpm safety` there, and ask often.
+    (both in the second set). With the basis `linear` a step can thus pass the stability limit itself. Two saturated elastic blocks
+    that only fly through the grid reached 1.41 and 1.44 on `linear`. The first did not grow in 200 steps; the second (the deck of
+    #1731) had its velocity 103 % off after 284 steps, and 1.1 % with `mpm safety 0.2`, as with a tenth of the step.
+  - **A dry body on a saturated one** is unstable at every step that was tried, 0.05 to 0.5 of the pencil (#1733), and some columns
+    with the saturated body on top are too. In a step with pressure the particles of the two bodies take their strain from different
+    grid velocities, and no limit repairs that.
 - **The price** is more steps for soil that yields. The old limit over the new one is about the square root of the elastic
   stiffness over the one of the path. So it grows with E_ur/E_oed and G_0/G_ur, and it does not fall at rest while the soil stays on
   its loading path. Mean over the steps, and the largest one, at the same states on columns of 1 m × 2 m. These are examples and not
