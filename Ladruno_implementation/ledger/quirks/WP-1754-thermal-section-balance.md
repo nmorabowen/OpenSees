@@ -24,9 +24,10 @@ date: 2027-01-01
 - **Use:** a coarse fire step that now fails was wrong before in most cases. Cut it, or use `KrylovNewton`. A free
   steel bar heated by 100 degrees in a step fails with `Newton`, and with `dispBeamColumnThermal` too; before, it
   was accepted with four times its elongation.
-- **Cooling of concrete fails now, and was never right:** the fibre sections pass 0 as the maximum temperature
-  (`determineFiberTemperature`), `Concrete02Thermal` divides by it once the temperature falls, and its strength is
-  not a number. A section tried twice at one temperature shows it, so the element stops at the first cooling step.
+- **Cooling of concrete was never right, and now fails more often:** the fibre sections pass 0 as the maximum
+  temperature, `Concrete02Thermal` divides by it once the temperature falls, and its strength is not a number. A
+  section tried twice at one temperature shows it. Of 240 members with concrete 150 stop at the first cooling step;
+  130 did so before, and the others went on with that strength.
 - **Concrete that cracks** can stop a few steps earlier than before.
 - **Not fixed:** `remove loadPattern` of a fire leaves the last temperature in the sections; bring the
   temperature back to zero first. The 2-D element drops a partial uniform load. `dispBeamColumnThermal` in 3-D
