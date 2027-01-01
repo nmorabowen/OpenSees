@@ -40,8 +40,10 @@ below. Where this page and that code disagree, the code is the bug. Fix both in 
 - **Indices are 0-based**, as everywhere in the contract.
 - **Indexed groups** (`REGIONS`, `BOUNDARY_SETS`, `FOOTINGS`, `QUERIES`) have children named `0`, `1`, …, `n-1`, in decimal without leading
   zeros. That number is the index the other fields use, so the order is numeric, not the alphabetical order in which HDF5 lists names.
-- **An unknown name is refused**, attribute or item, as the contract refuses an unknown key.
-- **No compression filter.** Datasets are contiguous, or chunked without a filter.
+- **An unknown name is refused**, attribute or item, as the contract refuses an unknown key. This holds for attributes of datasets too. A link that
+  leads nowhere is a missing item.
+- **No compression filter.** A writer stores datasets contiguous, or chunked without a filter. A reader may accept a filtered one, because the
+  values and the hash are the same.
 
 ## 2. The problem, `<stem>.la.h5`
 
@@ -188,4 +190,5 @@ max_j |c_j - c'_j|    <=  2^-40 max_j |c_j|
 
 with an entry that is not stored counted as zero. `2^-40` is about `9e-13`. It was set on 2027-01-01, before the engine exported anything, and it
 leaves room only for the rounding of the same formulas in another order. A row that misses it is a finding to explain, not a reason to
-widen it.
+widen it. One explanation is known beforehand: rounding grows with the shape number of an element (contract §17.1), and by the engine author's
+estimate two correct writers can miss the limit above a shape number of about 130. The elements of the P0 meshes stay below 60.

@@ -27,6 +27,7 @@ MESH_ARRAYS = {  # dataset -> (record array, dtype, trailing shape)
     "FACETS": ("facets", "<i8", (2,)), "FACET_SET": ("facet_set", "<i8", ()),
 }
 LOAD_ARRAYS = {"T0": ("t0", "<f8", (3, 3)), "T1": ("t1", "<f8", (3, 3))}
+STORED_TYPES = {"<f8": h5py.h5t.IEEE_F64LE, "<i8": h5py.h5t.STD_I64LE, "<i4": h5py.h5t.STD_I32LE}
 CONVENTION_KEYS = ("sign", "stress_shear", "strain_rate_shear", "tet10", "facets", "footing_resultant")
 PROGRAM_ARRAYS = {"A_INDPTR": "A_indptr", "A_INDICES": "A_indices", "A_DATA": "A_data", "B": "b", "C": "c"}
 
@@ -41,51 +42,58 @@ def _names(node, allowed_attrs, allowed_items):
 
 
 def _attr(node, name):
+    """The stored type, the shape and the value of an attribute. h5py's own value is already converted, so the type comes
+    from the file."""
     require(name in node.attrs, "h5_missing", f"{node.name}@{name}")
-    value = node.attrs[name]
-    if isinstance(value, h5py.Empty):
-        fail("h5_shape", f"{node.name}@{name}")
-    return value
+    stored = h5py.h5a.open(node.id, name.encode())
+    require(stored.get_space().get_simple_extent_type() != h5py.h5s.NULL, "h5_shape", f"{node.name}@{name}")
+    return stored.get_type(), stored.shape, node.attrs[name]
 
 
 def _text(node, name, optional=False):
     """A string attribute, scalar or of length 1. Absent means "" where the layout says so."""
     if optional and name not in node.attrs:
         return ""
-    value = _attr(node, name)
-    if isinstance(value, np.ndarray):
-        require(value.shape == (1,), "h5_shape", f"{node.name}@{name}")
-        value = value[0]
-    if isinstance(value, bytes):
-        try:
-            value = value.decode("utf-8")
-        except UnicodeDecodeError:
-            fail("h5_dtype", f"{node.name}@{name}")
-    require(isinstance(value, str), "h5_dtype", f"{node.name}@{name}")
-    return str(value)
+    stored, shape, value = _attr(node, name)
+    require(shape in ((), (1,)), "h5_shape", f"{node.name}@{name}")
+    require(stored.get_class() == h5py.h5t.STRING, "h5_dtype", f"{node.name}@{name}")
+    value = value[0] if shape else value
+    try:
+        value = value.decode("utf-8") if isinstance(value, bytes) else str(value)
+        value.encode("utf-8")  # h5py hides bytes that are not UTF-8 in a variable-length text as surrogates
+    except UnicodeError:
+        fail("h5_dtype", f"{node.name}@{name}: not UTF-8")
+    return value
 
 
 def _numbers(node, name, dtype, count=None):
     """A numeric attribute: a scalar (``count`` None, also stored with length 1) or ``count`` values."""
-    value = np.asarray(_attr(node, name))
-    require(value.dtype == np.dtype(dtype), "h5_dtype", f"{node.name}@{name}")
-    require(value.shape in (((), (1,)) if count is None else ((count,),)), "h5_shape", f"{node.name}@{name}")
-    return value.reshape(-1)[0].item() if count is None else [item.item() for item in value]
+    stored, shape, value = _attr(node, name)
+    require(stored.equal(STORED_TYPES[dtype]), "h5_dtype", f"{node.name}@{name}")
+    require(shape in (((), (1,)) if count is None else ((count,),)), "h5_shape", f"{node.name}@{name}")
+    value = np.asarray(value).reshape(-1)
+    return value[0].item() if count is None else [item.item() for item in value]
+
+
+def _item(parent, name, kind):
+    """A child of the right kind. A link to nothing is no child."""
+    child = parent.get(name) if name in parent else None
+    require(isinstance(child, kind), "h5_missing", f"{parent.name}/{name}")
+    return child
 
 
 def _dataset(group, name, dtype, trailing, rows=None):
-    require(name in group and isinstance(group[name], h5py.Dataset), "h5_missing", f"{group.name}/{name}")
-    data = group[name]
-    require(data.dtype == np.dtype(dtype), "h5_dtype", data.name)
-    require(data.ndim == 1 + len(trailing) and data.shape[1:] == trailing, "h5_shape", data.name)
+    data = _item(group, name, h5py.Dataset)
+    _names(data, (), ())
+    require(data.id.get_type().equal(STORED_TYPES[dtype]), "h5_dtype", data.name)
+    require(data.shape is not None and data.ndim == 1 + len(trailing) and data.shape[1:] == trailing, "h5_shape", data.name)
     require(rows is None or data.shape[0] == rows, "h5_shape", data.name)
     require(data.shape[0] > 0, "h5_shape", f"{data.name}: a dataset without rows is left out")
     return data[()]
 
 
 def _group(parent, name):
-    require(name in parent and isinstance(parent[name], h5py.Group), "h5_missing", f"{parent.name}/{name}")
-    return parent[name]
+    return _item(parent, name, h5py.Group)
 
 
 def _children(root, name):

@@ -3,8 +3,7 @@
 Every file starts from a valid problem and gets one edit (two in TWO_FAULTS, where the order of the reader's checks decides the
 code). Its PROBLEM_SHA256 is rebuilt whenever the record can still be read, so that the intended code is the first one hit.
 
-DIVERGENT holds the files on which the layout page (237f_limit_files.md) and tests/limit_problem_file.py differ: `code` is what
-the page asks for and the engine does, `python` what that reader does.
+The engine and tests/limit_problem_file.py refuse every file of refused() by the same code and read every file of accepted().
 """
 
 import copy
@@ -683,35 +682,37 @@ def sequence(where, name, values):
     return edit
 
 
-DIVERGENT = [
-    # file, code proposed for C++, what the Python reader does, base, edit, note
-    ("odd_attribute_on_dataset", "h5_unknown", "accepted", "plate", attr("/MESH/NODES", "UNITS", "m"),
+ODD = [  # accepted or not understood by the first version of limit_problem_file.py
+    ("odd_attribute_on_dataset", "h5_unknown", "plate", attr("/MESH/NODES", "UNITS", "m"),
      "page 1: an unknown name is refused, attribute or item. The reader never looks at the attributes of a dataset"),
-    ("odd_big_endian_scalar", "h5_dtype", "accepted", "plate", attr("/", "LENGTH_SCALE", np.array(1.0, ">f8"), ">f8"),
+    ("odd_big_endian_scalar", "h5_dtype", "plate", attr("/", "LENGTH_SCALE", np.array(1.0, ">f8"), ">f8"),
      "page 1: little-endian. h5py turns a scalar attribute into a native number, so its dtype test passes"),
-    ("odd_big_endian_scalar_version", "h5_dtype", "accepted", "plate", attr("/", "FORMAT_VERSION", np.array(1, ">i4"), ">i4"), "likewise"),
-    ("odd_enum_attribute", "h5_dtype", "accepted", "plate",
+    ("odd_big_endian_scalar_version", "h5_dtype", "plate", attr("/", "FORMAT_VERSION", np.array(1, ">i4"), ">i4"), "likewise"),
+    ("odd_enum_attribute", "h5_dtype", "plate",
      attr("/", "FORMAT_VERSION", 1, h5py.enum_dtype({"ONE": 1}, basetype="<i4")), "an H5T_ENUM over int32 is not an int32"),
-    ("odd_enum_dataset", "h5_dtype", "accepted", "plate", enum_regions, "likewise over int64"),
-    ("odd_array_type", "h5_dtype", "accepted", "plate", attr("/REGIONS/0", "B0", np.zeros(3), np.dtype((F8, (3,)))),
+    ("odd_enum_dataset", "h5_dtype", "plate", enum_regions, "likewise over int64"),
+    ("odd_array_type", "h5_dtype", "plate", attr("/REGIONS/0", "B0", np.zeros(3), np.dtype((F8, (3,)))),
      "a scalar of type H5T_ARRAY[3] instead of three values"),
-    ("odd_sequence_vector", "h5_dtype", "accepted", "plate", sequence("/REGIONS/0", "B0", [0.0, 0.0, 0.0]),
+    ("odd_sequence_vector", "h5_dtype", "plate", sequence("/REGIONS/0", "B0", [0.0, 0.0, 0.0]),
      "a scalar of type H5T_VLEN with three values, which h5py hands back as an array"),
-    ("odd_sequence_number", "h5_dtype", "accepted", "plate", sequence("/", "LENGTH_SCALE", [1.0]), "likewise with one value"),
-    ("odd_precision_attribute", "h5_dtype", "accepted", "plate",
+    ("odd_sequence_number", "h5_dtype", "plate", sequence("/", "LENGTH_SCALE", [1.0]), "likewise with one value"),
+    ("odd_precision_attribute", "h5_dtype", "plate",
      low_level_type("/", "FORMAT_VERSION", low_precision(h5t.STD_I32LE, 24), np.array(1, dtype="<i4")),
      "a 4-byte integer of 24 bits: h5py looks at the size, H5Tequal at the precision too"),
-    ("odd_precision_dataset", "h5_dtype", "accepted", "plate", low_precision_tets, "an 8-byte integer of 40 bits"),
-    ("odd_float_layout", "h5_dtype", "ValueError", "plate", odd_float, "an 8-byte float with another exponent bias"),
-    ("odd_bad_utf8_variable", "h5_dtype", "UnicodeEncodeError", "plate",
+    ("odd_precision_dataset", "h5_dtype", "plate", low_precision_tets, "an 8-byte integer of 40 bits"),
+    ("odd_float_layout", "h5_dtype", "plate", odd_float, "an 8-byte float with another exponent bias"),
+    ("odd_bad_utf8_variable", "h5_dtype", "plate",
      attr("/", "NAME", b"caf\xe9", h5py.string_dtype("utf-8")), "the same bytes as h5_dtype_bad_utf8_fixed, variable length"),
-    ("odd_dangling_dataset", "h5_missing", "KeyError", "plate", dangling("/MESH/NODES"), "a soft link to nothing"),
-    ("odd_dangling_group", "h5_missing", "KeyError", "plate", dangling("/REGIONS"), ""),
-    ("odd_dangling_optional", "h5_missing", "KeyError", "plate", dangling("/FOOTINGS"), ""),
-    ("odd_gzip", None, "accepted", "plate", gzip_nodes, "page 1: no compression filter; no code says so and the reader does not look"),
-    ("odd_t_junction", None, "accepted", "two", replace_arrays(t_junction),
+    ("odd_dangling_dataset", "h5_missing", "plate", dangling("/MESH/NODES"), "a soft link to nothing"),
+    ("odd_dangling_group", "h5_missing", "plate", dangling("/REGIONS"), ""),
+    ("odd_dangling_optional", "h5_missing", "plate", dangling("/FOOTINGS"), ""),
+]
+
+ODD_ACCEPTED = [
+    ("odd_gzip", "plate", gzip_nodes, "page 1: no compression filter; no code says so and the reader does not look"),
+    ("odd_t_junction", "two", replace_arrays(t_junction),
      "contract 3.4: the mesh must be conforming. A mid-edge node that is a vertex of other elements passes every rule"),
-    ("odd_zero_direction", None, "accepted", "fixed", data("/QUERIES/0/DIRECTION", np.zeros_like),
+    ("odd_zero_direction", "fixed", data("/QUERIES/0/DIRECTION", np.zeros_like),
      "contract 7: direction is non-zero somewhere. The validator accepts zero when t1 or b1 is not zero"),
 ]
 
@@ -721,7 +722,6 @@ DIVERGENT = [
 class BadFile(NamedTuple):
     name: str
     code: Optional[str]  # None: the file is valid
-    python: Optional[str]  # what tests/limit_problem_file.py does: a code, None, "accepted" or the exception it lets through
     base: str
     edit: Callable
     rehash: bool = True
@@ -745,12 +745,10 @@ class BadFile(NamedTuple):
 
 
 def refused():
-    items = [BadFile(name, code, code, base, edit, rehash)
-             for table, rehash in ((BAD, True), (KEEP_HASH, False), (TWO_FAULTS, True), (TWO_FAULTS_KEEP, False))
-             for name, code, base, edit, _ in table]
-    return items + [BadFile(name, code, python, base, edit) for name, code, python, base, edit, _ in DIVERGENT if code]
+    return [BadFile(name, code, base, edit, rehash)
+            for table, rehash in ((BAD, True), (KEEP_HASH, False), (TWO_FAULTS, True), (TWO_FAULTS_KEEP, False), (ODD, True))
+            for name, code, base, edit, _ in table]
 
 
 def accepted():
-    return [BadFile(name, None, None, base, edit) for name, base, edit, _ in GOOD] + [
-        BadFile(name, None, python, base, edit) for name, code, python, base, edit, _ in DIVERGENT if not code]
+    return [BadFile(name, None, base, edit) for name, base, edit, _ in GOOD + ODD_ACCEPTED]

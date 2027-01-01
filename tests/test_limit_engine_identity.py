@@ -9,14 +9,17 @@ Any other problem, for instance a full-size footing:
     python tests/test_limit_engine_identity.py <stem>.problem.json [<formulation-id> ...]
 """
 
+import copy
 import sys
 import tempfile
 import time
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy import sparse
+from scipy.spatial.transform import Rotation
 
 import limit_problem_file as files
 import limit_reference as reference
@@ -154,6 +157,57 @@ def test_the_tolerance_leaves_room_for_another_order_of_operations(name):
     assert worst <= TOLERANCE / 16.0, worst
 
 
+def far_and_turned(doc, arrays, distance=1e5):
+    """The same body turned about a skew axis and moved far from the origin. Loads keep their numbers: another problem, as valid."""
+    doc, arrays = copy.deepcopy(doc), {key: value.copy() for key, value in arrays.items()}
+    turn = Rotation.from_rotvec([0.3, -0.7, 0.45]).as_matrix()
+
+    def place(x):
+        return np.asarray(x, dtype=float) @ turn.T + distance * np.array([1.0, -0.6, 0.8])
+
+    nodes, tets = place(arrays["nodes"]), arrays["tets"]
+    for q, (a, b) in enumerate(contract.EDGES):
+        nodes[tets[:, 4 + q]] = 0.5 * (nodes[tets[:, a]] + nodes[tets[:, b]])
+    arrays["nodes"] = nodes
+    for footing in doc["footings"]:
+        footing["x_ref"] = place(footing["x_ref"]).tolist()
+    doc["problem_sha256"] = contract.document_hash(doc, arrays, "problem_sha256")
+    contract.validate_problem(doc, arrays)
+    return doc, arrays
+
+
+FAR = ["vm_plate_shear_offset_ref", "upper3d_fixed_phi20", "upper3d_roller_phi30"]
+
+
+@pytest.mark.parametrize("name", FAR)
+@pytest.mark.parametrize("formulation", [contract.CONTROL_ID, contract.JUMP_ID])
+def test_the_footing_arms_keep_their_digits_far_from_the_origin(name, formulation):
+    """Contract 6, amendment 7. The arms are read from the columns of w and compared with exact arithmetic on the vertices."""
+    doc, arrays = far_and_turned(*contract.case_problem_cached(CASES[name], 0))
+    program, got = reference_program(doc, arrays, formulation, "q")
+    nodes, tets = arrays["nodes"], arrays["tets"]
+    edge = {int(node): (int(t[a]), int(t[b])) for t in tets for node, (a, b) in zip(t[4:], contract.EDGES)}
+    x_ref = [Fraction(v) for v in doc["footings"][0]["x_ref"]]
+    exact = {}
+    for (e, f), index in zip(arrays["facets"], arrays["facet_set"]):
+        if doc["boundary_sets"][int(index)]["kind"] == "footing":
+            for a in contract.FACET_NODES[int(f)]:
+                node = int(tets[e][a])
+                ends = edge.get(node, (node, node))
+                exact[(int(e), a) if formulation == contract.JUMP_ID else node] = [
+                    (Fraction(float(nodes[ends[0]][c])) + Fraction(float(nodes[ends[1]][c]))) / 2 - x_ref[c] for c in range(3)]
+    motion = 30 * len(tets) if formulation == contract.JUMP_ID else 3 * len(nodes)
+    rows = matrix(program, got)
+    first = rows[:, [motion]].nonzero()[0].min()  # u_x enters first in the x row of the first footing node
+    w, worst = rows[:, motion + 3:motion + 6], 0.0
+    for k, key in enumerate(sorted(exact)):
+        block = w[first + 3 * k:first + 3 * k + 3].toarray()  # skew(arm)
+        size = max(1.0, np.max(abs(block)))
+        for found, want in zip((block[2, 1], block[0, 2], block[1, 0]), exact[key]):
+            worst = max(worst, abs(float(Fraction(float(found)) - want)) / size)
+    assert worst <= TOLERANCE / 16.0, worst
+
+
 # --- the engine ------------------------------------------------------------------------------------------------------
 
 @pytest.fixture(scope="session")
@@ -165,14 +219,23 @@ def ops():
 
 @pytest.mark.parametrize("name, mesh, formulation", RUNS, ids=lambda item: str(item))
 def test_the_engine_exports_the_references_program(ops, name, mesh, formulation, tmp_path):
-    doc, arrays = contract.case_problem_cached(CASES[name], mesh)
+    compare(ops, *contract.case_problem_cached(CASES[name], mesh), formulation, tmp_path, f"{name}, mesh {mesh}")
+
+
+@pytest.mark.parametrize("name", FAR)
+@pytest.mark.parametrize("formulation", [contract.LOWER_ID, contract.CONTROL_ID, contract.JUMP_ID])
+def test_the_engine_exports_the_references_program_far_from_the_origin(ops, name, formulation, tmp_path):
+    compare(ops, *far_and_turned(*contract.case_problem_cached(CASES[name], 0)), formulation, tmp_path, f"{name}, far and turned")
+
+
+def compare(ops, doc, arrays, formulation, tmp_path, where):
     files.write_problem(tmp_path / "p.la.h5", doc, arrays)
     for query in doc["queries"]:
         expected, expected_arrays = reference_program(doc, arrays, formulation, query["id"])
         found, found_arrays = engine_program(ops, tmp_path / "p.la.h5", tmp_path, formulation, query["id"])
         contract.validate_program(found, found_arrays, doc, arrays)
         report, _ = differences(expected, expected_arrays, found, found_arrays, arrays)
-        assert not report, "\n".join([f"{name}, mesh {mesh}, query {query['id']}, {formulation}", *report])
+        assert not report, "\n".join([f"{where}, query {query['id']}, {formulation}", *report])
 
 
 def main(argv):
