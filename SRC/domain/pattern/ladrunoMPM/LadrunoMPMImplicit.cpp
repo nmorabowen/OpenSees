@@ -380,7 +380,7 @@ LadrunoMPMPattern::isGridNode(int tag) const
   return liveTags.count(tag) != 0;      // review item 10: O(1), not a scan per Domain node
 }
 
-long
+long long
 LadrunoMPMPattern::infoCounter(const std::string &w, bool &ok) const
 {
   ok = true;
@@ -1920,6 +1920,8 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
       wasCut = true;
       const double remaining = tEnd - dom->getCurrentTime();
       h = (remaining < cur * (1.0 - 1e-9)) ? remaining : cur;
+      // other programs read this line: from "-- the step failed" on, the matrix-free loop (analyzeMatrixFree) prints
+      // the same words
       opserr << "mpm analyze -- the step failed before commit at t = " << stepT0
              << "; retried with dt = " << h << " (cut " << cuts << " of " << maxCutCount << ")\n";
     }
@@ -2519,7 +2521,7 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     c.useOpenMP = u.get() != 0.0; c.runTaylorTest = u.get() != 0.0;
     mfNewtonTotal = (long)u.get(); mfKrylovTotal = (long)u.get(); mfResEvalsTotal = (long)u.get();
     mfMatVecsTotal = (long)u.get(); mfFdFallbackTotal = (long)u.get(); mfNonMonotoneTotal = (long)u.get();
-    mfWallP2GUs = (long)u.get(); mfWallResUs = (long)u.get(); mfWallMatVecUs = (long)u.get();
+    mfWallP2GUs = (long long)u.get(); mfWallResUs = (long long)u.get(); mfWallMatVecUs = (long long)u.get();
     mfLastActiveNodes = (int)u.get();
     // the flag is restored in mode F too: `mpm solver matrixFree` (or `mode implicit -matrixFree`
     // then `mode explicit`) leaves it set and dormant on a mode-F host, which saves it (review of
@@ -2651,7 +2653,7 @@ LadrunoMPMPattern::unpackState(const Vector &in)
       eng.mfPrev.push_back(q);
     }
     mfCoarseBuildsTotal = (long)u.get(); mfCoarseFallbackTotal = (long)u.get(); mfCoarseDofs = (int)u.get();
-    mfWallCoarseUs = (long)u.get();
+    mfWallCoarseUs = (long long)u.get();
   }
   if (u.bad || u.i != in.Size()) {                  // #1505: every version is read to its last number, and no further
     opserr << "ERROR mpm restart pack -- version " << ver << ", " << in.Size() << " numbers: "

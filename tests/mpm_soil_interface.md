@@ -48,6 +48,8 @@ the ADR (`Ladruno_implementation/232_ladruno_mpm_general_driver_adr.md`, §4–�
   the thread-safe allowlist … running the element loop SERIAL" (`Domain.cpp:2725-2731`).
   ElasticIsotropic particles get the same today. S7 tests that `ladrunoThreads 4` with a soil
   particle prints the warning and gives a bit-identical result.
+  *(No longer so: mode F threads its loops since WP-253 and both soil models since WP-258; since WP-260f
+  `LadrunoMPMPoint` answers with its material's flags, one-phase bodies only, and its commit stays serial.)*
 - **D6 K3: HS `-sig0`/`-sig03` refused.** The stress is inside the material (yield sees it). But
   mode F's first step reads the host arrays: `fint = −Σ V σⁿ ∇S` from `P.sig`, which
   `addParticle` seeds from the Q2 offset (zero for soil), not from the material
