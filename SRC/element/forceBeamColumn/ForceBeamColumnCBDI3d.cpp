@@ -76,6 +76,8 @@ Journal of Structural Engineering, Approved for publication, February 2007.
 #include <ElementResponse.h>
 #include <CompositeResponse.h>
 #include <ElementalLoad.h>
+#include <LadrunoBeamLoadSensitivity.h>   // Ladruno #1698
+#include <LadrunoCBDISupport.h>   // Ladruno #1698
 
 #include <elementAPI.h>
 
@@ -170,6 +172,11 @@ void* OPS_ForceBeamColumnCBDI3d()
 	}
     }
 
+    if (!ladrunoCBDISectionsFit(iData[0], secTags.Size(), ForceBeamColumnCBDI3d::maxSections(), sections, true)) {   // Ladruno #1698
+	delete [] sections;
+	return 0;
+    }
+
     Element *theEle =  new ForceBeamColumnCBDI3d(iData[0],iData[1],iData[2],secTags.Size(),sections,
 						 *bi,*theTransf,mass,includeShear,maxIter,tol);
     delete [] sections;
@@ -255,6 +262,11 @@ void* OPS_ForceBeamColumnCSBDI3d()
 	    delete [] sections;
 	    return 0;
 	}
+    }
+
+    if (!ladrunoCBDISectionsFit(iData[0], secTags.Size(), ForceBeamColumnCBDI3d::maxSections(), sections, true)) {   // Ladruno #1698
+	delete [] sections;
+	return 0;
     }
 
     Element *theEle =  new ForceBeamColumnCBDI3d(iData[0],iData[1],iData[2],secTags.Size(),sections,
@@ -704,6 +716,9 @@ ForceBeamColumnCBDI3d::computeReactionSensitivity(double *dp0dh, int gradNumber)
       dp0dh[3] -= dVdh;
       dp0dh[4] -= dVdh;      
     }
+    else if (type == LOAD_TAG_Beam3dPartialUniformLoad) {   // Ladruno #1698
+      LadrunoPartialLoadSensitivity(*eleLoads[i], loadFactor, gradNumber, L, dLdh).addReactions(dp0dh);
+    }
     else if (type == LOAD_TAG_Beam3dPointLoad) {
       double Py = data(0)*loadFactor;
       double Pz = data(1)*loadFactor;      
@@ -789,6 +804,15 @@ ForceBeamColumnCBDI3d::update()
 
   // update the transformation
   crdTransf->update();
+
+  // Ladruno #1698: Domain::recvSelf() comes here before the pattern has applied the restored loads again
+  if (restoredWithLoad) {
+    restoredWithLoad = false;
+    if (crdTransf->getBasicIncrDeltaDisp().Norm() <= DBL_EPSILON) {
+      initialFlag = 1;
+      return 0;
+    }
+  }
        
   // get basic displacements and increments
   const Vector &v = crdTransf->getBasicTrialDisp();    
@@ -797,8 +821,9 @@ ForceBeamColumnCBDI3d::update()
 
   dv = crdTransf->getBasicIncrDeltaDisp();    
 
-  if (initialFlag != 0 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0)
+  if (initialFlag != 0 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0 && !ladrunoSolveAgain)   // Ladruno #1698
     return 0;
+  ladrunoSolveAgain = true;   // Ladruno #1698: until this update ends well
 
   static Vector vin(NEBD);
   vin = v;
@@ -856,6 +881,10 @@ ForceBeamColumnCBDI3d::update()
   //   if they both fail we subdivide dV & try to get compatible forces
   //   and deformations. if they work and we have subdivided we apply
   //   the remaining dV.
+
+  // Ladruno #1698: a section that came in another way than by the element command
+  if (!ladrunoCBDISectionsFit(this->getTag(), numSections, maxNumSections, sections, true))
+    return -1;
 
   // Assuming all sections have same order -- MHS
   int order = sections[0]->getOrder();
@@ -954,6 +983,7 @@ ForceBeamColumnCBDI3d::update()
       }
     }
     isGamma = CSBDI && isGamma;
+    isGammaz = CSBDI && isGammaz;   // Ladruno #1698
     
     w.addMatrixVector(0.0, ls, kappa, L*L);
     if (isGamma) {
@@ -1002,31 +1032,13 @@ ForceBeamColumnCBDI3d::update()
     }
     
     kEtilde.Zero();
+    // Ladruno #1698: was with the columns next to the moment and the shear
+    ladrunoAddCBDITerms(kEtilde, code, numSections, SeTrial(0), L, ls, lsg, lskp, lsgp,
+			SECTION_RESPONSE_MZ, SECTION_RESPONSE_VY, isGamma);
+    ladrunoAddCBDITerms(kEtilde, code, numSections, SeTrial(0), L, ls, lsg, lskp, lsgp,
+			SECTION_RESPONSE_MY, SECTION_RESPONSE_VZ, isGammaz);
     for (int i = 0; i < numSections; i++) {
       int orderi = order*i;
-      for (int j = 0; j < numSections; j++) {
-        int orderj = order*j;
-	for (int k = 0; k < order; k++) {
-	  if (code(k) == SECTION_RESPONSE_MZ) {
-	    kEtilde(orderi+k,orderj+k) += ls(i,j)*L*L*SeTrial(0);
-	    if (isGamma) 
-	      kEtilde(orderi+k,orderj+k+1) += lsg(i,j)*L*SeTrial(0);
-	  }
-	  if (isGamma && code(k) == SECTION_RESPONSE_VY) {
-	    kEtilde(orderi+k,orderj+k-1) -= lskp(i,j)*L*SeTrial(0);
-	    kEtilde(orderi+k,orderj+k) -= lsgp(i,j)*SeTrial(0);
-	  }
-	  if (code(k) == SECTION_RESPONSE_MY) {
-	    kEtilde(orderi+k,orderj+k) += ls(i,j)*L*L*SeTrial(0);
-	    if (isGammaz) 
-	      kEtilde(orderi+k,orderj+k+1) += lsg(i,j)*L*SeTrial(0);
-	  }
-	  if (isGammaz && code(k) == SECTION_RESPONSE_VZ) {
-	    kEtilde(orderi+k,orderj+k-1) -= lskp(i,j)*L*SeTrial(0);
-	    kEtilde(orderi+k,orderj+k) -= lsgp(i,j)*SeTrial(0);	    
-	  }
-	}
-      }
 
       fsSubdivide[i] = sections[i]->getSectionFlexibility();
       
@@ -1068,13 +1080,18 @@ ForceBeamColumnCBDI3d::update()
       wp.addMatrixVector(1.0, lsgp, gamma, 1.0);
     }
     wz.addMatrixVector(0.0, ls, kappay, L*L);
-    if (isGamma) {
+    if (isGammaz) {   // Ladruno #1698: was isGamma
       wz.addMatrixVector(1.0, lsg, gammaz, L);    
       wpz.addMatrixVector(0.0, lskp, kappay, L);
       wpz.addMatrixVector(1.0, lsgp, gammaz, 1.0);
     }    
 
     kEtilde.Zero();
+    // Ladruno #1698: was with the columns next to the moment and the shear
+    ladrunoAddCBDITerms(kEtilde, code, numSections, SeTrial(0), L, ls, lsg, lskp, lsgp,
+			SECTION_RESPONSE_MZ, SECTION_RESPONSE_VY, isGamma);
+    ladrunoAddCBDITerms(kEtilde, code, numSections, SeTrial(0), L, ls, lsg, lskp, lsgp,
+			SECTION_RESPONSE_MY, SECTION_RESPONSE_VZ, isGammaz);
     for (int i = 0; i < numSections; i++) {
 
       sections[i]->setTrialSectionDeformation(vsSubdivide[i]);
@@ -1113,29 +1130,6 @@ ForceBeamColumnCBDI3d::update()
       }
       
       int orderi = order*i;
-      for (int j = 0; j < numSections; j++) {
-        int orderj = order*j;
-	for (int k = 0; k < order; k++) {
-	  if (code(k) == SECTION_RESPONSE_MZ) {
-	    kEtilde(orderi+k,orderj+k) += ls(i,j)*L*L*SeTrial(0);
-	    if (isGamma)
-	      kEtilde(orderi+k,orderj+k+1) += lsg(i,j)*L*SeTrial(0);
-	  }
-	  if (isGamma && code(k) == SECTION_RESPONSE_VY) {
-	    kEtilde(orderi+k,orderj+k-1) -= lskp(i,j)*L*SeTrial(0);
-	    kEtilde(orderi+k,orderj+k) -= lsgp(i,j)*SeTrial(0);
-	  }
-	  if (code(k) == SECTION_RESPONSE_MY) {
-	    kEtilde(orderi+k,orderj+k) += ls(i,j)*L*L*SeTrial(0);
-	    if (isGammaz)
-	      kEtilde(orderi+k,orderj+k+1) += lsg(i,j)*L*SeTrial(0);
-	  }
-	  if (isGammaz && code(k) == SECTION_RESPONSE_VZ) {
-	    kEtilde(orderi+k,orderj+k-1) -= lskp(i,j)*L*SeTrial(0);
-	    kEtilde(orderi+k,orderj+k) -= lsgp(i,j)*SeTrial(0);
-	  }	  
-        }
-      }
 
       fsSubdivide[i] = sections[i]->getSectionFlexibility();
       const Matrix &ks = sections[i]->getSectionTangent();
@@ -1195,9 +1189,9 @@ ForceBeamColumnCBDI3d::update()
 	if (code(j) == SECTION_RESPONSE_VY)
 	  stilde(index) = -wp(i)*SeTrial(0) - oneOverL*(SeTrial(1)+SeTrial(2));
 	if (code(j) == SECTION_RESPONSE_MY)
-	  stilde(index) = w(i)*SeTrial(0) + (xi[i]-1)*SeTrial(3) + xi[i]*SeTrial(4);
+	  stilde(index) = wz(i)*SeTrial(0) + (xi[i]-1)*SeTrial(3) + xi[i]*SeTrial(4);   // Ladruno #1698: was w
 	if (code(j) == SECTION_RESPONSE_VZ)
-	  stilde(index) = -wp(i)*SeTrial(0) - oneOverL*(SeTrial(3)+SeTrial(4));	
+	  stilde(index) = -wpz(i)*SeTrial(0) - oneOverL*(SeTrial(3)+SeTrial(4));   // Ladruno #1698: was wp
 	if (code(j) == SECTION_RESPONSE_T)
 	  stilde(index) = SeTrial(5);
 	
@@ -1402,6 +1396,7 @@ ForceBeamColumnCBDI3d::update()
   }
   
   initialFlag = 1;
+  ladrunoSolveAgain = (numEleLoads > 0);   // Ladruno #1698
 
   return 0;
 }
@@ -1506,7 +1501,7 @@ ForceBeamColumnCBDI3d::addLoad(ElementalLoad *theLoad, double loadFactor)
 }
 
 void
-ForceBeamColumnCBDI3d::computeSectionForces(Vector &sp, int isec)
+ForceBeamColumnCBDI3d::computeSectionForces(Vector &sp, int isec)   // sp comes in as 0
 {
   int type;
 
@@ -1680,7 +1675,7 @@ ForceBeamColumnCBDI3d::computeSectionForces(Vector &sp, int isec)
 	    sp(ii) += x*Vz1;
 	    break;
 	  case SECTION_RESPONSE_VZ:
-	    sp(ii) -= Vz1;
+	    sp(ii) += Vz1;   // Ladruno #1698: dMy/dx, as the other loads
 	    break;
 	  default:
 	    break;
@@ -1698,7 +1693,7 @@ ForceBeamColumnCBDI3d::computeSectionForces(Vector &sp, int isec)
 	    sp(ii) += (L-x)*Vz2;
 	    break;
 	  case SECTION_RESPONSE_VZ:
-	    sp(ii) += Vz2;
+	    sp(ii) -= Vz2;   // Ladruno #1698
 	    break;
 	  default:
 	    break;
@@ -1712,6 +1707,11 @@ ForceBeamColumnCBDI3d::computeSectionForces(Vector &sp, int isec)
     }
   }
   
+  // Ladruno #1698: the terms above have Vy = dMz/dx and Vz = dMy/dx. In this element V = -dM/dx, see bhat in update().
+  for (int ii = 0; ii < order; ii++)
+    if (code(ii) == SECTION_RESPONSE_VY || code(ii) == SECTION_RESPONSE_VZ)
+      sp(ii) = -sp(ii);
+
   // Don't think we need to do this anymore -- MHS
   //this->update(); // quick fix -- MHS
 }
@@ -1782,6 +1782,9 @@ ForceBeamColumnCBDI3d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 	}
       }
     }
+    else if (type == LOAD_TAG_Beam3dPartialUniformLoad) {   // Ladruno #1698
+      LadrunoPartialLoadSensitivity(*eleLoads[i], loadFactor, gradNumber, L, dLdh).addSectionForces(dspdh, code, x, dxdh);
+    }
     else if (type == LOAD_TAG_Beam3dPointLoad) {
       double Py = data(0)*loadFactor;
       double Pz = data(1)*loadFactor;      
@@ -1830,8 +1833,8 @@ ForceBeamColumnCBDI3d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 	    dspdh(ii) += (dxdh*Vz1 + x*dVz1dh);
 	    break;
 	  case SECTION_RESPONSE_VZ:
-	    //sp(ii) -= Vz1;
-	    dspdh(ii) -= dVz1dh;
+	    //sp(ii) += Vz1;
+	    dspdh(ii) += dVz1dh;   // Ladruno #1698
           break;
 	    
 	  default:
@@ -1853,8 +1856,8 @@ ForceBeamColumnCBDI3d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 	    dspdh(ii) += (dLdh-dxdh)*Vz2 + (L-x)*dVz2dh;
 	    break;
 	  case SECTION_RESPONSE_VZ:
-	    //sp(ii) += Vz2;
-	    dspdh(ii) += dVz2dh;
+	    //sp(ii) -= Vz2;
+	    dspdh(ii) -= dVz2dh;   // Ladruno #1698
 	    break;
 	  default:
 	    break;
@@ -1867,6 +1870,11 @@ ForceBeamColumnCBDI3d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 	this->getTag() << endln;
     }
   }
+
+  // Ladruno #1698: the terms above have Vy = dMz/dx and Vz = dMy/dx. In this element V = -dM/dx, see bhat in update().
+  for (int ii = 0; ii < order; ii++)
+    if (code(ii) == SECTION_RESPONSE_VY || code(ii) == SECTION_RESPONSE_VZ)
+      dspdh(ii) = -dspdh(ii);
 }
 
 int 
@@ -1960,6 +1968,7 @@ ForceBeamColumnCBDI3d::sendSelf(int commitTag, Channel &theChannel)
       beamIntegr->setDbTag(beamIntegrDbTag);
   }
   idData(9) = beamIntegrDbTag;
+  idData(10) = ladrunoFlagsKnown | (CSBDI ? ladrunoIsCSBDI : 0) | (numEleLoads > 0 ? ladrunoUnderLoad : 0);   // Ladruno #1698
 
   if (theChannel.sendID(dbTag, commitTag, idData) < 0) {
     opserr << "ForceBeamColumnCBDI3d::sendSelf() - failed to send ID data\n";
@@ -2088,6 +2097,16 @@ ForceBeamColumnCBDI3d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBr
 
   int beamIntegrClassTag = idData(8);
   int beamIntegrDbTag = idData(9);
+
+  // Ladruno #1695, #1698
+  const int flags = idData(10);
+  const bool blank = numSections == 0;   // made by the broker, not by the element command
+  if (flags & ladrunoFlagsKnown)
+    CSBDI = (flags & ladrunoIsCSBDI) != 0;
+  // An older build did not save if a load was there. Keeping the saved state is right in both cases;
+  // solving here would take the part of the load out of the sections.
+  restoredWithLoad = (flags & ladrunoUnderLoad) != 0 || !(flags & ladrunoFlagsKnown);
+  ladrunoSolveAgain = restoredWithLoad;
 
   // create a new crdTransf object if one needed
   if (crdTransf == 0 || crdTransf->getClassTag() != crdTransfClassTag) {
@@ -2279,6 +2298,19 @@ ForceBeamColumnCBDI3d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBr
     }
   }
   
+  // Ladruno #1698: with shear in the section the two elements differ, and an older build did not save which one it was
+  if (blank && !(flags & ladrunoFlagsKnown)) {
+    for (int ii = 0; ii < numSections; ii++) {
+      const ID &code = sections[ii]->getType();
+      for (int jj = 0; jj < code.Size(); jj++)
+	if (code(jj) == SECTION_RESPONSE_VY || code(jj) == SECTION_RESPONSE_VZ) {
+	  opserr << "ForceBeamColumnCBDI3d::recvSelf() - element " << this->getTag() << ": this database is of an older"
+	    " build and does not say if the element is forceBeamColumnCBDI or forceBeamColumnCSBDI\n";
+	  return -1;
+	}
+    }
+  }
+
   // into a vector place distrLoadCommit, rho, UeCommit, Secommit and kvcommit
   int secDefSize = 0;
   for (int ii = 0; ii < numSections; ii++) {
@@ -2311,6 +2343,16 @@ ForceBeamColumnCBDI3d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBr
   for (i=0; i<NEBD; i++) 
      for (j=0; j<NEBD; j++)
         kvcommit(i,j) = dData(loc++);
+
+  // Ladruno #1698: no stiffness means that no step was committed. Then there is no state to keep, and update() has to
+  // solve, because that builds the stiffness.
+  bool hasStiffness = false;
+  for (i=0; i<NEBD; i++)
+    for (j=0; j<NEBD; j++)
+      if (kvcommit(i,j) != 0.0)
+	hasStiffness = true;
+  if (!hasStiffness)
+    restoredWithLoad = false;
 
   kv   = kvcommit;
   Se   = Secommit;
@@ -2502,14 +2544,14 @@ ForceBeamColumnCBDI3d::getInitialDeformations(Vector &v0)
 	v0(1) += xL1*dei; v0(2) += xL*dei;
 	break;
       case SECTION_RESPONSE_VY:
-	tmp = oneOverL*dei;
+	tmp = -oneOverL*dei;   // Ladruno #1698: V = -dM/dx
 	v0(1) += tmp; v0(2) += tmp; 
 	break;
       case SECTION_RESPONSE_MY:
 	v0(3) += xL1*dei; v0(4) += xL*dei;
 	break;
       case SECTION_RESPONSE_VZ:
-	tmp = oneOverL*dei;
+	tmp = -oneOverL*dei;   // Ladruno #1698
 	v0(3) += tmp; v0(4) += tmp; 
 	break;	
       case SECTION_RESPONSE_T:
@@ -2584,275 +2626,234 @@ ForceBeamColumnCBDI3d::getHgp(int numSections, double xi[], Matrix &H)
   for (int i = 0; i < numSections; i++) {
     H(i,0) = 0;
     for (int j = 1; j < numSections; j++)
-      H(i,j) = pow(xi[i],j) - 1/(j+1);
+      H(i,j) = pow(xi[i],j) - 1.0/(j+1);   // Ladruno #1698: was 1/(j+1), in integers
   }
 }
 
+// Ladruno #1698: the sensitivities of the basic forces, the section deformations and the section forces, for a given
+// one of the basic deformations. This is the derivative of the two equations that update() solves, with the section
+// deformations e as unknowns:
+//   0  = B(e) q + sp - s(e)          (all sections)        K = d/de of it, g = d/dh of it
+//   v  = sum wtL B*(e)^T e                                 C = d/de of it, c = d/dh of it
+// so K de = -(B dq + g) and dv = C de + c. It replaces computedwdh(), which was a copy of the 2-D one without the
+// bending in the other plane and the torsion.
 void
-ForceBeamColumnCBDI3d::computedwdh(double dwidh[], int gradNumber, 
-				   const Vector &q)
+ForceBeamColumnCBDI3d::solveSensitivity(int gradNumber, const Vector &dvdh, Vector &dqdh, Vector &dedh, Vector &dsdh)
 {
-  double L = crdTransf->getInitialLength();
-  double oneOverL = 1.0/L;
+  const int n = numSections;
+  const ID code(sections[0]->getType());
+  const int order = code.Size();
+  const int N = order*n;
 
-  double xi[maxNumSections];
-  beamIntegr->getSectionLocations(numSections, L, xi);
+  const double L = crdTransf->getInitialLength();
+  const double dLdh = crdTransf->getdLdh();
+  const double oneOverL = 1.0/L;
+  const double d1oLdh = crdTransf->getd1overLdh();
 
-  Matrix G(numSections, numSections);
-  this->getG(numSections, xi, G);
+  double xi[maxNumSections], wt[maxNumSections], dxidh[maxNumSections], dwtdh[maxNumSections];
+  beamIntegr->getSectionLocations(n, L, xi);
+  beamIntegr->getSectionWeights(n, L, wt);
+  beamIntegr->getLocationsDeriv(n, L, dLdh, dxidh);
+  beamIntegr->getWeightsDeriv(n, L, dLdh, dwtdh);
 
-  Matrix Ginv(numSections, numSections);
-  this->getGinv(numSections, xi, Ginv);
-
-  Matrix Hk(numSections, numSections);
-  this->getHk(numSections, xi, Hk);
-
-  Matrix ls(numSections, numSections);
-  ls.addMatrixProduct(0.0, Hk, Ginv, 1.0);
-
-  Matrix Hg(numSections, numSections);
-  this->getHg(numSections, xi, Hg);
-
-  Matrix lsg(numSections, numSections);
-  lsg.addMatrixProduct(0.0, Hg, Ginv, 1.0);
-
-  Matrix Hkp(numSections, numSections);
-  this->getHkp(numSections, xi, Hkp);
-
-  Matrix lskp(numSections, numSections);
-  lskp.addMatrixProduct(0.0, Hkp, Ginv, 1.0);
-
-  Matrix Hgp(numSections, numSections);
-  this->getHgp(numSections, xi, Hgp);
-
-  Matrix lsgp(numSections, numSections);
-  lsgp.addMatrixProduct(0.0, Hgp, Ginv, 1.0);
-
-  double dLdh = crdTransf->getdLdh();
-  double dxidh[maxNumSections];
-  beamIntegr->getLocationsDeriv(numSections, L, dLdh, dxidh);
-
-  bool isdxidh = false;
-  for (int i = 0; i < numSections; i++) {
-    dxidh[i] = dxidh[i];// - xi[i]/L*dLdh;
-    if (dxidh[i] != 0.0)
-      isdxidh = true;
-  }
-
-  Matrix A(2*numSections,2*numSections);
-  Vector b(2*numSections);
-
-  Vector Fksdsdh(numSections);
-  Vector Fgsdsdh(numSections);
-
-  Vector kappa(numSections);
-  Vector gamma(numSections);
-
-  double q1 = q(0);
-  double q2q3 = q(1)+q(2);
-
-  bool isGamma = false;
-
-  for (int i = 0; i < numSections; i++) {
-
-    const Matrix &fs = sections[i]->getSectionFlexibility();
-    const Vector &dsdh = sections[i]->getStressResultantSensitivity(gradNumber,true);
-    Fksdsdh(i) = 0.0;
-    Fgsdsdh(i) = 0.0;
-
-    double FkM = 0.0;
-    double FgM = 0.0;
-    double FkV = 0.0;
-    double FgV = 0.0;
-
-    const ID &code = sections[i]->getType();
-    int order = sections[i]->getOrder();
-    for (int j = 0; j < order; j++) {
-      if (code(j) == SECTION_RESPONSE_MZ) {
-	FkM += fs(j,j);
-	kappa(i) += (vs[i])(j);
-	for (int k = 0; k < order; k++) {
-	  Fksdsdh(i) -= fs(j,k)*dsdh(k);
-	  if (code(k) == SECTION_RESPONSE_VY)
-	    FkV += fs(j,k);
-	}
-      }
-      if (code(j) == SECTION_RESPONSE_VY) {
-	isGamma = true;
-	FgV += fs(j,j);
-	gamma(i) += (vs[i])(j);
-	for (int k = 0; k < order; k++) {
-	  Fgsdsdh(i) -= fs(j,k)*dsdh(k);
-	  if (code(k) == SECTION_RESPONSE_MZ)
-	    FgM += fs(j,k);
-	}
-      }
-    }
-
-    isGamma = CSBDI && isGamma;
-
-    Fksdsdh(i) += q2q3*FkM*dxidh[i];
-
-    if (isGamma) {
-      Fksdsdh(i) += q2q3*oneOverL*oneOverL*FkV*dLdh;
-      Fgsdsdh(i) += q2q3*FgM*dxidh[i];
-      Fgsdsdh(i) += q2q3*oneOverL*oneOverL*FgV*dLdh;
-    }
-
-    A(i,i) = 1.0;
-    A(i+numSections,i+numSections) = 1.0;
-
-    for (int j = 0; j < numSections; j++) {
-      A(j,i) -= q1*L*L*FkM*ls(j,i);
-      if (isGamma) {
-	A(j,i) -= q1*L*FgM*lsg(j,i);
-
-	A(j,i+numSections) += q1*L*L*FkV*ls(j,i);
-	A(j,i+numSections) += q1*L*FgV*lsg(j,i);
-	
-	A(j+numSections,i) -= q1*L*FkM*lskp(j,i);
-	A(j+numSections,i) -= q1*FgM*lsgp(j,i);
-	
-	A(j+numSections,i+numSections) += q1*L*FkV*lskp(j,i);
-	A(j+numSections,i+numSections) += q1*FgV*lsgp(j,i);
-      }
-    }
-  }
-
-  Vector mhs(numSections);
-
-  mhs.addMatrixVector(0.0, ls, Fksdsdh, L*L);
-  mhs.addMatrixVector(1.0, ls, kappa, 2*L*dLdh);
-  if (isGamma) {
-    mhs.addMatrixVector(1.0, lsg, Fgsdsdh, L);
-    mhs.addMatrixVector(1.0, lsg, gamma, dLdh);
-  }
-  for (int i = 0; i < numSections; i++)
-    b(i) = mhs(i);
-
-  if (isGamma) {
-    mhs.addMatrixVector(0.0, lskp, Fksdsdh, L);
-    mhs.addMatrixVector(1.0, lsgp, Fgsdsdh, 1.0);
-    mhs.addMatrixVector(1.0, lskp, kappa, dLdh);
-    //mhs.addMatrixVector(1.0, lsgp, gamma, 0*dLdh);
-    for (int i = 0; i < numSections; i++)
-      b(i+numSections) = mhs(i);
-  }
-
-
-  if (isdxidh) {
-    Matrix dGdh(numSections, numSections);
-    for (int i = 0; i < numSections; i++) {
-      dGdh(i,0) = 0;
-      for (int j = 1; j < numSections; j++) {
-	dGdh(i,j) = j*pow(xi[i],j-1)*dxidh[i];
-      }
-    }
-    
-    Matrix dlsdh(numSections, numSections);
-    
-    
-    
-    
-    Matrix dHkdh(numSections, numSections);
-    for (int i = 0; i < numSections; i++) {
-      for (int j = 0; j < numSections; j++) {
-	dHkdh(i,j) = (pow(xi[i],j+1)/(j+1)-1.0/(j+1)/(j+2))*dxidh[i];
-      }
-    }
-    dlsdh.addMatrixProduct(0.0, dHkdh, Ginv, 1.0);
-    dlsdh.addMatrixProduct(1.0, ls*dGdh, Ginv, -1.0);
-    mhs.addMatrixVector(0.0, dlsdh, kappa, L*L);
-    
-    if (isGamma) {
-      Matrix dHgdh(numSections, numSections);
-      for (int i = 0; i < numSections; i++) {
-	for (int j = 0; j < numSections; j++) {
-	  dHgdh(i,j) = (pow(xi[i],j) - 1.0/(j+1))*dxidh[i];
-	}
-      }
-      dlsdh.addMatrixProduct(0.0, dHgdh, Ginv, 1.0);
-      dlsdh.addMatrixProduct(1.0, lsg*dGdh, Ginv, -1.0);
-      mhs.addMatrixVector(1.0, dlsdh, gamma, L);
-    }
-    
-    for (int i = 0; i < numSections; i++)
-      b(i) += mhs(i);
-    
-    
-    
-    if (isGamma) {
-      Matrix dHkpdh(numSections, numSections);
-      for (int i = 0; i < numSections; i++) {
-	for (int j = 0; j < numSections; j++) {
-	  dHkpdh(i,j) = pow(xi[i],j)*dxidh[i];
-	}
-      }
-      dlsdh.addMatrixProduct(0.0, dHkpdh, Ginv, 1.0);
-      dlsdh.addMatrixProduct(1.0, lskp*dGdh, Ginv, -1.0);
-      mhs.addMatrixVector(0.0, dlsdh, kappa, L);
-      
-      Matrix dHgpdh(numSections, numSections);
-      for (int i = 0; i < numSections; i++) {
-	dHgpdh(i,0) = 0.0;
-	for (int j = 1; j < numSections; j++) {
-	  dHgpdh(i,j) = (j*pow(xi[i],j-1))*dxidh[i];
-	}
-      }
-      dlsdh.addMatrixProduct(0.0, dHgpdh, Ginv, 1.0);
-      dlsdh.addMatrixProduct(1.0, lsgp*dGdh, Ginv, -1.0);
-      mhs.addMatrixVector(1.0, dlsdh, gamma, 1.0);
-      
-      for (int i = 0; i < numSections; i++)
-	b(i+numSections) += mhs(i);
-    }
-  }
-  
-
-
-  Vector ajs(dwidh, 2*numSections);
-
-  A.Solve(b, ajs);
-
-  return;
-}
-
-void
-ForceBeamColumnCBDI3d::computew(Vector &w, Vector &wp, double xi[],
-				const Vector &kappa, const Vector &gamma)
-{
-  double L = crdTransf->getInitialLength();
-
-  Matrix ls(numSections, numSections);
-
-  Matrix Ginv(numSections, numSections);
-  this->getGinv(numSections, xi, Ginv);
-
-  Matrix H(numSections, numSections);
-
-  bool isGamma = false;
-  for (int i = 0; i < numSections; i++) {
-    if (gamma(i) != 0.0)
-      isGamma = true;
-  }
-  isGamma = CSBDI && isGamma;
-
-  this->getHk(numSections, xi, H);
+  // influence matrices l = H inv(G) of w (by curvature, by shear strain) and w' (the same), and their derivatives
+  Matrix Ginv(n, n);
+  this->getGinv(n, xi, Ginv);
+  Matrix H(n, n), dG(n, n);
+  Matrix ls(n, n), lsg(n, n), lskp(n, n), lsgp(n, n);
+  this->getHk(n, xi, H);
   ls.addMatrixProduct(0.0, H, Ginv, 1.0);
-  w.addMatrixVector(0.0, ls, kappa, L*L);
+  this->getHg(n, xi, H);
+  lsg.addMatrixProduct(0.0, H, Ginv, 1.0);
+  this->getHkp(n, xi, H);
+  lskp.addMatrixProduct(0.0, H, Ginv, 1.0);
+  this->getHgp(n, xi, H);
+  lsgp.addMatrixProduct(0.0, H, Ginv, 1.0);
 
-  if (isGamma) {
-    this->getHg(numSections, xi, H);
-    ls.addMatrixProduct(0.0, H, Ginv, 1.0);
-    w.addMatrixVector(1.0, ls, gamma, L);
-    
-    this->getHkp(numSections, xi, H);
-    ls.addMatrixProduct(0.0, H, Ginv, 1.0);
-    wp.addMatrixVector(0.0, ls, kappa, L);
-    
-    this->getHgp(numSections, xi, H);
-    ls.addMatrixProduct(0.0, H, Ginv, 1.0);
-    wp.addMatrixVector(1.0, ls, gamma, 1.0);
+  Matrix dHk(n, n), dHg(n, n), dHkp(n, n), dHgp(n, n);
+  for (int i = 0; i < n; i++)
+    for (int j = 0; j < n; j++) {
+      const double slope = j > 0 ? j*pow(xi[i],j-1)*dxidh[i] : 0.0;
+      dG(i,j) = slope;
+      dHk(i,j) = (pow(xi[i],j+1)/(j+1) - 1.0/(j+1)/(j+2))*dxidh[i];
+      dHg(i,j) = (pow(xi[i],j) - 1.0/(j+1))*dxidh[i];
+      dHkp(i,j) = pow(xi[i],j)*dxidh[i];
+      dHgp(i,j) = slope;
+    }
+  dHk.addMatrixProduct(1.0, ls, dG, -1.0);
+  dHg.addMatrixProduct(1.0, lsg, dG, -1.0);
+  dHkp.addMatrixProduct(1.0, lskp, dG, -1.0);
+  dHgp.addMatrixProduct(1.0, lsgp, dG, -1.0);
+  Matrix dls(n, n), dlsg(n, n), dlskp(n, n), dlsgp(n, n);
+  dls.addMatrixProduct(0.0, dHk, Ginv, 1.0);
+  dlsg.addMatrixProduct(0.0, dHg, Ginv, 1.0);
+  dlskp.addMatrixProduct(0.0, dHkp, Ginv, 1.0);
+  dlsgp.addMatrixProduct(0.0, dHgp, Ginv, 1.0);
+
+  Matrix K(N, N), C(NEBD, N);
+  Matrix Bg(N, NEBD+1);      // B, and g in the last column
+  Vector c(NEBD);
+  Vector ds(N);              // ds/dh at fixed e
+
+  for (int i = 0; i < n; i++) {
+    Vector dsi(&ds(order*i), order);
+    dsi = sections[i]->getStressResultantSensitivity(gradNumber, true);
+    Vector dsp(order);
+    if (numEleLoads > 0)
+      this->computeSectionForceSensitivity(dsp, i, gradNumber);
+    for (int k = 0; k < order; k++)
+      Bg(order*i+k, NEBD) = dsp(k) - dsi(k);
+  }
+
+  // axial force and torque
+  for (int k = 0; k < order; k++) {
+    const int b = code(k) == SECTION_RESPONSE_P ? 0 : code(k) == SECTION_RESPONSE_T ? 5 : -1;
+    if (b < 0)
+      continue;
+    for (int i = 0; i < n; i++) {
+      Bg(order*i+k, b) = 1.0;
+      C(b, order*i+k) += wt[i]*L;
+      c(b) += vs[i](k)*(wt[i]*dLdh + dwtdh[i]*L);
+    }
+  }
+
+  // bending in the two planes
+  for (int plane = 0; plane < 2; plane++) {
+    const int M = plane == 0 ? SECTION_RESPONSE_MZ : SECTION_RESPONSE_MY;
+    const int V = plane == 0 ? SECTION_RESPONSE_VY : SECTION_RESPONSE_VZ;
+    const int b = 1 + 2*plane;
+    const double q12 = Se(b) + Se(b+1);
+
+    Vector kappa(n), gamma(n);
+    bool withShear = false;
+    for (int k = 0; k < order; k++)
+      for (int i = 0; i < n; i++) {
+	if (code(k) == M)
+	  kappa(i) += vs[i](k);
+	if (code(k) == V) {
+	  gamma(i) += vs[i](k);
+	  withShear = CSBDI;
+	}
+      }
+
+    ladrunoAddCBDITerms(K, code, n, Se(0), L, ls, lsg, lskp, lsgp, M, V, withShear);
+
+    // w, w' and their derivatives at fixed e
+    Vector w(n), wp(n), dw(n), dwp(n);
+    w.addMatrixVector(0.0, ls, kappa, L*L);
+    dw.addMatrixVector(0.0, ls, kappa, 2*L*dLdh);
+    dw.addMatrixVector(1.0, dls, kappa, L*L);
+    if (withShear) {
+      w.addMatrixVector(1.0, lsg, gamma, L);
+      wp.addMatrixVector(0.0, lskp, kappa, L);
+      wp.addMatrixVector(1.0, lsgp, gamma, 1.0);
+      dw.addMatrixVector(1.0, lsg, gamma, dLdh);
+      dw.addMatrixVector(1.0, dlsg, gamma, L);
+      dwp.addMatrixVector(0.0, lskp, kappa, dLdh);
+      dwp.addMatrixVector(1.0, dlskp, kappa, L);
+      dwp.addMatrixVector(1.0, dlsgp, gamma, 1.0);
+    }
+
+    for (int k = 0; k < order; k++) {
+      if (code(k) != M && code(k) != V)
+	continue;
+      for (int i = 0; i < n; i++) {
+	const int row = order*i+k;
+	const double e = vs[i](k);
+	const double wtL = wt[i]*L;
+	const double dwtL = wt[i]*dLdh + dwtdh[i]*L;
+	if (code(k) == M) {
+	  Bg(row,0) = w(i);
+	  Bg(row,b) = xi[i]-1.0;
+	  Bg(row,b+1) = xi[i];
+	  Bg(row,NEBD) += dw(i)*Se(0) + dxidh[i]*q12;
+	  C(0,row) += 0.5*w(i)*wtL;
+	  C(b,row) += (xi[i]-1.0)*wtL;
+	  C(b+1,row) += xi[i]*wtL;
+	  c(0) += 0.5*(w(i)*dwtL + dw(i)*wtL)*e;
+	  c(b) += ((xi[i]-1.0)*dwtL + dxidh[i]*wtL)*e;
+	  c(b+1) += (xi[i]*dwtL + dxidh[i]*wtL)*e;
+	}
+	else {
+	  const double t = (oneOverL*dwtL + d1oLdh*wtL)*e;
+	  Bg(row,0) = -wp(i);
+	  Bg(row,b) = -oneOverL;
+	  Bg(row,b+1) = -oneOverL;
+	  Bg(row,NEBD) -= dwp(i)*Se(0) + d1oLdh*q12;
+	  C(0,row) -= 0.5*wp(i)*wtL;
+	  C(b,row) -= oneOverL*wtL;
+	  C(b+1,row) -= oneOverL*wtL;
+	  c(0) -= 0.5*(wp(i)*dwtL + dwp(i)*wtL)*e;
+	  c(b) -= t;
+	  c(b+1) -= t;
+	}
+
+	// the axial deformation has w and w' of all sections m
+	for (int m = 0; m < n; m++) {
+	  const double wtLm = 0.5*wt[m]*L;
+	  if (code(k) == M)
+	    C(0,row) += wtLm*(kappa(m)*ls(m,i)*L*L - (withShear ? gamma(m)*lskp(m,i)*L : 0.0));
+	  else if (withShear)
+	    C(0,row) += wtLm*(kappa(m)*lsg(m,i)*L - gamma(m)*lsgp(m,i));
+	}
+      }
+    }
+  }
+
+  for (int i = 0; i < n; i++) {
+    const Matrix &ks = sections[i]->getSectionTangent();
+    for (int j = 0; j < order; j++)
+      for (int k = 0; k < order; k++)
+	K(order*i+j, order*i+k) -= ks(j,k);
+  }
+
+  Matrix X(N, NEBD+1);       // de = -X (dq, 1)
+  Matrix f(NEBD, NEBD);      // flexibility
+  Vector r(NEBD);
+  if (K.Solve(Bg, X) < 0)
+    opserr << "ForceBeamColumnCBDI3d::solveSensitivity() -- could not solve for the sections, element " << this->getTag() << endln;
+  for (int a = 0; a < NEBD; a++) {
+    r(a) = dvdh(a) - c(a);
+    for (int row = 0; row < N; row++) {
+      for (int b = 0; b < NEBD; b++)
+	f(a,b) -= C(a,row)*X(row,b);
+      r(a) += C(a,row)*X(row,NEBD);
+    }
+  }
+  if (f.Solve(r, dqdh) < 0)
+    opserr << "ForceBeamColumnCBDI3d::solveSensitivity() -- could not invert flexibility, element " << this->getTag() << endln;
+
+  // The analysis solves with kv. It leaves out a coupling of Mz and My in a section, so with an axial force it may not
+  // be the inverse of f.
+  if (!sensitivityWarned) {
+    Matrix unit(NEBD, NEBD);
+    unit.addMatrixProduct(0.0, f, kv, 1.0);
+    double off = 0.0;
+    for (int a = 0; a < NEBD; a++)
+      for (int b = 0; b < NEBD; b++) {
+	const double d = fabs(unit(a,b) - (a == b ? 1.0 : 0.0))*sqrt(fabs(f(b,b)/f(a,a)));
+	if (d > off)
+	  off = d;
+      }
+    if (off > 1.0e-3) {
+      opserr << "WARNING sensitivity: the stiffness of forceBeamColumnCBDI/CSBDI " << this->getTag()
+	     << " is not the derivative of its forces (off by " << off << "), the sensitivities carry that error\n";
+      sensitivityWarned = true;
+    }
+  }
+
+  for (int row = 0; row < N; row++) {
+    dedh(row) = -X(row,NEBD);
+    for (int b = 0; b < NEBD; b++)
+      dedh(row) -= X(row,b)*dqdh(b);
+  }
+  for (int i = 0; i < n; i++) {
+    const Matrix &ks = sections[i]->getSectionTangent();
+    for (int j = 0; j < order; j++) {
+      dsdh(order*i+j) = ds(order*i+j);
+      for (int k = 0; k < order; k++)
+	dsdh(order*i+j) += ks(j,k)*dedh(order*i+k);
+    }
   }
 }
 
@@ -3879,14 +3880,10 @@ ForceBeamColumnCBDI3d::getResponseSensitivity(int responseID, int gradNumber,
 
   // Basic force sensitivity
   else if (responseID == 7) {
-    static Vector dqdh(6);
-
-    const Vector &dvdh = crdTransf->getBasicDisplSensitivity(gradNumber);
-
-    dqdh.addMatrixVector(0.0, kv, dvdh, 1.0);
-
-    dqdh.addVector(1.0, this->computedqdh(gradNumber), 1.0);
-    //opserr << "FBC2d: " << gradNumber;
+    // Ladruno #1698
+    const int N = sections[0]->getOrder()*numSections;
+    Vector dqdh(NEBD), dedh(N), dsdh(N);
+    this->solveSensitivity(gradNumber, this->basicDisplSensitivity(gradNumber), dqdh, dedh, dsdh);
 
     return eleInfo.setVector(dqdh);
   }
@@ -3894,155 +3891,12 @@ ForceBeamColumnCBDI3d::getResponseSensitivity(int responseID, int gradNumber,
   // dsdh
   else if (responseID == 76) {
 
-    int sectionNum = eleInfo.theInt;
-    int order = sections[sectionNum-1]->getOrder();
-
-    Vector dsdh(workArea,order);
-    dsdh.Zero();
-
-    if (numEleLoads > 0) {
-      this->computeSectionForceSensitivity(dsdh, sectionNum-1, gradNumber);
-    }
-    //opserr << "FBC2d::getRespSens dspdh: " << dsdh;
-    static Vector dqdh(NEBD);
-
-    const Vector &dvdh = crdTransf->getBasicDisplSensitivity(gradNumber);
-
-    dqdh.addMatrixVector(0.0, kv, dvdh, 1.0);
-
-    dqdh.addVector(1.0, this->computedqdh(gradNumber), 1.0);
-
-    //opserr << "FBC2d::getRespSens dqdh: " << dqdh;
- 
-    double L = crdTransf->getInitialLength();
-    double oneOverL  = 1.0/L;  
-    double pts[maxNumSections];
-    beamIntegr->getSectionLocations(numSections, L, pts);
-    
-    const ID &code = sections[sectionNum-1]->getType();
-      
-    double xL  = pts[sectionNum-1];
-    double xL1 = xL-1.0;
-    
-    Vector kappa(numSections);
-    Vector gamma(numSections);
-
-    bool isGamma = false;
-
-    for (int i = 0; i < numSections; i++) {
-      int order = sections[i]->getOrder();
-      const ID &code = sections[i]->getType();
-      for (int j = 0; j < order; j++) {
-	if (code(j) == SECTION_RESPONSE_MZ)
-	  kappa(i) += (vs[i])(j);
-	if (code(j) == SECTION_RESPONSE_VY) {
-	  isGamma = true;
-	  gamma(i) += (vs[i])(j);
-	}
-      }
-    }
-
-    isGamma = CSBDI && isGamma;
-
-    double wi[maxNumSections];
-    Vector w(wi, numSections);
-    double wpi[maxNumSections];
-    Vector wp(wpi, numSections);
-    wp.Zero();
-    this->computew(w, wp, pts, kappa, gamma);
-
-    Matrix Ginv(numSections, numSections);
-    this->getGinv(numSections, pts, Ginv);
-
-    Matrix ls(numSections, numSections);
-    Matrix Hk(numSections, numSections);
-    this->getHk(numSections, pts, Hk);
-    ls.addMatrixProduct(0.0, Hk, Ginv, 1.0);
-
-    Matrix lsg(numSections, numSections);
-    Matrix Hg(numSections, numSections);
-    this->getHg(numSections, pts, Hg);
-    lsg.addMatrixProduct(0.0, Hg, Ginv, 1.0);
-
-    Matrix lskp(numSections, numSections);
-    Matrix Hkp(numSections, numSections);
-    this->getHkp(numSections, pts, Hkp);
-    lskp.addMatrixProduct(0.0, Hkp, Ginv, 1.0);
-
-    Matrix lsgp(numSections, numSections);
-    Matrix Hgp(numSections, numSections);
-    this->getHgp(numSections, pts, Hgp);
-    lsgp.addMatrixProduct(0.0, Hgp, Ginv, 1.0);
-
-    Matrix dwidq(2*numSections,NEBD);
-    this->computedwdq(dwidq, Se, w, wp, ls, lsg, lskp, lsgp);
-
-    double dwidh[2*maxNumSections];
-    this->computedwdh(dwidh, gradNumber, Se);
-
-    for (int ii = 0; ii < order; ii++) {
-      switch(code(ii)) {
-      case SECTION_RESPONSE_P:
-	dsdh(ii) += dqdh(0);
-	break;
-      case SECTION_RESPONSE_MZ:
-	dsdh(ii) += xL1*dqdh(1) + xL*dqdh(2);
-	dsdh(ii) += wi[sectionNum-1]*dqdh(0);
-	for (int jj = 0; jj < NEBD; jj++)
-	  dsdh(ii) += Se(0)*dwidq(sectionNum-1,jj)*dqdh(jj);
-	dsdh(ii) += Se(0)*dwidh[sectionNum-1];
-	break;
-      case SECTION_RESPONSE_VY:
-	dsdh(ii) -= oneOverL*(dqdh(1)+dqdh(2));
-	dsdh(ii) -= wpi[sectionNum-1]*dqdh(0);
-	for (int jj = 0; jj < NEBD; jj++)
-	  dsdh(ii) -= Se(0)*dwidq(numSections+sectionNum-1,jj)*dqdh(jj);
-	dsdh(ii) -= Se(0)*dwidh[numSections+sectionNum-1];
-	break;
-      default:
-	dsdh(ii) += 0.0;
-	break;
-      }
-    }
-    
-    double dLdh = crdTransf->getdLdh();
-    double d1oLdh = crdTransf->getd1overLdh();
-
-    double dptsdh[maxNumSections];
-    beamIntegr->getLocationsDeriv(numSections, L, dLdh, dptsdh);
-    double dxLdh = dptsdh[sectionNum-1];// - xL/L*dLdh;
-
-    for (int j = 0; j < order; j++) {
-      switch (code(j)) {
-      case SECTION_RESPONSE_MZ:
-	dsdh(j) += dxLdh*(Se(1)+Se(2));
-	//dsdh(j) -= dLdh*xL/L*(Se(1)+Se(2));
-        //dsdh(j) -= dxLdh*ti[sectionNum-1]*Se(0);
-	break;
-      case SECTION_RESPONSE_VY:
-	dsdh(j) -= d1oLdh*(Se(1)+Se(2));
-	break;
-      default:
-	break;
-      }
-    }
-
-    /*
-    opserr << "FBC2d::getRespSens dsdh=b*dqdh+dspdh: " << dsdh;
-
-    dsdh.Zero();
-    if (numEleLoads > 0) {
-      this->computeSectionForceSensitivity(dsdh, sectionNum-1, gradNumber);
-    }
-    const Matrix &ks = sections[sectionNum-1]->getSectionTangent();
-    const Vector &dedh  = sections[sectionNum-1]->getSectionDeformationSensitivity(gradNumber);
-    dsdh.addMatrixVector(1.0, ks, dedh, 1.0);
-    dsdh.addVector(1.0, sections[sectionNum-1]->getStressResultantSensitivity(gradNumber, true), 1.0);
-
-    opserr << "FBC2d::getRespSens dsdh=b*dqdh+dspdh: " << dsdh;
-    */
-
-    return eleInfo.setVector(dsdh);
+    // Ladruno #1698
+    const int sectionNum = eleInfo.theInt;
+    const int order = sections[0]->getOrder();
+    Vector dqdh(NEBD), dedh(order*numSections), dsdh(order*numSections);
+    this->solveSensitivity(gradNumber, this->basicDisplSensitivity(gradNumber), dqdh, dedh, dsdh);
+    return eleInfo.setVector(Vector(&dsdh(order*(sectionNum-1)), order));
   }
 
   // Plastic deformation sensitivity
@@ -4214,7 +4068,14 @@ ForceBeamColumnCBDI3d::getResistingForceSensitivity(int gradNumber)
   dp0dh[0] = 0.0; dp0dh[1] = 0.0; dp0dh[2] = 0.0;
   dp0dh[3] = 0.0; dp0dh[4] = 0.0; dp0dh[5] = 0.0;
   this->computeReactionSensitivity(dp0dh, gradNumber);
-  Vector dp0dhVec(dp0dh, 3);
+  Vector dp0dhVec(dp0dh, 6);   // Ladruno #1698: was 3
+
+  // Ladruno #1698: no 3-D transformation has the derivative of the length and of the axes
+  if (!coordinateWarned && (theNodes[0]->getCrdsSensitivity() != 0 || theNodes[1]->getCrdsSensitivity() != 0)) {
+    opserr << "WARNING sensitivity: forceBeamColumnCBDI/CSBDI " << this->getTag()
+	   << " in 3-D leaves out the coordinates of its nodes, the sensitivity is wrong\n";
+    coordinateWarned = true;
+  }
 
   static Vector P(12);
   P.Zero();
@@ -4236,325 +4097,48 @@ ForceBeamColumnCBDI3d::getResistingForceSensitivity(int gradNumber)
 int
 ForceBeamColumnCBDI3d::commitSensitivity(int gradNumber, int numGrads)
 {
+  // Ladruno #1698
+  const int order = sections[0]->getOrder();
+  Vector dqdh(NEBD), dedh(order*numSections), dsdh(order*numSections);
+  this->solveSensitivity(gradNumber, this->basicDisplSensitivity(gradNumber), dqdh, dedh, dsdh);
+
   int err = 0;
-
-  double L = crdTransf->getInitialLength();
-  double oneOverL = 1.0/L;
-  
-  double pts[maxNumSections];
-  beamIntegr->getSectionLocations(numSections, L, pts);
-  
-  double wts[maxNumSections];
-  beamIntegr->getSectionWeights(numSections, L, wts);
-
-  double dLdh = crdTransf->getdLdh();
-
-  double dptsdh[maxNumSections];
-  beamIntegr->getLocationsDeriv(numSections, L, dLdh, dptsdh);
-
-  double d1oLdh = crdTransf->getd1overLdh();
-
-  static Vector dqdh(3);
-  dqdh = this->computedqdh(gradNumber);
-
-  // dvdh = A dudh + dAdh u
-  const Vector &dvdh = crdTransf->getBasicDisplSensitivity(gradNumber);
-  dqdh.addMatrixVector(1.0, kv, dvdh, 1.0);  // A dudh
-
-  if (crdTransf->isShapeSensitivity()) {
-    //const Vector &dAdh_u = crdTransf->getBasicTrialDispShapeSensitivity();
-    //dqdh.addMatrixVector(1.0, kv, dAdh_u, 1.0);  // dAdh u
-  }
-
-  bool isGamma = false;
-
-  Vector kappa(numSections);
-  Vector gamma(numSections);
   for (int i = 0; i < numSections; i++) {
-    int order = sections[i]->getOrder();
-    const ID &code = sections[i]->getType();
-    for (int j = 0; j < order; j++) {
-      if (code(j) == SECTION_RESPONSE_MZ)
-	kappa(i) += (vs[i])(j);
-      if (code(j) == SECTION_RESPONSE_VY) {
-	gamma(i) += (vs[i])(j);
-	isGamma = true;
-      }
-    }
-  }
-  isGamma = CSBDI && isGamma;
-
-  double wi[maxNumSections];
-  Vector w(wi, numSections);
-  double wpi[maxNumSections];
-  Vector wp(wpi, numSections);
-  wp.Zero();
-  this->computew(w, wp, pts, kappa, gamma);
-
-  Matrix Ginv(numSections, numSections);
-  this->getGinv(numSections, pts, Ginv);
-
-  Matrix ls(numSections, numSections);
-  Matrix Hk(numSections, numSections);
-  this->getHk(numSections, pts, Hk);
-  ls.addMatrixProduct(0.0, Hk, Ginv, 1.0);
-  
-  Matrix lsg(numSections, numSections);
-  Matrix Hg(numSections, numSections);
-  this->getHg(numSections, pts, Hg);
-  lsg.addMatrixProduct(0.0, Hg, Ginv, 1.0);
-  
-  Matrix lskp(numSections, numSections);
-  Matrix Hkp(numSections, numSections);
-  this->getHkp(numSections, pts, Hkp);
-  lskp.addMatrixProduct(0.0, Hkp, Ginv, 1.0);
-  
-  Matrix lsgp(numSections, numSections);
-  Matrix Hgp(numSections, numSections);
-  this->getHgp(numSections, pts, Hgp);
-  lsgp.addMatrixProduct(0.0, Hgp, Ginv, 1.0);
-
-  Matrix dwidq(2*numSections,NEBD);
-  this->computedwdq(dwidq, Se, w, wp, ls, lsg, lskp, lsgp);
-
-  double dwidh[2*maxNumSections];
-  this->computedwdh(dwidh, gradNumber, Se);
-
-  // Loop over integration points
-  for (int i = 0; i < numSections; i++) {
-
-    int order = sections[i]->getOrder();
-    const ID &code = sections[i]->getType();
-    
-    double xL  = pts[i];
-    double xL1 = xL-1.0;
-
-    double dxLdh  = dptsdh[i];// - xL/L*dLdh;    
-
-    Vector ds(workArea, order);
-    ds.Zero();
-
-    // Add sensitivity wrt element loads
-    if (numEleLoads > 0) {
-      this->computeSectionForceSensitivity(ds, i, gradNumber);
-    }
-
-    int j;
-    for (j = 0; j < order; j++) {
-      switch(code(j)) {
-      case SECTION_RESPONSE_P:
-	ds(j) += dqdh(0);
-	break;
-      case SECTION_RESPONSE_MZ:
-	ds(j) += xL1*dqdh(1) + xL*dqdh(2);
-	ds(j) += wi[i]*dqdh(0);
-	break;
-      case SECTION_RESPONSE_VY:
-	ds(j) -= oneOverL*(dqdh(1)+dqdh(2));
-	ds(j) -= wpi[i]*dqdh(0);
-	break;
-      default:
-	break;
-      }
-    }
-
-    const Vector &dsdh = sections[i]->getStressResultantSensitivity(gradNumber,true);
-    ds -= dsdh;
-
-    for (j = 0; j < order; j++) {
-      switch (code(j)) {
-      case SECTION_RESPONSE_MZ:
-	ds(j) += dxLdh*(Se(1)+Se(2));
-        ds(j) += (dwidq(i,0)*dqdh(0)+dwidq(i,1)*dqdh(1)+dwidq(i,2)*dqdh(2) + dwidh[i])*Se(0);
-	break;
-      case SECTION_RESPONSE_VY:
-	ds(j) -= d1oLdh*(Se(1)+Se(2));
-        ds(j) -= (dwidq(i+numSections,0)*dqdh(0)+dwidq(i+numSections,1)*dqdh(1)+dwidq(i+numSections,2)*dqdh(2) + dwidh[i+numSections])*Se(0);
-	break;
-      default:
-	break;
-      }
-    }
-
-    Vector de(&workArea[order], order);
-    const Matrix &fs = sections[i]->getSectionFlexibility();
-    de.addMatrixVector(0.0, fs, ds, 1.0);
-
+    Vector de(&dedh(order*i), order);
     err += sections[i]->commitSensitivity(de, gradNumber, numGrads);
   }
-
   return err;
 }
 
+// Ladruno #1698: 0 where the transformation has none. It says so itself, and returns a vector of another size.
+const Vector &
+ForceBeamColumnCBDI3d::basicDisplSensitivity(int gradNumber)
+{
+  static Vector dvdh(NEBD);
+  const Vector &given = crdTransf->getBasicDisplSensitivity(gradNumber);
+  if (given.Size() == NEBD)
+    dvdh = given;
+  else
+    dvdh.Zero();
+  return dvdh;
+}
+
+// at fixed basic deformations
 const Vector &
 ForceBeamColumnCBDI3d::computedqdh(int gradNumber)
 {
-  //opserr << "FBC2d::computedqdh " << gradNumber << endln;
-
-  double L = crdTransf->getInitialLength();
-  double oneOverL = 1.0/L;
-  
-  double pts[maxNumSections];
-  beamIntegr->getSectionLocations(numSections, L, pts);
-  
-  double wts[maxNumSections];
-  beamIntegr->getSectionWeights(numSections, L, wts);
-
-  double dLdh = crdTransf->getdLdh();
-
-  double dptsdh[maxNumSections];
-  beamIntegr->getLocationsDeriv(numSections, L, dLdh, dptsdh);
-
-  double dwtsdh[maxNumSections];
-  beamIntegr->getWeightsDeriv(numSections, L, dLdh, dwtsdh);
-
-  double d1oLdh = crdTransf->getd1overLdh();
-
-  static Vector dvdh(NEBD);
-  dvdh.Zero();
-
-  Vector kappa(numSections);
-  Vector gamma(numSections);
-  for (int i = 0; i < numSections; i++) {
-    int order = sections[i]->getOrder();
-    const ID &code = sections[i]->getType();
-    for (int j = 0; j < order; j++) {
-      if (code(j) == SECTION_RESPONSE_MZ)
-	kappa(i) += (vs[i])(j);
-      if (code(j) == SECTION_RESPONSE_VY)
-	gamma(i) += (vs[i])(j);
-    }
-  }
-
-  double wi[maxNumSections];
-  Vector w(wi, numSections);
-  double wpi[maxNumSections];
-  Vector wp(wpi, numSections);
-  wp.Zero();
-  this->computew(w, wp, pts, kappa, gamma);
-
-  Matrix Ginv(numSections, numSections);
-  this->getGinv(numSections, pts, Ginv);
-
-  double dwidh[2*maxNumSections];
-  this->computedwdh(dwidh, gradNumber, Se);
-
-  // Loop over the integration points
-  for (int i = 0; i < numSections; i++) {
-
-    int order = sections[i]->getOrder();
-    const ID &code = sections[i]->getType();
-    
-    double xL  = pts[i];
-    double xL1 = xL-1.0;
-    double wtL = wts[i]*L;
-    
-    double dxLdh  = dptsdh[i];// - xL/L*dLdh;
-    double dwtLdh = wts[i]*dLdh + dwtsdh[i]*L;
-
-    //opserr << dptsdh[i] << ' ' << dwtsdh[i] << endln;
-
-    // Get section stress resultant gradient
-    Vector dsdh(&workArea[order], order);
-    dsdh = sections[i]->getStressResultantSensitivity(gradNumber,true);
-    //opserr << "FBC2d::dqdh -- " << gradNumber << ' ' << dsdh;
-    
-    Vector dspdh(&workArea[2*order], order);
-    dspdh.Zero();
-    // Add sensitivity wrt element loads
-    if (numEleLoads > 0) {
-      this->computeSectionForceSensitivity(dspdh, i, gradNumber);
-      //opserr << "FBC2d::dspdh -- " << i << ' ' << dsdh;
-    }
-    dsdh.addVector(1.0, dspdh, -1.0);
-
-    int j;
-    for (j = 0; j < order; j++) {
-      switch (code(j)) {
-      case SECTION_RESPONSE_MZ:
-	dsdh(j) -= dxLdh*(Se(1)+Se(2));
-	//dsdh(j) += ti[i]*dxLdh*Se(0);
-	dsdh(j) -= dwidh[i]*Se(0);
-	//dsdh(j) += (2*wi[i]*oneOverL)*Se(0)*dLdh;
-	break;
-      case SECTION_RESPONSE_VY:
-	dsdh(j) += d1oLdh*(Se(1)+Se(2));
-	dsdh(j) += dwidh[i+numSections]*Se(0);
-	break;
-      default:
-	break;
-      }
-    }
-
-    Vector dedh(workArea, order);
-    const Matrix &fs = sections[i]->getSectionFlexibility();
-    dedh.addMatrixVector(0.0, fs, dsdh, 1.0);
-
-    for (j = 0; j < order; j++) {
-      double dei = dedh(j)*wtL;
-      switch(code(j)) {
-      case SECTION_RESPONSE_P:
-	dvdh(0) += dei; 
-	break;
-      case SECTION_RESPONSE_MZ:
-	dvdh(1) += xL1*dei; 
-	dvdh(2) += xL*dei;
-	dvdh(0) += 0.5*wi[i]*dei;
-	break;
-      case SECTION_RESPONSE_VY:
-	dei = oneOverL*dei;
-	dvdh(1) -= dei;
-	dvdh(2) -= dei;
-	dvdh(0) -= 0.5*wpi[i]*dei;
-      default:
-	break;
-      }
-    }
-
-    const Vector &e = vs[i];
-    for (j = 0; j < order; j++) {
-      switch(code(j)) {
-      case SECTION_RESPONSE_P:
-	dvdh(0) -= e(j)*dwtLdh;
-	break;
-      case SECTION_RESPONSE_MZ:
-	dvdh(1) -= xL1*e(j)*dwtLdh;
-	dvdh(2) -= xL*e(j)*dwtLdh;
-	dvdh(0) -= 0.5*wi[i]*e(j)*dwtLdh;
-	
-	dvdh(1) -= dxLdh*e(j)*wtL;
-	dvdh(2) -= dxLdh*e(j)*wtL;
-	//dvdh(0) += 0.5*ti[i]*dxLdh*e(j)*wtL;
-	dvdh(0) -= 0.5*dwidh[i]*e(j)*wtL;
-
-	//dvdh(0) += (wi[i]*oneOverL)*dLdh*e(j)*wtL;
-	break;
-      case SECTION_RESPONSE_VY:
-	dvdh(1) += oneOverL*e(j)*dwtLdh;
-	dvdh(2) += oneOverL*e(j)*dwtLdh;
-	dvdh(0) += 0.5*wpi[i]*e(j)*dwtLdh;
-
-	dvdh(1) += d1oLdh*e(j)*wtL;
-	dvdh(2) += d1oLdh*e(j)*wtL;
-	dvdh(0) += 0.5*dwidh[i+numSections]*e(j)*wtL;
-	break;
-      default:
-	break;
-      }
-    }
-  }
-
-  static Matrix dfedh(6,6);
-  dfedh.Zero();
-
-  //opserr << "dfedh: " << dfedh << endln;
-
-  static Vector dqdh(3);
-  dqdh.addMatrixVector(0.0, kv, dvdh, 1.0);
-  
-  //opserr << "dqdh: " << dqdh << endln;
-
+  // Ladruno #1698
+  static Vector dqdh(NEBD);
+  const int N = sections[0]->getOrder()*numSections;
+  Vector dvdh(NEBD), dedh(N), dsdh(N);
+  this->solveSensitivity(gradNumber, dvdh, dqdh, dedh, dsdh);
   return dqdh;
+}
+
+int
+ForceBeamColumnCBDI3d::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)   // Ladruno #1698
+{
+  return ladrunoForceBeamLoadSensitivity(theLoad, true);
 }
 
 const Matrix&

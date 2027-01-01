@@ -157,6 +157,10 @@ Classify every term by *how it fails today*, because the fix differs:
 
 ### The decisive absorbing-boundary finding
 
+> Corrected by WP-1646 (log entry of 2026-12-31): the node-velocity damping force did **not** reach the
+> residual, so `DW` was no radiated power then. It does now, and the injection is the element load
+> `−C·v_gnd`, not a stale member. The conclusion holds: the injection sits in `IE` and has its own channel.
+
 `LysmerTriangle::getDamp()` returns the real dashpot `C = diag(ρV_s, ρV_s, ρV_p)`
 (transformed) — so the recorder's `DW = ∫ vᵀC v dt`, dotted with **node**
 velocities, **does** capture radiated energy (the node-velocity damping force

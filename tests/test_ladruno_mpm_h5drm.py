@@ -139,9 +139,9 @@ def test_a_seam_carries_the_motion_to_the_particles(ops, motion):
 
 @pytest.mark.parametrize("loose", [FAR, NEAR], ids=["far", "near"])
 def test_particles_that_touch_nothing_stay_at_rest(ops, motion, loose):
-    """The pattern takes the elements by the distance of their nodes to its stations, and took those of the particles too.
-    The near body went with the soil and no message came. Its cell reaches into the box, so a rule on the geometry of an
-    element (#1647) takes it too: only the line that leaves out the elements of an MPM host keeps it at rest."""
+    """The pattern takes the elements of the bodies that are joined to its layer (#1647). The near body touches nothing, but
+    its cell reaches into the box and holds a station, so that rule on joined bodies takes it too: only the line that
+    leaves out the elements of an MPM host keeps it at rest. Without that line it went with the soil, without a message."""
     _ground(ops, loose=loose)
     _drm(ops, motion)
     _analysis(ops)

@@ -35,9 +35,11 @@ implementation.
 
 > **Upstream, not fork-authored.** These three elements are stock OpenSees
 > (`LysmerTriangle` by J. A. Abell, UANDES; the two `ASDAbsorbingBoundary*` by
-> M. Petracca & G. Camata, ASDEA). Nothing here is Ladruno-only — but the SSI /
-> explicit-dynamics work on this fork leans on them, and apeGmsh must generate
-> them, so they get the same deep treatment as a fork feature.
+> M. Petracca & G. Camata, ASDEA). The SSI / explicit-dynamics work on this fork
+> leans on them, and apeGmsh must generate them, so they get the same deep treatment
+> as a fork feature. The fork repaired two of them: `LysmerTriangle` absorbs since
+> #1678 (§4.6), and `ASDAbsorbingBoundary3D` keeps its `-fz` series through a
+> `restore` since #1676 (§6.5).
 
 ---
 
@@ -69,9 +71,9 @@ bare Lysmer dashpot (mechanism 3 against a *fixed* reference) cannot do that; it
 eats the free-field too, which is why a bare dashpot needs the input re-injected as
 a force and is exact only at normal incidence.
 
-`LysmerTriangle` *is* the bare dashpot (mechanism 3 against ground, + an optional
-gravity-hold spring). It is lighter, triangular, and meant for explicit dynamics,
-**but as coded it does not absorb: do not use it until #1646 is fixed (§4.6)**. The
+`LysmerTriangle` *is* the bare dashpot (mechanism 3 against a far end that is at rest or
+moves with the input of §4.6, + an optional gravity-hold spring). It is lighter and
+triangular, and since #1678 it absorbs with implicit and explicit integrators. The
 ASD elements are the production free-field boundary.
 
 **Mental model for a complete model:**
@@ -163,7 +165,9 @@ half-space, and the base first moves by `2Z/(Z + Z_s) · v_inc`.
 The corollary: **feed the incident velocity, which is the outcrop velocity ÷ 2**. Not
 the full outcrop, not an acceleration, and not a within record: that one already
 contains the down-going wave, so it belongs on a rigid base (imposed motion), or it has
-to be deconvolved first.
+to be deconvolved first. This is the series of the ASD elements, which put the factor 2 in
+themselves. The loader of `LysmerTriangle` does not: its series is `v_g = 2 · v_inc`, the
+outcrop velocity itself (§4.6).
 
 ### 2.4 Static stage (gravity)
 
@@ -206,18 +210,24 @@ surface. Provides only a **damping** matrix (and an optional gravity-hold spring
 ```tcl
 element LysmerTriangle $eleTag $iNode $jNode $kNode  $rho $Vp $Vs  <$length> <$stage>
 ```
-([parser, LysmerTriangle.cpp:67](SRC/element/absorbentBoundaries/LysmerTriangle.cpp))
+([parser, LysmerTriangle.cpp:59](SRC/element/absorbentBoundaries/LysmerTriangle.cpp))
 
 | arg | meaning |
 |---|---|
 | `$rho` | mass density of the adjacent soil |
 | `$Vp`, `$Vs` | P- and S-wave velocities of the adjacent soil |
 | `$length` *(opt)* | explicit length scale for the gravity-hold spring; if `0`/omitted the element uses the average side length |
-| `$stage` *(opt, default 0)* | operating mode, **set at construction** (not switchable live) |
+| `$stage` *(opt, default 0)* | operating mode at the start: 0, 1, 2 or 3, anything else is refused. It can change in a run with `setParameter` (§4.5) |
+
+**The three nodes need 3 DOF.** With 4 or 6 DOF (u-p soil, shells) the element gives a warning and no
+analysis runs. Give it nodes of its own with 3 DOF at the same places and tie them:
+`equalDOF $soilNode $newNode 1 2 3`. A warning also comes for values that no soil has (`rho` or `Vs` not
+above 0, `Vp` not above 1.155 `Vs`, a negative length), most often `Vp` and `Vs` in the wrong order,
+and for a triangle without area. The element is made all the same, so read the messages (#1678).
 
 ### 4.2 Geometry (the local triad)
 
-[`UpdateBase`, line 264](SRC/element/absorbentBoundaries/LysmerTriangle.cpp) builds
+[`UpdateBase`, line 361](SRC/element/absorbentBoundaries/LysmerTriangle.cpp) builds
 an orthonormal triad from the facet edges `g1 = x_j−x_i`, `g2 = x_k−x_i`:
 
 ```
@@ -225,33 +235,33 @@ n̂ = g1 × g2          (facet normal),    A = ‖g1 × g2‖ / 2   (facet area)
 t̂ = g1               (tangent-1)
 ŝ = n̂ × g1           (tangent-2)
 ```
-The constant `Bmat` (9×3 of 0.5's, set in `setDomain`) lumps the facet quantities
-equally to the three nodes.
+Each node takes one third of the facet.
 
 ### 4.3 Damping matrix (the dashpot) — stages 0/2/3
 
-[`getDamp`, line 376](SRC/element/absorbentBoundaries/LysmerTriangle.cpp):
+[`getDamp`, line 459](SRC/element/absorbentBoundaries/LysmerTriangle.cpp):
 
 ```
-C_local = diag(ρV_s, ρV_s, ρV_p)            // in (t, s, n)
-C_global = Bᵀ · ( Tᵀ C_local T · A ) · B    // rotate to global, lump to nodes
+C_node = A/3 · [ ρV_s (I − n̂ n̂ᵀ) + ρV_p n̂ n̂ᵀ ]    // 3×3 in global axes, the same block at each node
 ```
-with `T` the (t̂, ŝ, n̂) rotation. Each node receives the Lysmer dashpot scaled by
-the tributary area. That is the intention, and the standard viscous boundary; the
-matrix that the code really forms is another one (§4.6).
+This is the standard viscous boundary for any orientation of the facet: a uniform velocity
+`v` meets `A ρV_s v` in the plane and `A ρV_p v` along the normal. The block is diagonal when
+the normal is along x, y or z; on a tilted facet it couples the three directions of one node.
 
 ### 4.4 Gravity-hold spring — stages 1/2
 
-[`getTangentStiff`, line 304](SRC/element/absorbentBoundaries/LysmerTriangle.cpp):
-a **normal-direction-only** elastic spring (the two shear terms `K(0,0)`/`K(1,1)`
-are deliberately commented out):
+[`getTangentStiff`, line 421](SRC/element/absorbentBoundaries/LysmerTriangle.cpp):
+an elastic spring along the **normal only**, a third of it at each node:
 
 ```
-G = ρV_s²,   M = ρV_p²,   E = G(3M − 4G)/(M − G),   K_local(n,n) = E/L
+G = ρV_s²,   M = ρV_p²,   E = G(3M − 4G)/(M − G),   K_node = A/3 · E/L · n̂ n̂ᵀ
 ```
 `E` is just Young's modulus recovered from `G` and the constrained modulus `M`
 (since `λ = M − 2G`, `E = μ(3λ+2μ)/(λ+μ)`). The spring exists only to restrain the
-boundary in the normal direction during a static/gravity step.
+boundary in the normal direction during a static/gravity step. Its force is in the residual
+since #1678, so gravity converges, and the base settles by `W·L/(E·A)` under a weight `W`. In the
+plane of the facet it holds nothing: restrain these directions in another way, and see §4.5
+before you take the restraint away.
 
 ### 4.5 Stage semantics
 
@@ -260,46 +270,64 @@ boundary in the normal direction during a static/gravity step.
 | **0** (default) | **pure dashpot** (damping only) — the dynamic absorbing mode |
 | 1 | **pure normal spring** (gravity hold), no damping |
 | 2 | spring **and** dashpot |
-| 3 | dashpot + pass the committed spring force straight through as a reaction |
+| 3 | dashpot + the force that the spring had at the switch from stage 1 or 2, held constant |
 
-Unlike the ASD elements, `LysmerTriangle` has **no live stage switch** — you choose
-the stage at construction. The intended workflow is to build the gravity model with
-stage-1 facets, then rebuild/recreate them as stage-0 for the dynamic run (or use a
-separate gravity restraint).
+The stage can change in a run: `setParameter -val 3 -ele $tag1 $tag2 ... stage`. **After gravity at
+stage 1 go to stage 3** (or to 2, which keeps the spring), **not to 0**: stage 0 drops the
+force of the spring, and the model falls. A column of 24 m that rested on its spring sank by
+another 0.16 m in the first 0.3 s after a switch to 0, and stayed at rest after a switch to 3.
 
-### 4.6 Velocity input & a residual subtlety
+- **Stage 3 holds the normal force only.** If the base was fixed in its plane during gravity and these
+  fixes are removed for the record, put their reactions back as constant loads.
+- **With `InitialStateAnalysis`, set stage 3 before `InitialStateAnalysis off`.** `off` puts the nodes back
+  to zero, and a spring without displacement has no force left to hold. Stage 3 keeps its force
+  there, as the soil keeps its stress; `reset` drops it.
 
-The companion **`LysmerVelocityLoader`** (`eleLoad ... -type -lysmerVelocityLoader
-dir`, `dir` = 1, 2 or 3 for global x, y, z) feeds a prescribed velocity into the
-element, accumulated into `gnd_velocity` via `addLoad` and reset each `zeroLoad`. It was
-meant as the "dashpot + incident velocity" input path without full DRM.
+### 4.6 Velocity input
 
-**What the code does is something else (#1646, measured 2026-12-28).** Four things are
-wrong, and none of them gives a warning:
+The companion **`LysmerVelocityLoader`** (`eleLoad -ele $tag -type -lysmerVelocityLoader
+$dir`, `$dir` = 1, 2 or 3 for global x, y, z) moves the far end of the dashpots with the
+velocity `v_g`, the load factor of its pattern. The soil receives `C·(v_g − v)`.
 
-1. **The dashpot force is not in the residual.**
-   [`getResistingForceIncInertia`](SRC/element/absorbentBoundaries/LysmerTriangle.cpp)
-   uses `velocity = 0*v_node + gnd_velocity`. `C·v_node` reaches only the tangent
-   (`getDamp`), so an integrator that takes the damping force from the residual does not
-   see the dashpot. Reflection of a shear pulse at the foot of an elastic column with
-   ν = 0.25 (+1 = free base, 0 = absorbed, −1 = fixed; the −0.30 becomes −0.45 at ν = 0.45):
+**Give `v_g = 2·v_inc`, the outcrop motion.** An incident wave puts `2·ρV·v_inc − ρV·v` on
+the base (§2.3), and the loader does not add the factor 2, as the ASD elements do with their
+`-fx/-fy/-fz`. With `v_inc` alone the surface moves by half of what it should. `dir` is one
+global direction; for more components use one pattern each.
 
-   | integrator | `LysmerTriangle`, stage 0 | `ASDAbsorbingBoundary3D "B"`, stage 1 |
-   |---|---|---|
-   | Newmark, converged; CentralDifferenceLadruno; ExplicitBathe; ExplicitDifference | **+1.00** | 0.00 |
-   | Newmark with `algorithm Linear` | **−0.30** | 0.00 |
-   | CentralDifference | **−0.98** | 0.00 |
+**The two elements side by side.** The stage numbers do not mean the same: stage 1 holds the soil in
+one element and absorbs in the other.
 
-2. **The matrix mixes the directions.** `addMatrixTripleProduct` forms `Tᵀ·B·T` and needs
-   a 3×9 `T`; `Bmat` is 9×3. Node 1 gets the x row, node 2 the y row and node 3 the z row,
-   each spread over x, y and z.
-3. **The loader pushes the wrong way, and once.** `C·v_gnd` is returned as a *resisting*
-   force, so the soil receives `−C·v_gnd`. An incident wave needs `+2·ρV·v_inc` (§2.3).
-4. **The nodes share the facet wrongly.** `Bmat` holds 0.5 at each of the three nodes, where
-   the mean over a triangle needs 1/3. With the index order of item 2 put right, the dashpot
-   would still be 2.25 times too strong, and the foot would reflect −0.38.
+| | `LysmerTriangle` | `ASDAbsorbingBoundary2D/3D`, bottom face |
+|---|---|---|
+| Input | `-lysmerVelocityLoader`, `v_g = 2·v_inc` (the outcrop velocity) | `-fx/-fy/-fz`, `v_inc` (the outcrop velocity ÷ 2) |
+| Stage for gravity | 1; the plane of the facet needs its own restraint | 0 |
+| Stage for the record | 3 after gravity, 0 without gravity | 1 |
 
-Until #1646 is fixed, use an ASD bottom face for the input and for the absorption.
+**Where the forces are.** `C·v`, with the trial velocity, is in
+[`getResistingForceIncInertia`, line 557](SRC/element/absorbentBoundaries/LysmerTriangle.cpp),
+and `−C·v_g` is an element load in `getResistingForce`. The `EnergyBalance` recorder books the
+radiation in `DW` and with `-v2` the input in `E_inject`.
+
+Reflection of a pulse 12 m long in a column of 40 bricks of 1 m (+1 = a free base, −1 = a fixed one; #1678):
+
+| integrator | S | P |
+|---|---|---|
+| Newmark (Newton or `algorithm Linear`), HHT, GeneralizedAlpha, LadrunoHHT | −0.015 | +0.013 |
+| TRBDF2 | −0.013 | −0.012 |
+| CentralDifference | −0.015 | −0.013 |
+| CentralDifferenceLadruno, ExplicitDifference | −0.018 | −0.031 |
+| ExplicitBathe | −0.016 | −0.015 |
+
+Two integrators are exceptions, with any dashpot and not only with this element: `HHTExplicit` sends
+back 0.38 of the P pulse at this step (0.03 at a quarter of it), and `HHT_TP` gives a wrong motion.
+
+**Explicit runs need a smaller step.** In a column of 1 m bricks the dashpot lowers the limit
+to 0.71 of the one without it under `CentralDifferenceLadruno` and `ExplicitDifference`, and to
+0.45 under `ExplicitBathe` (#1678). `criticalTimeStep` does not see this (#946).
+
+**Builds before #1678** absorbed nothing in converged and in explicit runs, mixed x, y and z
+in the matrix, and pushed the soil the other way. A record that was turned round to make up for
+that sign must be turned back.
 
 ---
 
@@ -518,6 +546,10 @@ f = { 2·as·v_x, 2·as·v_y, 2·ap·v_z }    // X,Y horizontal→S ; Z vertical
 distributed to the top (soil-side) nodes with the side/edge/corner multiplicity
 matching §6.2.
 
+On a build before #1676 do not go on after a `restore` with `-fz`: the z input was then the record of
+`-fy`, without a message, and with `-fz` alone the restore failed. The database itself is right, so a
+newer build can read it.
+
 ---
 
 ## 7. Operational architecture — how to actually drive them
@@ -592,14 +624,13 @@ soil's.
 
 ### 7.5 Explicit dynamics
 
-`LysmerTriangle` stage-0 was meant to supply the simple dashpot for central
-difference, but as coded it absorbs nothing with the fork's explicit integrators (§4.6,
-#1646). `ASDAbsorbingBoundary*` supplies coupling (non-diagonal) `M`/`C`/`K` and a
-non-symmetric tangent at the boundary ring, but it carries its dashpot force in the
-residual: its bottom face absorbed the pulse of §4.6 with every explicit integrator
-tried. For
-the fork's explicit integrators see [[project_robust_central_difference]]; remember
-**damping shrinks `dt_cr`** in explicit schemes.
+`LysmerTriangle` at stage 0 or 3 is the simple dashpot for explicit runs: since #1678 its
+force is in the residual, so it absorbs with the fork's explicit integrators, also under
+`system Diagonal`, and its effect on the stable step is in §4.6. `ASDAbsorbingBoundary*`
+supplies coupling (non-diagonal) `M`/`C`/`K` and a non-symmetric tangent at the boundary
+ring, but it too carries its dashpot force in the residual: its bottom face absorbed a shear
+pulse with every explicit integrator tried. For the fork's explicit integrators see
+[[project_robust_central_difference]]; remember **damping shrinks `dt_cr`** in explicit schemes.
 
 ---
 
@@ -607,9 +638,10 @@ the fork's explicit integrators see [[project_robust_central_difference]]; remem
 
 1. **The free-field column needs its own Rayleigh damping** (§7.3). The single most
    overlooked detail — without it the boundary free-field is undamped.
-2. **Input is *velocity*, and the incident motion = outcrop ÷ 2** (§7.2). Feeding
+2. **Input is *velocity*, and for the ASD elements the incident motion = outcrop ÷ 2** (§7.2). Feeding
    acceleration is wrong by a derivative, the full outcrop by a factor of 2, and a within
-   record by the down-going wave that it already contains (§2.3).
+   record by the down-going wave that it already contains (§2.3). The loader of `LysmerTriangle`
+   takes the outcrop velocity itself (§4.6).
 3. **One element per ghost brick, combined `btype` at edges/corners** (§6.2). The
    element does tributary weighting; overlapping elements double-count.
 4. **Boundaries must be axis-aligned.** Sizes are coordinate differences; 3D
@@ -619,8 +651,8 @@ the fork's explicit integrators see [[project_robust_central_difference]]; remem
 6. **`btype` orients the element** — get `"L"/"R"/"B"/"F"/"K"` (and the corner
    combination) wrong and the dashpots/free-field silently mis-orient.
 7. **Non-symmetric, penalty tangent** (§7.4) — solver-aware.
-8. **`LysmerTriangle` has no live stage switch** and **no mass** — gravity vs.
-   dynamic is a construction-time choice, and inertia must come from the soil.
+8. **`LysmerTriangle` goes from stage 1 to stage 3 after gravity, not to 0** (§4.5). It has
+   **no mass**: inertia must come from the soil.
 9. **Latent `/3.0` centroid in 3D `handleDistortion`** (§6.4) — harmless (cancels in
    differences), but don't "fix" it without re-deriving; it isn't used as a true
    centroid.
@@ -844,8 +876,9 @@ property resolution. See §10.
 Every structural fact in this guide (class tags, DOF counts, the four mechanisms,
 the stage machine, the static condensation, the penalty scaling, the input
 convention) is **confirmed by direct citation** to this worktree's `SRC/`.
-**Absorption performance is runtime-verified here only for the bottom face at normal
-incidence** (item 2) — there are zero bundled end-to-end examples in the tree.
+**Absorption performance is runtime-verified only at normal incidence**: by hand for the ASD
+bottom face (item 2), and in `tests/test_wp1646_lysmer_triangle.py` for `LysmerTriangle`. There are
+zero bundled end-to-end examples in the tree.
 
 The natural empirical pin (same treatment the spring guide got,
 [[project_zerolength_spring_guide]]) is a 3-test battery against the CPython-3.12
@@ -901,4 +934,7 @@ The natural empirical pin (same treatment the spring guide got,
   "within". The within motion is incident + reflected, and it is what the base nodes do,
   not what they are given (§2.3, §5.6, §7.2, §8). Added that edge and corner bottom
   elements need the series too. Rewrote §4.6 after measuring `LysmerTriangle` and its
-  loader: as coded they do not absorb (#1646).
+  loader: as coded they did not absorb (#1646).
+- 2027-01-01 — #1646 is fixed (#1678): `LysmerTriangle` absorbs, its input is `2·v_inc`, and
+  after gravity it goes from stage 1 to stage 3. Rewrote §4.2 to §4.6, §7.5 and gotcha 8, and set the
+  two elements side by side in §4.6. The `restore` of `-fz` in 3D (#1676) is in §6.5.
