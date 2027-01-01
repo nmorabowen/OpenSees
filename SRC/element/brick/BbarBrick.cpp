@@ -1274,10 +1274,9 @@ int  BbarBrick::recvSelf (int commitTag,
 
   this->setTag(idData(24));
 
-  if (idData(0) < 0) {   // Ladruno #1464: else it stays: 0 (consistent) in a new model, its own in a live one
-    massType = 1;
+  massType = idData(0) < 0 ? 1 : 0;   // Ladruno #1464: 0 (consistent) from a database written before
+  if (massType != 0)
     idData(0) = -idData(0);
-  }
 
   // recv damping & body forces coefficients
   static Vector dData(7);

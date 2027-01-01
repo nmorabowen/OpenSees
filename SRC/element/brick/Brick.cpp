@@ -1769,8 +1769,7 @@ int  Brick::recvSelf (int commitTag,
   }
 
   this->setTag(idData(24));
-  if (idData(25) >= 2)
-    massType = 1;   // Ladruno #1464: else it stays: 0 (consistent) in a new model, its own in a live one
+  massType = idData(25) / 2;   // Ladruno #1464: 0 (consistent) from a database written before
 
   static thread_local Vector dData(7);   // Ladruno WP-192
   if (theChannel.recvVector(dataTag, commitTag, dData) < 0) {
