@@ -1048,32 +1048,33 @@ def test_r1_parallel_soe_starts_anew_without_hanging(tmp_path):
     (which hung the parallel solve). Uses a Windows Job Object (or POSIX process
     group) so a hang never leaves orphaned OpenSeesMP ranks running."""
     deck = tmp_path / "mp2_ghost.tcl"
+    out_prefix = (tmp_path / "mp2_ghost_rank").as_posix()
     deck.write_text(
-        """
+        f"""
 set np [getNP]; set pid [getPID]
 model BasicBuilder -ndm 1 -ndf 1
 set lo 1; set hi 5; set elo 1; set ehi 4
-if {$np == 2} {
-    if {$pid == 0} { set ehi 2 } else { set lo 3; set elo 3 }
-}
-for {set i $lo} {$i <= $hi} {incr i} { node $i [expr {$i - 1.0}] }
-if {$lo == 1} { fix 1 1 }
-if {$hi == 5} { fix 5 1 }
-foreach n {2 3 4} {
+if {{$np == 2}} {{
+    if {{$pid == 0}} {{ set ehi 2 }} else {{ set lo 3; set elo 3 }}
+}}
+for {{set i $lo}} {{$i <= $hi}} {{incr i}} {{ node $i [expr {{$i - 1.0}}] }}
+if {{$lo == 1}} {{ fix 1 1 }}
+if {{$hi == 5}} {{ fix 5 1 }}
+foreach n {{2 3 4}} {{
     set c 0
-    if {$np == 1} { set c 1.0 } elseif {$n >= $lo && $n <= $hi} {
-        if {$n == 2} { set c 1.0 } else { set c 0.5 }
-    }
-    if {$c > 0} { mass $n $c }
-}
+    if {{$np == 1}} {{ set c 1.0 }} elseif {{$n >= $lo && $n <= $hi}} {{
+        if {{$n == 2}} {{ set c 1.0 }} else {{ set c 0.5 }}
+    }}
+    if {{$c > 0}} {{ mass $n $c }}
+}}
 uniaxialMaterial Elastic 1 100.0
-for {set i $elo} {$i <= $ehi} {incr i} { element truss $i $i [expr {$i + 1}] 1.0 1 }
+for {{set i $elo}} {{$i <= $ehi}} {{incr i}} {{ element truss $i $i [expr {{$i + 1}}] 1.0 1 }}
 rayleigh 0.5 0.0 0.0 0.0
 timeSeries Constant 1
-pattern Plain 1 1 {
-    if {$lo == 1} { load 2 10.0 }
-    if {$lo == 3 || $np == 1} { load 4 -3.0 }
-}
+pattern Plain 1 1 {{
+    if {{$lo == 1}} {{ load 2 10.0 }}
+    if {{$lo == 3 || $np == 1}} {{ load 4 -3.0 }}
+}}
 constraints Plain
 numberer ParallelPlain
 system Mumps
@@ -1083,12 +1084,13 @@ analysis Transient
 analyze 20 0.01
 domainChange
 set rc [analyze 20 0.01]
-if {$pid == 0} {
-    puts "MP_RES $pid $rc [format %.17g [nodeDisp 2 1]]"
-} else {
-    puts "MP_RES $pid $rc [format %.17g [nodeDisp 4 1]]"
-}
-flush stdout
+set fd [open "{out_prefix}_${{pid}}.txt" w]
+if {{$pid == 0}} {{
+    puts $fd "MP_RES $pid $rc [format %.17g [nodeDisp 2 1]]"
+}} else {{
+    puts $fd "MP_RES $pid $rc [format %.17g [nodeDisp 4 1]]"
+}}
+close $fd
 barrier
 wipe
 exit
@@ -1107,11 +1109,17 @@ exit
     if timed_out:
         pytest.fail(f"OpenSeesMP hung (>30s) on empty domainChange:\n{out}")
     assert rc == 0, f"OpenSeesMP failed (rc={rc}):\n{out}"
-    lines = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("MP_RES ")]
-    assert len(lines) == 2, f"Expected 2 rank reports, got:\n{out}"
     by_rank = {}
-    for ln in lines:
-        parts = ln.split()
+    for pid in (0, 1):
+        rank_file = tmp_path / f"mp2_ghost_rank_{pid}.txt"
+        assert rank_file.exists(), f"Missing rank {pid} output file:\n{out}"
+        lines = [
+            ln.strip()
+            for ln in rank_file.read_text(encoding="utf-8").splitlines()
+            if ln.strip().startswith("MP_RES ")
+        ]
+        assert len(lines) == 1, f"Expected 1 rank {pid} report, got {lines}\n{out}"
+        parts = lines[0].split()
         by_rank[int(parts[1])] = (int(parts[2]), float(parts[3]))
     assert by_rank[0][0] == 0 and by_rank[1][0] == 0, f"Rank failed: {by_rank}"
     assert by_rank[0][1] == pytest.approx(0.068624020826193302, rel=1e-10, abs=1e-12)
@@ -1860,6 +1868,8 @@ def test_r2_opensees_mp_reset_two_ranks_mpidiagonal(tmp_path, how):
     n_repeats = 3 if how == "three_resets" else 1
     cmd_on = "InitialStateAnalysis on" if how == "isa" else ""
     cmd_off = "InitialStateAnalysis off" if how == "isa" else "reset"
+    ser_out_path = (tmp_path / f"mp_diag_{how}_ser.txt").as_posix()
+    mp_out_prefix = (tmp_path / f"mp_diag_{how}_rank").as_posix()
     deck_body = f"""
 set np [getNP]; set pid [getPID]
 model BasicBuilder -ndm 1 -ndf 1
@@ -1888,28 +1898,30 @@ if {{$np == 2}} {{ numberer ParallelPlain; system MPIDiagonal }} else {{ numbere
 algorithm Linear
 integrator CentralDifferenceLadruno
 analysis Transient -noWarnings
-proc emit_state {{pid run_idx rc nodes}} {{
+set out_file [expr {{$np == 2 ? "{mp_out_prefix}_${{pid}}.txt" : "{ser_out_path}"}}]
+set fd [open $out_file w]
+proc emit_state {{fd pid run_idx rc nodes}} {{
     set vals [list]
     foreach n $nodes {{
         lappend vals [format %.17g [nodeDisp $n 1]]
         lappend vals [format %.17g [nodeVel $n 1]]
         lappend vals [format %.17g [nodeAccel $n 1]]
     }}
-    puts "MP_DIAG $pid $run_idx $rc [join $vals {{ }}]"
+    puts $fd "MP_DIAG $pid $run_idx $rc [join $vals {{ }}]"
 }}
 if {{$np == 1}} {{ set my_nodes {{2 3 4 5}} }} elseif {{$pid == 0}} {{ set my_nodes {{2 3}} }} else {{ set my_nodes {{3 4 5}} }}
 {cmd_on}
 set rc0 [analyze 40 0.005]
-emit_state $pid 0 $rc0 $my_nodes
-if {{$rc0 != 0}} {{ exit 2 }}
+emit_state $fd $pid 0 $rc0 $my_nodes
+if {{$rc0 != 0}} {{ close $fd; exit 2 }}
 for {{set r 1}} {{$r <= {n_repeats}}} {{incr r}} {{
     {cmd_off}
     setTime 0.0
     set rc [analyze 40 0.005]
-    emit_state $pid $r $rc $my_nodes
-    if {{$rc != 0}} {{ exit [expr {{10 + $r}}] }}
+    emit_state $fd $pid $r $rc $my_nodes
+    if {{$rc != 0}} {{ close $fd; exit [expr {{10 + $r}}] }}
 }}
-flush stdout
+close $fd
 if {{$np == 2}} {{ barrier }}
 wipe
 exit
@@ -1922,17 +1934,18 @@ exit
     )
     deck_mp.write_text(deck_body, encoding="utf-8")
 
-    def _parse(text):
+    def _parse_files(paths):
         out = {}
-        for ln in text.splitlines():
-            s = ln.strip()
-            if s.startswith("MP_DIAG "):
-                parts = s.split()
-                pid = int(parts[1])
-                run_idx = int(parts[2])
-                rc = int(parts[3])
-                vals = [float(x) for x in parts[4:]]
-                out[(pid, run_idx)] = (rc, vals)
+        for p in paths:
+            for ln in Path(p).read_text(encoding="utf-8").splitlines():
+                s = ln.strip()
+                if s.startswith("MP_DIAG "):
+                    parts = s.split()
+                    pid = int(parts[1])
+                    run_idx = int(parts[2])
+                    rc = int(parts[3])
+                    vals = [float(x) for x in parts[4:]]
+                    out[(pid, run_idx)] = (rc, vals)
         return out
 
     p_ser = subprocess.run(
@@ -1945,7 +1958,7 @@ exit
     )
     ser_out = p_ser.stdout + "\n" + p_ser.stderr
     assert p_ser.returncode == 0, f"Serial Diagonal ({how}) failed:\n{ser_out}"
-    ser = _parse(ser_out)
+    ser = _parse_files([ser_out_path])
     assert len(ser) == n_repeats + 1, ser_out
     ser_rc0, ser_v0 = ser[(0, 0)]
     assert ser_rc0 == 0 and max(abs(x) for x in ser_v0) > 1.0e-3
@@ -1964,7 +1977,10 @@ exit
     if timed_out:
         pytest.fail(f"OpenSeesMP MPIDiagonal ({how}) hung (>30s):\n{out}")
     assert rc == 0, f"OpenSeesMP MPIDiagonal ({how}) failed (rc={rc}):\n{out}"
-    got = _parse(out)
+    rank_files = [tmp_path / f"mp_diag_{how}_rank_{pid}.txt" for pid in (0, 1)]
+    for rf in rank_files:
+        assert rf.exists(), f"Missing {rf}:\n{out}"
+    got = _parse_files(rank_files)
     # Rank 0 reports nodes 2, 3 (indices 0..5 of serial 2..5); rank 1 reports 3, 4, 5 (indices 3..11)
     expected_slices = {0: ser_v0[0:6], 1: ser_v0[3:12]}
     for pid in (0, 1):
