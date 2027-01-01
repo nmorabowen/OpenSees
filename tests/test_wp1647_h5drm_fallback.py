@@ -223,7 +223,7 @@ MESHES = {
     "twice as coarse": (1, 2.0, 4, 8, 0.13),
     "three times as coarse": (1, 3.0, 6, 12, 0.20),
     "1.5 times, no node of the layer matched": (1, 1.5, 4, 7.5, 0.05),
-    "finer than the stations": (2, 0.8, 2, 4.8, None),
+    "finer than the stations": (2, 0.7, 2, 4.2, None),   # stations farther than the diagonal of a brick
 }
 
 
@@ -297,23 +297,25 @@ def test_the_order_of_the_elements_does_not_matter(tmp_path, e, half):
     assert max(np.abs(loads[0][k] - loads[1][k]).max() for k in loads[0]) < 1e-12 * peak
 
 
-def _one_step(path, h):
+def _one_step(path, h, e, half):
     _write(path, 4, int(h))
     model = _Model()
-    model.soil(8, 2.0)
+    model.soil(float(half), float(e))
     model.run(path, steps=1)
     ops.wipe()
 
 
-@pytest.mark.parametrize("h", [1, 2], ids=["coarse mesh", "matched mesh"])
-def test_the_log_counts_the_elements_of_the_fallback(tmp_path, h):
+@pytest.mark.parametrize("h, e, half, count", [(1, 2.0, 8, 76), (1, 1.5, 7.5, 148), (2, 2.0, 8, 0)],
+                         ids=["coarse mesh", "no node matched", "matched mesh"])
+def test_the_log_counts_the_elements_of_the_fallback(tmp_path, h, e, half, count):
     """In a process of its own: the log goes through the buffer of std::cout."""
-    r = subprocess.run([sys.executable, __file__, str(tmp_path / "box.h5drm"), str(h)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, __file__, str(tmp_path / "box.h5drm"), str(h), str(e), str(half)],
+                       capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-2000:]
     log = r.stdout + r.stderr
-    assert "Found  76 elements on DRM boundary" in log
-    assert ("in 76 element(s) of the layer" in log) == (h == 1)
-    assert ("nearest-station fallback" in log) == (h == 1)
+    assert f"Found  {count or 76} elements on DRM boundary" in log
+    assert (f"in {count} element(s) of the layer" in log) == (count > 0)
+    assert ("nearest-station fallback" in log) == (count > 0)
 
 
 if __name__ == "__main__":
