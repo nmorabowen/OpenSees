@@ -29,6 +29,9 @@ E = 2.0 * RHO * C * C * (1.0 + NU)
 DT, STEPS, F0, PEAK = 0.005, 100, 5.0, 0.01
 XY, Z = [-6.0 + H * k for k in range(7)], [-6.0 + H * k for k in range(4)]
 DEEP = 4.0
+# particles that touch nothing. The bottom of the grid, its cells in y, the box of the body
+FAR = (-8.0, 4, (4.5, -0.5, 3.0, 5.5, 0.5, 4.0))         # 3 m above the edge of the bricks
+NEAR = (-8.5, 6, (4.0, 4.0, 0.5, 6.0, 6.0, 1.5))         # 0.5 m above a corner: its cell ends 0.5 m deep in the loaded layer
 
 
 def _wave(t, z):
@@ -66,8 +69,8 @@ def ops():
     o.wipe()
 
 
-def _ground(ops, seam=True, mode="implicit", free_body=False):
-    """The box with the particles in its hole. The tags of the nodes. seam "-free": the row ties nothing"""
+def _ground(ops, seam=True, mode="implicit", loose=None):
+    """The box with the particles in its hole. The tags of the nodes. seam "-free": the row ties nothing. loose: FAR or NEAR"""
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     ops.nDMaterial("ElasticIsotropic", 1, E, NU, RHO)
@@ -86,11 +89,14 @@ def _ground(ops, seam=True, mode="implicit", free_body=False):
                 if max(abs(x + 1.0), abs(y + 1.0)) > 2.0 or z < -DEEP:
                     n += 1
                     ops.element("stdBrick", n, *[tags[x + H * a, y + H * b, z + H * c] for a, b, c in at], 1)
-    ops.mpm("grid", 7, "-origin", -4.0, -4.0, -8.0, "-h", H, "-cells", 6, 4, 8)
+    bottom, rows, box = loose or FAR
+    ops.mpm("grid", 7, "-origin", -4.0, -4.0, bottom, "-h", H, "-cells", 6, rows, 8)
     ops.mpm("mode", mode)
     ops.mpm("body", 1, "box", -2.0, -2.0, -DEEP, 2.0, 2.0, 0.0, "-ppc", 2, "-mat", 2, "-rho", RHO)
-    if free_body:                                        # 3 m above the edge of the box
-        ops.mpm("body", 2, "box", 4.5, -0.5, 3.0, 5.5, 0.5, 4.0, "-ppc", 2, "-mat", 2, "-rho", RHO)
+    if loose:
+        ops.mpm("body", 2, "box", *box, "-ppc", 2, "-mat", 2, "-rho", RHO)
+    if loose is NEAR:                                    # `mpm analyze` asks for it: these nodes lie in the cell of the body
+        ops.mpm("seam", "under", "-nodes", *[n for (x, y, z), n in tags.items() if x > 3.9 and y > 3.9 and z > -0.1], "-free")
     if seam:                                             # one node per cell of the grid
         ops.mpm("seam", "s", "-nodes", *[n for (x, y, z), n in tags.items() if max(abs(x), abs(y)) < 2.1 and z > -4.1],
                 *([seam] if seam == "-free" else []))
@@ -131,16 +137,21 @@ def test_a_seam_carries_the_motion_to_the_particles(ops, motion):
     assert all_ > 0.1 * len(x0) * STEPS * PEAK ** 2 and (off / all_) ** 0.5 < 0.03
 
 
-def test_particles_that_touch_nothing_stay_at_rest(ops, motion):
-    """The pattern takes the elements by the distance of their nodes to its stations, and took those of the particles too."""
-    _ground(ops, free_body=True)
+@pytest.mark.parametrize("loose", [FAR, NEAR], ids=["far", "near"])
+def test_particles_that_touch_nothing_stay_at_rest(ops, motion, loose):
+    """The pattern takes the elements by the distance of their nodes to its stations, and took those of the particles too.
+    The near body went with the soil and no message came. Its cell reaches into the box, so a rule on the geometry of an
+    element (#1647) takes it too: only the line that leaves out the elements of an MPM host keeps it at rest."""
+    _ground(ops, loose=loose)
     _drm(ops, motion)
     _analysis(ops)
+    above = np.array(_l(ops.mpm("particleData", "x"))).reshape(-1, 3)[:, 2] > 0.0
     fastest = [0.0, 0.0]
     for _ in range(STEPS):
         assert ops.mpm("analyze", 1, DT) == 0
-        x, v = (np.array(_l(ops.mpm("particleData", f))).reshape(-1, 3) for f in "xv")
-        fastest = [max(m, float(abs(v[where]).max())) for m, where in zip(fastest, (x[:, 2] < 1.0, x[:, 2] > 1.0))]
+        v = np.array(_l(ops.mpm("particleData", "v"))).reshape(-1, 3)
+        fastest = [max(m, float(abs(v[where]).max())) for m, where in zip(fastest, (~above, above))]
+    print("the soil %.3f m/s, the loose particles %.1e m/s" % tuple(fastest))
     assert fastest[0] > 0.1 and fastest[1] < 1e-6, fastest    # the tolerance of the solve
 
 
