@@ -6,7 +6,7 @@ date: 2027-01-01
 table: "main"
 files: ["`CMakeLists.txt`", "`SRC/analysis/CMakeLists.txt`", "`SRC/interpreter/OpenSeesCommands.h`", "`SRC/interpreter/OpenSeesOutputCommands.cpp`", "`SRC/tcl/commands.cpp`", "`SRC/material/nD/NDMaterial.cpp`"]
 ---
-| `CMakeLists.txt` | `# Ladruno WP-237f`: mutation family `LIMIT` with its four modes (codes 29 to 32), refused with any other family and the other way round. | WP-237f [#1696](https://github.com/nmorabowen/OpenSees/pull/1696) |
+| `CMakeLists.txt` | `# Ladruno WP-237f`: mutation family `LIMIT` with its four modes (codes 33 to 36), refused with any other family and the other way round. | WP-237f [#1696](https://github.com/nmorabowen/OpenSees/pull/1696) |
 | `SRC/analysis/CMakeLists.txt` | `# Ladruno WP-237f`: `add_subdirectory(limit)`. | WP-237f [#1696](https://github.com/nmorabowen/OpenSees/pull/1696) |
 | `SRC/interpreter/OpenSeesCommands.h` | `// Ladruno WP-237f`: declares `OPS_LadrunoLimitAnalysis()` for the command table. | WP-237f [#1696](https://github.com/nmorabowen/OpenSees/pull/1696) |
 | `SRC/interpreter/OpenSeesOutputCommands.cpp` | `// Ladruno WP-237f`: `ladrunoMutation` reports family `LIMIT` and its modes. | WP-237f [#1696](https://github.com/nmorabowen/OpenSees/pull/1696) |
