@@ -383,7 +383,9 @@ past the earlier checks become fatal in `LagrangeMP_FE`/`PenaltyMP_FE::getResidu
 > If one element has two or more constrained nodes of MP constraints (a retained node does not count),
 > and these nodes have different ndf (3 and 6, 3 and 2, 4 and 3), its tangent, mass and damping were
 > wrong and changed from run to run, with return code 0. It is right since WP-1690. In an older build
-> use `Lagrange`, `Penalty` or `Auto` (not for DDM sensitivities, #1200). Numbers: quirk
+> give these nodes the same ndf, or use `Lagrange`, `Penalty` or `Auto`. The three handlers are no way
+> out for a `LadrunoRigidBody` in an implicit run (another number, return code 0, or no convergence),
+> with `system Diagonal`, or for DDM sensitivities (#1200). Numbers: quirk
 > `WP-1690-transformation-with-different-numbers-of-dofs`.
 
 ---

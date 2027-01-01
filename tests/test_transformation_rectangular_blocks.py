@@ -406,7 +406,8 @@ def deck_body_run(ops, tmp, slaves, ndf, integrator, fill=None):
 @pytest.mark.parametrize("slaves", [(3, 2), (2, 3)], ids=["3-DOF node first", "6-DOF node first"])
 @pytest.mark.parametrize("integrator", [("CentralDifferenceLadruno",), ("ExplicitBathe", 0.54), NEWMARK], ids=lambda x: x[0])
 def test_rigid_body_transient(integrator, slaves, fill, tmp_path):
-    """The same body with 6 DOFs at both nodes has square blocks only."""
+    """The same body with 6 DOFs at both nodes has square blocks only. This compares the two bodies and does not prove the number:
+    the body keeps its rotation outside the equations, and two rigid links in its place give another one (quirk WP-1690)."""
     want = _child("body_run", tmp_path, slaves=slaves, ndf=6, integrator=integrator)
     _near(_child("body_run", tmp_path, slaves=slaves, ndf=3, integrator=integrator, fill=fill), want, 1e-9, integrator[0])
 
