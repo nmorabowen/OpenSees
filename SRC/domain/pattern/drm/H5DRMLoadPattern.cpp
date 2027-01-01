@@ -672,8 +672,7 @@ void H5DRMLoadPattern::do_intitialization()
     // SECONDARY (mid-edge) nodes never take a station: they follow their parents (above).
     //
     // toBox = T^-1 turns model axes into box axes. By cofactors, not with Matrix::Invert: that would be the
-    // first LAPACK call of an explicit run, MKL would load its kernels, and with glibc every later access
-    // to a thread_local would take the slow path (each step twice as long, measured).
+    // first LAPACK call of an explicit run, and on Linux each later step then takes twice as long (#1684).
     double toBox[3][3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
     bool boxFrameOk = true;
     if (do_coordinate_transformation)
