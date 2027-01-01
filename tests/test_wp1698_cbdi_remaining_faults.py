@@ -209,3 +209,70 @@ def test_3d_yielding_in_two_planes(name, load):
         chord = w(0.0) + (w(1.0) - w(0.0)) * LOBATTO
         _equal(moments[:, plane], first + N * L ** 2 * (w(LOBATTO) - chord), rel=1e-9)
         _equal(ops.nodeDisp(1, 2 + plane), sign * (WEIGHTS * L) @ (kappa[:, plane] * (L - x)), rel=1e-9)
+
+
+# --------------------------------------------------------------------------
+# which forces a section has, and their order
+# --------------------------------------------------------------------------
+def _bent_column(name, ndm, codes, stiffness=STIFF, load=True):
+    """Tip displacements and the section forces by name, with an axial force, loads in both planes and a member load"""
+    _model(name, ndm, ((CLAMP2, FREE2) if ndm == 2 else (CLAMP3, FREE3)), lambda: _aggregate(codes, stiffness),
+           options=("-iter", 10, 1e-16))
+    tip = (-0.1 * EULER, 10.0, 2.0) if ndm == 2 else (-0.1 * EULER, 10.0, -6.0, 1.0, 1.5, 2.0)
+    ops.load(1, *tip)
+    if load:
+        _load(("-beamUniform", -8.0, 3.0) if ndm == 2 else ("-beamUniform", -8.0, 5.0, 3.0))
+    _analysis(0.25, tol=1e-7)
+    assert ops.analyze(4) == 0
+    return np.array(ops.nodeDisp(1)), {c: v for c, v in zip(codes, _sections().T)}
+
+
+ORDERS = [(2, c.split()) for c in ("P Vy Mz", "Vy P Mz", "Mz P Vy", "Mz Vy P", "Vy Mz P")]
+ORDERS += [(3, c.split()) for c in ("P Mz My T Vy Vz", "Vy Vz T My Mz P", "Mz P T Vz Vy My", "Vz Mz T Vy P My")]
+
+
+@pytest.mark.parametrize("ndm, codes", ORDERS, ids=[f"{n}d-{'-'.join(c)}" for n, c in ORDERS])
+@pytest.mark.parametrize("name", BEAMS)
+def test_any_order_of_the_section(name, ndm, codes):
+    want_tip, want = _bent_column(name, ndm, CODES[ndm])
+    tip, forces = _bent_column(name, ndm, codes)
+    _equal(tip, want_tip, rel=1e-10)
+    for code in codes:
+        _equal(forces[code], want[code], rel=1e-9)
+
+
+@pytest.mark.parametrize("missing", ["Vy", "Vz", "Vy Vz"])
+@pytest.mark.parametrize("name", BEAMS)
+def test_3d_section_without_a_shear(name, missing):
+    """As if it were rigid in that shear."""
+    rigid = dict(STIFF, **{code: 1e9 * STIFF[code] for code in missing.split()})
+    want_tip, want = _bent_column(name, 3, CODES[3], rigid)
+    codes = [c for c in CODES[3] if c not in missing.split()]
+    tip, forces = _bent_column(name, 3, codes)
+    _equal(tip, want_tip, rel=1e-7)
+    for code in codes:
+        _equal(forces[code], want[code], rel=1e-7)
+
+
+REFUSED = {
+    "another order": (2, ["P Mz Vy", "P Vy Mz"], "same forces in the same order"),
+    "one without shear": (2, ["P Mz Vy", "P Mz"], "same forces in the same order"),
+    "no moment": (2, ["P Vy", "P Vy"], "has no Mz"),
+    "no axial force": (3, ["Mz My T", "Mz My T"], "has no P"),
+    "no torque": (3, ["P Mz My", "P Mz My"], "has no T"),
+    "3-D, another order": (3, ["P Mz My T", "P My Mz T"], "same forces in the same order"),
+}
+
+
+@pytest.mark.parametrize("case", REFUSED)
+@pytest.mark.parametrize("name", BEAMS)
+def test_sections_that_do_not_fit_are_refused(name, case, capfd):
+    ndm, sections, message = REFUSED[case]
+    _model(name, ndm, (CLAMP2, FREE2) if ndm == 2 else (CLAMP3, FREE3), lambda: _aggregate(CODES[ndm]))
+    for tag, codes in enumerate(sections, 2):
+        _aggregate(codes.split(), tag=tag)
+    ops.beamIntegration("UserDefined", 2, 2, 2, 3, 0.0, 1.0, 0.5, 0.5)
+    with pytest.raises(Exception):
+        ops.element(name, 2, 0, 1, 1, 2)
+    assert message in capfd.readouterr().err
+    assert ops.getEleTags() in (1, [1], (1,))

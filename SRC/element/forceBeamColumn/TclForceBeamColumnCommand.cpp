@@ -58,6 +58,7 @@
 #include <ElasticForceBeamColumn3d.h>
 
 #include <ForceBeamColumnCBDI2d.h>
+#include <LadrunoCBDISupport.h>   // Ladruno #1698
 
 #include <LobattoBeamIntegration.h>
 #include <LegendreBeamIntegration.h>
@@ -484,6 +485,13 @@ TclModelBuilder_addForceBeamColumn(ClientData clientData, Tcl_Interp *interp,
       }
     }
 
+
+    if (ndm == 2 && (strcmp(argv[1],"forceBeamColumnCBDI") == 0 || strcmp(argv[1],"forceBeamColumnCSBDI") == 0)
+        && !ladrunoCBDISectionsFit(eleTag, nIP, ForceBeamColumnCBDI2d::maxSections(), sections, false)) {   // Ladruno #1698
+      delete beamIntegr;
+      delete [] sections;
+      return TCL_ERROR;
+    }
 
     if (ndm == 2) {
       if (strcmp(argv[1],"elasticForceBeamColumn") == 0)
@@ -1493,6 +1501,13 @@ TclModelBuilder_addForceBeamColumn(ClientData clientData, Tcl_Interp *interp,
       cMass = 1;
     }
     argi += 1;
+  }
+
+  if (ndm == 2 && (strcmp(argv[1],"forceBeamColumnCBDI") == 0 || strcmp(argv[1],"forceBeamColumnCSBDI") == 0)
+      && !ladrunoCBDISectionsFit(eleTag, numSections, ForceBeamColumnCBDI2d::maxSections(), sections, false)) {   // Ladruno #1698
+    delete beamIntegr;
+    delete [] sections;
+    return TCL_ERROR;
   }
 
   if (ndm == 2) {

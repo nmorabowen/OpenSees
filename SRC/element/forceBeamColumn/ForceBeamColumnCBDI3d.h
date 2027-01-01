@@ -87,6 +87,7 @@ class ForceBeamColumnCBDI3d: public Element
   ~ForceBeamColumnCBDI3d();
   
   const char *getClassType(void) const {return "ForceBeamColumnCBDI3d";};
+  static int maxSections(void) {return maxNumSections;}   // Ladruno #1698
 
   int getNumExternalNodes(void) const;
   const ID &getExternalNodes(void);

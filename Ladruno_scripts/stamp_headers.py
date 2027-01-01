@@ -65,6 +65,7 @@ GLOBS = [
     "SRC/utility/profiler/*.cpp", "SRC/utility/profiler/*.h",
     "SRC/element/LadrunoElementLoadSupport.*",   # which elements drop which elemental load
     "SRC/element/LadrunoBeamLoadSensitivity.*",   # #1674: DDM derivative of beam element loads
+    "SRC/element/forceBeamColumn/LadrunoCBDISupport.h",   # #1698: what forceBeamColumnCBDI 2-D and 3-D share
     "SRC/domain/node/RelativeMassDamping.*",   # relativeMassDamping
     "SRC/analysis/analysis/LadrunoComplexEigen.*",
     "SRC/analysis/analysis/LadrunoDampingAssembler.*",

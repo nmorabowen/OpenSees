@@ -76,6 +76,7 @@ Journal of Structural Engineering, Approved for publication, February 2007.
 #include <ElementResponse.h>
 #include <CompositeResponse.h>
 #include <ElementalLoad.h>
+#include <LadrunoCBDISupport.h>   // Ladruno #1698
 
 #include <elementAPI.h>
 
@@ -170,6 +171,11 @@ void* OPS_ForceBeamColumnCBDI3d()
 	}
     }
 
+    if (!ladrunoCBDISectionsFit(iData[0], secTags.Size(), ForceBeamColumnCBDI3d::maxSections(), sections, true)) {   // Ladruno #1698
+	delete [] sections;
+	return 0;
+    }
+
     Element *theEle =  new ForceBeamColumnCBDI3d(iData[0],iData[1],iData[2],secTags.Size(),sections,
 						 *bi,*theTransf,mass,includeShear,maxIter,tol);
     delete [] sections;
@@ -255,6 +261,11 @@ void* OPS_ForceBeamColumnCSBDI3d()
 	    delete [] sections;
 	    return 0;
 	}
+    }
+
+    if (!ladrunoCBDISectionsFit(iData[0], secTags.Size(), ForceBeamColumnCBDI3d::maxSections(), sections, true)) {   // Ladruno #1698
+	delete [] sections;
+	return 0;
     }
 
     Element *theEle =  new ForceBeamColumnCBDI3d(iData[0],iData[1],iData[2],secTags.Size(),sections,
@@ -857,6 +868,10 @@ ForceBeamColumnCBDI3d::update()
   //   and deformations. if they work and we have subdivided we apply
   //   the remaining dV.
 
+  // Ladruno #1698: a section that came in another way than by the element command
+  if (!ladrunoCBDISectionsFit(this->getTag(), numSections, maxNumSections, sections, true))
+    return -1;
+
   // Assuming all sections have same order -- MHS
   int order = sections[0]->getOrder();
   const ID& code = sections[0]->getType();
@@ -1003,31 +1018,13 @@ ForceBeamColumnCBDI3d::update()
     }
     
     kEtilde.Zero();
+    // Ladruno #1698: was with the columns next to the moment and the shear
+    ladrunoAddCBDITerms(kEtilde, code, numSections, SeTrial(0), L, ls, lsg, lskp, lsgp,
+			SECTION_RESPONSE_MZ, SECTION_RESPONSE_VY, isGamma);
+    ladrunoAddCBDITerms(kEtilde, code, numSections, SeTrial(0), L, ls, lsg, lskp, lsgp,
+			SECTION_RESPONSE_MY, SECTION_RESPONSE_VZ, isGammaz);
     for (int i = 0; i < numSections; i++) {
       int orderi = order*i;
-      for (int j = 0; j < numSections; j++) {
-        int orderj = order*j;
-	for (int k = 0; k < order; k++) {
-	  if (code(k) == SECTION_RESPONSE_MZ) {
-	    kEtilde(orderi+k,orderj+k) += ls(i,j)*L*L*SeTrial(0);
-	    if (isGamma) 
-	      kEtilde(orderi+k,orderj+k+1) += lsg(i,j)*L*SeTrial(0);
-	  }
-	  if (isGamma && code(k) == SECTION_RESPONSE_VY) {
-	    kEtilde(orderi+k,orderj+k-1) -= lskp(i,j)*L*SeTrial(0);
-	    kEtilde(orderi+k,orderj+k) -= lsgp(i,j)*SeTrial(0);
-	  }
-	  if (code(k) == SECTION_RESPONSE_MY) {
-	    kEtilde(orderi+k,orderj+k) += ls(i,j)*L*L*SeTrial(0);
-	    if (isGammaz) 
-	      kEtilde(orderi+k,orderj+k+1) += lsg(i,j)*L*SeTrial(0);
-	  }
-	  if (isGammaz && code(k) == SECTION_RESPONSE_VZ) {
-	    kEtilde(orderi+k,orderj+k-1) -= lskp(i,j)*L*SeTrial(0);
-	    kEtilde(orderi+k,orderj+k) -= lsgp(i,j)*SeTrial(0);	    
-	  }
-	}
-      }
 
       fsSubdivide[i] = sections[i]->getSectionFlexibility();
       
@@ -1076,6 +1073,11 @@ ForceBeamColumnCBDI3d::update()
     }    
 
     kEtilde.Zero();
+    // Ladruno #1698: was with the columns next to the moment and the shear
+    ladrunoAddCBDITerms(kEtilde, code, numSections, SeTrial(0), L, ls, lsg, lskp, lsgp,
+			SECTION_RESPONSE_MZ, SECTION_RESPONSE_VY, isGamma);
+    ladrunoAddCBDITerms(kEtilde, code, numSections, SeTrial(0), L, ls, lsg, lskp, lsgp,
+			SECTION_RESPONSE_MY, SECTION_RESPONSE_VZ, isGammaz);
     for (int i = 0; i < numSections; i++) {
 
       sections[i]->setTrialSectionDeformation(vsSubdivide[i]);
@@ -1114,29 +1116,6 @@ ForceBeamColumnCBDI3d::update()
       }
       
       int orderi = order*i;
-      for (int j = 0; j < numSections; j++) {
-        int orderj = order*j;
-	for (int k = 0; k < order; k++) {
-	  if (code(k) == SECTION_RESPONSE_MZ) {
-	    kEtilde(orderi+k,orderj+k) += ls(i,j)*L*L*SeTrial(0);
-	    if (isGamma)
-	      kEtilde(orderi+k,orderj+k+1) += lsg(i,j)*L*SeTrial(0);
-	  }
-	  if (isGamma && code(k) == SECTION_RESPONSE_VY) {
-	    kEtilde(orderi+k,orderj+k-1) -= lskp(i,j)*L*SeTrial(0);
-	    kEtilde(orderi+k,orderj+k) -= lsgp(i,j)*SeTrial(0);
-	  }
-	  if (code(k) == SECTION_RESPONSE_MY) {
-	    kEtilde(orderi+k,orderj+k) += ls(i,j)*L*L*SeTrial(0);
-	    if (isGammaz)
-	      kEtilde(orderi+k,orderj+k+1) += lsg(i,j)*L*SeTrial(0);
-	  }
-	  if (isGammaz && code(k) == SECTION_RESPONSE_VZ) {
-	    kEtilde(orderi+k,orderj+k-1) -= lskp(i,j)*L*SeTrial(0);
-	    kEtilde(orderi+k,orderj+k) -= lsgp(i,j)*SeTrial(0);
-	  }	  
-        }
-      }
 
       fsSubdivide[i] = sections[i]->getSectionFlexibility();
       const Matrix &ks = sections[i]->getSectionTangent();

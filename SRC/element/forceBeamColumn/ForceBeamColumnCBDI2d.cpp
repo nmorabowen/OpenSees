@@ -76,6 +76,7 @@ Journal of Structural Engineering, Approved for publication, February 2007.
 #include <ElementResponse.h>
 #include <CompositeResponse.h>
 #include <ElementalLoad.h>
+#include <LadrunoCBDISupport.h>   // Ladruno #1698
 #include <LadrunoBeamLoadSensitivity.h>   // Ladruno #1695
 
 #include <elementAPI.h>
@@ -171,6 +172,11 @@ void* OPS_ForceBeamColumnCBDI2d()
 	}
     }
 
+    if (!ladrunoCBDISectionsFit(iData[0], secTags.Size(), ForceBeamColumnCBDI2d::maxSections(), sections, false)) {   // Ladruno #1698
+	delete [] sections;
+	return 0;
+    }
+
     Element *theEle =  new ForceBeamColumnCBDI2d(iData[0],iData[1],iData[2],secTags.Size(),sections,
 						 *bi,*theTransf,mass,includeShear,maxIter,tol);
     delete [] sections;
@@ -256,6 +262,11 @@ void* OPS_ForceBeamColumnCSBDI2d()
 	    delete [] sections;
 	    return 0;
 	}
+    }
+
+    if (!ladrunoCBDISectionsFit(iData[0], secTags.Size(), ForceBeamColumnCBDI2d::maxSections(), sections, false)) {   // Ladruno #1698
+	delete [] sections;
+	return 0;
     }
 
     Element *theEle =  new ForceBeamColumnCBDI2d(iData[0],iData[1],iData[2],secTags.Size(),sections,
@@ -841,6 +852,10 @@ ForceBeamColumnCBDI2d::update()
   //   and deformations. if they work and we have subdivided we apply
   //   the remaining dV.
 
+  // Ladruno #1698: a section that came in another way than by the element command
+  if (!ladrunoCBDISectionsFit(this->getTag(), numSections, maxNumSections, sections, false))
+    return -1;
+
   // Assuming all sections have same order -- MHS
   int order = sections[0]->getOrder();
   const ID& code = sections[0]->getType();
@@ -963,22 +978,11 @@ ForceBeamColumnCBDI2d::update()
       dstilde += sLoad;   // Ladruno #1695
     
     kEtilde.Zero();
+    // Ladruno #1698: was with the columns next to the moment and the shear
+    ladrunoAddCBDITerms(kEtilde, code, numSections, SeTrial(0), L, ls, lsg, lskp, lsgp,
+			SECTION_RESPONSE_MZ, SECTION_RESPONSE_VY, isGamma);
     for (int i = 0; i < numSections; i++) {
       int orderi = order*i;
-      for (int j = 0; j < numSections; j++) {
-        int orderj = order*j;
-	for (int k = 0; k < order; k++) {
-	  if (code(k) == SECTION_RESPONSE_MZ) {
-	    kEtilde(orderi+k,orderj+k) += ls(i,j)*L*L*SeTrial(0);
-	    if (isGamma) 
-	      kEtilde(orderi+k,orderj+k+1) += lsg(i,j)*L*SeTrial(0);
-	  }
-	  if (isGamma && code(k) == SECTION_RESPONSE_VY) {
-	    kEtilde(orderi+k,orderj+k-1) -= lskp(i,j)*L*SeTrial(0);
-	    kEtilde(orderi+k,orderj+k) -= lsgp(i,j)*SeTrial(0);
-	  }
-	}
-      }
 
       fsSubdivide[i] = sections[i]->getSectionFlexibility();
 
@@ -1015,6 +1019,9 @@ ForceBeamColumnCBDI2d::update()
     }
 
     kEtilde.Zero();
+    // Ladruno #1698: was with the columns next to the moment and the shear
+    ladrunoAddCBDITerms(kEtilde, code, numSections, SeTrial(0), L, ls, lsg, lskp, lsgp,
+			SECTION_RESPONSE_MZ, SECTION_RESPONSE_VY, isGamma);
     for (int i = 0; i < numSections; i++) {
 
       sections[i]->setTrialSectionDeformation(vsSubdivide[i]);
@@ -1041,20 +1048,6 @@ ForceBeamColumnCBDI2d::update()
       }
      
       int orderi = order*i;
-      for (int j = 0; j < numSections; j++) {
-        int orderj = order*j;
-	for (int k = 0; k < order; k++) {
-	  if (code(k) == SECTION_RESPONSE_MZ) {
-	    kEtilde(orderi+k,orderj+k) += ls(i,j)*L*L*SeTrial(0);
-	    if (isGamma)
-	      kEtilde(orderi+k,orderj+k+1) += lsg(i,j)*L*SeTrial(0);
-	  }
-	  if (isGamma && code(k) == SECTION_RESPONSE_VY) {
-	    kEtilde(orderi+k,orderj+k-1) -= lskp(i,j)*L*SeTrial(0);
-	    kEtilde(orderi+k,orderj+k) -= lsgp(i,j)*SeTrial(0);
-	  }
-        }
-      }
 
       fsSubdivide[i] = sections[i]->getSectionFlexibility();
       const Matrix &ks = sections[i]->getSectionTangent();
