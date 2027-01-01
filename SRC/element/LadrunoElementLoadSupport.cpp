@@ -25,8 +25,10 @@
 
 #include <Domain.h>
 #include <Element.h>
+#include <ElementalLoad.h>
 #include <ID.h>
 #include <OPS_Globals.h>
+#include <Parameter.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -381,4 +383,33 @@ ladrunoCheckLoadSpan(Domain &theDomain, const ID &eleTags, double &aOverL, doubl
   opserr << "ERROR eleLoad - no load was added by this command. -beamUniform wants "
          << "0 <= aOverL <= bOverL <= 1, got " << span.c_str() << endln;
   return -1;
+}
+
+int
+ladrunoMoveLoad(ElementalLoad &theLoad, const char *name, double &position, double value)
+{
+  if (onMember(value)) {
+    position = value;
+    return 0;
+  }
+  char text[40];
+  std::snprintf(text, sizeof(text), "%.12g", value);
+  opserr << "ERROR updateParameter - load on element " << theLoad.getElementTag() << " in load pattern "
+         << theLoad.getLoadPatternTag() << ": " << name << " = " << text
+         << " is not on the member (0 to 1)" << endln;
+  return LADRUNO_PARAMETER_REFUSED;
+}
+
+bool
+ladrunoLoadSpanApplies(ElementalLoad &theLoad, double aOverL, double bOverL, bool carries)
+{
+  double a = aOverL, b = bOverL;
+  if (ladrunoSnapLoadSpan(a, b) == 0)
+    return true;
+  Domain *theDomain = theLoad.getDomain();
+  if (carries && theDomain != 0 && theDomain->ladrunoLoadNotApplied())
+    opserr << "ERROR load pattern " << theLoad.getLoadPatternTag() << " - the -beamUniform load on element "
+           << theLoad.getElementTag() << " cannot be applied, it wants 0 <= aOverL <= bOverL <= 1 and has "
+           << ladrunoLoadSpanText(aOverL, bOverL).c_str() << ". The analysis step fails." << endln;
+  return false;
 }

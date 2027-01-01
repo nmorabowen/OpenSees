@@ -1176,6 +1176,7 @@ Domain::clearAll(void) {
   // `wipe` into the next model would silently produce empty recorder files there.
   contactAugmenting = false;
   m_loadConstActive = false;   // Ladruno WP-209
+  ladrunoLoadMissing = false;  // Ladruno #1650
 
   // set the time back to 0.0
   currentTime = 0.0;
@@ -2148,6 +2149,7 @@ Domain::applyLoad(double timeStep)
     currentTime = timeStep;
     dT = currentTime - committedTime;
     ladrunoSetTimeStands(dT, currentTime);   // Ladruno WP-260r: see ladrunoAtCommittedState
+    ladrunoLoadMissing = false;              // Ladruno #1650
 
     //
     // first loop over nodes and elements getting them to first zero their loads
@@ -2317,6 +2319,11 @@ int
 Domain::commit(void)
 {
     ladrunoStateTags.clear();   // Ladruno #1540: also when the commit is refused or is one of the contact augmentation
+
+    if (ladrunoLoadMissing) {   // Ladruno #1650: see ladrunoLoadNotApplied; no node or element has committed yet
+      opserr << "Domain::commit() - a load could not be applied (see the error above): the step is not committed" << endln;
+      return -1;
+    }
 
     // Ladruno (ADR-310 P4b): pre-commit topology & volume check for -principal AEM faces.
     // Runs before nodes or elements commit so a refused volume leaves the model unchanged.
@@ -2497,7 +2504,9 @@ Domain::revertToLastCommit(void)
     dT = 0.0;
 
     // apply load for the last committed time
+    ladrunoLoadReported = ladrunoLoadMissing;   // Ladruno #1650
     this->applyLoad(currentTime);
+    ladrunoLoadReported = false;                // Ladruno #1650
 
     return this->update();
 }
@@ -2555,7 +2564,7 @@ Domain::update(void)
   ops_Dt = dT;
   ops_TheActiveDomain = this;
 
-  int ok = 0;
+  int ok = ladrunoLoadMissing ? -1 : 0;   // Ladruno #1650
 
   // Ladruno (40b finding 1): deep per-element-type update timing. The dominant
   // frame-lane cost (force-based interior iteration, IMK hinge Newton) runs in

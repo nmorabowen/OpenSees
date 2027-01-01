@@ -149,6 +149,7 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
     if (result >= 0) 
       currentTimeIncr += currentDt;
     else {
+      const bool loadMissing = theDom->ladrunoIsLoadMissing();   // Ladruno #1650: the revert applies the loads again
 
       // invoke the revertToLastCommit
       { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
@@ -156,7 +157,8 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
       theIntegratr->revertToLastStep();
 
       // if last dT was <= min specified the analysis FAILS - return FAILURE
-      if (currentDt <= dtMin) {
+      // Ladruno #1650: a load that cannot be applied stops it too, a shorter step does not repair the load
+      if (currentDt <= dtMin || loadMissing) {
 	opserr << "VariableTimeStepDirectIntegrationAnalysis::analyze() - ";
 	opserr << " failed at time " << theDom->getCurrentTime() << endln;
 	return result;
