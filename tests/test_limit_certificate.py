@@ -11,6 +11,7 @@ of ``python tests/limit_certificate.py conditioning``.
 Uses the standard library, numpy, scipy and pytest.
 """
 import copy
+import itertools
 import math
 from fractions import Fraction
 from pathlib import Path
@@ -3433,10 +3434,15 @@ def test_gate_takes_the_records_of_a_version_with_the_same_rules(tmp_path):
                                          ("0.3.4", ["checker_version"], ["checker_version"])):
         record = dict(feasible, checker={"name": lc.CHECKER_NAME, "version": version})
         assert lc.gate_failures(record) == alone and lc.gate_failures(record, problem=own) == with_problem
+        other = dict(record, checker={"name": "another-checker", "version": version})
+        assert lc.gate_failures(other) == [] == lc.gate_failures(other, problem=own), "the numbers are those of this checker"
+    for version in ("0.3.1", "0.3.2"):
+        bent, report = edited(low, low_method, checker={"name": "another-checker", "version": version})
+        assert lc.gate_failures(bent, "ray", report) == [] and ct.gate_admissible(bent, "ray", report)
 
 
 @pytest.mark.parametrize("formulation", [ct.LOWER_ID, ct.CONTROL_ID, "feasibility"])
-def test_an_old_record_does_not_count_for_a_problem_that_is_refused_now(formulation):
+def test_an_old_record_does_not_count_for_a_problem_that_is_refused_now(formulation, tmp_path):
     """0.3.3 (#1719): a record does not show what its problem is like. Its form is perfect here, and its problem has the alias row
     of the facet list, a tetrahedron that is curved, one that is flat, or is another one than the record names."""
     problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID if formulation == "feasibility" else formulation)
@@ -3472,6 +3478,19 @@ def test_an_old_record_does_not_count_for_a_problem_that_is_refused_now(formulat
                 == ["hash_mismatch"], "a document that only says it is"
             for junk in (3, (None, None), ({}, {}), (problem,), (other[0], None)):
                 assert lc.gate_failures(record, "ray", report, problem=junk) in (["malformed_document"], ["hash_mismatch"])
+            if method is None:
+                continue
+            # The two functions that ask the gate pass the problem on and take its answer.
+            partner = certified(*stored("vm_plate_shear", ct.CONTROL_ID if formulation == ct.LOWER_ID else ct.LOWER_ID))
+            partner = edited(partner.certificate, partner.method, problem_sha256=other[0]["problem_sha256"])
+            (low, low_report), (high, high_report) = ((record, report), partner)[:: 1 if formulation == ct.LOWER_ID else -1]
+            path = lc.write_outcome(tmp_path, result, lc.Outcome(record, report, {}))
+            for supplied, expected in ((other, code), ((problem, arrays), "hash_mismatch")):
+                for ask in (lambda: lc.bracket(low, high, low_report, high_report, problem=supplied),
+                            lambda: lc.read_gate_certificate(path, problem=supplied)):
+                    with pytest.raises(lc.Refusal) as error:
+                        ask()
+                    assert error.value.code == expected
 
 
 @pytest.mark.parametrize("change", [
@@ -5134,12 +5153,13 @@ def idle_region(problem, arrays):
     problem["regions"].append(dict(problem["regions"][0], name="idle", b1=[0.0, -1.0, 0.0]))
 
 
-def t_junction(problem, arrays):
+def t_junction(problem, arrays, turn=(0, 1, 2, 3)):
     """One tetrahedron on two: the edge from node 0 to 1 is whole above, and its mid-edge node is a vertex of both below, so
-    the plane between them is a slit that every node of it hides."""
+    the plane between them is a slit that every node of it hides. ``turn`` is the order of the corners in every element."""
     points = np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0.5, 0, 0], [0.2, 0.2, -1]])
     corners, middle, nodes, tets = [(0, 1, 2, 3), (0, 2, 4, 5), (4, 2, 1, 5)], {(0, 1): 4}, points.tolist(), []
     for tet in corners:
+        tet = [tet[i] for i in turn]
         row = list(tet)
         for a, b in ct.EDGES:
             key = tuple(sorted((tet[a], tet[b])))
@@ -5381,6 +5401,78 @@ def test_symmetry_set_lies_in_one_plane():
         assert (refusal_code(problem, arrays), refused_by_the_contract(problem, arrays)) == (code, code), (size, height, lean)
 
 
+def test_a_vertex_in_the_middle_of_an_edge_is_refused_wherever_it_stands():
+    """Amendment 7, item E: with the corners in each of the twelve orders of positive volume, the shared node takes every local
+    vertex of one element and every local edge of another."""
+    places = set()
+    for turn in itertools.permutations(range(4)):
+        if np.linalg.det(np.eye(4)[list(turn)]) < 0.0:
+            continue
+        problem, arrays = case_problem("vm_plate_shear")
+        problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+        t_junction(problem, arrays, turn)
+        ct.rehashed_problem(problem, arrays)
+        assert refused_by_the_contract(problem, arrays) == "mesh_nonconforming" == refusal_code(problem, arrays), turn
+        both = np.intersect1d(arrays["tets"][:, :4], arrays["tets"][:, 4:])
+        places |= set(np.nonzero(np.isin(arrays["tets"], both))[1].tolist())
+    assert places == set(range(10))
+
+
+def test_a_limit_of_the_geometry_is_decided_as_the_contract_decides_it():
+    """A mid-edge node one double beyond 1e-9 h, whose quotient rounds to 1e-9, and a length scale that is an integer one above the
+    limit and rounds onto it as a double: version 0.3.2 certified both, with a true value, and the contract refuses them."""
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    doc, more = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+    more["nodes"][8, 1] = 1.7320508075688774e-09
+    ct.rehashed_problem(doc, more)
+    assert refused_by_the_contract(doc, more) == "element_curved" and lc.problem_failure(doc, (doc, more)) == "curved_element"
+    offer = dict(result, problem_sha256=doc["problem_sha256"])
+    offer["result_sha256"] = ct.document_hash(offer, fields, "result_sha256")
+    assert lc.check(doc, more, offer, fields).reasons == ["curved_element"]
+    more["nodes"][8, 1] = 1.7320508075688770e-09
+    ct.rehashed_problem(doc, more)
+    assert refused_by_the_contract(doc, more) is None is lc.problem_failure(doc, (doc, more))
+    for scale, code in ((243764480361061312, None), (243764480361061313, "length_scale")):
+        doc, more = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+        more["nodes"] *= 2.0 ** 47
+        doc["length_scale"], doc["footings"][0]["x_ref"] = scale, [value * 2.0 ** 47 for value in doc["footings"][0]["x_ref"]]
+        ct.rehashed_problem(doc, more)
+        assert refused_by_the_contract(doc, more) == code == lc.problem_failure(doc, (doc, more)), scale
+
+
+def test_the_volume_of_a_sliver_is_decided_as_the_contract_decides_it():
+    """Near 1e-10 h^3 a volume has about ten digits less than its edges, so the triple product and the determinant of the contract part
+    there. The checker asks for both: it takes no sliver that the contract refuses."""
+    problem, arrays = case_problem("vm_plate_shear")
+    rng, seen = np.random.default_rng(1719), set()
+    for _ in range(300):
+        doc, more = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+        more["nodes"] = more["nodes"] @ (np.eye(3) + 0.3 * rng.random((3, 3)))
+        for _ in range(3):
+            x = more["nodes"][more["tets"][:, :4]]
+            h = np.max([np.linalg.norm(x[:, a] - x[:, b], axis=1) for a, b in ct.EDGES], axis=0)
+            more["nodes"][:, 2] *= 1e-10 / np.min(np.linalg.det(x[:, 1:] - x[:, :1]) / 6.0 / h ** 3)
+        for q, (a, b) in enumerate(ct.EDGES):
+            more["nodes"][more["tets"][:, 4 + q]] = 0.5 * (more["nodes"][more["tets"][:, a]] + more["nodes"][more["tets"][:, b]])
+        ct.rehashed_problem(doc, more)
+        theirs, ours = refused_by_the_contract(doc, more), lc.problem_failure(doc, (doc, more))
+        assert theirs is None or ours is not None, theirs
+        seen.add((theirs, ours))
+    assert ("element_degenerate", "degenerate_element") in seen and (None, None) in seen
+
+
+def test_a_lone_surrogate_is_a_malformed_document():
+    """JSON can hold half of a character pair, which has no UTF-8 form and so no hash."""
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    outcome = certified(problem, arrays, result, fields)
+    for run in (lc.check, lc.feasibility):
+        with pytest.raises(lc.Refusal) as error:
+            run(dict(problem, name="\ud800"), arrays, result, fields)
+        assert error.value.code == "malformed_document"
+    record = dict(outcome.certificate, query_id="\ud800")
+    assert lc.gate_failures(record, "ray", outcome.method) == ["method_malformed"]
+
+
 @pytest.mark.parametrize("formulation", [ct.CONTROL_ID, ct.JUMP_ID])
 def test_a_facet_row_is_a_pair_and_not_a_number(formulation):
     """#1719: [3, 3] written as [4, -1] puts the load of row 7 on facet 3 of element 4. The field below is made for that load: its
@@ -5422,12 +5514,13 @@ def test_a_facet_row_is_a_pair_and_not_a_number(formulation):
 
 def test_a_load_in_an_idle_region_is_no_load_of_a_support_query():
     """Amendment 7, item F: both bounds of a ``support`` query are certified beside a region without elements whose b1 is not
-    zero, with the values that they have without it. Version 0.3.2 refused the problem."""
-    for idle in (False, True):
+    zero, with the values that they have without it, also where the square of that b1 is no double. Version 0.3.2 refused the problem."""
+    for idle in (0.0, 1.0, 1e300):
         problem, arrays = ct.support_shear()
         problem["regions"][0]["k"] = 1.01                   # the Lower field sigma_xy = 1 clears yield and needs no repair
         if idle:
             idle_region(problem, arrays)
+            problem["regions"][-1]["b1"] = [0.0, -idle, 0.0]
         ct.validate_problem(ct._with_hash(problem, arrays), arrays)
         sigma = np.zeros((len(arrays["tets"]), 4, 6))
         sigma[..., 3] = 1.0
@@ -5438,17 +5531,19 @@ def test_a_load_in_an_idle_region_is_no_load_of_a_support_query():
         found = [certified(problem, arrays, *bound).certificate for bound in bounds]
         if not idle:
             plain = found
-    for one, two in zip(plain, found):
-        assert one["value_certified"] == two["value_certified"] and one["checks"] == two["checks"]
+        for one, two in zip(plain, found):
+            assert one["value_certified"] == two["value_certified"] and one["checks"] == two["checks"]
 
 
 @pytest.mark.parametrize("seed", [1719, 1720, 1721])
 def test_no_problem_that_the_contract_refuses_gets_a_certificate(seed):
-    """#1719: valid problems with one to three random alterations, and the answers of both programs. The one problem that only
-    the contract takes writes ``format_version`` as 0.0, which is no JSON integer."""
+    """#1719: valid problems with one to three random alterations, and the answers of both programs. Only the contract takes a
+    ``format_version`` of 0.0, which is no JSON integer, and an element whose volume, or a mid-edge node whose distance, lies
+    within the rounding of its limit: there the checker asks for the contract's expression and for its own."""
     found = altered.compare(seed, 1000)
     assert found["only the checker takes"] == [] and found["certified against the contract"] == []
-    assert all(item[2] == "format_version" and item[3]["format_version"] == 0 for item in found["only the contract takes"])
+    for label, _, ours, problem, _ in found["only the contract takes"]:
+        assert (ours == "format_version" and problem["format_version"] == 0) or (ours in ("degenerate_element", "curved_element") and "limit" in label)
     assert len(found["both take"]) > 50 and len({item[1] for item in found["both refuse"]}) > 30, "the alterations reach most rules"
 
 

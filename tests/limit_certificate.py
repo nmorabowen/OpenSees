@@ -50,9 +50,12 @@ rounding of its reader.
 Version 0.3.3 takes no problem that ``validate_problem`` refuses, and follows contract amendment 7 (interface 19.7). A row of
 ``facets`` is compared as a pair: as the number 4 e + f, the row (e + 1, f - 4) passed for (e, f), another facet was read, and
 a false bound could be certified. A node is a vertex or the mid-edge node of one edge, and ``b1`` counts as a reference load
-only in a region that has elements. What is computed for a problem that it takes is unchanged. So a record of 0.3.1 or 0.3.2
-still counts, but only together with its problem, which ``gate_failures`` and ``bracket`` then hold to the rules of this version:
-the record itself does not show whether its problem has such a fault.
+only in a region that has elements. The limits on the length scale, on a mid-edge node and on the volume of an element are decided
+with the contract's own expressions too, so that the two programs do not part by a rounding. For a problem that it takes, this
+version computes what 0.3.2 computed; 0.3.1 has the same rules and acceptance tests, but another elimination order, so its
+numbers can differ by rounding and a proof can end differently. So a record of 0.3.1 or 0.3.2 still counts, but only together with
+its problem, which ``gate_failures`` and ``bracket`` then hold to the rules of this version: the record itself does not show
+whether its problem has such a fault.
 
 Uses the standard library, numpy and scipy. ``tests/test_limit_certificate.py`` cross-checks every table held
 here against the contract test.
@@ -70,8 +73,8 @@ import scipy.sparse.linalg as spla
 
 CHECKER_NAME = "ladruno-limit-checker"
 CHECKER_VERSION = "0.3.3"
-# The versions that compute what this file computes, for every problem that this file takes: their records can count for a gate,
-# and in a bracket beside one another.
+# The versions of this checker with the rules, tolerances and acceptance tests of this file, for every problem that this file takes:
+# their records can count for a gate, and in a bracket beside one another.
 VERSIONS_WITH_THESE_RULES = ("0.3.1", "0.3.2", CHECKER_VERSION)
 # Those of them that took problems which this file refuses (#1719): their records count only together with their problem.
 VERSIONS_THAT_NEED_THE_PROBLEM = ("0.3.1", "0.3.2")
@@ -650,7 +653,8 @@ class Model:
             self.l_ref = float(np.linalg.norm(self.nodes.max(axis=0) - self.nodes.min(axis=0)))
             _require(_in_range(self.l_ref), "value_range", f"L_ref {self.l_ref}")
             ratio = TOLERANCES["TOL_LENGTH_RATIO"]
-            _require(self.l_ref / ratio <= self.ell <= ratio * self.l_ref, "length_scale", "not comparable with L_ref")
+            # The number of the document itself: a large JSON integer can round onto the limit as a double.
+            _require(self.l_ref / ratio <= self.problem["length_scale"] <= ratio * self.l_ref, "length_scale", "not comparable with L_ref")
             for q in range(self.n_footings):
                 arm = float(np.max(np.linalg.norm(self.nodes - self.x_ref[q], axis=1)))
                 _require(arm <= ratio * self.l_ref, "footing_x_ref", "a lever arm beyond the reach of the body")
@@ -673,14 +677,16 @@ class Model:
             self.h = lengths.max(axis=1)
             cube = self.h ** 3
             self.volume = np.einsum("ei,ei->e", x[:, 1] - x[:, 0], np.cross(x[:, 2] - x[:, 0], x[:, 3] - x[:, 0])) / 6.0
+            again = np.linalg.det(x[:, 1:4] - x[:, :1]) / 6.0      # as the contract evaluates it: a sliver passes both or neither
             normal = cross / twice[:, :, None]
             good = (np.isfinite(self.volume) & np.isfinite(cube) & (self.volume > 0.0) & (self.volume >= t["TOL_GEOM_VOLUME"] * cube)
+                    & (again > 0.0) & (again >= t["TOL_GEOM_VOLUME"] * cube)
                     & (self.h >= t["TOL_RANGE_MIN"] * self.l_ref))
             good &= np.all(np.isfinite(twice) & (twice > 0.0)
                            & (np.abs(np.linalg.norm(normal, axis=2) - 1.0) <= t["TOL_GEOM_NORMAL"]), axis=1)     # NaN fails too
         self.degenerate = not bool(np.all(good))
         if self.degenerate:
-            self.straightness = None
+            self.straightness, self.straight = None, False
             return
         self.area = 0.5 * twice
         self.normal = normal
@@ -690,6 +696,9 @@ class Model:
         mid = 0.5 * (x[:, edge[:, 0]] + x[:, edge[:, 1]])
         offset = np.linalg.norm(self.nodes[self.tets[:, 4:]] - mid, axis=2)
         self.straightness = float(np.max(offset / self.h[:, None]))
+        # The contract tests the product and a certificate records the quotient, and the two can round to both sides of the limit.
+        limit = t["TOL_GEOM_STRAIGHT"]
+        self.straight = self.straightness <= limit and bool(np.all(offset <= limit * self.h[:, None]))
         self.x10 = np.concatenate([x, mid], axis=1)       # affine geometry: mid-edge nodes at chord midpoints
         self.facet_h = np.stack([np.max(np.stack([np.linalg.norm(x[:, v[i]] - x[:, v[j]], axis=1)
                                                   for i, j in FACET_EDGES]), axis=0) for v in FACET_VERTICES], axis=1)
@@ -3102,7 +3111,8 @@ def _reference_stress(model, query, value, sigma=None, resultant=None):
     load = abs(value) if query.is_ray else 0.0
     terms = [float(np.max(model.region_k)), float(np.max(np.abs(model.t0), initial=0.0)),
              load * float(np.max(np.abs(model.t1), initial=0.0)),
-             model.l_ref * float(np.max(np.linalg.norm(model.region_b0, axis=1) + load * np.linalg.norm(model.region_b1, axis=1)))]
+             model.l_ref * float(np.max(np.linalg.norm(model.region_b0, axis=1)
+                                        + (load * np.linalg.norm(model.region_b1, axis=1) if query.is_ray else 0.0)))]
     if sigma is not None:
         terms.append(float(np.max(np.abs(sigma), initial=0.0)))
     if model.n_footings:
@@ -3356,7 +3366,7 @@ def method_failures(certificate, method, result_arrays=None):
     """
     try:
         return _method_failures(certificate, method, result_arrays)
-    except (TypeError, KeyError, AttributeError, OverflowError):
+    except (TypeError, KeyError, AttributeError, UnicodeEncodeError, OverflowError):
         return ["method_malformed"]
 
 
@@ -3774,7 +3784,7 @@ def certificate_form_failures(document, query_form=None):
         }
         failures = [key for key, passed in tests.items() if not passed]
         return failures + (certified_check_failures(document, query_form) if certified and not failures else [])
-    except (TypeError, KeyError, AttributeError, OverflowError):
+    except (TypeError, KeyError, AttributeError, UnicodeEncodeError, OverflowError):
         return ["certificate_malformed"]
 
 
@@ -3810,7 +3820,7 @@ def feasibility_form_failures(record):
             "feasibility_verdict": record["status"] != "formulation_feasible" or feasible,
         }
         return [key for key, passed in tests.items() if not passed]
-    except (TypeError, KeyError, AttributeError, OverflowError, ZeroDivisionError):
+    except (TypeError, KeyError, AttributeError, UnicodeEncodeError, OverflowError, ZeroDivisionError):
         return ["feasibility_malformed"]
 
 
@@ -3839,7 +3849,7 @@ def problem_failure(record, problem):
         return "malformed_document"
     if model.degenerate:
         return "degenerate_element"
-    return None if model.straightness <= TOLERANCES["TOL_GEOM_STRAIGHT"] else "curved_element"
+    return None if model.straight else "curved_element"
 
 
 def gate_failures(record, query_form="ray", method=None, result_arrays=None, result=None, problem=None):
@@ -3851,9 +3861,9 @@ def gate_failures(record, query_form="ray", method=None, result_arrays=None, res
     hash to the result the certificate binds (15.1), and match the report; supplied arrays are always hash-checked
     (amendment 2, m1). Its domain claim against the problem is the caller's to check: the record does not hold the problem.
 
-    ``problem`` is (problem document, problem arrays). A record of VERSIONS_THAT_NEED_THE_PROBLEM counts only with it, and only
-    when this version would take that problem (``problem_failure``); without it the code is ``problem_missing``. For a record
-    of this version it is optional, and tested in the same way when it is supplied."""
+    ``problem`` is (problem document, problem arrays). A record of this checker in one of VERSIONS_THAT_NEED_THE_PROBLEM
+    counts only with it, and only when this version would take that problem (``problem_failure``); without it the code is
+    ``problem_missing``. For any other record it is optional, and tested in the same way when it is supplied."""
     if isinstance(record, dict) and record.get("format") == FORMAT_FEASIBILITY:
         failures = feasibility_form_failures(record)
         if not failures and record["status"] != "formulation_feasible":
@@ -3869,7 +3879,8 @@ def gate_failures(record, query_form="ray", method=None, result_arrays=None, res
     if problem is not None:
         failure = problem_failure(record, problem)
     else:
-        failure = "problem_missing" if record["checker"]["version"] in VERSIONS_THAT_NEED_THE_PROBLEM else None
+        own = record["checker"]["name"] == CHECKER_NAME
+        failure = "problem_missing" if own and record["checker"]["version"] in VERSIONS_THAT_NEED_THE_PROBLEM else None
     if failure or record["format"] == FORMAT_FEASIBILITY:
         return [failure] if failure else []
     if method is None:
@@ -3890,7 +3901,9 @@ def _identity(problem, arrays, result, result_arrays):
     """Step 1, the identity part. Returns (reason or None, model, query). A malformed document is refused."""
     try:
         return _identify(problem, arrays, result, result_arrays)
-    except (KeyError, IndexError, TypeError, AttributeError) as error:
+    except Refusal:
+        raise
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError, OverflowError) as error:      # a lone surrogate is a ValueError
         raise Refusal("malformed_document", repr(error)) from error
 
 
@@ -3914,7 +3927,7 @@ def _identify(problem, arrays, result, result_arrays):
         return "formulation_not_applicable", model, None
     if model.degenerate:
         return "degenerate_element", model, None
-    if model.straightness > TOLERANCES["TOL_GEOM_STRAIGHT"]:
+    if not model.straight:
         return "curved_element", model, None
     query = Query(model, queries[0])
     _result_arrays(model, result, result_arrays)

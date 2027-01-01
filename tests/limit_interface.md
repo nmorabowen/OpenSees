@@ -3309,11 +3309,14 @@ final field with the arms of item A already (19.6.2), and it had the rule of ite
 the first half of E, F and I. Without F it refused a valid `support` problem with `query_support_reference_load`, which cost a
 certificate and no truth. **Because of I it could certify a false bound**: it accepted the facet row `(e + 1, f - 4)` for
 `(e, f)` and then read another facet. Version 0.3.3 closes the three: it compares a row of `facets` as a pair, refuses a vertex
-that is also a mid-edge node, and counts `b1` only in a region that has elements. It takes none of 72,000 altered problems that
-`validate_problem` refuses (`tests/limit_altered_problems.py`).
+that is also a mid-edge node, and counts `b1` only in a region that has elements. It also decides the limits on the length
+scale, on a mid-edge node and on the volume of an element with the expressions of `validate_problem`. Version 0.3.2 rounded
+differently there, and certified problems that lie one rounding beyond a limit; the values were true. Of 72,000 altered
+problems 0.3.3 takes none that `validate_problem` refuses (`tests/limit_altered_problems.py`).
 
-*Records of versions 0.3.1 and 0.3.2.* For a problem that 0.3.3 takes it computes what they computed, so they are not
-withdrawn. But a record does not show whether its problem has such a fault. The checker's gate and its `bracket` therefore
+*Records of versions 0.3.1 and 0.3.2.* For a problem that 0.3.3 takes it computes what 0.3.2 computed. Version 0.3.1 has the
+same rules, tolerances and acceptance tests; its numbers can differ by rounding, and a proof of conditioning can end
+differently. So neither is withdrawn. But a record does not show whether its problem has such a fault. The checker's gate and its `bracket` therefore
 count one only together with its problem, which must have the hash that the record names and pass the rules of 0.3.3; without it
 the code is `problem_missing`. `evaluate_case` needs no such step, because it holds every record against the problem that it
 builds from the case. Who calls `gate_admissible` or `validate_bracket` of the contract test alone with such a record runs

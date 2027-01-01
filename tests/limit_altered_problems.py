@@ -3,12 +3,14 @@
 A problem that the contract's validator refuses must never get a certificate. ``compare`` starts from valid problems
 (``bases``), alters each copy one to three times, rebuilds its hash, and asks both programs. The checker's answer is
 ``problem_failure``: the tests that ``check`` makes of a problem before it reads a field. ``certificates`` does not rely on that:
-it offers the stored fields of the base to ``check`` itself and counts what is certified.
+it offers results of the base to ``check`` itself and counts what is certified. On a mesh with other nodes or elements it offers
+the same uniform velocity gradient or stress. The base ``two materials`` has no result that certifies.
 
 The alterations (``ALTERATIONS``), each drawn at random:
 
 * ``entry``: one entry of one of the seven arrays becomes a neighbour, another entry of the same array, or an extreme value;
-* ``rows``: a row of an array is removed, repeated, swapped or reversed, alone or in all four facet arrays together;
+* ``rows``: a row of an array is removed, repeated or swapped, or its rows are reversed or all removed, alone or in all four
+  facet arrays together;
 * ``layout``: another dtype, shape or number of dimensions, an array missing or too many;
 * ``alias``: a row of ``facets`` becomes another pair with the same number 4 e + f, in exact or in 64-bit arithmetic;
 * ``document``: any key or list item of the document, at any depth, is removed, repeated, renamed, replaced by a value of
@@ -16,8 +18,16 @@ The alterations (``ALTERATIONS``), each drawn at random:
 * ``mesh``: two nodes become one (any two, a vertex and a mid-edge node, or two mid-edge nodes), a node is doubled, moved or
   bent, an element is removed, repeated, turned, mirrored or reordered, the body is scaled or flattened; the facet list is made
   again for the new mesh, or is left as it was;
-* ``region``: a region without elements, with or without loads, is added, or an element changes its region;
-* ``query``: another valid or nearly valid query takes the place of the first.
+* ``cut``: some of the elements round an edge, or all, are cut in two at its mid-edge node. All give a valid finer mesh, some a
+  T-junction whose only fault is that a vertex is also a mid-edge node;
+* ``limit``: a mid-edge node, the volume of an element, often of a skew body, or the length scale is put within a few roundings of
+  its limit;
+* ``region``: a region without elements, with or without loads, comes before, between or after the others, an element changes
+  its region, or a region gets another alpha;
+* ``domain``: the lists of the domain name sets of any kind;
+* ``query``: the list of queries becomes one or two other queries, valid or nearly so.
+
+A few in a hundred alterations change nothing, as when a row is swapped with itself.
 
 ``python tests/limit_altered_problems.py --count 20000 --seed 1`` prints every kind of difference with its number.
 """
@@ -54,9 +64,12 @@ def _plate(**query):
     return problem, arrays
 
 
-def idle_region(problem, **values):
-    """A region that no element has."""
-    problem["regions"].append(dict(copy.deepcopy(problem["regions"][0]), name=f"idle{len(problem['regions'])}", **values))
+def idle_region(problem, arrays, at=None, **values):
+    """A region that no element has, at the end of the list or at index ``at``."""
+    at = len(problem["regions"]) if at is None else at
+    problem["regions"].insert(at, dict(copy.deepcopy(problem["regions"][0]), name=f"idle{len(problem['regions'])}", **values))
+    if "element_region" in arrays and arrays["element_region"].dtype.kind == "i":
+        arrays["element_region"][arrays["element_region"] >= at] += 1
 
 
 def bases():
@@ -67,11 +80,24 @@ def bases():
     found["fixed"] = _plate(form="fixed_components", direction=[[1.0, 0, 0, 0, 0, 0]], fixed=[[0, 1, 0.25], [0, 5, 0.0]])
     found["fixed"][0]["queries"][0]["restrained"] = [[0, 5]]
     found["idle support"] = copy.deepcopy(found["support"])
-    idle_region(found["idle support"][0], b1=[0.0, -1.0, 0.0])
-    found["two regions"] = _plate()
-    found["two regions"][0]["regions"].append({"name": "sand", "criterion": "drucker_prager", "k": 0.0, "alpha": 0.2, "b0": [0.0, -1.0, 0.0],
-                                               "b1": [0.0, 1.0, 0.0]})
-    found["two regions"][1]["element_region"][::2] = 1
+    idle_region(*found["idle support"], b1=[0.0, -1.0, 0.0])
+    found["idle region first"] = _plate()
+    idle_region(*found["idle region first"], at=0, b1=[0.0, -1.0, 0.0])
+    sand = {"name": "sand", "criterion": "drucker_prager", "k": 0.0, "alpha": 0.2, "b0": [0.0, -1.0, 0.0], "b1": [0.0, 1.0, 0.0]}
+    for name in ("two regions", "two materials"):
+        found[name] = _plate()
+        found[name][0]["regions"].append(dict(sand))
+        found[name][1]["element_region"][::2] = 1
+    found["two regions"][0]["regions"][0].update(criterion="drucker_prager", alpha=0.1)
+    found["two queries"] = _plate()
+    found["two queries"][0]["queries"].append({"id": "r", "form": "fixed_components", "restrained": [[0, 5]], "fixed": [[0, 1, 0.25]],
+                                               "direction": [[1.0, 0, 0, 0, 0, 0]]})
+    found["two footings"] = _plate()
+    problem, arrays = found["two footings"]
+    problem["footings"].append({"name": "second", "interface_law": "bonded", "x_ref": [0.25, 1.0, 0.5]})
+    problem["boundary_sets"].append({"name": "top of second", "kind": "footing", "footing": 1})
+    arrays["facet_set"][np.nonzero(arrays["facet_set"] == 1)[0][0]] = len(problem["boundary_sets"]) - 1
+    problem["queries"][0].update(F0=[[0.0] * 6] * 2, F1=[[0.5, 0, 0, 0, 0, 0], [0.5, 0, 0, 0, 0, 0]])
     found["loose element"] = ct.support_shear(idle=True)
     found["half space"] = _plate()
     found["half space"][0]["domain"] = {"target": "halfspace", "truncation_sets": ["base"], "symmetry_sets": [], "exterior_load_free": True,
@@ -86,10 +112,74 @@ def bases():
     for name, (problem, arrays) in found.items():
         ct.rehashed_problem(problem, arrays)
         ct.validate_problem(problem, arrays)
-        if lc.problem_failure(problem, (problem, arrays)) is not None and name != "idle support":     # 0.3.2 refuses that one
+        if lc.problem_failure(problem, (problem, arrays)) is not None:
             raise AssertionError(name)
         out.append((name, problem, arrays))
     return out
+
+
+def _gradient(motion):
+    """The velocity gradient of v = y * motion."""
+    return np.outer(motion, [0.0, 1.0, 0.0])
+
+
+def base_results(start):
+    """{base: [(result document, fields, uniform gradient or stress or None)]}: the stored results with a value, those of
+    ``vm_plate_shear`` for the bases made from it, and an Upper of either formulation made here where they do not fit."""
+    found, plate = collections.defaultdict(list), []
+    for path in sorted(ct.DATA.glob("*.result.json")):
+        result, fields = ct.load_document(path)
+        if result["value"] is not None:
+            found[".".join(path.name.split(".")[:2])].append((result, fields))
+    plate = found["vm_plate_shear.m0"]
+    motions = {"two regions": (1.0, 3.0, 0.0), "two footings": (1.0, 0.0, 0.0), "loose element": (1.0, 0.0, 0.0), "body force": (1.0, 0.0, 0.0)}
+    out = {}
+    for name, problem, arrays in start:
+        items = found.get(name) or plate
+        if name in motions:
+            items = []
+            for stored, _ in plate[1:]:
+                velocity = arrays["nodes"] @ _gradient(motions[name]).T
+                if name == "loose element":
+                    velocity[arrays["tets"][-1]] = 0.0
+                footing = np.tile([*motions[name], 0.0, 0.0, 0.0], (len(problem["footings"]), 1))
+                field = velocity if stored["formulation"] == ct.CONTROL_ID else velocity[arrays["tets"]]
+                model = lc.Model(problem, arrays)
+                query = lc.Query(model, problem["queries"][0])
+                system = lc.UpperSystem(model, query, stored["formulation"])
+                state = lc.UpperState(model, system, query, system.pack(field, footing))
+                items.append((dict(stored, value=float(state.plain_value), objective=float(state.dissipation)),
+                              {"velocity" if stored["formulation"] == ct.CONTROL_ID else "element_velocity": field, "footing_velocity": footing}))
+        out[name] = [(result, fields, _uniform(fields, arrays)) for result, fields in items]
+    return out
+
+
+def _uniform(fields, arrays):
+    """(gradient, velocity at the origin) of a velocity that is affine on the whole mesh, a stress that is constant, or None."""
+    if "sigma" in fields:
+        return fields["sigma"][0, 0] if np.ptp(fields["sigma"], axis=(0, 1)).max() < 1e-12 else None
+    velocity = fields["velocity"] if "velocity" in fields else fields["element_velocity"].reshape(-1, 3)
+    points = arrays["nodes"] if "velocity" in fields else arrays["nodes"][arrays["tets"]].reshape(-1, 3)
+    if len(points) != len(velocity):
+        return None
+    columns = np.hstack([points, np.ones((len(points), 1))])
+    fit = np.linalg.lstsq(columns, velocity, rcond=None)[0]
+    return fit if np.abs(columns @ fit - velocity).max() < 1e-9 else None
+
+
+def fitted(fields, uniform, arrays):
+    """The fields of a result for a mesh with other nodes or elements: the same uniform gradient or stress, where it has one."""
+    nodes, tets = arrays["nodes"], arrays["tets"]
+    if "sigma" in fields:
+        same = len(fields["sigma"]) == len(tets)
+    else:
+        same = len(fields["velocity"]) == len(nodes) if "velocity" in fields else len(fields["element_velocity"]) == len(tets)
+    if same or uniform is None:
+        return fields
+    if "sigma" in fields:
+        return dict(fields, sigma=np.broadcast_to(uniform, (len(tets), 4, 6)).copy())
+    velocity = np.hstack([nodes, np.ones((len(nodes), 1))]) @ uniform
+    return dict(fields, velocity=velocity) if "velocity" in fields else dict(fields, element_velocity=velocity[tets])
 
 
 # --- alterations -----------------------------------------------------------------------------------------------------
@@ -209,8 +299,19 @@ def _sound(arrays):
             and len(arrays.get("element_region", ())) == len(arrays["tets"]))
 
 
-def _list_facets(arrays, before):
-    """The facet arrays for the present mesh. A facet that the old list had keeps its set and loads, by its three vertices."""
+def _listed(arrays):
+    """{the three vertices of a facet: [set, t0, t1]} of the facet list."""
+    fv, tets = np.array(ct.FACET_VERTICES), arrays["tets"]
+    return {tuple(sorted(tets[e][fv[f]].tolist())): item
+            for (e, f), *item in zip(arrays["facets"].tolist(), arrays["facet_set"], arrays["t0"], arrays["t1"])
+            if 0 <= e < len(tets) and 0 <= f < 4}
+
+
+def _list_facets(problem, arrays, before):
+    """The facet arrays for the present mesh. A facet that the old list had keeps its set and loads, by its three vertices; a new
+    one comes to a free set, if there is one."""
+    sets = problem.get("boundary_sets")
+    free = next((i for i, item in enumerate(sets if isinstance(sets, list) else ()) if isinstance(item, dict) and item.get("kind") == "free"), 0)
     fv = np.array(ct.FACET_VERTICES)
     owners = collections.Counter(tuple(sorted(row)) for tet in arrays["tets"].tolist() for row in np.array(tet)[fv].tolist())
     new = {name: [] for name in FACET_ARRAYS}
@@ -218,7 +319,7 @@ def _list_facets(arrays, before):
         for f in range(4):
             key = tuple(sorted(tet[fv[f]].tolist()))
             if owners[key] == 1:
-                facet_set, t0, t1 = before.get(key, (0, np.zeros((3, 3)), np.zeros((3, 3))))
+                facet_set, t0, t1 = before.get(key, (free, np.zeros((3, 3)), np.zeros((3, 3))))
                 for name, item in zip(FACET_ARRAYS, ([e, f], facet_set, t0, t1)):
                     new[name].append(item)
     if new["facets"]:
@@ -230,11 +331,7 @@ def mesh(rng, problem, arrays):
     if not _sound(arrays):
         return
     nodes, tets = arrays["nodes"], arrays["tets"]
-    fv, n, e = np.array(ct.FACET_VERTICES), len(nodes), int(rng.integers(len(tets)))
-    before = {}
-    for (owner, f), *item in zip(arrays["facets"].tolist(), arrays["facet_set"], arrays["t0"], arrays["t1"]):
-        if 0 <= owner < len(tets) and 0 <= f < 4:
-            before[tuple(sorted(tets[owner][fv[f]].tolist()))] = item
+    n, e, before = len(nodes), int(rng.integers(len(tets))), _listed(arrays)
     way = int(rng.integers(13))
     renumber = None
     if way <= 2:                                                        # two nodes become one
@@ -282,20 +379,88 @@ def mesh(rng, problem, arrays):
         place = {int(old): new for new, old in enumerate(used)}
         before = {tuple(sorted(place.get(renumber.get(v, v), -1) for v in key)): item for key, item in before.items()}
     if rng.random() < 0.8:
-        _list_facets(arrays, before)
+        _list_facets(problem, arrays, before)
+
+
+def cut(rng, problem, arrays):
+    if not _sound(arrays):
+        return
+    tets, nodes = arrays["tets"], arrays["nodes"].tolist()
+    before, middle = _listed(arrays), {}
+    for tet in tets.tolist():
+        for q, (a, b) in enumerate(ct.EDGES):
+            middle[frozenset((tet[a], tet[b]))] = tet[4 + q]
+    a, b = ct.EDGES[int(rng.integers(6))]
+    ends = tets[int(rng.integers(len(tets)))][[a, b]].tolist()
+    m = middle[frozenset(ends)]
+    around = [e for e, tet in enumerate(tets[:, :4].tolist()) if set(ends) <= set(tet)]
+    chosen = around if rng.random() < 0.3 else [e for e in around if rng.random() < 0.5]
+    made, home = [], []
+    for e, tet in enumerate(tets.tolist()):
+        for gone in ends if e in chosen else (None,):
+            corners = [m if v == gone else v for v in tet[:4]]
+            if gone is not None:
+                corners = [corners[i] for i in pick(rng, ((0, 1, 2, 3), (1, 2, 0, 3), (0, 2, 3, 1), (1, 0, 3, 2), (3, 2, 1, 0), (2, 3, 0, 1)))]
+            for i, j in ct.EDGES:
+                key = frozenset((corners[i], corners[j]))
+                if key not in middle:
+                    middle[key] = len(nodes)
+                    nodes.append([0.5 * (x + y) for x, y in zip(nodes[corners[i]], nodes[corners[j]])])
+            made.append(corners + [middle[frozenset((corners[i], corners[j]))] for i, j in ct.EDGES])
+            home.append(e)
+    for key, item in list(before.items()):                              # both halves of a facet keep its set and loads
+        if set(ends) <= set(key):
+            for gone in ends:
+                before[tuple(sorted(m if v == gone else v for v in key))] = item
+    arrays["nodes"], arrays["tets"], arrays["element_region"] = np.array(nodes), np.array(made, dtype="<i8"), arrays["element_region"][home]
+    _list_facets(problem, arrays, before)
+
+
+def limit(rng, problem, arrays):
+    if not _sound(arrays):
+        return
+    nodes, tets, way = arrays["nodes"], arrays["tets"], int(rng.integers(3))
+    steps = int(rng.integers(-3, 4))
+
+    def size(x):
+        return max(float(np.linalg.norm(x[a] - x[b])) for a, b in ct.EDGES)
+    if way == 0:                                                        # the node lies at the origin and keeps all its digits
+        node = int(pick(rng, np.unique(tets[:, 4:])))
+        nodes -= nodes[node].copy()
+        h = min(size(nodes[tet[:4]]) for tet in tets if node in tet[4:])
+        direction = np.eye(3)[int(rng.integers(3))] if rng.random() < 0.5 else rng.normal(size=3)
+        nodes[node] = direction / np.linalg.norm(direction) * (ct.TOLERANCES["TOL_GEOM_STRAIGHT"] * h * (1.0 + steps * 1.1e-16))
+    elif way == 1:
+        axis = int(rng.integers(3))
+        if rng.random() < 0.7:                                          # a skew body: two ways to a volume round differently
+            nodes[...] = nodes @ (np.eye(3) + 0.3 * rng.random((3, 3)))
+        for _ in range(3):
+            share = min(np.linalg.det(x[1:4] - x[0]) / 6.0 / size(x) ** 3 for x in nodes[tets[:, :4]])
+            nodes[:, axis] *= ct.TOLERANCES["TOL_GEOM_VOLUME"] / share
+        nodes[:, axis] *= 1.0 + steps * 1e-7 * rng.random()
+        for q, (a, b) in enumerate(ct.EDGES):
+            nodes[tets[:, 4 + q]] = 0.5 * (nodes[tets[:, a]] + nodes[tets[:, b]])
+    else:
+        nodes *= 2.0 ** int(pick(rng, (0, 0, 47, 50, 60)))
+        reach = ct.reference_length(arrays) * pick(rng, (ct.TOLERANCES["TOL_LENGTH_RATIO"], 1.0 / ct.TOLERANCES["TOL_LENGTH_RATIO"]))
+        problem["length_scale"] = int(reach) + steps if reach > 2.0 ** 53 else reach * (1.0 + steps * 1.1e-16)
 
 
 def region(rng, problem, arrays):
     if not isinstance(problem.get("regions"), list) or not problem["regions"] or not isinstance(problem["regions"][0], dict):
         return
-    way = int(rng.integers(5))
+    way = int(rng.integers(6))
+    if way == 2:
+        pick(rng, problem["regions"]).update(criterion="drucker_prager", alpha=pick(rng, (0.0, 1e-9, 0.3, 0.57, 1.0 / math.sqrt(3.0), 0.6, 0.9, 1.1)))
+        return
     if way == 0 and "element_region" in arrays and arrays["element_region"].size:
         arrays["element_region"].reshape(-1)[int(rng.integers(arrays["element_region"].size))] = pick(rng, (-1, 0, 1, 2))
         return
-    idle_region(problem, **pick(rng, ({}, {"b1": [0.0, -1.0, 0.0]}, {"b0": [0.0, 2.0, 0.0]}, {"k": 5.0}, {"b1": [1e-300, 0, 0]})))
+    at = int(rng.integers(len(problem["regions"]) + 1))
+    idle_region(problem, arrays, at, **pick(rng, ({}, {"b1": [0.0, -1.0, 0.0]}, {"b0": [0.0, 2.0, 0.0]}, {"k": 5.0}, {"b1": [1e-300, 0, 0]})))
     if way == 1:                                                        # only the idle region holds the reference load
-        for item in problem["regions"][:-1]:
-            if isinstance(item, dict):
+        for index, item in enumerate(problem["regions"]):
+            if isinstance(item, dict) and index != at:
                 item["b1"] = [0.0, 0.0, 0.0]
         if "t1" in arrays and arrays["t1"].dtype.kind == "f":
             arrays["t1"][...] = 0.0
@@ -305,13 +470,25 @@ def region(rng, problem, arrays):
                     item[key] = [[0.0] * 6 for _ in item[key]]
 
 
+def domain(rng, problem, arrays):
+    names = [item["name"] for item in problem["boundary_sets"]]
+    for key in ("truncation_sets", "symmetry_sets"):
+        if rng.random() < 0.6:
+            chosen = [name for name in names if rng.random() < 0.3]
+            problem["domain"][key] = sorted(chosen) if rng.random() < 0.8 else chosen[::-1]
+
+
 def query(rng, problem, arrays):
+    problem["queries"] = [_query(rng, name, problem, arrays) for name in pick(rng, (("q",), ("q",), ("q", "r"), ("q", "q")))]
+
+
+def _query(rng, name, problem, arrays):
     n = len(problem["footings"]) if isinstance(problem.get("footings"), list) else 0
     form = pick(rng, ("ray", "support", "fixed_components"))
 
     def table():
         return [[float(v) for v in rng.integers(-1, 2, size=6) * (rng.random(6) < 0.3)] for _ in range(n)]
-    made = {"id": "q", "form": form, "restrained": [[int(rng.integers(max(n, 1))), int(rng.integers(6))] for _ in range(int(rng.integers(3)))]}
+    made = {"id": name, "form": form, "restrained": [[int(rng.integers(max(n, 1))), int(rng.integers(6))] for _ in range(int(rng.integers(3)))]}
     if form == "ray":
         made.update(F0=table(), F1=table())
     else:
@@ -320,11 +497,13 @@ def query(rng, problem, arrays):
         made["fixed"] = [[int(rng.integers(max(n, 1))), int(rng.integers(6)), pick(rng, (0, 0.0, 0.5))] for _ in range(int(rng.integers(3)))]
     if form == "support" and rng.random() < 0.8 and "t1" in arrays and arrays["t1"].dtype.kind == "f":
         arrays["t1"][...] = 0.0
-    problem["queries"] = [made]
+    return made
 
 
-ALTERATIONS = {"entry": entry, "rows": rows, "layout": layout, "alias": alias, "document": document, "mesh": mesh, "region": region, "query": query}
-SHARES = {"entry": 0.17, "rows": 0.07, "layout": 0.05, "alias": 0.08, "document": 0.28, "mesh": 0.21, "region": 0.06, "query": 0.08}
+ALTERATIONS = {"entry": entry, "rows": rows, "layout": layout, "alias": alias, "document": document, "mesh": mesh, "cut": cut, "limit": limit,
+               "region": region, "domain": domain, "query": query}
+SHARES = {"entry": 0.15, "rows": 0.06, "layout": 0.04, "alias": 0.06, "document": 0.25, "mesh": 0.16, "cut": 0.07, "limit": 0.06, "region": 0.07,
+          "domain": 0.02, "query": 0.06}
 
 
 def altered(seed, count, start=None):
@@ -382,30 +561,22 @@ def checker_code(problem, arrays, checker=lc):
         return type(error).__name__
     if model.degenerate:
         return "degenerate_element"
+    if hasattr(model, "straight"):
+        return None if model.straight else "curved_element"
     return None if model.straightness <= checker.TOLERANCES["TOL_GEOM_STRAIGHT"] else "curved_element"
 
 
-def stored_results():
-    """{stem: [(result document, arrays)]} of the fixtures that hold a result with a value."""
-    found = collections.defaultdict(list)
-    for path in sorted(ct.DATA.glob("*.result.json")):
-        result, fields = ct.load_document(path)
-        if result["value"] is not None:
-            found[".".join(path.name.split(".")[:2])].append((result, fields))
-    return found
-
-
 def certificates(base, problem, arrays, results, checker=lc):
-    """How many of the stored results of the base are certified for the altered problem, with every hash rebuilt. The bases that
-    are made from ``vm_plate_shear`` take its results."""
+    """How many of the results of the base (``base_results``) are certified for the altered problem, with every hash rebuilt."""
     count = 0
-    for result, fields in results.get(base) or results["vm_plate_shear.m0"]:
+    for result, fields, uniform in results[base]:
         doc = dict(result, problem_sha256=problem.get("problem_sha256"))
         try:
-            doc["result_sha256"] = ct.document_hash(doc, fields, "result_sha256")
             with np.errstate(all="ignore"):
+                fields = fitted(fields, uniform, arrays)
+                doc["result_sha256"] = ct.document_hash(doc, fields, "result_sha256")
                 outcome = checker.check(problem, arrays, doc, fields)
-        except (ct.ContractError, ValueError, TypeError, OverflowError, AttributeError):        # a Refusal is a ValueError
+        except (ct.ContractError, ValueError, TypeError, OverflowError, AttributeError, KeyError, IndexError):        # a Refusal is a ValueError
             continue
         count += outcome.certified
     return count
@@ -416,8 +587,9 @@ def compare(seed, count, checker=lc):
     of (label, contract's code, checker's code, problem, arrays); the two that agree hold no documents."""
     out = {"both take": [], "both refuse": [], "only the checker takes": [], "only the contract takes": [],
            "certified against the contract": []}
-    results = stored_results()
-    for label, problem, arrays in altered(seed, count):
+    start = bases()
+    results = base_results(start)
+    for label, problem, arrays in altered(seed, count, start):
         theirs, ours = contract_code(problem, arrays), checker_code(problem, arrays, checker)
         if theirs is not None and certificates(label[0], problem, arrays, results, checker):
             out["certified against the contract"].append((label, theirs, ours, problem, arrays))
