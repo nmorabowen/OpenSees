@@ -850,7 +850,7 @@ void H5DRMLoadPattern::do_intitialization()
     {
         int element_tag = element_ptr->getTag();
         // Ladruno #1639: the elements of an MPM host are no part of the box. Their nodes are the grid of one step: the
-        // fallback below took those within 10 of a station, and later steps then loaded particles that touch nothing
+        // rule of #1647 takes a cell with a station inside as joined to the layer, and loads particles that touch nothing
         const int class_tag = element_ptr->getClassTag();
         if (class_tag == ELE_TAG_LadrunoMPMPoint || class_tag == ELE_TAG_LadrunoMPMSeamTie)
             continue;

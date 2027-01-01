@@ -84,13 +84,13 @@ broker (parallel/clone) in
 
 ### 3.1 `LysmerTriangle` — the bare dashpot facet
 
-> **As coded it absorbs nothing: do not use it until #1646 is fixed.** A shear pulse comes back from it whole, with
-> `CentralDifference`, the fork's explicit integrators and a converged Newmark alike. Use the bottom face of
-> `ASDAbsorbingBoundary2D/3D` (§3.2) for the absorption and for the input. The measurements and the four faults are in
-> [[lysmer_asd_absorbing_boundaries_guide]] §4.6; what follows is what the element was meant to do.
+> **It absorbs since #1678.** At normal incidence it sends back at most about 3 % of an S or a P pulse, with implicit and
+> with explicit integrators (not with `HHTExplicit` at a large step, nor with `HHT_TP`). In older builds it absorbed
+> nothing and its input had the opposite sign. Input, stages and the smaller explicit step are in
+> [[lysmer_asd_absorbing_boundaries_guide]] §4.5 and §4.6.
 
-3-node triangular facet, 3 DOF/node (9 DOF total), placed on the truncation
-surface. Applies Lysmer–Kuhlemeyer viscous tractions proportional to the
+3-node triangular facet, 3 DOF/node (9 DOF total; nodes with 4 or 6 DOF stop the
+analysis with a message), placed on the truncation surface. Applies Lysmer–Kuhlemeyer viscous tractions proportional to the
 boundary-normal and tangential velocities.
 
 **Command:**
@@ -99,32 +99,34 @@ element LysmerTriangle $eleTag $iNode $jNode $kNode  $rho $Vp $Vs  <$length> <$s
 ```
 - `$rho` — mass density of the adjacent soil
 - `$Vp`, `$Vs` — P- and S-wave velocities of the adjacent soil
-- `$length` *(optional)* — explicit element length scale; if omitted the
-  element computes its facet area for the dashpot coefficient
+- `$length` *(optional)* — length of the gravity spring of stages 1 and 2; 0 or omitted =
+  the mean side of the facet. The dashpots do not use it
 - `$stage` *(optional, default 0)* — operating mode (see below)
 
-Parser: [LysmerTriangle.cpp:67](SRC/element/absorbentBoundaries/LysmerTriangle.cpp)
+Parser: [LysmerTriangle.cpp:59](SRC/element/absorbentBoundaries/LysmerTriangle.cpp)
 (`Want: element LysmerTriangle eleTag? iNode? jNode? kNode? rho Vp Vs? <length> <stage>`).
 
-**Stage semantics** (the `stage` member, [LysmerTriangle.cpp:312](SRC/element/absorbentBoundaries/LysmerTriangle.cpp)):
+**Stage semantics** (the `stage` member, [LysmerTriangle.cpp:421](SRC/element/absorbentBoundaries/LysmerTriangle.cpp)):
 
 | stage | Behaviour |
 |---|---|
-| **0** (default) | **Damping mode** — contributes only a `getDamp()` dashpot matrix; no stiffness. Use during dynamics. |
+| **0** (default) | **Damping mode** — the dashpots, in `getDamp()` and in the residual; no stiffness. Use during dynamics. |
 | 1 | **Stiffness mode** — contributes a spring `getTangentStiff()` (uses `element_length`/`L`), no damping. Used to hold the boundary during static/gravity. |
 | 2 | Both stiffness **and** damping active. |
-| 3 | Reaction-passthrough — whatever is in the internal spring-force vector is added directly as a reaction. |
+| 3 | Damping plus the force that the spring had at the switch from stage 1 or 2, held constant. |
 
-This is the explicit knob that lets you run **gravity with the boundary held
-(stage 1/2), then switch to pure absorbing (stage 0)** — though for
-`LysmerTriangle` you set the stage at construction; the ASD elements (§4) do the
-switch live via `setParameter`.
+This lets you run **gravity with the boundary held (stage 1), then switch to absorbing with
+the spring force kept (stage 3)**: `setParameter -val 3 -ele <tags> stage`. Do not switch to
+0 after gravity: the force of the spring is then gone and the model falls. Stage 1 of the ASD
+elements (§3.2) is their *absorbing* stage, so the numbers do not carry over.
 
 **Velocity input** — the companion `LysmerVelocityLoader`
 ([SRC/domain/load/LysmerVelocityLoader.cpp](SRC/domain/load/LysmerVelocityLoader.cpp),
 ctor `(tag, eleTag, dir)`) is an `ElementalLoad` that feeds a prescribed boundary
-velocity into a Lysmer element in direction `dir` (1/2/3 for x, y, z) — meant as
-"dashpot + incident velocity" boundary input without the full DRM machinery.
+velocity into a Lysmer element in direction `dir` (1/2/3 for x, y, z): the "dashpot + incident
+velocity" input without the full DRM machinery. It is the velocity of the far end of the dashpots,
+so an incident wave `v_inc` needs a series of `2·v_inc`, the outcrop velocity. The ASD elements take
+`v_inc` itself.
 
 ### 3.2 `ASDAbsorbingBoundary2D` / `3D` — Lysmer + free-field, staged
 
@@ -326,6 +328,28 @@ Files ([SRC/domain/pattern/drm/](SRC/domain/pattern/drm/)):
 2. **DRM layer** — one element ring carrying the `H5DRMLoadPattern` effective forces (the seismic input).
 3. **Absorbing layer** — `ASDAbsorbingBoundary*` (or PML, or `LysmerTriangle`) just outside the DRM layer, absorbing the scattered field.
 
+**The mesh and the stations (`H5DRMLoadPattern`).** Put the nodes of the DRM layer on the stations of
+the file. A corner node without a station takes the motion of its nearest station, without a phase
+correction, and the run looks normal. Only the log says so: `PRIMARY via nearest-station fallback in
+M element(s)`. For a shear pulse 40 m long the surface motion was off by 3 % with 1.5 m bricks on
+stations 1 m apart, and by 34 % with the same bricks on stations 2 m apart (#1685).
+
+**What stands on the layer (#1685).** An element with such nodes gets its DRM forces if it has nodes
+nearest to both shells of stations and its body is joined to the layer. A body is everything that hangs
+together by shared nodes or by MP constraints (`equalDOF`, rigid links). It is joined if one of its nodes
+is matched to a station, or if a station lies inside one of its elements.
+
+- A footing or a wall across the layer is loaded at any height, and it has to be: without its load a
+  footing of 25 GPa spoiled the motion by 51 % inside the box.
+- A loose body gets no load, and a warning. A body that only a contact surface holds counts as loose:
+  keep it inside the box, or tie it to the soil. In a partitioned model such a body **is** loaded, with a
+  warning, because its joint may be in another process.
+- Elements across the layer with nodes of 4 or 6 DOF (beams, shells, u-p) get no load, and a warning.
+  Keep them inside the box.
+
+Builds before #1685 went by distance instead: everything within 10 length units of a station was loaded,
+loose or not, and nothing beyond.
+
 > **Fork history.** This fork already touched DRM once: a `cFactor*DRM_F` scaling
 > fix landed on `ladruno` — see [[project_handoff_jaabell_drm_diff]]. That work
 > confirms `H5DRMLoadPattern` is the live path here.
@@ -345,13 +369,14 @@ the element source — not the absorption theory.
 > analysis. Treat every recipe below as **scoped-from-source, not example-backed**
 > — these are research-grade elements and the operational details here are
 > reconstructed from the C++/Fortran, so verify against a known benchmark before
-> production use.
+> production use. The exception is `LysmerTriangle`: `tests/test_wp1646_lysmer_triangle.py`
+> holds small complete runs with gravity, input and absorption.
 
 ### 6.1 Master compatibility matrix
 
 | Boundary | Implicit (Newmark) | Explicit (central diff) | Hard operational gate (from code) |
 |---|---|---|---|
-| `LysmerTriangle` (stage 0) | not until #1646 | not until #1646 | Pure `getDamp()` only; **no mass, no stiffness** in stage 0 ([LysmerTriangle.cpp:380](SRC/element/absorbentBoundaries/LysmerTriangle.cpp)). Mass must come from the adjacent soil solids. |
+| `LysmerTriangle` (stage 0) | ✅ | ✅ smaller `dt_cr` (§6.4) | Dashpot only, in the matrix and in the residual; **no mass, no stiffness** in stage 0 ([LysmerTriangle.cpp:459](SRC/element/absorbentBoundaries/LysmerTriangle.cpp)). Mass must come from the adjacent soil solids. |
 | `ASDAbsorbingBoundary2D/3D` | ✅ (primary) | ⚠️ usable | Supplies **its own** `M`,`C`,`K` in stage 1; **staged** — must flip `stage` 0→1 between gravity and dynamics. `M`/`C` are coupling (non-diagonal) matrices. |
 | `PML2D` / `PML2DVISCOUS` | ✅ **only** | ❌ | Newmark γ,β **baked in / static members**; forms `Keff=K+(η·dt/β)·G`. Nodes need **ndf = 5**. |
 | `PML3D` / `PML3DVISCOUS` | ✅ **only** | ❌ | Same as above; nodes need **ndf = 9**. |
@@ -397,9 +422,9 @@ global Rayleigh. Nodes need ndf=2 (2D) / 3 (3D), standard solid DOFs.
 
 **(e) Lysmer stage 0 is a bare dashpot.**
 Stiffness only assembles for `stage∈{1,2}`
-([LysmerTriangle.cpp:312](SRC/element/absorbentBoundaries/LysmerTriangle.cpp));
-damping `C=diag(ρVs,ρVs,ρVp)` assembles for `stage∈{0,2,3}`
-([LysmerTriangle.cpp:380](SRC/element/absorbentBoundaries/LysmerTriangle.cpp)).
+([LysmerTriangle.cpp:421](SRC/element/absorbentBoundaries/LysmerTriangle.cpp));
+damping, `ρVs` in the plane of the facet and `ρVp` along its normal, assembles for
+`stage∈{0,2,3}` ([LysmerTriangle.cpp:459](SRC/element/absorbentBoundaries/LysmerTriangle.cpp)).
 No mass is provided in any stage.
 
 ### 6.3 Implicit recipe (the supported path for everything)
@@ -434,17 +459,19 @@ integrator Newmark 0.5 0.25
 analysis Transient; analyze $nsteps $dt
 ```
 
-### 6.4 Explicit recipe (ASD only — PML excluded, Lysmer not until #1646)
+### 6.4 Explicit recipe (Lysmer / ASD only — PML excluded)
 
 For explicit central-difference the boundary must not inject stiffness that
 forces a solve, and the global mass should be (near-)diagonal. **PML cannot
-participate** (§6.2b). The ASD elements can:
+participate** (§6.2b). The dashpot families can:
 
 ```tcl
 model BasicBuilder -ndm 3 -ndf 3
 # ... soil solids supply the (lumped) mass, e.g. LadrunoBrick ... -lumped ...
 element ASDAbsorbingBoundary3D $tag $n1 ... $n8  $G $v $rho  B    ;# its outer nodes fixed
 setParameter -val 1 -ele $tag stage      ;# the absorbing stage, after gravity
+# or, on the truncation surface itself:
+# element LysmerTriangle $tag $i $j $k  $rho $Vp $Vs    ;# stage 0 = dashpot only; after gravity stage 3
 system Diagonal                          ;# explicit wants a diagonal/lumped system
 algorithm Linear
 integrator CentralDifferenceLadruno      ;# or ExplicitBathe
@@ -457,7 +484,9 @@ analyze $nsteps $dt                      ;# dt < dt_cr (CFL of the soil mesh)
 > works all the same, because the element carries its dashpot force in the residual: on an elastic
 > column its bottom face sent back less than 1 % of a shear pulse with this recipe, also under
 > `system Diagonal`. For explicit work prefer the fork's `CentralDifferenceLadruno`
-> ([[project_robust_central_difference]]), noting that **damping shrinks `dt_cr`** in explicit schemes.
+> ([[project_robust_central_difference]]), noting that **damping shrinks `dt_cr`** in explicit schemes:
+> with `LysmerTriangle` under a column of 1 m bricks to 0.71 of the limit without it, and to 0.45 with
+> `ExplicitBathe` (#1678). `criticalTimeStep` does not see this (#946).
 
 ### 6.5 What this means for use-case selection
 
@@ -466,7 +495,8 @@ analyze $nsteps $dt                      ;# dt < dt_cr (CFL of the soil mesh)
 - **Implicit SSI, gravity-then-quake, nonlinear interior** → ASD absorbing
   boundary with the staged switch. The pragmatic production default.
 - **Explicit dynamics (impact, blast, high-rate, fork explicit integrators)** →
-  ASD in absorbing stage (`LysmerTriangle` not until #1646). **PML is off the table.**
+  `LysmerTriangle` dashpots, stage 0, or 3 after gravity (mass from soil), or ASD in absorbing stage.
+  **PML is off the table.**
 - **Any of the above + seismic input** → `H5DRMLoadPattern` ring inside the
   boundary; integrator-agnostic.
 
@@ -476,8 +506,8 @@ analyze $nsteps $dt                      ;# dt < dt_cr (CFL of the soil mesh)
 
 **"Which boundary do I use?"**
 
-- **Quick truncation, explicit dynamics, unstructured surface** → meant for `LysmerTriangle`
-  (stage 0), but not until #1646: use the ASD elements.
+- **Quick truncation, explicit dynamics, unstructured surface** → `LysmerTriangle`
+  (stage 0). Cheapest, first-order.
 - **Production SSI, gravity-then-earthquake, want free-field correction** →
   `ASDAbsorbingBoundary2D/3D` with the staged `setParameter ... stage` switch.
   The pragmatic default. Works explicit or implicit.
@@ -491,7 +521,7 @@ analyze $nsteps $dt                      ;# dt < dt_cr (CFL of the soil mesh)
 
 | Boundary | Explicit OK? |
 |---|---|
-| `LysmerTriangle` (stage 0) | not until #1646: as coded it absorbs nothing |
+| `LysmerTriangle` (stage 0) | ✅ dashpot force in the residual since #1678 |
 | `ASDAbsorbingBoundary*` | ✅ designed for it |
 | `PML*` | ❌ implicit (Newmark-coupled effective stiffness) |
 
@@ -528,7 +558,7 @@ the `stage` enum and one-way `updateParameter` guard, the `meshType` switch and
 its unimplemented branches, the `element('PML')` NDM dispatch) are **confirmed by
 direct citation** to this worktree's `SRC/`. Quantitative absorption performance
 (reflectivity vs. layer count, low-frequency leakage) is **not** runtime-verified
-here — that would need a dedicated wave-propagation test battery (a half-space
+here, except for `LysmerTriangle` at normal incidence (§3.1) — that would need a dedicated wave-propagation test battery (a half-space
 under a Ricker pulse, measuring reflected energy at the boundary), which is a
 natural follow-up if we want the same empirical-pin treatment the spring guide
 ([[zerolength_and_link_springs_guide]]) got.
