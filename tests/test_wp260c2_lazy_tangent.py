@@ -180,9 +180,20 @@ _FE_LAZY = ["brick3d/newton/default", "brick3d/modnewton/default", "lbrick3d/kry
             "brick3d/krylov/implex", "d1b/krylov/default"]
 
 
+def _has_pardiso():
+    """False only if the engine answers that it does not know `system Pardiso`; any other failure shows in the test."""
+    code = ("import os, sys; d = sys.argv[1]; getattr(os, 'add_dll_directory', str)(d); sys.path.insert(0, d); "
+            "import opensees as ops; ops.model('basic', '-ndm', 1, '-ndf', 1); ops.system('Pardiso')")
+    p = subprocess.run([sys.executable, "-S", "-c", code, _DIST_BIN], stdin=subprocess.DEVNULL, capture_output=True,
+                       text=True, timeout=120)
+    return "unknown system type Pardiso" not in p.stdout + p.stderr
+
+
 @pytest.mark.skipif(_DIST_BIN is None, reason=NOT_BUILT)
 @pytest.mark.parametrize("key", _FE_LAZY)
 def test_fe_lazy_equals_eager(key):
+    if key.startswith("d1b") and not _has_pardiso():
+        pytest.skip("the d1b deck needs `system Pardiso` (MKL), which is not compiled into this build")
     lazy = gb.run_case(_DIST_BIN, key)
     eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
     assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
