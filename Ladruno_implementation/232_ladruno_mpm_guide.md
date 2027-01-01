@@ -1072,7 +1072,7 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
   - The step limit is the same for all bodies (below). The dry body gets a damping of its own in such a run, and short waves get much of it. With `gimp` at 0.5 of the
     pencil, in % of critical: about 0.5 with 16 cells per wavelength, 1 with 12, 3 to 5 with 8, 10 with 5. `bspline2` has 1.5 to 2 times as much.
     Give the shortest wave that matters in the dry soil at least 16 cells (in the first mode of a layer on a fixed base that is 4 cells in its height), or take a smaller step.
-    With `gimp` a tenth of the step leaves 0.1 to 0.3 of the damping. With `bspline2` it can help less: a layer 2 cells high keeps 6 % of 8.5 %.
+    With `gimp` a tenth of the step leaves 0.1 to 0.3 of the damping. With `bspline2` it can help less: in a layer 2 cells high it falls only from 8.5 to 6.4 % of critical.
 - **Conditions.**
   - `mpm pfix <face> <p0>`: a drained face. On B-spline faces only p0 = 0 is accepted.
   - `mpm plate <face> <F>`: a rigid, frictionless plate, one normal unknown. F is the total force,

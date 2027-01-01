@@ -108,8 +108,10 @@ One step of the program is this matrix: velocities equal to 1e-12, stresses to 1
 
 - now: 0 of 810. Before: 172, in this scan all of them dry on wet, up to a factor of 1.0158 per step.
 - Other blocks grew side by side too. A second scan had 2 to 4 bodies, random stiffness, permeability and held faces, 0.499 of the pencil, 244 blocks that run. Before: layers 7 of 82, side by side
-  11 of 88, in quarters 5 of 74; the fastest was side by side, its energy grew by 1.0023 per step. Now: 0. With soil laws under their own weight, before: layers 44 of 117, side by side 6 of 82, quarters 8 of 75
-  (they grow only with the whole step, or reach 3 times the velocity of the run with a tenth of it).
+  11 of 88, in quarters 5 of 74; the fastest was in quarters, its energy grew by 1.0041 per step; the fastest side by side by 1.0023. Now: 0. (Runs whose
+  energy is below 1e-11 of the start are not counted: there it is round-off.)
+- The same kinds of blocks with soil laws, under their own weight and in most cases a push, plate, traction, base acceleration or other load. Counted are runs that grow only with the whole step, or reach 3 times
+  the velocity of the run with a tenth of it. Before: layers 44 of 117, side by side 6 of 82, quarters 8 of 75. Now: 3, one in each layout, all on bspline2 with LadrunoHS or LadrunoSANISAND; they fall again in a longer run.
 - now at 0.69 of the pencil with `mpm safety 0.7`: 0 of 90 (k 1e-4).
 
 **Soil that yields.** Every pair of elastic, DruckerPrager (yields at 1 kPa) and LadrunoHS, in stage 1 after its own weight, pushed to the side and let go; the same axes, each also with a
@@ -140,10 +142,10 @@ fixed for an epoch.
 What it means:
 
 - **A dry body far from the water** takes v₁ too. Its step is not shorter than before: route S already held all bodies to 0.5 (at most 0.7) of the drained pencil,
-  while v\*\* alone would allow 1.0. What changes is a small damping. A motion of frequency ω gets the damping ratio ½ ω Δt (1 − a), and 1 − a falls with
-  the square of the number of cells per wave. Measured on a dry bar that stands beside a saturated block, first mode, gimp, 0.499 of the pencil: 0.59 % with 4 cells in the height, 0.028 % with 10 and 0.003 %
+  while v\*\* alone would allow 1.0. What changes is the damping. A motion of frequency ω gets the damping ratio ½ ω Δt (1 − a), and 1 − a falls with
+  the square of the number of cells per wave. The fixed base of a bar adds to it, with the old rule too. Measured on a dry bar that stands beside a saturated block, first mode, gimp, 0.499 of the pencil: 0.59 % with 4 cells in the height, 0.028 % with 10 and 0.003 %
   with 20 (before: 0.20, 0.006 and 0.0006 %). bspline2: 1.05, 0.052 and 0.005 %. The period changes by less than 0.2 % with gimp and 0.5 % with bspline2.
-  Short waves get much more. The same bar in modes 1 to 3, damping in % of critical at 0.499 of the pencil (`linear` has the numbers of gimp):
+  Short waves get much more. A second measurement of the same bar, modes 1 to 3, damping in % of critical at 0.499 of the pencil (`linear` has the numbers of gimp):
 
   | cells per wavelength | gimp, now | gimp, before | bspline2, now | bspline2, before |
   |---|---|---|---|---|
@@ -152,7 +154,7 @@ What it means:
   | 8 | 2.8 to 5.1 | 0.58 to 2.8 | 4.2 to 8.5 | 0.40 to 2.5 |
   | 5.3 | 10.4 | 3.1 | 16.2 | 1.9 |
 
-  So the shortest wave that matters in the dry soil needs at least 16 cells, or a smaller step. With gimp a tenth of the step leaves 0.11 to 0.27 of these numbers, with bspline2 0.20 to 0.75 (the last is a layer 2 cells high: 6.4 % of 8.5 %).
+  So the shortest wave that matters in the dry soil needs at least 16 cells, or a smaller step. With gimp a tenth of the step leaves 0.11 to 0.27 of these numbers, with bspline2 0.20 to 0.75 (the last is a layer 2 cells high: there it falls only from 8.5 to 6.4 % of critical).
 - **Contact.** `mpm contact` and `mpm wall` are refused in route S, so bodies meet only through the grid that they share, without slip. That is the case repaired here.
 - **Plates, tractions, gravity, base acceleration** are forces on the grid. They are in v₁ and in v\*\*; the rule does not touch them. Dry particles at a plate now see
   the plate's own v₁. Without a two-phase body, a plate, `pfix` or traction keeps v\*\*, and so its bits.
