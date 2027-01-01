@@ -66,6 +66,7 @@ TclCommand_addGeomTransf(ClientData clientData, Tcl_Interp *interp,
     
     int crdTransfTag;
     Vector jntOffsetI(2), jntOffsetJ(2);
+    bool fullTangent = false;   // Ladruno #1652
     
     if (argc < 3) {
       opserr << "WARNING insufficient arguments - want: geomTransf type? tag? <-jntOffset dXi? dYi? dXj? dYj?>\n"; 
@@ -99,11 +100,22 @@ TclCommand_addGeomTransf(ClientData clientData, Tcl_Interp *interp,
 	}
       }
       
+      else if (strcmp(argv[argi],"-fullTangent") == 0) {   // Ladruno #1652
+	fullTangent = true;
+	argi++;
+      }
+
       else {
-	opserr << "WARNING bad command - want: geomTransf type? tag? <-jntOffset dXi? dYi? dXj? dYj?>\n";
+	opserr << "WARNING bad command - want: geomTransf type? tag? <-jntOffset dXi? dYi? dXj? dYj?>, and for PDelta <-fullTangent>\n";
 	opserr << "invalid: " << argv[argi] << endln;
 	return TCL_ERROR;
       }
+    }
+
+    // Ladruno #1652
+    if (fullTangent && strcmp(argv[1],"PDelta") != 0 && strcmp(argv[1],"LinearWithPDelta") != 0) {
+      opserr << "WARNING geomTransf " << argv[1] << ": -fullTangent is an option of PDelta only\n";
+      return TCL_ERROR;
     }
 
     // construct the transformation object
@@ -118,7 +130,7 @@ TclCommand_addGeomTransf(ClientData clientData, Tcl_Interp *interp,
       crdTransf2d = new LinearCrdTransf2dInt(crdTransfTag, jntOffsetI, jntOffsetJ);
     
     else if (strcmp(argv[1],"PDelta") == 0 || strcmp(argv[1],"LinearWithPDelta") == 0)
-      crdTransf2d = new PDeltaCrdTransf2d(crdTransfTag, jntOffsetI, jntOffsetJ);
+      crdTransf2d = new PDeltaCrdTransf2d(crdTransfTag, jntOffsetI, jntOffsetJ, fullTangent);
 
     else if (strcmp(argv[1],"Corotational") == 0 && NDF == 3)
       crdTransf2d = new CorotCrdTransf2d(crdTransfTag, jntOffsetI, jntOffsetJ);
@@ -148,6 +160,7 @@ TclCommand_addGeomTransf(ClientData clientData, Tcl_Interp *interp,
     int crdTransfTag;
     Vector vecxzPlane(3);                  // vector that defines local xz plane
     Vector jntOffsetI(3), jntOffsetJ(3);   // joint offsets in global coordinates
+    bool fullTangent = false;              // Ladruno #1652
     
     if (argc < 6) {
       opserr << "WARNING insufficient arguments - want: geomTransf type? tag? vecxzPlaneX? vecxzPlaneY? vecxzPlaneZ?  <-jntOffset dXi? dYi? dZi? dXj? dYj? dZj? >\n";
@@ -195,13 +208,24 @@ TclCommand_addGeomTransf(ClientData clientData, Tcl_Interp *interp,
 	  }
 	}
       }
+      else if (strcmp(argv[argi],"-fullTangent") == 0) {   // Ladruno #1652
+	fullTangent = true;
+	argi++;
+      }
+
       else {
-	opserr << "WARNING bad command - want: geomTransf type? tag? vecxzPlaneX? vecxzPlaneY? vecxzPlaneZ?  <-jntOffset dXi? dYi? dZi? dXj? dYj? dZj? > "; 
+	opserr << "WARNING bad command - want: geomTransf type? tag? vecxzPlaneX? vecxzPlaneY? vecxzPlaneZ?  <-jntOffset dXi? dYi? dZi? dXj? dYj? dZj? >, and for PDelta <-fullTangent>  "; 
 	opserr << "invalid: " << argv[argi] << endln;
 	return TCL_ERROR;
       }
     }
     
+    // Ladruno #1652
+    if (fullTangent && strcmp(argv[1],"PDelta") != 0 && strcmp(argv[1],"LinearWithPDelta") != 0) {
+      opserr << "WARNING geomTransf " << argv[1] << ": -fullTangent is an option of PDelta only\n";
+      return TCL_ERROR;
+    }
+
     // construct the transformation object
     
     CrdTransf *crdTransf3d;
@@ -210,7 +234,7 @@ TclCommand_addGeomTransf(ClientData clientData, Tcl_Interp *interp,
       crdTransf3d = new LinearCrdTransf3d(crdTransfTag, vecxzPlane, jntOffsetI, jntOffsetJ);
     
     else if (strcmp(argv[1],"PDelta") == 0 || strcmp(argv[1],"LinearWithPDelta") == 0)
-      crdTransf3d = new PDeltaCrdTransf3d(crdTransfTag, vecxzPlane, jntOffsetI, jntOffsetJ);
+      crdTransf3d = new PDeltaCrdTransf3d(crdTransfTag, vecxzPlane, jntOffsetI, jntOffsetJ, fullTangent);
     
     else if (strcmp(argv[1],"Corotational") == 0)
       crdTransf3d = new CorotCrdTransf3d(crdTransfTag, vecxzPlane, jntOffsetI, jntOffsetJ);

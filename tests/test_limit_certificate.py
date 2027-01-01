@@ -12,6 +12,7 @@ Uses the standard library, numpy, scipy and pytest.
 """
 import copy
 import math
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -509,6 +510,265 @@ def test_nested_dissection_separates_every_subtree():
     permuted = matrix[perm][:, perm].tocoo()
     for i, j in zip(node[permuted.row], node[permuted.col]):
         assert i in ancestors(j) or j in ancestors(i)
+
+
+def graph_matrix(n, i, j):
+    """The matrix of a graph with the edges (i, j): -1 on each edge, and on the diagonal 1 more than its row needs to dominate."""
+    import scipy.sparse as sp
+    half = sp.csr_matrix((-np.ones(len(i)), (i, j)), shape=(n, n))
+    whole = half + half.T
+    return (whole + sp.diags(np.asarray(abs(whole).sum(axis=1)).reshape(-1) + 1.0)).tocsc()
+
+
+def symmetric_patterns():
+    """Symmetric positive definite matrices whose graphs are of every kind an order has to take, by name."""
+    import scipy.sparse as sp
+    rng, line = np.random.default_rng(8), np.arange(149)
+    path, grid, clique = graph_matrix(150, line, line + 1), grid_laplacian(4), graph_matrix(50, *np.triu_indices(50, 1))
+    hub = np.concatenate([line, np.full(149, 70)]), np.concatenate([line + 1, np.delete(np.arange(150), 70)])
+    six = (np.concatenate([np.repeat(np.arange(70, 160), 6), np.arange(70, 159)]),
+           np.concatenate([np.tile(np.arange(64, 70), 90), np.arange(71, 160)]))
+    zeros = path.tocoo()                       # stored zeros are no entries: these would join the two halves of the path
+    zeros = (np.concatenate([zeros.data, np.zeros(100)]), (np.concatenate([zeros.row, line[:50], line[:50] + 100]),
+                                                           np.concatenate([zeros.col, line[:50] + 100, line[:50]])))
+    out = {
+        "empty": sp.csc_matrix((0, 0)), "one vertex": sp.identity(1, format="csc"), "no edges": sp.identity(150, format="csc"),
+        "complete": graph_matrix(150, *np.triu_indices(150, 1)), "path": path, "stored zeros": sp.csc_matrix(zeros, shape=(150, 150)),
+        "long and thin": sp.kronsum(graph_matrix(50, line[:49], line[:49] + 1), graph_matrix(3, [0, 1], [1, 2]), format="csc"),
+        "star": graph_matrix(150, np.zeros(149, dtype=int), line + 1), "star, centre last": graph_matrix(150, np.full(149, 149), line),
+        "disconnected": sp.block_diag([grid, sp.identity(20), clique, path, clique], format="csc"),
+        "two cliques and a bridge": (sp.block_diag([clique] * 3) + graph_matrix(150, [3, 70], [90, 120])).tocsc(),
+        "three rows at each vertex": (sp.kron(grid, np.ones((3, 3))) + 20.0 * sp.identity(192)).tocsc(),
+        "a hub": graph_matrix(150, *hub),
+        "rows that share six unknowns": (sp.block_diag([grid, 7.0 * sp.identity(96)]) + graph_matrix(160, *six)).tocsc(),
+    }
+    for degree in (1, 2, 4):
+        out[f"random, {degree} edges a vertex"] = graph_matrix(150, rng.integers(0, 150, 150 * degree), rng.integers(0, 150, 150 * degree))
+    return out
+
+
+def assert_separated(matrix, order):
+    """The one fact that the factorisation takes from an order, read from the entries of ``matrix`` itself: strike out the
+    rows of a node and of its ancestors, and no entry joins the pieces below the node to anything else, nor to each other."""
+    perm, tree = order
+    n = matrix.shape[0]
+    assert sorted(perm.tolist()) == list(range(n))
+    entry = matrix.toarray()[np.ix_(perm, perm)] != 0.0
+    first = [start for start, _, _ in tree]
+    for t, (start, stop, parent) in enumerate(tree):
+        assert start == (tree[t - 1][1] if t else 0) < stop and (parent == -1 or parent > t), "contiguous ranges in postorder"
+        if parent >= 0:
+            first[parent] = min(first[parent], first[t])
+    assert n == (tree[-1][1] if tree else 0)
+    for t, (_, stop, parent) in enumerate(tree):
+        other = np.ones(n, dtype=bool)
+        other[first[t]: stop] = False
+        while parent >= 0:
+            other[tree[parent][0]: tree[parent][1]] = False
+            parent = tree[parent][2]
+        assert not entry[first[t]: stop][:, other].any(), t
+
+
+@pytest.mark.parametrize("split", ["cut_split", "level_split"])
+def test_no_entry_joins_two_separated_pieces(split):
+    """0.3.2: both orders, on every kind of pattern and down to leaves of one vertex. The order repeats, and the factor in it
+    multiplies back to the whole matrix, so no entry was lost."""
+    split = getattr(lc, split)
+    for name, matrix in symmetric_patterns().items():
+        small, again = lc.nested_dissection(matrix, 4, split), lc.nested_dissection(matrix.copy(), 4, split)
+        assert np.array_equal(small[0], again[0]) and small[1] == again[1], (name, "the order repeats")
+        for order in (small, lc.nested_dissection(matrix, split=split)):
+            assert_separated(matrix, order)
+        if matrix.shape[0]:
+            factor = lc.FrontalLDL(matrix, small)
+            lower, whole = factor.lower_factor().toarray(), matrix.toarray()
+            error = lower @ np.diag(factor.d) @ lower.T - whole[np.ix_(factor.perm, factor.perm)]
+            assert np.abs(error).max() <= 1e-12 * np.abs(whole).max() and factor.negative == 0, name
+    path, zeros = (lc.nested_dissection(symmetric_patterns()[name], 4, split) for name in ("path", "stored zeros"))
+    assert np.array_equal(path[0], zeros[0]) and path[1] == zeros[1], "a stored zero is no edge"
+
+
+def test_entry_on_one_side_of_the_diagonal_is_an_edge():
+    """0.3.2: a sum of products can round to zero on one side of the diagonal and not on the other. The order is that of the
+    symmetric pattern whichever side is left, for one entry and for all of them, so no piece hides an entry from another. The
+    factor is that of the entries on and below the diagonal, the ones that the symbolic pass has counted."""
+    import scipy.sparse as sp
+    rng = np.random.default_rng(3)
+    for name, matrix in symmetric_patterns().items():
+        whole, below = sp.coo_matrix(matrix), np.tri(*matrix.shape, dtype=bool)
+        either = rng.random(matrix.shape) < 0.5
+        expected = [lc.nested_dissection(matrix, 4, split) for split in (lc.cut_split, lc.level_split)]
+        for gone in (below, np.where(below, ~either.T, either)):            # one side of each pair, the lower one or either
+            side = whole.copy()
+            side.data[(whole.row != whole.col) & gone[whole.row, whole.col]] = 0.0
+            side = side.tocsc()                                                                 # the zeros stay stored
+            for split, one in zip((lc.cut_split, lc.level_split), expected):
+                order = lc.nested_dissection(side, 4, split)
+                assert np.array_equal(order[0], one[0]) and order[1] == one[1], name
+                if matrix.shape[0]:
+                    factor = lc.FrontalLDL(side, order)
+                    lower, read = factor.lower_factor().toarray(), np.tril(side.toarray()[np.ix_(factor.perm, factor.perm)])
+                    error = lower @ np.diag(factor.d) @ lower.T - read - np.tril(read, -1).T
+                    assert np.abs(error).max() <= 1e-12 * np.abs(read).max() and factor.negative == 0, name
+
+
+def test_splitting_rules_on_graphs_drawn_by_hand(monkeypatch):
+    """0.3.2: each rule picks what its docstring says. A poorer pick would be valid too, and cost memory only."""
+    def edges(n, i, j):
+        return (graph_matrix(n, i, j) < 0.0).astype(float).tocsr()
+    # Level sets: every member of a layer is joined to the whole next layer, but for the first member of the smallest layer
+    # of the middle third, unless it is the only one. It does not touch the far side and stays out of the separator.
+    for widths, smallest in (((1, 2, 5, 4, 3, 4, 2, 1), 4), ((1, 1, 1), 1), ((1, 6, 4), 1)):
+        layer = np.repeat(np.arange(len(widths)), widths)
+        touches = layer == smallest
+        touches[np.argmax(touches)] = widths[smallest] == 1
+        joined = (layer[:, None] + 1 == layer) & (touches | (layer != smallest))[:, None]
+        separator, far = lc.level_split(edges(len(layer), *np.nonzero(joined)))
+        assert np.array_equal(separator, touches) and np.array_equal(far, layer > smallest), widths
+    # Smallest cut: a path 0 .. 20 with a side branch at 4. The branch and the vertex 15 are pairs with one closed
+    # neighbourhood each. By "hops from one end minus hops from the other" the branch stands beside 4, although it is
+    # further from both ends. A vertex on the boundary of a quarter of the 24 belongs to it.
+    path, twins = np.arange(20), [(14, 21), (21, 16), (15, 21), (4, 22), (4, 23), (22, 23)]
+    seen, real = [], lc.smallest_cut
+    monkeypatch.setattr(lc, "smallest_cut", lambda *args: seen.append(args[1:]) or real(*args))
+    separator, _ = lc.cut_split(edges(24, *np.concatenate([np.column_stack([path, path + 1]), twins]).T))
+    (weight, near, far), = seen
+    assert weight.tolist() == [1] * 15 + [2] + [1] * 5 + [2], "21 is one with 15, and the branch is the last vertex"
+    assert np.nonzero(near)[0].tolist() == [0, 1, 2, 3, 4, 21] and np.nonzero(far)[0].tolist() == [15, 16, 17, 18, 19, 20]
+    assert separator.sum() == 1 and 4 < np.nonzero(separator)[0][0] < 15
+    # Balance: a cut that leaves more than 95 % of the piece on one side is refused, and the piece stays one front.
+    line = graph_matrix(100, np.arange(99), np.arange(1, 100))
+    for at, nodes in ((95, 3), (96, 1), (4, 3), (3, 1)):
+        _, tree = lc.nested_dissection(line, 96, lambda piece: (np.arange(100) == at, np.arange(100) > at))
+        assert len(tree) == nodes, at
+
+
+def test_predicted_peak_counted_by_hand():
+    """0.3.2: the number that chooses the order and that the memory guard reads. During the fronts it is 8 bytes for each number
+    of the factor so far, of the updates that wait, and of three squares of the front; at the end 8 for each number of the
+    factor and 12 more for each of the largest height."""
+    def peak(matrix, tree):
+        return lc.symbolic_pass(lc.sp.csc_matrix(matrix), (np.arange(len(matrix)), tree))[-1]
+    assert peak(np.ones((150, 150)), [(0, 150, -1)]) == 8 * 3 * 150 ** 2
+    # Two leaves of 2 rows under a root of 4. Each leaf is a front of 6: it leaves 2 x 6 numbers and an update of 4 x 4.
+    fork = np.ones((8, 8))
+    fork[:2, 2:4] = fork[2:4, :2] = 0.0
+    assert peak(fork, [(0, 2, 2), (2, 4, 2), (4, 8, -1)]) == 8 * (2 * 6 + 4 * 4 + 3 * 6 ** 2), "at the second leaf"
+    assert peak(np.eye(10), [(k, k + 1, -1) for k in range(10)]) == 8 * 10 + 12 * 10, "one height holds all"
+
+
+def test_smallest_cut_is_the_lightest_that_separates():
+    """0.3.2: against every subset of the band, on small graphs with weights. A near vertex that touches the far part is in the
+    band; without that nothing would separate the two. Weights beyond the 32-bit integers of the flow give no cut."""
+    import scipy.sparse as sp
+    rng = np.random.default_rng(12)
+    n, moved, none = 11, 0, 0
+    near, far = np.arange(n) < 3, np.arange(n) >= n - 3
+
+    def separates(edges, cut, start):
+        reach = start.copy()
+        for _ in range(n):
+            reach |= edges[reach].any(axis=0) & ~cut
+        return not (reach & far).any()
+    for _ in range(80):
+        edges = np.triu(rng.random((n, n)) < rng.choice([0.12, 0.25, 0.4]), 1)
+        edges, weight = edges | edges.T, rng.integers(1, 6, n)
+        inside = near & ~edges[far].any(axis=0)
+        found = lc.smallest_cut(sp.csr_matrix(edges.astype(float)), weight, near, far)
+        moved += int(near.sum() - inside.sum())
+        if not inside.any():
+            none += 1
+            assert found is None
+            continue
+        band = np.nonzero(~inside & ~far)[0]
+        subsets = ((np.arange(2 ** len(band))[:, None] >> np.arange(len(band))) & 1).astype(bool)
+        lightest = min(int(weight[band[chosen]].sum()) for chosen in subsets
+                       if separates(edges, np.isin(np.arange(n), band[chosen]), inside))
+        cut, beyond = found
+        assert separates(edges, cut, inside) and int(weight[cut].sum()) == lightest
+        assert not (cut & (inside | far)).any() and not (beyond & (inside | cut)).any() and beyond[far].all()
+        assert not edges[beyond][:, ~beyond & ~cut].any(), "no edge between the two sides"
+    assert moved > 20 and 0 < none < 40
+    chain = graph_matrix(3, [0, 1], [1, 2]).tocsr()
+    ends = np.array([True, False, False]), np.array([False, False, True])
+    for middle, good in ((2 ** 30 - 3, True), (2 ** 30 - 2, False)):
+        found = lc.smallest_cut(chain, np.array([1, middle, 1]), *ends)
+        assert (found is not None and found[0].tolist() == [False, True, False]) if good else found is None
+
+
+def test_merged_rows_lose_no_edge(monkeypatch):
+    """0.3.2: rows with one closed neighbourhood are one vertex of the cut, of their number as weight. A merge that is wrong
+    makes a poorer cut and still a valid one."""
+    import scipy.sparse as sp
+    triple = (sp.kron(abs(grid_laplacian(6)) > 0.0, np.ones((3, 3))) - sp.identity(648)).tocsr()        # each entry 1, no diagonal
+    triple.eliminate_zeros()
+    shuffle = np.random.default_rng(1).permutation(648)
+    seen, real = [], lc.smallest_cut
+    monkeypatch.setattr(lc, "smallest_cut", lambda *args: seen.append(args[1:]) or real(*args))
+    separator, _ = lc.cut_split(triple[shuffle][:, shuffle])
+    (weight, near, far), = seen
+    assert weight.tolist() == [3] * 216 and near.sum() == far.sum() == 54, "a quarter of the weight at each end"
+    assert set(np.bincount(shuffle[separator] // 3, minlength=216)) == {0, 3} and separator.sum() <= 3 * 36, "whole triples, one layer"
+    generator, collide = np.random.default_rng, []
+
+    class Poor:                                 # keys from 0 to 3 only: many sums agree by chance
+        def integers(self, low, high, size, dtype):
+            keys = generator(0).integers(0, 4, size, dtype)
+            collide.append(size)
+            return keys
+    matrices = symmetric_patterns()
+    monkeypatch.setattr(lc.np.random, "default_rng", lambda seed=None: Poor())
+    orders = {name: lc.nested_dissection(matrix, 8) for name, matrix in matrices.items()}
+    monkeypatch.undo()
+    for name, matrix in matrices.items():
+        assert_separated(matrix, orders[name])
+    assert len(collide) > 20
+
+
+@pytest.mark.parametrize("nodes,best", [(7, "cut_split"), (8, "level_split")])
+def test_every_factorisation_takes_the_order_with_the_smaller_peak(nodes, best, monkeypatch):
+    """0.3.2: every matrix is ordered both ways, and the smaller predicted peak decides, the number that the memory guard
+    compares with its limit; on a tie the level sets. The places are the normal matrix, that of the kept rows, that of the
+    marked rows and that of the minimum-norm correction."""
+    import scipy.sparse as sp
+    grid = (grid_laplacian(nodes) + sp.identity(nodes ** 3)).tocsr()
+    part = (np.arange(nodes ** 3) < 200).astype(float)
+    twice = [sp.csr_matrix(vector @ grid / 4.0) for vector in (part, part[::-1])]
+    matrix = sp.vstack([grid] + twice, format="csr")                    # two dependent rows
+    system = (matrix, np.zeros(matrix.shape[0]), np.ones(matrix.shape[1]), np.zeros(matrix.shape[1], dtype=bool))
+    real, made = lc.FrontalLDL.__init__, []
+
+    def logged(self, normal, order=None, bytes_max=None):
+        real(self, normal, order, bytes_max)
+        both = {split: lc.nested_dissection(normal, split=getattr(lc, split)) for split in ("cut_split", "level_split")}
+        made.append((order is None, self.n, self.bytes_peak, {split: lc.symbolic_pass(normal, one)[-1] for split, one in both.items()}))
+    monkeypatch.setattr(lc.FrontalLDL, "__init__", logged)
+    sizes = {}
+    for direct_first in (True, False):
+        monkeypatch.setattr(lc.Conditioning, "direct_first", direct_first)
+        item = lc.Conditioning(*system, dense_entries_max=0, block_entries_max=100)
+        assert item.dependent == 2 and "marked rows" in item.text and ("interlacing" in item.text) == (not direct_first)
+        proof = len(made)
+        item.minimum_norm(np.ones(item.n_rows))
+        assert len(made) == proof + 1
+        sizes[direct_first] = {size for _, size, _, _ in made}
+    whole, kept = nodes ** 3 + 2, nodes ** 3
+    assert {whole, kept} <= sizes[True] and any(own for own, _, _, _ in made), "every place was visited"
+    for _, size, peak, peaks in made:
+        assert peak == min(peaks.values()), size
+        if size in (whole, kept):
+            assert min(peaks, key=peaks.get) == best and peaks["cut_split"] != peaks["level_split"]
+    monkeypatch.undo()
+    normal = (matrix @ matrix.T).tocsc()
+    peaks = sorted(lc.symbolic_pass(normal, lc.nested_dissection(normal, split=split))[-1] for split in (lc.level_split, lc.cut_split))
+    assert lc.FrontalLDL(normal + sp.identity(len(matrix.indptr) - 1)).bytes_peak == peaks[0], "a factorisation given no order chooses too"
+    room = lc.Conditioning(*system, dense_entries_max=0, factor_bytes_max=0.5 * sum(peaks))
+    assert room.kappa is not None, "a limit between the two peaks leaves room"
+    tight = lc.Conditioning(*system, dense_entries_max=0, factor_bytes_max=0.9 * peaks[0])
+    assert tight.kappa is None and tight.refusal["kind"] == "capacity"
+    monkeypatch.setattr(lc, "symbolic_pass", lambda matrix, order: (1.0,))
+    tied, level, cut = lc.elimination_order(normal), *(lc.nested_dissection(normal, split=split) for split in (lc.level_split, lc.cut_split))
+    assert np.array_equal(tied[0], level[0]) and not np.array_equal(level[0], cut[0])
 
 
 def test_frontal_ldl_counts_inertia_and_bounds_its_residual():
@@ -3069,7 +3329,93 @@ def test_gate_reader_refuses_a_withdrawn_version_on_disk(tmp_path):
     with pytest.raises(lc.Refusal) as error:
         lc.read_gate_certificate(path)
     assert error.value.code == "checker_withdrawn"
-    assert ("ladruno-limit-checker", "0.2.0") in ct.WITHDRAWN_CHECKERS and lc.CHECKER_VERSION == "0.3.1"
+    assert ("ladruno-limit-checker", "0.2.0") in ct.WITHDRAWN_CHECKERS and lc.CHECKER_VERSION == "0.3.2"
+    assert ("ladruno-limit-checker", "0.3.1") not in ct.WITHDRAWN_CHECKERS, "0.3.2 changes no rule: records of 0.3.1 stay valid"
+
+
+# What version 0.3.1 wrote for two results of the fixture vm_plate_shear: every number that a run computes, the hash that it gave
+# the certificate, and the hash of its whole method report.
+WRITTEN_BY_0_3_1 = {
+    ct.LOWER_ID: (
+        {"value_certified": 0.9999999997690292, "floor": 5.287763178843129e-10},
+        {"rho_div": 0.0, "rho_jump": 0.0, "rho_bc": 0.0, "rho_resultant": 0.0, "projection_move": 0.0, "omega_eq": 0.0,
+         "kappa_eq": 36.14019886344053, "tau_eq": 7.105427357601002e-15, "rho_cone": -2.3097079804301757e-10,
+         "repair_mu": 2.3097083796350591e-10, "straightness_max": 0.0, "move_bound": 5.7242384219477597e-11,
+         "rho_defect": 5.287763180064447e-10, "reference_stress": 1.0, "load_defect": 5.287763180064447e-10},
+        {"kappa": {"method": "dense_svd", "sigma_max_upper": 3.7599119923675, "sigma_min_lower": 0.10403683738915535,
+                   "kappa_upper": 36.14019886344053, "perturbation_bound": 5.14278794505177e-13, "residual": None, "completeness": None},
+         "dependent_rows": {"n_rows": 150, "n_unknowns": 77, "rank": 69,
+                            "proofs": [{"route": "shape_forced_zeros", "count": 76, "residual_bound": None},
+                                       {"route": "dense_svd_blocks", "count": 5, "residual_bound": 5.14278794505177e-13}],
+                            "consistency": {"stress": 4.652943991503945e-15, "coefficient_error": 6.313531961924189e-13, "dead_load": 0.0,
+                                            "identity_ratio": 0.2534269756291889, "reference_load": 1.3822751804279339e-15}},
+         "move_bound": {"route": "double", "eta": 7.919489380201511e-13, "eta_double": 7.919489380201511e-13,
+                        "load_defect_double": 5.287763180064447e-10, "refinement_steps": 0}},
+        "66bb5c5517d52e3a772d15aa80d0ddfb71074f300c2920f6c34ae5cf9bc69d99",
+        "ca8e04df178cd18f9378af851c68e24cfd7c6c5d7d02d84d410a2f538435315c"),
+    ct.CONTROL_ID: (
+        {"value_certified": 1.0, "floor": 2.6337501080102776e-09},
+        {"rho_bc": 0.0, "projection_move": 0.0, "omega_eq": 0.0, "kappa_eq": 51.84032007369309, "tau_eq": 7.105427357601002e-15,
+         "repair_mu": 0.0, "straightness_max": 0.0, "rho_flow": 0.0, "work_reference": 1.0, "rho_defect": 2.6337501080102776e-09,
+         "reference_stress": 1.0, "speed_ratio": 6.0},
+        {"kappa": {"method": "dense_svd", "sigma_max_upper": 3.471038191132314, "sigma_min_lower": 0.06695634182424222,
+                   "kappa_upper": 51.84032007369309, "perturbation_bound": 3.6994814583820215e-13, "residual": None, "completeness": None},
+         "dependent_rows": {"n_rows": 78, "n_unknowns": 60, "rank": 47,
+                            "proofs": [{"route": "shape_forced_zeros", "count": 27, "residual_bound": None},
+                                       {"route": "dense_svd_blocks", "count": 4, "residual_bound": 3.6994814583820215e-13}],
+                            "consistency": None},
+         "move_bound": None},
+        "66c032d439b39405b17e45f982aada68a4cbda00db95002dd015fd96f2f4a01c",
+        "476d83d25ed0b6c3d2b00601bd75eb27d786b37a0a025abf6c312eac63a2f268"),
+}
+
+
+def record_of_0_3_1(outcome):
+    """The certificate and the method report that version 0.3.1 wrote for the result of ``outcome``, rebuilt from its numbers.
+    What no run computes, such as the keys, the identities and the tolerances, is taken from ``outcome``, a record of this
+    version. The two hashes show that every byte is the one that 0.3.1 wrote."""
+    numbers, checks, report, sha, report_sha = WRITTEN_BY_0_3_1[outcome.certificate["formulation"]]
+    checker = {"name": lc.CHECKER_NAME, "version": "0.3.1"}
+    certificate = dict(outcome.certificate, checker=checker, checks={**dict.fromkeys(lc.CHECK_KEYS), **checks}, **numbers)
+    method = dict(outcome.method, checker=checker, certificate_sha256=sha, **report)
+    assert lc.certificate_hash(certificate) == sha and lc.certificate_hash(method) == report_sha
+    return certificate, method
+
+
+def test_gate_takes_the_records_of_a_version_with_the_same_rules(tmp_path):
+    """0.3.2 (15.6): what 0.3.1 wrote passes the gate, from disk too, and forms a bracket with a partner of either version. Every
+    other version is refused, as before. The test shows that the reader takes two records of the dense route. It does not show
+    that the two versions have the same rules, because a second checker cannot be imported here."""
+    assert lc.CHECKER_VERSION in lc.VERSIONS_WITH_THESE_RULES
+    assert not {(lc.CHECKER_NAME, version) for version in lc.VERSIONS_WITH_THESE_RULES} & set(lc.WITHDRAWN_CHECKERS)
+    records = {}
+    for formulation in (ct.LOWER_ID, ct.CONTROL_ID):
+        problem, arrays, result, fields = stored("vm_plate_shear", formulation)
+        outcome = certified(problem, arrays, result, fields)
+        certificate, method = record_of_0_3_1(outcome)
+        ct.validate_certificate(certificate, problem, arrays, result)
+        ct.validate_method_report(method, certificate, problem, result, fields, arrays)
+        assert lc.gate_failures(certificate, "ray", method, fields, result) == [] == lc.gate_failures(certificate, "ray", method)
+        path = lc.write_outcome(tmp_path, result, lc.Outcome(certificate, method, {}))
+        assert lc.read_gate_certificate(path) == (certificate, method)
+        records[formulation] = (certificate, method), (outcome.certificate, outcome.method)
+    for low, low_method in records[ct.LOWER_ID]:
+        for high, high_method in records[ct.CONTROL_ID]:
+            made = lc.bracket(low, high, low_method, high_method)
+            ct.validate_bracket(made, low, high, low_method, high_method)
+            assert made["status"] == "bracket" and made["lower"] == low["value_certified"] and made["upper"] == high["value_certified"]
+    (low, low_method), (high, high_method) = records[ct.LOWER_ID][0], records[ct.CONTROL_ID][0]
+    for version in ("0.1.0", "0.2.0", "0.3.0", "0.3.3", "0.3", "0.3.10", "0.3.1rc1"):
+        code = "checker_withdrawn" if (lc.CHECKER_NAME, version) in ct.WITHDRAWN_CHECKERS else "checker_version"
+        bent, report = edited(low, low_method, checker={"name": lc.CHECKER_NAME, "version": version})
+        assert lc.gate_failures(bent, "ray", report) == [code], version
+        with pytest.raises(lc.Refusal) as error:
+            lc.bracket(bent, high, report, high_method)
+        assert error.value.code == code
+    assert lc.gate_failures(low, "ray", dict(low_method, checker=records[ct.LOWER_ID][1][1]["checker"])) == ["method_identity"]
+    feasible, _ = lc.feasibility(*stored("vm_plate_shear", ct.CONTROL_ID))
+    for version, failures in (("0.3.1", []), ("0.3.2", []), ("0.3.3", ["checker_version"])):
+        assert lc.gate_failures(dict(feasible, checker={"name": lc.CHECKER_NAME, "version": version})) == failures
 
 
 @pytest.mark.parametrize("change", [
@@ -3112,8 +3458,8 @@ def test_witness_conditions_are_those_of_the_procedure(monkeypatch):
     assert record["status"] == "inconclusive" and record["witness_projection_move"] == 2e-6
     monkeypatch.setattr(lc, "check", real)
     # A kernel in which no plate moves.
-    svdvals = lc.scipy.linalg.svdvals
-    monkeypatch.setattr(lc.scipy.linalg, "svdvals", lambda part, *args, **kwargs: 0.0 * svdvals(part, *args, **kwargs))
+    svd = lc._svd
+    monkeypatch.setattr(lc, "_svd", lambda part, compute_uv=True, **options: svd(part, **options) if compute_uv else 0.0 * svd(part, compute_uv=False))
     record, _ = lc.feasibility(problem, arrays, result, fields)
     assert record["footing_modes"] == 0 and record["status"] == "inconclusive"
 
@@ -3496,6 +3842,77 @@ def test_breakdown_is_a_refusal_with_its_kind(fault, kind, options, monkeypatch)
     assert outcome.certificate is None and outcome.refusal["kind"] == kind
     ct.validate_refusal(outcome.refusal, problem, result)
     assert outcome.refusal["budget"]["exceeded"] is None or kind == "capacity"
+
+
+def test_decomposition_that_breaks_down_is_tried_with_another_routine(monkeypatch):
+    """0.3.2: gesdd gave up on a stored matrix with 3 threads and not with 1, 2, 4 or 8. Here it gives up on every matrix, and
+    gesvd answers: every decomposition of the file, on each route and in the feasibility record, ends in the same verdict."""
+    import inspect
+    import sys
+
+    def held():                             # a plate that cannot move under its load
+        with pytest.raises(lc.Refusal) as error:
+            lc.feasibility(*between_fixed_walls("ray"))
+        return error.value.code
+    assert inspect.getsource(lc).count("linalg.svd") == 2, "both in _svd, through which every decomposition goes"
+    lower, upper, layer = stored("vm_plate_shear", ct.LOWER_ID), stored("vm_plate_shear", ct.CONTROL_ID), REPAIRS["layer"][0]()
+    runs = [lambda: lc.check(*lower), lambda: lc.check(*lower, dense_entries_max=0), lambda: lc.check(*upper), lambda: lc.check(*layer),
+            lambda: lc.feasibility(*upper)[0], held]
+    before, real, asked, callers = [run() for run in runs], lc.scipy.linalg.svd, [], set()
+
+    def gives_up(matrix, **options):
+        asked.append(options.pop("lapack_driver", "gesdd"))
+        callers.add(sys._getframe(2).f_code.co_name)
+        if asked[-1] == "gesdd":
+            raise np.linalg.LinAlgError("SVD did not converge")
+        return real(matrix, lapack_driver=asked[-1], **options)
+    monkeypatch.setattr(lc.scipy.linalg, "svd", gives_up)
+    after = [run() for run in runs]
+    assert asked == ["gesdd", "gesvd"] * (len(asked) // 2)
+    assert callers == {"_factor_dense", "_dependent_rows", "minimum_norm", "_admissible_basis", "feasibility"}
+    for old, new in zip(before[:4], after[:4]):
+        assert new.certified and new.certificate["value_certified"] == pytest.approx(old.certificate["value_certified"], rel=1e-8)
+        assert lc.method_failures(new.certificate, new.method) == [] and new.method["rows_skipped"] == old.method["rows_skipped"]
+        kappa, bound = new.method["kappa"], old.method["kappa"]["perturbation_bound"]
+        for key in ("sigma_max_upper", "sigma_min_lower"):
+            assert abs(kappa[key] - old.method["kappa"][key]) <= bound, "the stated bound holds for either routine"
+    for key in ("status", "rank", "nullity", "footing_modes"):
+        assert after[4][key] == before[4][key]
+    assert after[5] == before[5] == "work_nonpositive"
+
+
+@pytest.mark.parametrize("second,kind", [(np.linalg.LinAlgError("no convergence"), "conditioning"), (MemoryError("no room"), "capacity")])
+def test_second_routine_starts_alone_and_can_fail_too(second, kind, monkeypatch):
+    """0.3.2: the arrays of the first attempt are gone when the second one starts, so one decomposition is held at a time, within
+    the limit that let the first one start. A failure of the second is the refusal that a failure of the first used to be."""
+    import weakref
+    real, first, calls = lc.scipy.linalg.svd, [], []
+
+    def breaks(matrix, **options):
+        calls.append(options)
+        if "lapack_driver" not in options:
+            workspace = np.zeros(4)
+            first.append(weakref.ref(workspace))
+            raise np.linalg.LinAlgError("SVD did not converge")
+        assert first[-1]() is None and options.pop("lapack_driver") == "gesvd" and options == calls[-2], "alone, and with the same options"
+        if len(calls) == 2:
+            return real(matrix, **options)
+        raise second
+    monkeypatch.setattr(lc.scipy.linalg, "svd", breaks)
+    matrix = np.arange(6.0).reshape(2, 3)
+    assert np.allclose(lc._svd(matrix, compute_uv=False), np.sqrt(np.linalg.eigvalsh(matrix @ matrix.T))[::-1])
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    outcome = lc.check(problem, arrays, result, fields)
+    assert outcome.certificate is None and (outcome.refusal["kind"], outcome.refusal["stage"]) == (kind, "kappa_bound") and len(calls) == 4
+    ct.validate_refusal(outcome.refusal, problem, result)
+
+    def no_room(matrix, **options):
+        calls.append(options)
+        raise MemoryError("no room")
+    monkeypatch.setattr(lc.scipy.linalg, "svd", no_room)
+    with pytest.raises(MemoryError):
+        lc._svd(matrix)
+    assert len(calls) == 5, "a lack of memory is no breakdown of the routine, and is not tried again"
 
 
 @pytest.mark.parametrize("fault,kind", [(MemoryError("no room"), "capacity"), (FloatingPointError("overflow"), "conditioning"),
@@ -5403,6 +5820,352 @@ def test_support_lower_is_repaired_by_an_interior_field_of_its_own(monkeypatch):
     monkeypatch.setattr(lc, "project", coarse)
     estimate(*leaning_press(interior_value=0.3), "interior_field_invalid")
     assert len(calls) == 2
+
+
+def inclined_rollers(formulation, noise=0.0, turn=None):
+    """The block between two rollers of ``vm_roller_tension``, of a frictional soil and turned in space, so that each roller row
+    has three entries. The velocity stretches the block and lies 1e-7 outside its flow cone; the interior field dilates it.
+    Without friction every element would add rows; with it the rows of the rollers are the whole system."""
+    turn = np.linalg.qr(np.random.default_rng(5).standard_normal((3, 3)))[0] if turn is None else np.array(turn)
+    problem, arrays, _, _ = stored("vm_roller_tension", ct.LOWER_ID)
+    problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+    problem["regions"][0].update(criterion="drucker_prager", alpha=0.2)
+    x, turn = arrays["nodes"].copy(), turn * np.linalg.det(turn)
+    arrays["nodes"], arrays["t1"] = x @ turn.T, arrays["t1"] @ turn.T
+    ct.rehashed_problem(problem, arrays)
+    widening = 0.0
+    for _ in range(60):                                                             # theta = 3 sqrt(2) alpha |e| of the rates (0, -c, 1)
+        widening = 1.0 - 0.6 * math.sqrt(2.0 * (widening ** 2 + 1.0 - (1.0 - widening) ** 2 / 3.0))
+    fields = [np.column_stack([0.0 * x[:, 0], rate * x[:, 1], x[:, 2]]) @ turn.T for rate in (-widening - 1e-7, 0.5)]
+    fields[1] += noise * np.random.default_rng(6).standard_normal(x.shape)
+    name = "interior_element_velocity" if formulation == ct.JUMP_ID else "interior_velocity"
+    interior = {name: fields[1][arrays["tets"]] if formulation == ct.JUMP_ID else fields[1], "interior_footing_velocity": NO_FOOTING}
+    return (problem, arrays, *upper_result("vm_roller_tension", problem, arrays, fields[0], NO_FOOTING, formulation, **interior))
+
+
+def weighed_layer(noise=0.0):
+    """The dead-gravity layer, at yield, with the interior field at the multiplier 0.1: 14 of its rows are dependent."""
+    problem, arrays, result, fields = stored("vm_dead_gravity_shear_layer", ct.LOWER_ID)
+    interior = np.zeros_like(fields["sigma"])
+    interior[..., 5] = 0.1 + 0.3 * (1.0 - arrays["nodes"][arrays["tets"][:, :4], 2])
+    interior += noise * np.random.default_rng(6).standard_normal(interior.shape)
+    return (problem, arrays, *lower_result("vm_dead_gravity_shear_layer", problem, arrays, result["value"], fields["sigma"],
+                                           extra_fields={"interior_sigma": interior}, interior_value=0.1))
+
+
+def loaded_bar():
+    """A bar at yield under a dead load, with an interior field: no row is dependent, and its proof is by columns."""
+    problem, arrays = case_problem("vm_tension_dead_load", 0)
+    sigma = np.zeros((len(arrays["tets"]), 4, 6))
+    sigma[..., 0] = ct.S3
+    return (problem, arrays, *lower_result("vm_tension_dead_load", problem, arrays, 0.6 * ct.S3, sigma,
+                                           extra_fields={"interior_sigma": 0.5 * sigma}, interior_value=0.1 * ct.S3))
+
+
+# Repairs by a supplied interior field: the candidate, how the sparse route proves its kappa_eq, the rows it proves
+# dependent, the factorisations up to the end of the first projection, and the sweeps that the interior field needs.
+REPAIRS = {
+    "layer": (lambda: weighed_layer(1e-9), "eigen_normal_rows", 14, 5, 1),
+    "press": (lambda: leaning_press(interior_value=0.3), "eigen_normal_rows", 4, 4, 0),
+    "bar": (loaded_bar, "eigen_normal_columns", 0, 2, 0),
+    "rollers": (lambda: inclined_rollers(ct.CONTROL_ID, 1e-9), "eigen_normal_rows", 0, 3, 1),
+    "rollers, jumps": (lambda: inclined_rollers(ct.JUMP_ID), "eigen_normal_rows", 0, 3, 1),
+}
+
+
+@pytest.mark.parametrize("name", REPAIRS)
+def test_a_repair_takes_one_proof_and_one_more_factorisation(name, monkeypatch):
+    """0.3.2 (17.3 step 5, 17.4 step 4): the interior field is projected and tested, and its scales need no kappa_eq. The proof
+    is made once, for the candidate, and the certificate describes it. The interior field costs one factorisation for all its
+    sweeps, or none by columns. No factor is alive when the next one is built, also when the final scales of an Upper need a
+    proof of their own. Each of the two fields is projected in its own scales."""
+    import weakref
+    proofs, factors, projected, alive, orders, svds = [], [], [], weakref.WeakSet(), [], []
+    real_proof, real_factor, real_project = lc.Conditioning.__init__, lc.FrontalLDL.__init__, lc.project
+    real_order, real_svd = lc.elimination_order, lc.scipy.linalg.svd
+
+    def proved(self, *args, **kwargs):
+        real_proof(self, *args, **kwargs)
+        proofs.append(self)
+
+    def factorised(self, *args, **kwargs):
+        assert not len(alive), "one factorisation in memory at a time"
+        real_factor(self, *args, **kwargs)
+        alive.add(self)
+        factors.append(self.n)
+
+    def project(system, scale, x, zero, solver):
+        assert solver is proofs[0] or (proofs[0]._dense is None and proofs[0]._lu is None), "nor the decomposition of the dense route"
+        own = system.scales(x) if data[2]["bound"] == "upper" else system.scales(
+            lc._reference_stress(system.model, system.query, system.value(x), system.sigma(x), system.resultants(x)), system.value(x))
+        assert np.allclose(scale, own, rtol=1e-12, atol=0.0) and np.array_equal(solver.scale, scale[solver.cols])
+        orders.clear(), svds.clear()
+        out = real_project(system, scale, x, zero, solver)
+        projected.append((type(solver), out[2], len(factors)))
+        if solver is not proofs[0]:
+            route = proofs[0].method
+            assert not np.array_equal(scale, proofs[0].kept_scale), "a fixture that tells the two scales apart"
+            assert (len(svds), len(orders)) == (int(route == "dense_svd"), int(route == "eigen_normal_rows")), "once for all sweeps"
+        return out
+    make, method, dependent, count, sweeps = REPAIRS[name]
+    data = make()
+    monkeypatch.setattr(lc.Conditioning, "__init__", proved)
+    monkeypatch.setattr(lc.FrontalLDL, "__init__", factorised)
+    monkeypatch.setattr(lc, "project", project)
+    monkeypatch.setattr(lc, "elimination_order", lambda matrix: orders.append(1) or real_order(matrix))
+    monkeypatch.setattr(lc.scipy.linalg, "svd", lambda *args, **kwargs: svds.append(1) or real_svd(*args, **kwargs))
+    dense = certified(*data)
+    assert len(proofs) == 1 and len(projected) == 2 and not factors and dense.method["kappa"]["method"] == "dense_svd"
+    proofs.clear(), projected.clear()
+    outcome = certified(*data, dense_entries_max=0)
+    assert outcome.certificate["checks"]["repair_mu"] > 0.0 and outcome.method["interior_field"]["source"] == "result"
+    assert outcome.certificate["value_certified"] == pytest.approx(dense.certificate["value_certified"], rel=1e-8)
+    one = int(method == "eigen_normal_rows")
+    assert [kind for kind, _, _ in projected] == [lc.Conditioning, lc.InteriorSolver] and projected[1][1] >= sweeps
+    assert [made for _, _, made in projected] == [count, count + one] and len(factors) == count + one
+    proof, = proofs
+    assert proof.method == method and proof.dependent == dependent
+    assert outcome.method["kappa"]["kappa_upper"] == outcome.certificate["checks"]["kappa_eq"] == proof.kappa
+    assert outcome.method["kappa"]["completeness"] == proof.completeness and outcome.method["dependent_rows"]["proofs"] == proof.proofs
+    if data[2]["bound"] == "upper":
+        proofs.clear(), factors.clear()
+        monkeypatch.setattr(lc.Conditioning, "for_scales", lambda self, scale: None)
+        again = certified(*data, dense_entries_max=0)
+        assert len(proofs) == 2 and len(factors) == count + one + 2 and again.certificate["checks"]["kappa_eq"] == proofs[1].kappa
+
+
+@pytest.mark.parametrize("options", [{}, {"dense_entries_max": 0}])
+def test_first_solver_is_released_after_its_last_correction(options, monkeypatch):
+    """0.3.2: the choice of the residual (19.6.3) can correct the projected field again, with the solver of the first proof. The
+    solver is released after that. Released before, it would solve by LSMR, or factorise once more, and say nothing."""
+    problem, arrays = ct.build_case_problem(ct.parse_case_text(ct.SLIP_BLOCK_CASE)["vm_slip_block"], 0)
+    sigma = np.zeros((len(arrays["tets"]), 4, 6))
+    sigma[..., :3], sigma[..., 3] = -1e9, 0.9
+    data = offered("vm_slip_block", problem, arrays, ct.LOWER_ID, {"sigma": sigma, "resultant": ct.fixture_resultant(problem, arrays, sigma)}, 1.2)
+    calls, real_correction, real_release = [], lc._correction, lc.MinimumNorm.release
+    monkeypatch.setattr(lc, "_correction", lambda *args: calls.append("correct") or real_correction(*args))
+    monkeypatch.setattr(lc.MinimumNorm, "release", lambda self: calls.append("release") or real_release(self))
+    outcome = lc.check(problem, arrays, *data, **options)
+    assert outcome.method["move_bound"]["refinement_steps"] > 0, "the field was corrected after its projection"
+    assert calls.count("release") == 1 and calls[-1] == "release"
+
+
+@pytest.mark.parametrize("name,formulation,options,method,dependent", [
+    ("vm_plate_shear", ct.LOWER_ID, {}, "dense_svd", 40), ("vm_plate_shear", ct.LOWER_ID, {"dense_entries_max": 0}, "eigen_normal_rows", 40),
+    ("vm_plate_shear", ct.CONTROL_ID, {"dense_entries_max": 0}, "eigen_normal_rows", 40),
+    ("vm_plate_shear", ct.JUMP_ID, {"dense_entries_max": 0}, "eigen_normal_rows", 12),
+    ("upper3d_fixed_phi20", ct.CONTROL_ID, {"dense_entries_max": 0}, "eigen_normal_columns", 0),
+    ("upper3d_fixed_phi20", ct.JUMP_ID, {}, "dense_svd", 0), ("upper3d_fixed_phi20", ct.JUMP_ID, {"dense_entries_max": 0}, "eigen_normal_columns", 0),
+    ("apex face", ct.JUMP_ID, {}, "dense_svd", 0), ("apex face", ct.JUMP_ID, {"dense_entries_max": 0}, "eigen_normal_rows", 0),
+])
+def test_interior_projection_is_the_one_a_proof_of_its_own_would_make(name, formulation, options, method, dependent):
+    """0.3.2: on every route of the first proof, for both bounds and with an apex face, the solver gives the minimum-norm
+    projection in the scales of the interior field: the one of the dense decomposition that these scales get when they are
+    proved themselves, as version 0.3.1 did."""
+    apex = None
+    if name == "apex face":
+        entry, = [item for item in ct.NEGATIVE if item["id"] == "apex_zero_omits_a_condition"]
+        problem, arrays, result, fields, _ = ct.apply_negative(entry)
+    else:
+        problem, arrays = case_problem(name, 1 if name == "vm_plate_shear" else 0)
+    model = lc.Model(problem, arrays)
+    query = lc.Query(model, problem["queries"][0])
+    if formulation == ct.LOWER_ID:
+        system = lc.LowerSystem(model, query)
+        scales = system.scales(1.0, 1.0), system.scales(3.0, 0.02)
+    else:
+        if name == "apex face":
+            apex = lc.apex_zero_entries(model, result, fields)
+            assert len(apex)
+        system = lc.UpperSystem(model, query, formulation, apex)
+        turning = np.zeros(system.n)
+        turning[system.nv:].reshape(-1, 6)[:, 3:] = 50.0
+        turning[0] = 1.0
+        scales = system.scales(np.zeros(system.n)), system.scales(turning)
+    assert not np.any(system.rhs), "so that 0 satisfies the rows, and a field of noise is all departure"
+    zero = lc.literal_zeros(system.enforced, system.rhs)
+    proof = lc.Conditioning(system.enforced, system.rhs, scales[0], zero, **options)
+    assert proof.method == method and proof.dependent == dependent
+    start = 1e-7 * scales[1] * np.random.default_rng(9).standard_normal(system.n)
+    solver = lc.InteriorSolver(system.enforced, scales[1], proof)
+    x, omega, sweeps = lc.project(system, scales[1], start, zero, solver)
+    own, _, _ = lc.project(system, scales[1], start, zero, lc.Conditioning(system.enforced, system.rhs, scales[1], zero))
+    assert omega <= lc.TAU_EQ and sweeps >= 1 and system.move(start, x, scales[1]) > 1e-8
+    assert system.move(x, own, scales[1]) <= 1e-13
+    assert not hasattr(solver, "kappa"), "it proves nothing, and says so"
+    if method == "eigen_normal_rows":
+        proof.factor_bytes_max = 10.0
+        with pytest.raises(MemoryError):
+            lc.InteriorSolver(system.enforced, scales[1], proof).minimum_norm(np.ones(proof.n_rows))
+    other, _, _ = lc.project(system, scales[0], start, zero, lc.Conditioning(system.enforced, system.rhs, scales[0], zero))
+    assert (system.move(other, own, scales[1]) > 1e-10) == (name != "apex face"), "which depends on the scales, unless all are equal"
+
+
+def one_rounding_off(problem, arrays, result, fields):
+    """The same result for the body with every vertex moved by a rounding, so that some coefficients are rounding only."""
+    problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+    nodes, tets = arrays["nodes"], arrays["tets"]
+    nodes += np.random.default_rng(4).choice([-1, 0, 1], nodes.shape) * np.spacing(1.0)
+    for edge, (a, b) in enumerate(ct.EDGES):
+        nodes[tets[:, 4 + edge]] = 0.5 * (nodes[tets[:, a]] + nodes[tets[:, b]])
+    ct.rehashed_problem(problem, arrays)
+    ct.validate_problem(problem, arrays)
+    result = dict(result, problem_sha256=problem["problem_sha256"])
+    result["result_sha256"] = ct.document_hash(result, fields, "result_sha256")
+    return problem, arrays, result, fields
+
+
+@pytest.mark.parametrize("options", [{}, {"dense_entries_max": 0}])
+@pytest.mark.parametrize("name", ["layer", "press", "rollers", "rollers, jumps"])
+def test_interior_field_is_projected_by_the_enforced_rows(name, options, monkeypatch):
+    """0.3.2 (17.1, 17.3 step 5, 17.4 step 4): the enforced rows define the projection of the interior field too. What they leave
+    out is at most 64 u of its row, too little to change a verdict, so the rows of the solver themselves are read here."""
+    import scipy.sparse as sp
+    if name.startswith("rollers"):
+        # The third entry of the rows of the two rollers is a rounding, and the face y = 0, at rest in both fields, is a roller
+        # too: where they meet, its rows hold the unknown of that entry.
+        data = inclined_rollers(ct.JUMP_ID if "jumps" in name else ct.CONTROL_ID, turn=[[0.8, -0.48, 0.36], [0.6, 0.64, -0.48], [0.0, 0.6, 0.8]])
+        data[0]["boundary_sets"][2]["kind"] = "symmetry"
+    else:
+        data = REPAIRS[name][0]()
+    data, real, solvers = one_rounding_off(*data), lc.InteriorSolver.__init__, []
+    monkeypatch.setattr(lc.InteriorSolver, "__init__", lambda self, *args: real(self, *args) or solvers.append(self))
+    outcome = certified(*data, **options)
+    assert outcome.certificate["checks"]["repair_mu"] > 0.0 and outcome.method["interior_field"]["source"] == "result"
+    solver, = solvers
+    model = lc.Model(*data[:2])
+    query = lc.Query(model, data[0]["queries"][0])
+    system = lc.LowerSystem(model, query) if data[2]["bound"] == "lower" else lc.UpperSystem(model, query, data[2]["formulation"])
+
+    def scaled(matrix):
+        rows = (matrix[solver.rows][:, solver.cols] @ sp.diags(solver.scale)).toarray()
+        return rows / np.abs(rows).max(axis=1)[:, None]
+    assert np.allclose(solver.a_hat.toarray(), scaled(system.enforced), rtol=1e-14, atol=0.0)
+    assert np.count_nonzero(scaled(system.matrix)) > np.count_nonzero(scaled(system.enforced)), "a fixture that tells the two apart"
+
+
+class RoughPower(float):
+    """A number whose power is the farthest double that an error below one unit in the last place allows: the first one that is
+    not below the exact value (``up``), or the first one not above it."""
+    up = True
+
+    def __pow__(self, exponent):
+        exact, value = Fraction(float(self)) ** exponent, float(self) ** exponent
+        while Fraction(value) < exact:
+            value = math.nextafter(value, math.inf)
+        while Fraction(value) > exact:
+            value = math.nextafter(value, 0.0)
+        return value if Fraction(value) == exact or not self.up else math.nextafter(value, math.inf)
+
+
+def test_square_of_the_smallest_value_leaves_room_for_any_library():
+    """0.3.2: the bound of an eigenvalue route is written so that its exact square lies below shift - residual, the number that
+    the readers compare with ``sigma_min_lower ** 2``. A record of 0.3.1, written on a cluster, was refused by a reader there: its
+    product rounds to that number, its exact square lies above it, and the power of that library gave the double above."""
+    value, limit = RoughPower(0.004028445808339254), 1.622842026812926e-05 - 4.4637403151718153e-11
+    assert float(value) * float(value) == limit and Fraction(float(value)) ** 2 > Fraction(limit) and value ** 2 > limit, "that record"
+    closest = math.inf
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        matrix = lc.sp.diags([rng.uniform(0.05, 1.0, 60), rng.uniform(0.0, 1e-3, 59)], [0, 1]).tocsr()
+        made = lc.Conditioning(matrix, np.zeros(60), np.ones(60), np.zeros(60, dtype=bool), dense_entries_max=0)
+        lower, limit = float(made.sigma_min_lower), float(made.completeness["shift"] - made.residual)
+        assert made.method.startswith("eigen_normal") and Fraction(lower) ** 2 < Fraction(limit) and RoughPower(lower) ** 2 <= limit
+        assert made.kappa >= made.sigma_max_upper / made.sigma_min_lower
+        closest = min(closest, 1.0 - lower * lower / limit)
+        assert Fraction(math.nextafter(math.nextafter(math.nextafter(lower, 1.0), 1.0), 1.0)) ** 2 > Fraction(limit), "no more room than it takes"
+    assert closest < 1e-15
+
+
+@pytest.mark.parametrize("name,formulation", [("vm_plate_shear", ct.CONTROL_ID), ("vm_ground_patch_halfspace", ct.JUMP_ID)])
+def test_reports_pass_their_readers_with_any_library(name, formulation):
+    """The same through both readers of a report, with powers rounded either way. Where this was written, the bound of 0.3.1 has its
+    exact square above shift - residual on these two bodies; the last digits depend on the machine."""
+    data = stored(name, formulation)
+    outcome = certified(*data, dense_entries_max=0)
+    for up in (True, False):
+        report = copy.deepcopy(outcome.method)
+        report["kappa"]["sigma_min_lower"] = square = RoughPower(report["kappa"]["sigma_min_lower"])
+        square.up = up
+        assert report["kappa"]["method"].startswith("eigen_normal") and lc.method_failures(outcome.certificate, report) == []
+        ct.validate_method_report(report, outcome.certificate, data[0], data[2], data[3], data[1])
+
+
+def test_row_left_out_wrongly_keeps_its_residual(monkeypatch):
+    """0.3.2: the interior solver leaves out the rows that the first proof skipped, and omega runs over all rows. A row that is
+    no combination of the others and is left out too makes the interior field invalid; it cannot pass unseen."""
+    data, real = weighed_layer(1e-9), lc.InteriorSolver.__init__
+    left_out = []
+
+    def spoiled(self, matrix, scale, proof):
+        real(self, matrix, scale, proof)
+        keep = self._normal_shift[2]
+        assert len(keep) == proof.n_rows - proof.dependent
+        self._normal_shift = (None, None, np.delete(keep, left_out))
+    monkeypatch.setattr(lc.InteriorSolver, "__init__", spoiled)
+    certified(*data, dense_entries_max=0)
+    for row in (0, 60, 155):
+        left_out[:] = [row]
+        estimate(*data, "interior_field_invalid", dense_entries_max=0)
+
+
+def test_interior_field_needs_no_proof_in_its_own_scales():
+    """0.3.2: rows that only a small scale brings within the rank threshold of one another. No kappa_eq is proved in these
+    scales, and 0.3.1 refused such a run. The field on the rows is what the contract asks for, and that is judged."""
+    import scipy.sparse as sp
+    matrix, rhs, _, zero = near_dependent_block(0.0)
+    column = sp.csr_matrix((np.ones(1), ([59], [0])), shape=(360, 1))
+    matrix = sp.hstack([matrix, column]).tocsr()                              # the dependent row now has an unknown of its own
+    zero, near = np.append(zero, False), np.append(np.ones(360), 1e-7)
+    proof = lc.Conditioning(matrix, rhs, np.ones(361), zero, dense_entries_max=0)
+    assert proof.kappa is not None and proof.dependent == 0
+    own = lc.Conditioning(matrix, rhs, near, zero, dense_entries_max=0)
+    assert own.kappa is None and own.refusal["stage"] == "dependent_rows"
+
+    class System(lc._System):
+        def __init__(self):
+            self.matrix = self.enforced = matrix
+            self.rhs = rhs
+    start = 1e-7 * np.random.default_rng(4).standard_normal(361) * (np.arange(361) >= 60) * (near == 1.0)
+    assert System().omega(start, near) > 1e6 * lc.TAU_EQ
+    x, omega, sweeps = lc.project(System(), near, start, zero, lc.InteriorSolver(matrix, near, proof))
+    assert omega <= lc.TAU_EQ and sweeps >= 1 and System().move(x, start, near) <= T["TOL_PROJECTION_MOVE"]
+
+
+@pytest.mark.parametrize("fault,kind", [(MemoryError("no room"), "capacity"), (RuntimeError("zero pivot"), "conditioning"),
+                                        (np.linalg.LinAlgError("no convergence"), "conditioning")])
+@pytest.mark.parametrize("name", ["layer", "rollers"])
+@pytest.mark.parametrize("options", [{}, {"dense_entries_max": 0}])
+def test_interior_solver_that_cannot_be_built_is_a_refusal(options, name, fault, kind, monkeypatch):
+    """0.3.2 (15.8): the proof of the candidate stands and the solver for the interior field fails: a refusal at the stage
+    ``projection`` that says so, never an estimate. Its resources are those of the reduced system: every row, every unknown
+    that is no literal zero, in a row or not, and the entries in these."""
+    data, real = REPAIRS[name][0](), lc.MinimumNorm.minimum_norm
+    model = lc.Model(*data[:2])
+    query = lc.Query(model, data[0]["queries"][0])
+    system = lc.LowerSystem(model, query) if data[2]["bound"] == "lower" else lc.UpperSystem(model, query, data[2]["formulation"])
+    reduced = system.enforced.toarray()[:, ~lc.literal_zeros(system.enforced, system.rhs)] != 0.0
+    rows = certified(*data).method["dependent_rows"]
+
+    def fails(*args, **kwargs):
+        raise fault
+
+    def second(self, residual_hat):
+        if isinstance(self, lc.InteriorSolver):
+            monkeypatch.setattr(lc, "_ldl_partial", fails)
+        return real(self, residual_hat)
+    svd, calls = lc.scipy.linalg.svd, []
+    if options:
+        monkeypatch.setattr(lc.MinimumNorm, "minimum_norm", second)
+    else:
+        monkeypatch.setattr(lc.scipy.linalg, "svd", lambda *args, **kwargs: calls.append(1) or (fails() if len(calls) >= 2 else svd(*args, **kwargs)))
+    outcome = lc.check(*data, **options)
+    assert outcome.certificate is None and (outcome.refusal["kind"], outcome.refusal["stage"]) == (kind, "projection")
+    assert "of the interior field failed" in outcome.refusal["detail"] and str(fault) in outcome.refusal["detail"]
+    ct.validate_refusal(outcome.refusal, data[0], data[2])
+    assert outcome.refusal["resources"] == dict(zip(("n_rows", "n_unknowns", "nnz"), (*reduced.shape, reduced.sum())))
+    assert reduced.shape == (rows["n_rows"], rows["n_unknowns"])
+    assert reduced.any(axis=0).all() == (name == "layer"), "the velocities of the free nodes are in no row"
 
 
 def scaled_shear(strength):

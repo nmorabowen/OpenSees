@@ -30,7 +30,7 @@
 #include <ShellThermalAction.h>
 #include <Vector.h>
 
-Vector ShellThermalAction::data(18);
+thread_local Vector ShellThermalAction::data(18);   // Ladruno #1672: read by elements on worker threads
 
 ShellThermalAction::ShellThermalAction(int tag, 
                          double t1, double locY1, double t2, double locY2,

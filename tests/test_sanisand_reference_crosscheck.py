@@ -23,7 +23,7 @@ from sanisand_reference.crosscheck import benign_states, job_of  # noqa: E402
 from sanisand_reference.model import t2v, v2t  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not cxx.available(),
-                                reason="WP-127 opensees.pyd / CPython 3.12 runner not found")
+                                reason="no WP-127 reference build at SANISAND_REF_OPENSEES_BIN, or no CPython 3.12 to run it")
 
 CASES = [("p20_TC", [1e-4, 0, 0, 0, 0, 0]), ("p100_TC", [1e-3, 0, 0, 0, 0, 0]),
          ("p50_TE", [-1e-4, 0, 0, 0, 0, 0]), ("p50_TCshear", [0, 0, 0, 1e-3, 0, 0])]

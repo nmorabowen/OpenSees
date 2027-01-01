@@ -30,18 +30,15 @@ import sys
 import numpy as np
 import pytest
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_DIST = os.path.normpath(os.path.join(_HERE, '..', '..', 'dist', 'bin'))
-if os.path.isdir(_DIST) and _DIST not in sys.path:
-    sys.path.insert(0, _DIST)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))      # a standalone run has no tests/
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir  # noqa: E402
 
 
 def _ops():
-    try:
-        import opensees as ops
-    except ModuleNotFoundError:
-        pytest.skip('no opensees build on sys.path')
-    return ops
+    dist = engine_dir()
+    if dist is None:
+        pytest.skip(NOT_BUILT)
+    return bind_worktree_engine(dist)
 
 
 # ---------------------------------------------------------------------------

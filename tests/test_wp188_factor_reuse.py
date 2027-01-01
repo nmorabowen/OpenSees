@@ -38,12 +38,14 @@ from pathlib import Path
 
 import pytest
 
+from _tcl_exe import tcl_exe
+
 pytestmark = [pytest.mark.zone_a]
 
 REPO = Path(__file__).resolve().parents[1]
 DECK = REPO / "tests" / "wp188_factor_reuse" / "frame_gm.tcl"
 DIST = REPO / "dist"
-SER_EXE = DIST / "bin" / ("OpenSees.exe" if os.name == "nt" else "OpenSees")
+SER_EXE = Path(tcl_exe() or "no-classic-OpenSees")
 MP_EXE = DIST / "bin" / ("OpenSeesMP.exe" if os.name == "nt" else "OpenSeesMP")
 MPIEXEC = DIST / "openseesmp" / ("mpiexec.exe" if os.name == "nt" else "mpiexec")
 
@@ -82,7 +84,7 @@ def _run(tmp, name, dist=DIST, np=1, extra_env=None, **opts):
     if "TCL_LIBRARY" not in env and tcl.exists():
         env["TCL_LIBRARY"] = str(tcl)
     if np == 1:
-        cmd = [str(Path(dist) / "bin" / SER_EXE.name), str(DECK)]
+        cmd = [str(SER_EXE if dist is DIST else Path(dist) / "bin" / SER_EXE.name), str(DECK)]
     else:
         mpi = Path(dist) / "openseesmp" / MPIEXEC.name
         env["PATH"] = str(mpi.parent) + os.pathsep + env.get("PATH", "")

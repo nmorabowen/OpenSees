@@ -794,7 +794,7 @@ def test_energybalance_v2_mass_scaling_lumped_advisory(tmp_path, capfd):
 
     # EXACT identity: no `mass` commands anywhere, so every gram of nodal mass
     # is the SMS injection -> the advisory equals the whole nodal KE. This
-    # cross-checks the published dM against what applyMassScaling actually
+    # cross-checks the published dM against what AddedNodeMass::put actually
     # committed to the Domain (a publisher/mutation mismatch breaks it).
     scale = ke_nod.max()
     assert scale > 0.0

@@ -60,6 +60,8 @@ class MumpsSOE : public LinearSOE
     // Ladruno WP-232j: the matrix type (0 unsymmetric, 1 SPD, 2 symmetric general), read by
     // the MPM driver's refusal of symmetric storage with an unsymmetric tangent
     int ladrunoGetMatType(void) const { return matType; }
+    // Ladruno #1652: see LinearSOE.h
+    const char *ladrunoHalfStorage(void) const { return matType != 0 ? "Mumps -matrixType 1|2" : 0; }
     virtual int setSize(Graph &theGraph);
     virtual int addA(const Matrix &, const ID &, double fact = 1.0);
     virtual int addB(const Vector &, const ID &, double fact = 1.0);    

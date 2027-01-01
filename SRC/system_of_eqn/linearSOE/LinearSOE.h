@@ -62,6 +62,9 @@ class LinearSOE : public MovableObject
     // Ladruno WP-221: `system ... -strictSymmetry`. ArpackSOE reads it so an
     // eigen refuses an unsymmetric K whatever this system stores.
     virtual int getStrictSymmetry(void) const { return 0; }
+    // Ladruno #1652: the name of the system when it keeps one half of the matrix
+    // and does not compare the halves itself (no LadrunoSymmetryGuard), else 0.
+    virtual const char *ladrunoHalfStorage(void) const;
     virtual int setLinks(AnalysisModel &theModel);    
 
     // Ladruno WP-260f2 (Contract #4, ADR-260 §4.5 amendment): incremental NVI
@@ -153,6 +156,7 @@ class LinearSOE : public MovableObject
   private:
     LinearSOESolver *theSolver;
     uint64_t patternGeneration_;   // Ladruno WP-260f2 (Contract #4 / R7-1)
+    bool ladrunoToldHalf = false;  // Ladruno #1652: the warning of solve() came once
 };
 
 

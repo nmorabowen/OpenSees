@@ -33,6 +33,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from _tcl_exe import tcl_exe
 from _testbed import ops
 import test_wp213_residual_modes as t213
 
@@ -725,9 +726,9 @@ def test_partitioned_domain_refusal_is_in_place():
 # classic Tcl parity
 # ---------------------------------------------------------------------------
 def test_classic_tcl_matches_python(tmp_path):
-    exe = ROOT / 'dist' / 'bin' / 'OpenSees.exe'
-    if not exe.exists():
-        pytest.skip('dist/bin/OpenSees.exe not built')
+    exe = tcl_exe()
+    if exe is None:
+        pytest.skip('classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)')
     m, k, _, _ = t213._v3_mk()
     lines = ['model basic -ndm 2 -ndf 3', 'node 0 0 0', 'fix 0 1 1 1']
     for i in range(1, N3 + 1):
@@ -741,7 +742,7 @@ def test_classic_tcl_matches_python(tmp_path):
               'puts $out [residualModes -kinds]', 'close $out']
     (tmp_path / 'deck.tcl').write_text('\n'.join(lines) + '\n')
     env = dict(os.environ, LADRUNO_OPENSEES_QUIET='1')
-    subprocess.run([str(exe), 'deck.tcl'], cwd=tmp_path, env=env, check=True,
+    subprocess.run([exe, 'deck.tcl'], cwd=tmp_path, env=env, check=True,
                    stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     got = (tmp_path / 'res.txt').read_text().split('\n')
     assert got[1].split() == ['2', '2', '2', '2']

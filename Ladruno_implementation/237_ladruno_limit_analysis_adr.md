@@ -1108,9 +1108,23 @@ meshes that were 27 % and 3 % above the Upper and passed one still about 5 % too
   path filter used to leave it out of most of them, and a required check that never reports would block them. The workflow no longer has that filter
   (§16.2). The branch-protection setting comes last.
 
+**The checker is not compiled, and 237f resumes, decided by the owner on 2026-12-28, after results.** This replaces "a compiled version of the
+checker's slow part" in the order above.
+
+- **Checker 0.3.2** is the next step. It gets a better elimination order, the smallest cut of each piece instead of a whole layer of it, and it no longer
+  proves the conditioning a second time for the interior field, which is judged by its own residual and move. No rule, tolerance or document
+  format changes, so certificates of 0.3.1 stay valid.
+- **237f follows it.** Both conditions are met: the target footing has a certified gap of 0.170 (roller) and 0.177 (fixed), and `phi = 0` has a route, one
+  eighth of the footing by symmetry, with 0.061 and 0.060.
+- **Checker 0.4.0 waits until a problem needs it.** It would keep the footing's six unknowns apart, which large `phi = 0` Uppers without symmetry need, and it
+  asks for a contract amendment. Brackets from two meshes wait with it.
+
+*Disclosure.* The decision rests on measurements with a patched copy of 0.3.1, which certify nothing: the check of the target's Lower at 38,584 tetrahedra went
+from 27 to 4 minutes and from 32 to 10 GB, with the same value to 2e-8. The certified gaps above were known. These runs are not in this repository.
+
 **Working defaults, proposed, not decided one by one.** They are the design to build to since the acceptance, and each is still confirmed
 before the step it names. The acceptance does not start P1: the owner decided on 2026-12-23 that the C++ engine (237f) waits for P0 exit and
-a provisional K1 table for the four angles, and on 2026-12-25 that it waits for the first target (above).
+a provisional K1 table for the four angles, on 2026-12-25 that it waits for the first target, and on 2026-12-28 that it follows checker 0.3.2 (above).
 
 | ID | Default | Confirm before |
 |---|---|---|
@@ -1230,6 +1244,7 @@ This records the method of the table in §10.1. It is not a reference implementa
 - **2026-12-24, OD8.** The owner accepted R15 and R16 as written, after results (§11.1, §19.2). Text only.
 - **2026-12-25, K5 and the first target.** K5 is read as a gap above 0.20, and the target is an associated footing at `phi = 20` degrees; both after results (§18.3, §19.2).
   237f waits for that target, two-mesh brackets are approved in principle, and O17 is decided (§19.2).
+- **2026-12-28, checker 0.3.2 instead of a compiled checker**, then 237f; 0.4.0 waits until a problem needs it (§19.2).
 
 ## Implementation log
 

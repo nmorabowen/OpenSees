@@ -47,7 +47,7 @@ EXE_NAME = "OpenSees.exe" if os.name == "nt" else "OpenSees"
 _CANDIDATES = [Path(os.environ["LADRUNO_DIST"]) / "bin"] if os.environ.get("LADRUNO_DIST") else []
 _CANDIDATES += [REPO / "dist" / "bin", REPO / "build" / "Release"]
 BIN = next((d for d in _CANDIDATES if (d / EXE_NAME).exists()), _CANDIDATES[0])
-SER_EXE = BIN / EXE_NAME
+SER_EXE = Path(os.environ.get("LADRUNO_TCL_EXE") or BIN / EXE_NAME)
 needs_serial = pytest.mark.skipif(not SER_EXE.exists(), reason="OpenSees binary not built")
 
 BAD = re.compile(r"DISCARDED|setSize has not been called|symbolic analysis returns|"

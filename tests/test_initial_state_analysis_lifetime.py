@@ -26,7 +26,7 @@ The fix (verbatim backport of upstream 191c67c2d) uses a stack
 The child runs out-of-process (`-S` driver idiom, same as the other worktree
 subprocess tests) so a pre-fix crash is contained in the subprocess and this
 test just fails red. It only runs where a built engine exists
-(dist/bin/opensees.pyd). Intentionally NO env-var gate: red until the fixed
+(tests/_engine.py). Intentionally NO env-var gate: red until the fixed
 pyd is built, green thereafter, red again on any regression.
 
 Run:  py -3.12 -m pytest tests/test_initial_state_analysis_lifetime.py -x -q
@@ -34,16 +34,17 @@ Run:  py -3.12 -m pytest tests/test_initial_state_analysis_lifetime.py -x -q
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
+
+from _engine import NOT_BUILT, engine_dir
 
 # --------------------------------------------------------------------------
 # bootstrap: THIS worktree's engine
 # --------------------------------------------------------------------------
-_DIST = str(Path(__file__).resolve().parents[1] / "dist" / "bin")
-if not os.path.isfile(os.path.join(_DIST, "opensees.pyd")):
-    pytest.skip(f"worktree engine not built: {_DIST}", allow_module_level=True)
+_DIST = engine_dir()
+if _DIST is None:
+    pytest.skip(NOT_BUILT, allow_module_level=True)
 
 pytestmark = [pytest.mark.zone_b]
 
@@ -53,7 +54,7 @@ pytestmark = [pytest.mark.zone_b]
 _CHILD = r'''
 import os, sys
 DIST = sys.argv[1]
-os.add_dll_directory(DIST)
+getattr(os, "add_dll_directory", str)(DIST)  # Windows only
 sys.path.insert(0, DIST)
 os.environ["PATH"] = DIST + os.pathsep + os.environ.get("PATH", "")
 import opensees as ops                 # -S => no boot-.pth stale-pyd preload
