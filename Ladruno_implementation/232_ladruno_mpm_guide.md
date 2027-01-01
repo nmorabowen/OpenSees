@@ -552,6 +552,7 @@ mpm rayleigh 5.0 0.0                     ;# only to settle
 mpm analyze 200 0.05                     ;# gravity, and settle
 loadConst -time 0.0                      ;# holds gravity, not the record
 mpm rayleigh [expr {4*3.14159*$xi*$f1}] 0.0      ;# the damping of the soil: the ratio xi at its first frequency f1
+# mpm solver matrixFree -coarseAfter 80  ;# here, if the weight was given with -coarseAfter 0 (above)
 mpm baseAcceleration x 2                 ;# one line per axis
 mpm output shake.ladruno -every 20       ;# after the row, so that the motion of the base is in it
 mpm analyze 8000 0.005
