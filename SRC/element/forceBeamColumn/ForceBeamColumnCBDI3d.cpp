@@ -678,17 +678,18 @@ ForceBeamColumnCBDI3d::computeReactionSensitivity(double *dp0dh, int gradNumber)
 
   for (int i = 0; i < numEleLoads; i++) {
     
-    const Vector &data = eleLoads[i]->getData(type, 1.0);
+    double loadFactor = eleLoadFactors[i];   // Ladruno #1674
+    const Vector &data = eleLoads[i]->getData(type, loadFactor);
 
     if (type == LOAD_TAG_Beam3dUniformLoad) {
-      double wy = data(0)*1.0;  // Transverse
-      double wz = data(1)*1.0;  // Transverse      
-      double wa = data(2)*1.0;  // Axial
+      double wy = data(0)*loadFactor;  // Transverse
+      double wz = data(1)*loadFactor;  // Transverse      
+      double wa = data(2)*loadFactor;  // Axial
 
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dwydh = sens(0);
-      double dwzdh = sens(1);
-      double dwadh = sens(2);
+      double dwydh = sens(0)*loadFactor;
+      double dwzdh = sens(1)*loadFactor;
+      double dwadh = sens(2)*loadFactor;
       
       //p0[0] -= wa*L;
       dp0dh[0] -= wa*dLdh + dwadh*L;
@@ -699,23 +700,23 @@ ForceBeamColumnCBDI3d::computeReactionSensitivity(double *dp0dh, int gradNumber)
       double dVdh = 0.5*(wy*dLdh + dwydh*L);
       dp0dh[1] -= dVdh;
       dp0dh[2] -= dVdh;
-      dVdh = 0.5*(wz*L + dwzdh*L);
+      dVdh = 0.5*(wz*dLdh + dwzdh*L);   // Ladruno #1674: was wz*L
       dp0dh[3] -= dVdh;
       dp0dh[4] -= dVdh;      
     }
     else if (type == LOAD_TAG_Beam3dPointLoad) {
-      double Py = data(0)*1.0;
-      double Pz = data(1)*1.0;      
-      double N  = data(2)*1.0;
+      double Py = data(0)*loadFactor;
+      double Pz = data(1)*loadFactor;      
+      double N  = data(2)*loadFactor;
       double aOverL = data(3);
 
       if (aOverL < 0.0 || aOverL > 1.0)
 	continue;
       
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dPydh = sens(0);
-      double dPzdh = sens(1);
-      double dNdh  = sens(2);
+      double dPydh = sens(0)*loadFactor;
+      double dPzdh = sens(1)*loadFactor;
+      double dNdh  = sens(2)*loadFactor;
       double daLdh = sens(3);
 
       //double a = aOverL*L;
@@ -1738,17 +1739,18 @@ ForceBeamColumnCBDI3d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 
   for (int i = 0; i < numEleLoads; i++) {
 
-    const Vector &data = eleLoads[i]->getData(type, 1.0);
+    double loadFactor = eleLoadFactors[i];   // Ladruno #1674
+    const Vector &data = eleLoads[i]->getData(type, loadFactor);
     
     if (type == LOAD_TAG_Beam3dUniformLoad) {
-      double wy = data(0)*1.0;  // Transverse
-      double wz = data(1)*1.0;  // Transverse      
-      double wa = data(2)*1.0;  // Axial
+      double wy = data(0)*loadFactor;  // Transverse
+      double wz = data(1)*loadFactor;  // Transverse      
+      double wa = data(2)*loadFactor;  // Axial
 
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dwydh = sens(0);
-      double dwzdh = sens(1);      
-      double dwadh = sens(2);
+      double dwydh = sens(0)*loadFactor;
+      double dwzdh = sens(1)*loadFactor;      
+      double dwadh = sens(2)*loadFactor;
       //opserr << wy << ' ' << dwydh << endln;
       for (int ii = 0; ii < order; ii++) {
 	
@@ -1781,18 +1783,18 @@ ForceBeamColumnCBDI3d::computeSectionForceSensitivity(Vector &dspdh, int isec,
       }
     }
     else if (type == LOAD_TAG_Beam3dPointLoad) {
-      double Py = data(0)*1.0;
-      double Pz = data(1)*1.0;      
-      double N = data(2)*1.0;
+      double Py = data(0)*loadFactor;
+      double Pz = data(1)*loadFactor;      
+      double N = data(2)*loadFactor;
       double aOverL = data(3);
 
       if (aOverL < 0.0 || aOverL > 1.0)
 	continue;
       
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dPydh = sens(0);
-      double dPzdh = sens(1);      
-      double dNdh = sens(2);
+      double dPydh = sens(0)*loadFactor;
+      double dPzdh = sens(1)*loadFactor;      
+      double dNdh = sens(2)*loadFactor;
       double daLdh = sens(3);
 
       double a = aOverL*L;

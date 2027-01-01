@@ -6,6 +6,16 @@ Verifies that `MPIDiagonalSOE::setSize()`, `MPIDiagonalSolver::setSize()`, and
 (`system Diagonal`) to rel <= 1e-10 on both nodal displacements and nodal
 accelerations.
 
+These tests are about the system of equations. Under WP-1528 (R1),
+`CentralDifferenceLadruno` (and its SMS subclasses) keeps its half-step
+velocity across mid-run model changes in one process, while with a parallel
+system of equations it always starts anew. To compare the same time-integration
+trajectory, the serial reference adds an uncoupled loose node (`start_anew`,
+tags from 9001 on, away from the chain, one direction fixed, mass 1, no element,
+untracked) at each model-change step so the serial integrator starts anew too
+(without `wipeAnalysis`, which hits #1648 in lumped mass scaling). Modes `h`
+and `i` change nothing in the model and stay untouched.
+
 Cases covered for np in (2, 3, 4):
   a. element removed mid-run
   b. element added mid-run
@@ -283,6 +293,16 @@ proc setup_analysis {is_mp} {
 
 setup_analysis $is_mp
 
+set loose_tag 9000
+proc start_anew {} {
+    global is_mp loose_tag
+    if {$is_mp} { return }
+    incr loose_tag
+    node $loose_tag 1000.0 0.0
+    fix $loose_tag 0 1
+    mass $loose_tag 1.0 1.0
+}
+
 set out_prefix "%(out_prefix)s"
 set out_file [expr {$is_mp ? "${out_prefix}_rank${pid}.txt" : "${out_prefix}_serial.txt"}]
 set fd [open $out_file w]
@@ -297,6 +317,7 @@ for {set step 1} {$step <= $n_steps} {incr step} {
         if {!$is_mp || $pid == 0} { remove element 101 }
         if {!$is_mp || $pid == ($target_np - 1)} { remove element 102 }
         if {$is_mp && $pid != 0 && $pid != ($target_np - 1)} { domainChange }
+        start_anew
     } elseif {$mode eq "b" && $step == 7} {
         if {!$is_mp || $pid == 0} { element truss 201 2 3 0.5 2 -rho 1.0 }
         if {!$is_mp || $pid == ($target_np - 1)} {
@@ -305,6 +326,7 @@ for {set step 1} {$step <= $n_steps} {incr step} {
             element truss 202 $ea $eb 0.5 2 -rho 1.0
         }
         if {$is_mp && $pid != 0 && $pid != ($target_np - 1)} { domainChange }
+        start_anew
     } elseif {$mode eq "c" && $step == 7} {
         if {!$is_mp || $pid == ($target_np - 1)} {
             set x_new [expr {[lindex $xs end] + 1.0}]
@@ -315,9 +337,11 @@ for {set step 1} {$step <= $n_steps} {incr step} {
             lappend tracked_nodes 900
         }
         if {$is_mp && $pid != ($target_np - 1)} { domainChange }
+        start_anew
     } elseif {$mode eq "d" && $step == 7} {
         if {!$is_mp || $pid == 0} { fix 2 1 0 }
         if {$is_mp && $pid != 0} { domainChange }
+        start_anew
     } elseif {$mode eq "f" && $step == 7} {
         wipeAnalysis
         if {!$is_mp || $pid == ($target_np - 1)} {
@@ -333,6 +357,7 @@ for {set step 1} {$step <= $n_steps} {incr step} {
         if {$step == 5} {
             if {!$is_mp || $pid == 0} { element truss 201 2 3 0.5 2 -rho 1.0 }
             if {$is_mp && $pid != 0} { domainChange }
+            start_anew
         } elseif {$step == 9} {
             if {!$is_mp || $pid == ($target_np - 1)} {
                 set x_new [expr {[lindex $xs end] + 1.0}]
@@ -343,9 +368,11 @@ for {set step 1} {$step <= $n_steps} {incr step} {
                 lappend tracked_nodes 900
             }
             if {$is_mp && $pid != ($target_np - 1)} { domainChange }
+            start_anew
         } elseif {$step == 13} {
             if {!$is_mp || $pid == 0} { remove element 201 }
             if {$is_mp && $pid != 0} { domainChange }
+            start_anew
         }
     } elseif {$mode eq "h" && $step == 7} {
         domainChange
@@ -359,6 +386,7 @@ for {set step 1} {$step <= $n_steps} {incr step} {
             element truss 202 $ea $eb 0.5 2 -rho 1.0
         }
         if {$is_mp} { system MPIDiagonal } else { system Diagonal }
+        start_anew
     }
 
     set ok [analyze 1 $dt]
@@ -500,6 +528,16 @@ algorithm Linear
 %(integrator_cmd)s
 analysis Transient
 
+set loose_tag 9000
+proc start_anew {} {
+    global is_mp loose_tag
+    if {$is_mp} { return }
+    incr loose_tag
+    node $loose_tag 1000.0 0.0
+    fix $loose_tag 0 1
+    mass $loose_tag 1.0 1.0
+}
+
 set out_prefix "%(out_prefix)s"
 set out_file [expr {$is_mp ? "${out_prefix}_rank${pid}.txt" : "${out_prefix}_serial.txt"}]
 set fd [open $out_file w]
@@ -534,6 +572,7 @@ for {set step 1} {$step <= 15} {incr step} {
                 domainChange
             }
         }
+        start_anew
     } elseif {$step == 11} {
         if {!$is_mp} {
             remove element 502
@@ -545,6 +584,7 @@ for {set step 1} {$step <= 15} {incr step} {
                 domainChange
             }
         }
+        start_anew
     }
 
     set ok [analyze 1 $dt]

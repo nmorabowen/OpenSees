@@ -103,7 +103,15 @@ untouched. What *does* still trigger a domain change between stages is the
 user's: `fix`/`sp`/`equalDOF`, `eleLoad` (Domain::addElementalLoad calls
 `domainChange()`), a load pattern carrying SPs, `wipeAnalysis`, new nodes or
 elements. A plain pattern of nodal loads, `remove loadPattern` without SPs,
-`reset` and `loadConst` do not (verified in `Domain.cpp`). Recorded as a quirk.
+and `loadConst` do not (verified in `Domain.cpp`). Under WP-1528 (R2, `#1592`), `reset`
+and `InitialStateAnalysis off` still do not move the Domain stamp (so `recorder mpco`
+and `recorder ladruno` keep a single stage and `save -> reset/InitialStateAnalysis off -> restore`
+stays in place); when a transient analysis is active, they call
+`DirectIntegrationAnalysis::ladrunoDomainRestored(1, false)` (after
+`integrator->revertToStart()` for `reset`), so transient runs repeat the first
+run bit for bit (with the exceptions named in the quirk
+`WP-1528-restore-and-reset.md`). Static analyses remain unaffected after both
+commands. Recorded as a quirk.
 
 **D3 — Orphan DOFs get a diagonal-only stamp.** A node whose every attached
 element is inactive has an all-zero row: the system is singular (PARDISO
