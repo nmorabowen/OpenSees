@@ -51,12 +51,10 @@ pr: "#1688"
 - **Not checked:** `RectangularSeries`, `LowOrderBeamIntegration`, `Bilinear`, `StainlessECThermal`, `ConfinedConcrete01`,
   `Joint2D` and `MultiYieldSurfaceClay` have a constructor without it too.
 
-#### `forceBeamColumnCBDI` and `forceBeamColumnCSBDI` in 2-D carry a member load as end reactions only
+#### `forceBeamColumnCBDI` and `forceBeamColumnCSBDI` in 2-D carried a member load as end reactions only
 
-- **Bites:** the moment inside the member is missing from the response: `update()` never adds `computeSectionForces`. A
-  cantilever with a uniform load deflects `w L^4 / 6 E I` instead of `w L^4 / 8 E I`. With the end rotation held both
-  agree, so a test on that case passes. Not repaired. The DDM has the whole load, so every load parameter warns. In 3-D
-  the response is right.
+- Repaired by #1695, with its DDM: see `WP-1695-cbdi2d-member-loads.md`. Element loads no longer warn, except for CSBDI
+  with a shear section. In 3-D every load parameter still warns.
 
 #### Other DDM faults seen while testing #1674, not repaired
 
