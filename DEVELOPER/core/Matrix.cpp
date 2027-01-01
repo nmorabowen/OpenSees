@@ -1050,7 +1050,7 @@ Matrix::addMatrixTripleProduct(double thisFact,
     if (thisFact == 1.0 && otherFact == 0.0)
       return 0;
 #ifdef _G3DEBUG
-    if ((numRows != A.numRows) || (A.numCols != B.numRows) || (B.numCols != C.numRows) ||
+    if ((numRows != A.numCols) || (A.numRows != B.numRows) || (B.numCols != C.numRows) ||   // Ladruno #1690
 	(C.numCols != numCols)) {
       opserr << "Matrix::addMatrixTripleProduct() - incompatable matrices\n";
       return -1;
@@ -1077,7 +1077,7 @@ Matrix::addMatrixTripleProduct(double thisFact,
     double *ckjPtr  = &(C.data)[0];
     for (int j=0; j<numCols; j++) {
       double *aijPtrA = &matrixWork[j*rowsB];
-      for (int k=0; k<rowsB; k++) {
+      for (int k=0; k<B.numCols; k++) {   // Ladruno #1690: B need not be square, as in SRC/matrix/Matrix.cpp
 	double tmp = *ckjPtr++ * otherFact;
 	double *aijPtr = aijPtrA;
 	double *bikPtr = &(B.data)[k*rowsB];
