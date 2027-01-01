@@ -81,8 +81,20 @@ MPIDiagonalSOE::~MPIDiagonalSOE()
   if (posLocKey !=0) delete [] posLocKey;
 
 
-  /// add clean the map contents prior to delete maps
-  /// add delete the maps
+  // Ladruno (#950, #1161): free arrays owned by the neighbour exchange maps.
+  for (std::map<int, int*>::iterator it = myActualNeighborsSharedDOFs.begin();
+       it != myActualNeighborsSharedDOFs.end(); ++it)
+    delete [] it->second;
+  myActualNeighborsSharedDOFs.clear();
+  for (std::map<int, double*>::iterator it = myActualNeighborsSharedBs.begin();
+       it != myActualNeighborsSharedBs.end(); ++it)
+    delete [] it->second;
+  myActualNeighborsSharedBs.clear();
+  for (std::map<int, double*>::iterator it = myActualNeighborsBsToSend.begin();
+       it != myActualNeighborsBsToSend.end(); ++it)
+    delete [] it->second;
+  myActualNeighborsBsToSend.clear();
+
   if (theChannels != 0)
     delete [] theChannels;
 }
@@ -211,6 +223,31 @@ MPIDiagonalSOE::setSize(Graph &theGraph)
   MPI_Request Rrequests[2];
   int p0Size = 0;
   int result = 0;
+  // Ladruno (#950, #1161): reset factorization state and free arrays/maps from
+  // any earlier setSize() so a second setup rebuilds neighbour exchange cleanly
+  // (a rank that is no longer a neighbour must not remain in the maps).
+  // myDOFs and myDOFsShared hold non-owning views (fromFree == 1 after the first
+  // setData) into myDOFsArray / myDOFsSharedArray and are rebound below.
+  isAfactored = false;
+  if (myNeighbors != 0) { delete [] myNeighbors; myNeighbors = 0; }
+  if (myNeighborsSizes != 0) { delete [] myNeighborsSizes; myNeighborsSizes = 0; }
+  if (myDOFsArray != 0) { delete [] myDOFsArray; myDOFsArray = 0; }
+  if (myDOFsSharedArray != 0) { delete [] myDOFsSharedArray; myDOFsSharedArray = 0; }
+  if (maxDOFsSharedArray != 0) { delete [] maxDOFsSharedArray; maxDOFsSharedArray = 0; }
+  if (posLocKey != 0) { delete [] posLocKey; posLocKey = 0; }
+  for (std::map<int, int*>::iterator it = myActualNeighborsSharedDOFs.begin();
+       it != myActualNeighborsSharedDOFs.end(); ++it)
+    delete [] it->second;
+  myActualNeighborsSharedDOFs.clear();
+  for (std::map<int, double*>::iterator it = myActualNeighborsSharedBs.begin();
+       it != myActualNeighborsSharedBs.end(); ++it)
+    delete [] it->second;
+  myActualNeighborsSharedBs.clear();
+  for (std::map<int, double*>::iterator it = myActualNeighborsBsToSend.begin();
+       it != myActualNeighborsBsToSend.end(); ++it)
+    delete [] it->second;
+  myActualNeighborsBsToSend.clear();
+
   maxNeighbors = numProcesses;
   myNeighbors = new int[maxNeighbors];
   myNeighborsSizes = new int[maxNeighbors];

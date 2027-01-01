@@ -60,7 +60,8 @@ where the `pattern` keyword means only `pattern <tag> lambda`); its own `TimeSer
    (`DirectIntegrationAnalysis.cpp:194`, `:273`).
 
 At the end of `mpm analyze`, call `Domain::flushRecorders()`. **v1 refuses:** free FE DOFs, any
-non-admitted material, database save or restore while particles exist, and `mpm` in OpenSeesSP / MP.
+non-admitted material, and `mpm` in OpenSeesSP / MP. Save and restore work since WP-232f (assembled
+mode A, only after its first step), WP-301 (mode F) and WP-303 (matrix-free).
 
 ## Mode A — particle-as-element (phase 1, not slice 1)
 
@@ -79,9 +80,31 @@ Quasi-static: `StaticAnalysis::analyze(1, false)`, then flush recorders yourself
   material refusal at commit aborts the analysis (W17).
 - Raise `Domain::domainChange()` from C++, never through the user `domainChange` command, which
   opens a `recorder ladruno` stage each time (W4).
-- Stay off the WP-192 threaded commit path (do not opt into `ladrunoThreadSafeForm`).
+- The element answers `ladrunoThreadSafeUpdate` and `ladrunoThreadSafeForm` with its material's answer (WP-260f, one-phase
+  only). Its commit stays serial (`ladrunoThreadSafeCommit` is false).
 - Output only through the particle group: `LadrunoRecorder` does not follow in-place re-pointing
   (its topology fingerprint is unchanged).
+
+## Mode A, matrix-free (WP-298, 1478, 1483, 1500, 1590)
+
+The same step solved by Newton-GMRES on the grid. No grid nodes, no elements, no analysis objects. Design and measurements:
+`Ladruno_implementation/298_mpm_matrix_free_implicit.md` §3 and §3.1.
+
+- **Two step loops.** The assembled one is `analyzeImplicit` (`LadrunoMPMImplicit.cpp`), this one `analyzeMatrixFree`
+  (`LadrunoMPMPattern.cpp`). A change to stepping, cuts, output or counters goes into both, or the PR says why not. After
+  the prefix (`mpm analyze`, here `mpm analyze (matrixFree)`) both print the same words from `-- the step failed before
+  commit` to `(cut k of n)`, because other programs read them; a test holds them.
+- **The numerics** are `Engine::advanceMatrixFree` (`LadrunoMPMMatrixFree.h`), the coarse grid
+  `LadrunoMPMCoarseGrid.h` and `LadrunoMPMCoarseSolver.cpp`.
+- **A new force term** enters the residual, the tangent product and the coarse matrix. `mpm debug coarseCheck 1` compares
+  the last two. Add a deck with the new term to those tests: a term that is missing in the coarse matrix changes no
+  answer and only costs iterations.
+- **Rules count iterations, never seconds,** and results are bit-identical at every thread count.
+- **One phase only:** no two-phase body, plate, traction, seam, contact, wall or local damping; only Newmark.
+- **Tests:** `tests/test_ladruno_mpm_matrixfree.py`, `test_ladruno_mpm_matrixfree_cuts.py`,
+  `test_ladruno_mpm_coarse_grid.py`, `test_ladruno_mpm_coarse_integration.py`, `test_ladruno_mpm_modea_mf_restart.py`,
+  `test_ladruno_mpm_debug_hooks_matrixfree.py`, `test_mpm_matrixfree_core_cpp.py`. To make a step fail use
+  `mpm debug failTrial <id>`; `failAttempt` is not read here.
 
 ## Particle state and the kernel entry
 
@@ -100,10 +123,11 @@ embedding is new.
 |---|---|---|
 | `ElasticIsotropic` | admitted | on the WP-107 allowlist (3D, PlaneStrain2D) |
 | `LadrunoJ2` | admitted | serial; refuse `-autoRegularization` at particles — its only length read (`LadrunoJ2.cpp:352-356`) |
-| `DruckerPrager` (UW, built after `31322a47a`) | admitted | serial; stage switch `materialState` (`DruckerPrager.cpp:1045`); `updateMaterialStage` returns −1 (`:1063-1064`) |
+| `DruckerPrager` (UW, built after `31322a47a`) | admitted | on the thread allowlist (`DruckerPrager3D.h:79-80`); stage switch `materialState` (`DruckerPrager.cpp:1045`); `updateMaterialStage` returns −1 (`:1063-1064`) |
 | `J2Plasticity` | refused | process statics (`J2Plasticity.h:137-139`) |
 | concrete and steel length consumers | refused | they read the element-length global |
-| SANISAND, HS, NorSand, PDMY, PM4Sand | refused in v1 | later phase, starting with the SANISAND cell-crossing meter |
+| `LadrunoSANISAND`, `LadrunoHS`, `LadrunoHSSmall` | admitted since WP-232k | on the thread allowlist since WP-258 (SANISAND with IntScheme 1, 2, 129); limits in the guide |
+| NorSand, PDMY, PM4Sand | refused at `mpm body` | the admitted class tags are in `LadrunoMPMPattern.cpp` ("is not admitted at MPM particles") |
 
 Stage path in mode F: `parameter <t> loadPattern <mpmTag> …` then `updateParameter`; the host forwards
 to its particles' materials. `updateMaterialStage` never reaches mode F — say so in the guide.
@@ -143,7 +167,7 @@ in `src/apeGmsh/results/readers/_ladruno.py` and `apeGmshViewer/src/reader/`.
 | W11 | recorders run last in `Domain::commit`; element `commitState` return codes are dropped | `Domain.cpp:2294-2423` |
 | W12 | stage and parameter routing walk Domain elements only | `MaterialStageParameter.cpp:60-81` |
 | W13 | the GP layout of `.ladruno` is mesh-bound | `LadrunoRecorder.cpp` |
-| W14 | no soil model on the WP-107 thread allowlist | `ManzariDafalias.cpp:1235` |
+| W14 | `ManzariDafalias` threads with IntScheme 1 only; `LadrunoSANISAND` with 1, 2 and 129, `LadrunoHS` always (WP-258) | `ManzariDafalias.cpp:1236` |
 | W15 | an element with no DOFs → `exit(-1)` at analysis set-up | `FE_Element.cpp:126-129`; `PlainHandler.cpp:291-327` |
 | W16 | `StaticAnalysis` has only `analyze(numSteps, flush)` | `StaticAnalysis.h:66` |
 | W17 | a material's commit refusal cannot be undone; `Domain::commit` aborts the analysis | `Domain.cpp:2343-2355` |
