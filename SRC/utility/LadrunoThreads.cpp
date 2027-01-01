@@ -206,6 +206,7 @@ ladruno_hardwareThreads(void)
 
 thread_local int ladruno_tlInRegion = 0;
 thread_local long long ladruno_tlLoopId = 0;   // Ladruno WP-258
+thread_local int ladruno_tlInnerSolve = 0;   // Ladruno WP-1677
 
 // Ladruno WP-258: one number per ladruno_parallelFor call (see the header).
 static long long ladruno_nextLoopId(void)

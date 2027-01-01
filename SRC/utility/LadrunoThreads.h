@@ -133,6 +133,18 @@ inline bool ladruno_inThreadedRegion(void) { return ladruno_tlInRegion != 0; }
 extern thread_local long long ladruno_tlLoopId;
 inline long long ladruno_currentLoopId(void) { return ladruno_tlLoopId; }
 
+// Ladruno WP-1677 -- nonzero on a thread while an element looks for its internal
+// DOFs with trials of its own sections (ASDShellQ4::AGQIsolve). Consecutive
+// trials of a layer are then close to each other and belong to one update, and
+// PlaneStressMaterial starts its out-of-plane strains from its last tangent.
+extern thread_local int ladruno_tlInnerSolve;
+struct LadrunoInnerSolve {
+    LadrunoInnerSolve() { ++ladruno_tlInnerSolve; }
+    ~LadrunoInnerSolve() { --ladruno_tlInnerSolve; }
+    LadrunoInnerSolve(const LadrunoInnerSolve&) = delete;
+    LadrunoInnerSolve& operator=(const LadrunoInnerSolve&) = delete;
+};
+
 // One iteration of a ladruno_parallelFor loop. Returns 0 on success.
 typedef int (*LadrunoIndexBody)(int i, void *ctx);
 

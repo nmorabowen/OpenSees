@@ -33,6 +33,7 @@
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 #include <elementAPI.h>
+#include <LadrunoThreads.h>   // Ladruno WP-1677
 
 //static vector and matrices
 thread_local Vector  PlaneStressMaterial::stress(3) ;   // Ladruno WP-192
@@ -212,15 +213,40 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
 {
   static const double tolerance = 1.0e-08 ;
 
-  this->strain(0) = strainFromElement(0) ;
-  this->strain(1) = strainFromElement(1) ;
-  this->strain(2) = strainFromElement(2) ;
-
   double norm ;
   static thread_local Vector condensedStress(3);   // Ladruno WP-192
   static thread_local Vector strainIncrement(3);   // Ladruno WP-192
   static thread_local Vector threeDstrain(6);   // Ladruno WP-192
   static thread_local Matrix dd22(3,3);   // Ladruno WP-192
+
+  // Ladruno WP-1677: in a trial of an element's own solver the out-of-plane strains start where the last
+  // tangent puts them for the new strain. With a secant tangent (ASDConcrete3D) that is their value, and one
+  // evaluation of the law is enough. NOTE: `strain` is the strain of the last call, and neither
+  // revertToLastCommit() nor recvSelf() puts it back. It may be read here only because every update brings
+  // the sections to its strains outside of the solver first. After a trial that the law refused, `strain`
+  // and the out-of-plane strains have both moved to it, and still belong together. (A wrong start would cost
+  // evaluations and last digits: the loop below goes on to its tolerance. tests/test_wp1677_*.py)
+  const bool inner = ladruno_tlInnerSolve != 0;
+  if (inner) {
+    static const int in[3] = { 0, 1, 3 }, out[3] = { 2, 4, 5 };
+    const Matrix &D = theMaterial->getTangent();
+    for (int i = 0; i < 3; i++) {
+      condensedStress(i) = 0.0;
+      for (int j = 0; j < 3; j++) {
+        dd22(i, j) = D(out[i], out[j]);
+        condensedStress(i) += D(out[i], in[j]) * (strainFromElement(j) - this->strain(j));
+      }
+    }
+    if (dd22.Solve(condensedStress, strainIncrement) == 0) {
+      this->Tstrain22 -= strainIncrement(0);
+      this->Tgamma12  -= strainIncrement(1);
+      this->Tgamma02  -= strainIncrement(2);
+    }
+  }
+
+  this->strain(0) = strainFromElement(0) ;
+  this->strain(1) = strainFromElement(1) ;
+  this->strain(2) = strainFromElement(2) ;
 
   int count = 0;
   const int maxCount = 20;
@@ -271,6 +297,10 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
     norm = condensedStress.Norm();
     if (count == 0)
       norm0 = norm;
+
+    // Ladruno WP-1677: the stress belongs to these strains, no last correction
+    if (inner && norm <= tolerance)
+      return 0;
 
     //condensation 
     dd22.Solve(condensedStress, strainIncrement);

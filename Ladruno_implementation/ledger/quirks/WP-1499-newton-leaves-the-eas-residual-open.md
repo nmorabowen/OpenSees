@@ -130,3 +130,8 @@ pr: "#1570, fixed in #1613"
   quarter steps they agree to 4e-8. `-noeas` does not show it there.
 
 Learned 2026-12-27 and 2026-12-28.
+
+#### Follow-up (WP-1677)
+
+The solve takes half the trials, and the eight implicit distorted walls above 43 % less time. All eight still finish, none in a
+false state, with 3 of 24,328 accepted states open by more than 1e-6. What a shell in this state does is as described here.
