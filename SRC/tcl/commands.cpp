@@ -55,6 +55,7 @@ extern "C" {
 
 extern void OPS_clearAllUniaxialMaterial(void);
 extern void OPS_clearAllNDMaterial(void);
+extern void ladrunoLimitReset(void);   // Ladruno WP-237f: `wipe` forgets the loaded limit-analysis problem
 extern void OPS_clearAllSectionForceDeformation(void);
 extern void OPS_clearAllSectionRepres(void);
 
@@ -2004,6 +2005,7 @@ wipeModel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
   theDomain.clearAll();
   OPS_clearAllUniaxialMaterial();
   OPS_clearAllNDMaterial();
+  ladrunoLimitReset();   // Ladruno WP-237f
   OPS_clearAllSectionForceDeformation();
   OPS_clearAllSectionRepres();
 

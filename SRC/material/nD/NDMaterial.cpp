@@ -106,7 +106,6 @@ extern void ladrunoAsdConcrete3DResetStorage(void);    // Ladruno #2044
 // `wipe` is what returns the NEXT model to the elastic-stage default.
 // Defined in ManzariDafalias.cpp.
 extern void ladrunoManzariDafaliasResetStage(void);    // Ladruno #2444
-extern void ladrunoLimitReset(void);                   // Ladruno WP-237f: `wipe` forgets the loaded limit-analysis problem (OPS_LadrunoLimit.cpp)
 
 void OPS_clearAllNDMaterial(void)
 {
@@ -117,7 +116,6 @@ void OPS_clearAllNDMaterial(void)
                                               // commit (or a model that died mid-commit) must not fail the NEXT model's first commit
     ladrunoAsdConcrete3DResetStorage();       // Ladruno #2044
     ladrunoManzariDafaliasResetStage();       // Ladruno #2444
-    ladrunoLimitReset();                      // Ladruno WP-237f
 }
 
 void OPS_printNDMaterial(OPS_Stream &s, int flag) {

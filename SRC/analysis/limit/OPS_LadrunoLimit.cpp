@@ -212,7 +212,8 @@ int cmdInfo()
 
 }  // namespace
 
-// Called by OPS_clearAllNDMaterial(), which every `wipe` path reaches.
+// Called by both `wipe` commands (OpenSeesCommands.cpp, tcl/commands.cpp), not by OPS_clearAllNDMaterial(): some tests
+// compile NDMaterial.cpp alone.
 void ladrunoLimitReset(void) { g_loaded.reset(); }
 
 int OPS_LadrunoLimitAnalysis(void)
