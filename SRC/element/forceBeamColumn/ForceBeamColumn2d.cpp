@@ -2030,6 +2030,7 @@ ForceBeamColumn2d::computeSectionForces(Vector &sp, int isec)
       }
     }
     else {
+      LadrunoOutputGuard ladrunoOut;   // Ladruno #1672: update() runs on worker threads
       opserr << "ForceBeamColumn2d::addLoad -- load type unknown for element with tag: " <<
 	this->getTag() << endln;
     }

@@ -140,13 +140,21 @@ class Element : public DomainComponent
     //      structured block is undefined behaviour under MSVC's OpenMP, so a
     //      throwing class cannot be allowlisted even if it is otherwise
     //      re-entrant. (Red-team N2; nothing on today's allowlist throws.)
+    //   6. The call graph includes what it READS from OTHER classes. An element
+    //      that keeps its ElementalLoad and asks getData() in update() or
+    //      getResistingForce() (the force-based beams) runs that load's code on
+    //      the worker, where a class-static return Vector is shared by every
+    //      member with the same kind of load: #1672, wrong forces with
+    //      analyze 0. Those buffers are thread_local since then (lint rule
+    //      load-class-static). An element that copies the data in addLoad(),
+    //      which runs serially, does not depend on it.
     virtual bool ladrunoThreadSafeUpdate(void) const { return false; }
 
     // Ladruno WP-192. May the OTHER element loops run this element concurrently
     // with other elements: getTangentStiff / getInitialStiff / getDamp / getMass
     // (the integrators' tangent loop), getResistingForce(IncInertia) (the
     // residual loop) and commitState (Domain::commit)? Same contract as
-    // ladrunoThreadSafeUpdate -- items 1-5 above -- over THOSE call graphs, which
+    // ladrunoThreadSafeUpdate -- items 1-6 above -- over THOSE call graphs, which
     // is a strictly larger audit: an element can be update-safe while its
     // tangent still runs on class-static scratch (LadrunoQuad::K / ::P). The
     // FE_Element / TransformationFE / Element-Rayleigh pools on the same paths

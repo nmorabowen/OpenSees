@@ -239,6 +239,13 @@ bodies are seen whole).
                 constant after construction is waived with a reason:
                     // ladruno-lint: thread-class-ok <reason>
 
+  load-class-static  (no alias; #1672) The same class-scope static in the
+                header of an ElementalLoad. `getData` returns a reference to
+                it, and the force-based beams call `getData` in update() on
+                the worker threads: with `static Vector data;` a member reads
+                the load of another one and `analyze` can still return 0. Make
+                it `static thread_local` or a member. No waiver.
+
   tcl-integrator-install  (no alias; WP-171 follow-up) A branch of the
                 classic-Tcl `integrator` command (`ladrunoSpecifyIntegratorImpl`
                 in SRC/tcl/commands.cpp) that assigns theStatic/Transient-
@@ -2006,6 +2013,35 @@ def check_thread_class_static(root, rel, used_waivers=None):
     return findings
 
 
+# --------------------------------------------------------------------------
+# load-class-static (#1672)
+# --------------------------------------------------------------------------
+ELEMENTAL_LOAD_CLASS = re.compile(r"\bclass\s+[A-Za-z_]\w*\s*(?:final\s*)?:\s*public\s+ElementalLoad\b")
+
+
+def check_load_class_static(root, rel):
+    findings = []
+    for path in sorted((root / "SRC").rglob("*.h")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "ElementalLoad" not in text:
+            continue
+        cl = clean(text)
+        if not ELEMENTAL_LOAD_CLASS.search("\n".join(cl)):
+            continue
+        in_func = set()
+        for f in functions(cl):
+            in_func.update(range(f.open, f.end + 1))
+        for li, line in enumerate(cl):
+            m = THREAD_CLASS_STATIC.match(line)
+            if li in in_func or not m or re.search(r"\bthread_local\b", line):
+                continue
+            findings.append(
+                f"load-class-static {rel(path)}:{li + 1}: class-scope static '{m.group('name')}' in an "
+                "element load -- getData runs on the worker threads, so a member reads the load of "
+                "another one (#1672). Make it 'static thread_local' or a member")
+    return findings
+
+
 TCL_INTEGRATOR_FILE = "SRC/tcl/commands.cpp"
 TCL_INTEGRATOR_IMPL = re.compile(r"^ladrunoSpecifyIntegratorImpl\s*\(", re.M)
 TCL_INTEGRATOR_BRANCH = re.compile(r"\bif\s*\(\s*\(?\s*strcmp\s*\(\s*argv\s*\[\s*1\s*\]")
@@ -2115,6 +2151,9 @@ _RULE_LIST = [
     Rule("thread-class-static", None, check_thread_class_static, "thread-class-ok", "threaded materials",
          "a class-scope static data member in a material that opts into the threaded loops: the "
          "getStress/getTangent class-static return buffer, shared by every thread (WP-258)"),
+    Rule("load-class-static", None, check_load_class_static, None, "element loads",
+         "a class-scope static data member in an ElementalLoad that is not `thread_local`: `getData` "
+         "returns it, and the force-based beams call `getData` on the worker threads (#1672)"),
     Rule("reaction-scatter", None, check_reaction_scatter, None, "element headers",
          "an element that overrides `addResistingForceToNodalReaction` without "
          "`ladrunoThreadSafeReaction() == false`: the threaded reaction loop would skip its override"),

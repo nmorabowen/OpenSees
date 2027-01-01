@@ -45,7 +45,7 @@ class IGAFollowerLoad : public ElementalLoad
   protected:
 	
   private:
-    static Vector data;
+    static thread_local Vector data;   // Ladruno #1672
     double xi;
     double eta;
     double f1;
