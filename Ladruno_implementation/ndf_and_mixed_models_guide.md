@@ -379,6 +379,12 @@ none enforce model-wide ndf uniformity (`PlainHandler.cpp:101-141`;
 `TransformationConstraintHandler.cpp:180-249`). Out-of-range dof indices that slip
 past the earlier checks become fatal in `LagrangeMP_FE`/`PenaltyMP_FE::getResidual`.
 
+> [!warning] `Transformation` in builds before WP-1690 (2027-01)
+> If one element has two or more nodes that an MP constraint ties, and these nodes have different
+> ndf (3 and 6, 3 and 2, 4 and 3), its tangent, mass and damping were wrong and changed from run to
+> run, with return code 0. It is right since WP-1690. In an older build use `Lagrange`, `Penalty` or
+> `Auto`. Numbers: quirk `WP-1690-transformation-with-different-numbers-of-dofs`.
+
 ---
 
 ## 6. Loads
