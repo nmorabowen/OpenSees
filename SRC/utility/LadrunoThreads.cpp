@@ -206,7 +206,17 @@ ladruno_hardwareThreads(void)
 
 thread_local int ladruno_tlInRegion = 0;
 thread_local long long ladruno_tlLoopId = 0;   // Ladruno WP-258
-thread_local int ladruno_tlInnerSolve = 0;   // Ladruno WP-1677
+thread_local long long ladruno_tlInnerStep = 0;   // Ladruno WP-1677
+
+// Ladruno WP-1677: each thread has its own 2^40 numbers, so there is no shared write per step.
+long long ladruno_nextInnerStep(void)
+{
+    static std::atomic<long long> threads(0);
+    static thread_local long long last = 0;
+    if (last == 0)
+        last = ++threads << 40;
+    return ++last;
+}
 
 // Ladruno WP-258: one number per ladruno_parallelFor call (see the header).
 static long long ladruno_nextLoopId(void)

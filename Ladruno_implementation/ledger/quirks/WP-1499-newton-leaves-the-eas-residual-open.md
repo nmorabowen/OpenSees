@@ -133,5 +133,13 @@ Learned 2026-12-27 and 2026-12-28.
 
 #### Follow-up (WP-1677)
 
-The solve takes half the trials, and the eight implicit distorted walls above 43 % less time. All eight still finish, none in a
-false state, with 3 of 24,328 accepted states open by more than 1e-6. What a shell in this state does is as described here.
+In these walls the solve takes half the trials, and the eight implicit distorted ones above 38 %
+less time. All eight still finish, none in a false state, with 4 of 24,672 accepted states open by
+more than 1e-6, the worst by 9.8e-4 (WP-1573: 10 of 24,428, 6.8e-4). What a shell in this state does
+is as described here. In 12 x 12 `-implex` walls a shell can be left open by more for one step: of ten
+walls that differ by 1e-12 or less in their nodes eight pass the same step with the same shell open,
+by 3.6e-3 (WP-1573: 3 shells, up to 6.4e-6). In 398 such walls
+with different meshes it is not more than chance: above 1e-3 in 6 meshes only with WP-1573, in 9 only
+with WP-1677, in 2 with both; above 1e-6 in 38, 15 and 14. The shell closes in the next step, and the
+base shear at that step is as near to that of 200 iterations as in the steps before (at most 7 kN of
+1,920 with either solver).

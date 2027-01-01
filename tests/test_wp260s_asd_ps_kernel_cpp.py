@@ -34,7 +34,7 @@ _FILES = ["material/nD/ASDConcrete3DMaterial.cpp", "material/nD/PlaneStressMater
 # The material is built once per kernel: its object holds the kernel's inline functions, so one object for all the mutants
 # would let the linker put the real kernel into them.
 _MATERIAL = os.path.join(_SRC, "material", "nD", "LadrunoASDConcretePS.cpp")
-GATED = 9 + 21   # families of histories, checks of the material
+GATED = 9 + 21 + 8   # families of histories, checks of the material, starts of the out-of-plane strains (WP-1677)
 
 # name -> (text in the kernel, its replacement)
 MUTANTS = {

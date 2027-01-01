@@ -2796,10 +2796,12 @@ int ASDShellQ4::AGQIsolve()
     bool learn = r > 1.0e-6 * (scale[0] + bending * scale[1]);
     int learned_steps = 0;
     for (int iter = 0; iter < max_iter; iter++) {
-        // Ladruno WP-1677: close to balance, a full step with the learned tangents. Only where their stiffness is
-        // positive definite, so that no such step goes towards a state that is not stable. Where it does not help,
+        // Ladruno WP-1677: close to balance, a full step with the learned tangents, unless the last step converged
+        // fast by itself, as with the exact tangent of a law. Their stiffness has to be positive definite. That
+        // does not prove the state stable: they begin with the tangents of the sections and know only the
+        // directions that this solve has tried (counted in the quirk of WP-1677). Where such a step does not help,
         // or has helped too little, the solve goes on with the steps below
-        if (iter > 0 && learn && r < 1.0e-5 * (scale[0] + bending * scale[1])) {
+        if (iter > 0 && learn && (learned_steps > 0 || ratio > 0.01) && r < 1.0e-5 * (scale[0] + bending * scale[1])) {
             double KL[4][4];
             learned.stiffness(KL);
             if (positive4(KL) && solve4(KL, R, d)) {
@@ -2813,12 +2815,14 @@ int ASDShellQ4::AGQIsolve()
                 double r_old = r;
                 r = std::sqrt(dot4(R, R));
                 if (result < 0 || !(r < r_old)) {
+                    refusal = std::min(result, 0);   // it counts if this was the last iteration
                     for (int i = 0; i < 4; i++)
                         q[i] = q_old[i];
                     result = AGQItry(q, R, scale);
                     r = std::sqrt(dot4(R, R));
                     learn = false;
                 }
+                inner.nextStep();
                 if (r <= tolerance * (scale[0] + bending * scale[1]))
                     break;
                 learn = learn && r < 0.5 * r_old && ++learned_steps < 6;
@@ -2888,6 +2892,7 @@ int ASDShellQ4::AGQIsolve()
                 s += (hi - lo) * (cut > 5 ? 0.5 : std::min(std::max(w_lo / (w_lo - w_hi), 0.1), 0.9));
         }
 
+        inner.nextStep();   // Ladruno WP-1677: all cuts are trials of one step
         double r_old = r;
         r = std::sqrt(dot4(R, R));
         ratio = r / r_old;

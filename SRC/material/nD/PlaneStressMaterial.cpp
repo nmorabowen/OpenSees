@@ -221,13 +221,26 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
 
   // Ladruno WP-1677: in a trial of an element's own solver the out-of-plane strains start where the last
   // tangent puts them for the new strain. With a secant tangent (ASDConcrete3D) that is their value, and one
-  // evaluation of the law is enough. NOTE: `strain` is the strain of the last call, and neither
-  // revertToLastCommit() nor recvSelf() puts it back. It may be read here only because every update brings
-  // the sections to its strains outside of the solver first. After a trial that the law refused, `strain`
-  // and the out-of-plane strains have both moved to it, and still belong together. (A wrong start would cost
-  // evaluations and last digits: the loop below goes on to its tolerance. tests/test_wp1677_*.py)
-  const bool inner = ladruno_tlInnerSolve != 0;
-  if (inner) {
+  // evaluation of the law is enough. NOTE: `strain` is the strain of the last call. revertToLastCommit()
+  // does not put it back, and a copy begins without it. It may be read here only because every update brings
+  // the sections to its strains outside of the solver first. Where nDMaterial MinMax keeps that call from the
+  // layer, the start is a worse one. In a second trial of the same step the start is where the first one began
+  // (LadrunoThreads.h). That belongs to another strain, so its first evaluation never counts: where the
+  // concrete has no strength left the stress is below the tolerance at any strain
+  const bool inner = ladruno_tlInnerStep != 0;
+  bool back = inner && keptOf == ladruno_tlInnerStep;
+  bool again = false;
+  const double last[3] = { this->Tstrain22, this->Tgamma12, this->Tgamma02 };
+  if (back) {
+    this->Tstrain22 = kept[0];
+    this->Tgamma12  = kept[1];
+    this->Tgamma02  = kept[2];
+  }
+  else if (inner) {
+    kept[0] = this->Tstrain22;
+    kept[1] = this->Tgamma12;
+    kept[2] = this->Tgamma02;
+    keptOf = ladruno_tlInnerStep;
     static const int in[3] = { 0, 1, 3 }, out[3] = { 2, 4, 5 };
     const Matrix &D = theMaterial->getTangent();
     for (int i = 0; i < 3; i++) {
@@ -298,8 +311,10 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
     if (count == 0)
       norm0 = norm;
 
-    // Ladruno WP-1677: the stress belongs to these strains, no last correction
-    if (inner && norm <= tolerance)
+    // Ladruno WP-1677: the stress belongs to these strains, no last correction. It has a limit of its own, far below
+    // the tolerance: in kN and mm 1e-8 is 3e-6 of the tension strength, and without the correction the next trial
+    // starts with that error. In N and m round-off keeps the stress above the limit, and the correction is made
+    if (inner && norm <= 1.0e-4 * tolerance && !(back && count == 0))
       return 0;
 
     //condensation 
@@ -310,7 +325,18 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
     this->Tgamma12  -= strainIncrement(1);
     this->Tgamma02  -= strainIncrement(2);
 
-  } while (count++ < maxCount && norm > tolerance);
+    // Ladruno WP-1677: out of passes in the solver, once more from where the trial before ended, which is the start
+    // outside of it. From the start of the step the loop can run away, and then the stress of its last pass would
+    // stay (1e9 MPa in one step, with an exact tangent). A norm that is no number ends here, as it ends the loop
+    if (inner && !again && count == maxCount && norm > tolerance) {
+      again = back = true;
+      count = -1;
+      this->Tstrain22 = last[0];
+      this->Tgamma12  = last[1];
+      this->Tgamma02  = last[2];
+    }
+
+  } while (count++ < maxCount && (norm > tolerance || (back && count == 1)));
 
   return 0;
 }

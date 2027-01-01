@@ -38,6 +38,7 @@ static StandardStream sserr;
 static DummyStream dserr;
 OPS_Stream *opserrPtr = &dserr;
 thread_local int ladruno_tlInRegion = 0;
+thread_local long long ladruno_tlInnerStep = 0;   // WP-1677: read by PlaneStressMaterial
 // WP-258's thread symbols: the output guard locks, and the loop id is read, only inside a
 // threaded region, which this check never enters.
 thread_local long long ladruno_tlLoopId = 0;
