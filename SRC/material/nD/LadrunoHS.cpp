@@ -1472,6 +1472,28 @@ const Matrix& LadrunoHS::getInitialTangent(void) {
   return initTangentOut_;
 }
 
+void LadrunoHS::ladrunoElasticModuliNow(double& K, double& G) {     // Ladruno #1615
+  this->syncStageFromRegistry();
+  if (stage_ == 0) {                                                // as integrate3D
+    const double nu = std::max(params_.nu_ur, std::min(0.49, params_.K0nc / (1.0 + params_.K0nc)));
+    G = params_.Gur_ref;
+    K = G * (2.0 * (1.0 + nu)) / (3.0 * (1.0 - 2.0 * nu));
+    return;
+  }
+  double p_n = 0.0, q_n = 0.0, x_n = 1.0, Th_n = 1.0, dTh_dx_n = 0.0;      // as return_map_3d_comp, also at zero stress
+  double k3_n = 1.0 / 3.0, dk3_dx_n = 0.0, Th_sig_n = 1.0, dTh_sig_dx_n = 0.0;
+  double norm_sig_n = 0.0, dq[6], dTh[6];
+  for (int i = 0; i < 6; ++i) norm_sig_n += st_n_.sig[i] * st_n_.sig[i];
+  if (norm_sig_n > 1.0e-24) {
+    invariants_and_lode_grad(params_, st_n_.sig, p_n, q_n, x_n, Th_n, dq, dTh);
+    lode_factors_and_derivs(params_, x_n, Th_n, dTh_dx_n, k3_n, dk3_dx_n, Th_sig_n, dTh_sig_dx_n);
+  }
+  double s_n = 1.0, ds_dp = 0.0, ds_dq = 0.0;
+  stiffness_scale_and_derivs(params_, p_n, q_n, s_n, ds_dp, ds_dq, k3_n);
+  G = s_n * (params_.use_small_strain && params_.G0_ref > params_.Gur_ref ? params_.G0_ref : params_.Gur_ref);
+  K = (params_.Kur_ref / params_.Gur_ref) * G;
+}
+
 const char* LadrunoHS::getType(void) const {
   switch (dim_) {
     case DIM_PSTRAIN:    return "PlaneStrain";
