@@ -8,6 +8,7 @@ same model: for each direction d and mode k
 `nodeReaction` (base reactions), `eleForce` (element-group resultants at a
 cut) and lambda_k * M (u - u_commit) from the IncrDisp node response and
 `nodeMass` (modal inertia; `nodeDisp` is the committed displacement). Every quantity is the increment over the committed state.
+The members here are linear, so the command's odd part (#1621) is that increment.
 
   (a) equal to the loop to 1e-12 per mode, relative to the scale of the
       summed terms (sum |term| per component; the loop itself is not
