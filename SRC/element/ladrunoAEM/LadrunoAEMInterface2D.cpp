@@ -800,7 +800,8 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
           : 0;
   const bool hasKc = (!iface_.apart && userBetaKc_ != 0.0 && Kc != nullptr &&
                       Kc->noRows() == 6 && Kc->noCols() == 6);
-  const int stateFlag = baseStateFlag | (hasKc ? 4 : 0);
+  const bool hasCompact = (mat_.compact_eps != 0.0 || mat_.compact_ratio != 1.0);
+  const int stateFlag = baseStateFlag | (hasKc ? 4 : 0) | (hasCompact ? 8 : 0);
 
   ID idata(14);
   idata(0) = this->getTag();
@@ -829,7 +830,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   const int payloadSize =
       26 + nRebars * 13 +
       ((baseStateFlag > 0) ? (1 + nSprings_ * 12 + nRebars * 8) : 0) +
-      (hasKc ? 36 : 0);
+      (hasKc ? 36 : 0) + (hasCompact ? 2 : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -919,6 +920,10 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
       }
     }
   }
+  if (hasCompact) {
+    payload(idx++) = mat_.compact_eps;
+    payload(idx++) = mat_.compact_ratio;
+  }
 
   if (theChannel.sendVector(dbTag, commitTag, payload) < 0) {
     opserr << "LadrunoAEMInterface2D::sendSelf - failed to send payload\n";
@@ -979,18 +984,19 @@ LadrunoAEMInterface2D::recvSelf(
     return -1;
   }
 
-  if ((rawStateFlag & ~7) != 0) {
+  if ((rawStateFlag & ~15) != 0) {
     opserr << "ERROR LadrunoAEMInterface2D::recvSelf - invalid stateFlag (" << rawStateFlag << ")\n";
     return -1;
   }
   const int baseStateFlag = rawStateFlag & 3;
   const bool isApartFlag = (baseStateFlag == 3);
   const bool hasKc = ((rawStateFlag & 4) != 0);
+  const bool hasCompact = ((rawStateFlag & 8) != 0);
 
   const bool hasState = (baseStateFlag > 0 && nSprings_ > 0);
   const int payloadSize =
       26 + nRebars * 13 + (hasState ? (1 + nSprings_ * 12 + nRebars * 8) : 0) +
-      (hasKc ? 36 : 0);
+      (hasKc ? 36 : 0) + (hasCompact ? 2 : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
     opserr << "ERROR LadrunoAEMInterface2D::recvSelf - failed to receive payload (size "
@@ -1131,6 +1137,22 @@ LadrunoAEMInterface2D::recvSelf(
         kcTmp(r, c) = v;
       }
     }
+  }
+  if (hasCompact) {
+    double rCompactEps = payload(idx++);
+    const double rCompactRatio = payload(idx++);
+    std::string compactReason;
+    const bool isConcrete = (mat_.kind == LadrunoAEMKernel2D::MAT_CONCRETE);
+    if (!LadrunoAEM::checkCompaction(
+            isConcrete, mat_.eps_cu, rCompactEps, rCompactRatio, true, &compactReason)) {
+      opserr << "ERROR LadrunoAEMInterface2D::recvSelf - " << compactReason.c_str() << "\n";
+      return -1;
+    }
+    mat_.compact_eps = rCompactEps;
+    mat_.compact_ratio = rCompactRatio;
+  } else {
+    mat_.compact_eps = 0.0;
+    mat_.compact_ratio = 1.0;
   }
 
   // Restore user Rayleigh factors and compute acting factors directly without
