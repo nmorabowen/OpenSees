@@ -518,6 +518,12 @@ and a running workflow.
   the program. It reads the reason, so write one that names `OpenSees` (`classic OpenSees exe not found`). It cannot
   see `if exe.exists():` around a block of a test: that passes without running, so call `pytest.skip` instead, or put
   the Tcl part in a test of its own.
-- **The same class, still open:** 26 test files are skipped whole on Linux, because they look for the Python engine
-  under its Windows name, `dist/bin/opensees.pyd`, and a few files skip single cases for that. The guard does not cover
-  them.
+- **The same for the Python engine (#1675):** 26 files looked for `dist/bin/opensees.pyd`, its Windows name, and were
+  skipped whole on Linux; others skipped single cases. A test takes the folder from `tests/_engine.py`
+  (`engine_dir()`, and `bind_worktree_engine()` to import from it), also for a child process. It looks at
+  `LADRUNO_DIST_BIN` and `LADRUNO_BIN`, then in `dist/bin`, `tests/` and `build/Release`. The guard fails a case, or a
+  whole file skipped at import, whose reason says that the engine is missing or not
+  importable while `engine_dir()` finds it.
+- **A file that no job runs rots:** of these, `test_wp133`, `test_wp135` and `test_ladruno_up_hypo_pdmy` had been
+  failing unseen on a PC with AVX2 (quirk `WP-1675-pdmy-quad-decks-amplify-round-off.md`). In a skip, a true reason
+  counts too: `test_wp305` said "has no `system UmfPack`" when it had not found the engine.

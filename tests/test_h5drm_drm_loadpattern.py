@@ -14,21 +14,18 @@
 # under the CPython 3.12 interp that loads the WORKTREE dist/bin/opensees.pyd.
 # ============================================================================
 import os
-import sys
 import numpy as np
 import pytest
 
-# --- bootstrap the worktree-built fork pyd (BUILD_GOTCHAS.md) ----------------
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_DIST = os.path.normpath(os.path.join(_HERE, "..", "dist", "bin"))
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir
 
+# --- bootstrap the worktree-built fork pyd (BUILD_GOTCHAS.md) ----------------
 h5py = pytest.importorskip("h5py")
-if not os.path.exists(os.path.join(_DIST, "opensees.pyd")):
-    pytest.skip("worktree dist/bin/opensees.pyd not built", allow_module_level=True)
-os.add_dll_directory(_DIST)
-sys.path.insert(0, _DIST)
+_DIST = engine_dir()
+if _DIST is None:
+    pytest.skip(NOT_BUILT, allow_module_level=True)
 os.environ.setdefault("LADRUNO_OPENSEES_QUIET", "1")
-import opensees as ops  # noqa: E402
+ops = bind_worktree_engine(_DIST)
 
 CRD = 1000.0   # km -> m
 H = 0.05       # km grid spacing (50 m)
