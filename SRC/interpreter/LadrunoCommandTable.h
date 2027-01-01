@@ -118,6 +118,9 @@ LADRUNO_COMMAND("mpm",                       OPS_LadrunoMPMDL,                 l
 // ---- Mode-F explicit AEM engine (LoadPattern host, no analysis) -----------------
 LADRUNO_COMMAND("aem",                       OPS_LadrunoAEM,                   ladrunoAEM)                    // Ladruno AEM Mode-F
 
+// ---- WP-237f: the limit-analysis engine (its own problem file; no model, no analysis) --
+LADRUNO_COMMAND("limitAnalysis",             OPS_LadrunoLimitAnalysis,         ladrunoLimitAnalysis)          // WP-237f
+
 // ---- Contract 2 minor 4: element activation/deactivation (topology superset + ACTIVE masks) --
 LADRUNO_COMMAND("activateElements",          OPS_LadrunoActivateElements,      elementActivate)
 LADRUNO_COMMAND("deactivateElements",        OPS_LadrunoDeactivateElements,    elementDeactivate)

@@ -545,6 +545,24 @@ FAMILIES = {
                       "OLDNORMAL": 0.59, "NOFALLBACK": 0.15,   # WP-319: measured, see paths_by_mode
                       "HELDNOISE": 0.62},   # WP-319 (N17): measured, see paths_by_mode
     },
+    # WP-237f: the limit-analysis engine (SRC/analysis/limit). It writes a program and solves nothing, so a mutant is a
+    # wrong matrix and every kill is a test that puts a known field through the exported rows. Each mode has its named
+    # test. The suite is mostly refusals, which no mutant can change, so only test_limit_engine.py is the evidence, and a
+    # mode touches one operator of one or two of the three formulations: the gate is must_kill, not the score.
+    "LIMIT": {
+        "paths": ["test_limit_engine.py"],
+        "must_kill": {
+            "NOTRACTION": ["test_limit_engine::test_lower_rows_are_the_balance_of_a_stress_field"],
+            "NOGRAVITY": ["test_limit_engine::test_lower_rows_are_the_balance_of_a_stress_field",
+                          "test_limit_engine::test_upper_rows_are_the_rates_of_a_velocity_field",
+                          "test_limit_engine::test_a_stored_result_solves_the_exported_program[vm_dead_gravity_shear_layer"],
+            "RESULTANTFLIP": ["test_limit_engine::test_lower_rows_are_the_balance_of_a_stress_field",
+                              "test_limit_engine::test_a_stored_result_solves_the_exported_program[vm_plate_shear.m0.q.lower"],
+            "WEAKCONE": ["test_limit_engine::test_the_lower_cone_is_the_yield_surface",
+                         "test_limit_engine::test_upper_rows_are_the_rates_of_a_velocity_field"],
+        },
+        "min_score": {},
+    },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
     # evidence suite), but running a gate before the call sites exist would
@@ -559,7 +577,7 @@ FAMILIES = {
 # Families whose C++ call sites are live. WP-3 moves the rest across as it
 # inserts their gates; `run` refuses an ungated family so a 0.0 score can never
 # be mistaken for "this suite is worthless".
-GATED_FAMILIES = {"CONTINUUM", "SHELLMOD", "CPML", "MPM"}
+GATED_FAMILIES = {"CONTINUUM", "SHELLMOD", "CPML", "MPM", "LIMIT"}
 
 PROBE = (
     "import json,sys\n"

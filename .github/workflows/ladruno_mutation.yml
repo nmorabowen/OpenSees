@@ -25,14 +25,14 @@ on:
         required: true
         default: CONTINUUM
         type: choice
-        options: [CONTINUUM, UP, CONTACT, EXPLICIT, SANISAND, MPM]   # MPM: WP-232
+        options: [CONTINUUM, UP, CONTACT, EXPLICIT, SANISAND, MPM, LIMIT]   # MPM: WP-232; LIMIT: WP-237f
 
 jobs:
   mutation-gate:
     name: Mutation gate (${{ github.event.inputs.family || 'CONTINUUM' }})
     if: github.repository == 'nmorabowen/OpenSees'
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event.inputs.family == 'MPM' && 150 || 90 }}   # MPM builds two mutants more (WP-320)
+    timeout-minutes: ${{ (github.event.inputs.family == 'MPM' || github.event.inputs.family == 'LIMIT') && 150 || 90 }}   # MPM builds two mutants more (WP-320), LIMIT four (WP-237f)
     env:
       FAMILY: ${{ github.event.inputs.family || 'CONTINUUM' }}
     steps:
@@ -56,7 +56,7 @@ jobs:
           max-size: 3G
       - name: Install deps
         run: |
-          pip install conan pytest pyyaml numpy sympy scipy
+          pip install conan pytest pyyaml numpy sympy scipy h5py
           conan profile detect --force
           conan install . --build=missing
 
@@ -79,6 +79,7 @@ jobs:
       # Each mode is a separate configure+build of the same sources. ccache
       # keeps the unaffected TUs warm, so only the gated files recompile.
       - name: Build + run ZERO mutant
+        if: env.FAMILY != 'LIMIT'   # WP-237f: LIMIT has its own four modes, below
         run: |
           cmake -S . -B build/zero \
             -DCMAKE_TOOLCHAIN_FILE=$PWD/build/Release/generators/conan_toolchain.cmake \
@@ -91,6 +92,7 @@ jobs:
             --expect "$FAMILY=ZERO" --out artifacts/zero.json
 
       - name: Build + run SCALE mutant
+        if: env.FAMILY != 'LIMIT'   # WP-237f: LIMIT has its own four modes, below
         run: |
           cmake -S . -B build/scale \
             -DCMAKE_TOOLCHAIN_FILE=$PWD/build/Release/generators/conan_toolchain.cmake \
@@ -113,6 +115,7 @@ jobs:
       # (Reproduced on run 33365505674, where the SCALE score step reported
       # success while its input file did not even exist.)
       - name: Score ZERO (gating)
+        if: env.FAMILY != 'LIMIT'   # WP-237f: LIMIT has its own four modes, below
         run: |
           set -o pipefail
           python Ladruno_scripts/mutation_gate.py score \
@@ -132,7 +135,7 @@ jobs:
         # `--min-score 0.0` is what makes this informational; the step still
         # fails loudly if the SCORING ITSELF could not run (missing input,
         # unmutated binary), which is a broken lane rather than a low score.
-        if: always()
+        if: always() && env.FAMILY != 'LIMIT'
         run: |
           set -o pipefail
           if [ ! -f artifacts/scale.json ]; then
@@ -178,6 +181,36 @@ jobs:
               --out "artifacts/score_$MODE.json" 2>&1 | tee "$MODE.log" || rc=1
             {
               echo "## Mutation gate - MPM / $MODE"
+              echo '```'
+              cat "$MODE.log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$rc"
+
+      # WP-237f: the four mutants of the limit-analysis engine. They share the suite of the baseline run, and the gate is
+      # their must_kill list.
+      - name: Build, run and score the LIMIT mutants (gating)
+        if: ${{ !cancelled() && env.FAMILY == 'LIMIT' }}
+        run: |
+          set -o pipefail
+          rc=0
+          for MODE in NOTRACTION NOGRAVITY RESULTANTFLIP WEAKCONE; do
+            cmake -S . -B "build/$MODE" \
+              -DCMAKE_TOOLCHAIN_FILE=$PWD/build/Release/generators/conan_toolchain.cmake \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -DLADRUNO_MUTATE_FAMILY=LIMIT -DLADRUNO_MUTATE_MODE="$MODE"
+            cmake --build "build/$MODE" --target OpenSeesPy -j8
+            cp "build/$MODE/OpenSeesPy.so" tests/opensees.so
+            rm -rf "build/$MODE"   # five build trees do not fit on the runner
+            python Ladruno_scripts/mutation_gate.py run --family LIMIT \
+              --expect "LIMIT=$MODE" --out "artifacts/$MODE.json"
+            python Ladruno_scripts/mutation_gate.py score \
+              --baseline artifacts/baseline.json --mutant "artifacts/$MODE.json" \
+              --out "artifacts/score_$MODE.json" 2>&1 | tee "$MODE.log" || rc=1
+            {
+              echo "## Mutation gate - LIMIT / $MODE"
               echo '```'
               cat "$MODE.log"
               echo '```'

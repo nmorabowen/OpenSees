@@ -34,7 +34,7 @@ below. Where this page and that code disagree, the code is the bug. Fix both in 
 - **Exact dtypes, little-endian.** Datasets are `<f8` or `<i8`. Integer attributes are int32, except `N_VARIABLES`, `N_ROWS` and `N_ZERO`, which are
   int64. Real attributes are `<f8`. A reader refuses any other type and never casts.
 - **Attributes.** A scalar is stored as a scalar or as an array of length 1. A string is fixed-length or variable-length, ASCII or UTF-8. Both
-  occur: h5py writes the first of each, and the fork's `Ladruno_Hdf5.h` the second.
+  occur: h5py writes a scalar, and a text in variable length; the fork's `Ladruno_Hdf5.h` writes an array of length 1, and a text in fixed length.
 - **An empty string is left out.** `NAME` and the two unit labels may be empty, and then the attribute is absent.
 - **A dataset without rows is left out**, and so is a group without children. An absent optional dataset is an empty list.
 - **Indices are 0-based**, as everywhere in the contract.

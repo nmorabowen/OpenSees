@@ -189,6 +189,13 @@
 #define LADRUNO_MUT_OLDNORMAL   26
 #define LADRUNO_MUT_NOFALLBACK  27
 #define LADRUNO_MUT_HELDNOISE   28
+// WP-237f: the limit-analysis engine, family LIMIT only. NOTRACTION empties the traction continuity rows of the
+// Lower program, NOGRAVITY drops the fixed body force, RESULTANTFLIP turns the sign of the footing resultant, and
+// WEAKCONE takes a strength 1.5 times too high. SRC/analysis/limit/LadrunoLimitKernel.h repeats the four codes.
+#define LADRUNO_MUT_NOTRACTION  29
+#define LADRUNO_MUT_NOGRAVITY   30
+#define LADRUNO_MUT_RESULTANTFLIP 31
+#define LADRUNO_MUT_WEAKCONE    32
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -238,6 +245,9 @@
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif
+#ifndef LADRUNO_MUTATE_LIMIT
+#  define LADRUNO_MUTATE_LIMIT LADRUNO_MUT_NONE
+#endif
 
 namespace LadrunoMutation {
 
@@ -257,7 +267,8 @@ inline bool anyActive(void)
          (LADRUNO_MUTATE_SANISAND  != LADRUNO_MUT_NONE) ||
          (LADRUNO_MUTATE_SHELLMOD  != LADRUNO_MUT_NONE) ||
          (LADRUNO_MUTATE_CPML      != LADRUNO_MUT_NONE) ||
-         (LADRUNO_MUTATE_MPM       != LADRUNO_MUT_NONE);
+         (LADRUNO_MUTATE_MPM       != LADRUNO_MUT_NONE) ||
+         (LADRUNO_MUTATE_LIMIT     != LADRUNO_MUT_NONE);
 }
 
 // Sabotage an internal-force vector. Placed AFTER the force is formed and
