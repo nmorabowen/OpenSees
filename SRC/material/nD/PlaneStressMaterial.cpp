@@ -164,6 +164,10 @@ PlaneStressMaterial::commitState( )
   Cstrain22 = Tstrain22;
   Cgamma02 = Tgamma02;
   Cgamma12 = Tgamma12;
+  if (leftOpen != 0.0) {   // Ladruno WP-1741
+    static std::atomic<bool> told(false);   // ladruno-lint: wipe-ok one warning per process, like the other "Printed once"
+    LadrunoStressFreeStrain::warnLeftOpen(told, "PlaneStressMaterial", this->getTag(), leftOpen, Tstrain22);
+  }
 
   return theMaterial->commitState( ) ;
 }
@@ -177,6 +181,7 @@ PlaneStressMaterial::revertToLastCommit( )
   Tstrain22 = Cstrain22;
   Tgamma02 = Cgamma02;
   Tgamma12 = Cgamma12;
+  leftOpen = 0.0;   // Ladruno WP-1741
 
   return theMaterial->revertToLastCommit( )  ;
 }
@@ -192,6 +197,7 @@ PlaneStressMaterial::revertToStart( )
   this->Cstrain22 = 0.0 ;
   this->Cgamma12  = 0.0 ;
   this->Cgamma02  = 0.0 ;
+  leftOpen = 0.0;   // Ladruno WP-1741
   
   strain.Zero();
 
@@ -227,24 +233,34 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
   const int maxCount = 20;
   double norm0;
   double open = 0.0;   // Ladruno WP-1741: the stress across of the last pass
+  bool searched = false, missed = false;
+  leftOpen = 0.0;
+
+  // Ladruno WP-1741: a strain across that the law refused is not where the next trial starts
+  const double start22 = this->Tstrain22, start12 = this->Tgamma12, start02 = this->Tgamma02;
+  auto refuse = [&]() -> int {
+    this->Tstrain22 = start22;
+    this->Tgamma12 = start12;
+    this->Tgamma02 = start02;
+    LadrunoOutputGuard guard;
+    opserr << "PlaneStressMaterial::setTrialStrain() - setTrialStrain in material failed with strain " << threeDstrain;
+    return -1;
+  };
 
   // Ladruno WP-1741 (#1644): where the loop below does not close, once more from the last commit, with the search of
   // LadrunoStressFreeStrain.h for the normal strain alone. That is the whole answer where the shear strains across of the
   // last commit leave no shear stress across. 1: found, 0: that is not the answer, -1: the law refused
   auto elastic = [this]() -> double { return theMaterial->getInitialTangent()(2,2); };
   auto search = [&]() -> int {
-    static thread_local Vector trial(6);
-    trial(0) = this->strain(0);
-    trial(1) = this->strain(1);
-    trial(3) = this->strain(2);
-    trial(4) = this->Cgamma12;
-    trial(5) = this->Cgamma02;
-    auto law = [this](double strain22, double &stress22) -> int {
-      trial(2) = strain22;
-      if (theMaterial->setTrialStrain(trial) < 0) {
-        opserr << "PlaneStressMaterial::setTrialStrain() - setTrialStrain in material failed with strain " << trial;
+    threeDstrain(0) = this->strain(0);
+    threeDstrain(1) = this->strain(1);
+    threeDstrain(3) = this->strain(2);
+    threeDstrain(4) = this->Cgamma12;
+    threeDstrain(5) = this->Cgamma02;
+    auto law = [this, &missed](double strain22, double &stress22) -> int {
+      threeDstrain(2) = strain22;
+      if (LadrunoStressFreeStrain::refuses(theMaterial->setTrialStrain(threeDstrain), missed))
         return -1;
-      }
       stress22 = theMaterial->getStress()(2);
       return 0;
     };
@@ -274,10 +290,8 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
     threeDstrain(4) = this->Tgamma12 ;
     threeDstrain(5) = this->Tgamma02 ;
 
-    if (theMaterial->setTrialStrain( threeDstrain ) < 0) {
-      opserr << "PlaneStressMaterial::setTrialStrain() - setTrialStrain in material failed with strain " << threeDstrain;
-      return -1;
-    }
+    if (LadrunoStressFreeStrain::refuses(theMaterial->setTrialStrain( threeDstrain ), missed))
+      return refuse();   // Ladruno WP-1741
 
     //three dimensional stress
     const Vector &threeDstress = theMaterial->getStress();
@@ -333,27 +347,51 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
     if (count == 6 && norm > tolerance) {
       const int found = search();
       if (found != 0)
-        return found < 0 ? -1 : 0;
+        return (found < 0 || missed) ? refuse() : 0;
+      searched = true;
     }
 
   } while (count++ < maxCount && norm > tolerance);
 
-  // Ladruno WP-1741: it ran away, to a NaN or to a strain at which round-off makes the stress across zero
-  if (!(fabs(this->Tstrain22 - this->Cstrain22) <= 1.0)) {
-    const double left = open;
-    open = 1.0e+300;
-    const int found = search();
-    if (found < 0)
-      return -1;
-    if (found > 0)
+  // Ladruno WP-1741: still open, or it ran away, to a NaN or to a strain at which round-off makes the stress across zero.
+  // Then from the last commit again, with the search for all three strains across
+  if (norm > tolerance || !(fabs(this->Tstrain22 - this->Cstrain22) <= 1.0)) {
+    if (!searched) {
+      open = 0.0;
+      const int found = search();
+      if (found != 0)
+        return (found < 0 || missed) ? refuse() : 0;
+    }
+    static const int across[3] = {2, 4, 5};
+    auto law = [this, &missed](const double z[3], double s[3]) -> int {
+      for (int i = 0; i < 3; i++)
+        threeDstrain(across[i]) = z[i];
+      if (LadrunoStressFreeStrain::refuses(theMaterial->setTrialStrain(threeDstrain), missed))
+        return -1;
+      const Vector &threeDstress = theMaterial->getStress();
+      for (int i = 0; i < 3; i++)
+        s[i] = threeDstress(across[i]);
       return 0;
-    LadrunoStressFreeStrain::warnLeftOpen("PlaneStressMaterial", this->getTag(), left);
-    if (theMaterial->setTrialStrain(threeDstrain) < 0)    // as the loop left it
-      return -1;
-  } else if (norm > tolerance)
-    LadrunoStressFreeStrain::warnLeftOpen("PlaneStressMaterial", this->getTag(), open);
+    };
+    auto part = [](const Matrix &threeDtangent, double D[3][3]) {
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+          D[i][j] = threeDtangent(across[i], across[j]);
+    };
+    auto tangent = [&](double D[3][3]) { part(theMaterial->getTangent(), D); };
+    auto initial = [&](double D[3][3]) { part(theMaterial->getInitialTangent(), D); };
+    double z[3] = {this->Cstrain22, this->Cgamma12, this->Cgamma02}, left = 0.0;
+    const int result = LadrunoStressFreeStrain::solve3(law, tangent, initial, fmax(1.0e-02, strain.Norm()), z, left);
+    if (result < 0)
+      return refuse();
+    this->Tstrain22 = z[0];
+    this->Tgamma12 = z[1];
+    this->Tgamma02 = z[2];
+    if (result == LadrunoStressFreeStrain::LEFT_OPEN && left > LadrunoStressFreeStrain::tolOpen*fabs(elastic()))
+      leftOpen = left;
+  }
 
-  return 0;
+  return missed ? refuse() : 0;   // Ladruno WP-1741
 }
 
 

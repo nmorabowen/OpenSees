@@ -175,7 +175,7 @@ target_sources(OPS_Material
     LadrunoASDConcretePS.h
     LadrunoASDConcretePSKernel.h
     LadrunoRCFiniteStrain.h
-    LadrunoStressFreeStrain.h    # Ladruno WP-1741: the strain across of PlateFiberMaterial (header-only)
+    LadrunoStressFreeStrain.h    # Ladruno WP-1741: the strains across of PlateFiber, PlaneStress and BeamFiber (header-only)
     LadrunoUniaxialFiber.h
     LadrunoMCFTStrip.h
     LadrunoMCFTKernel.h

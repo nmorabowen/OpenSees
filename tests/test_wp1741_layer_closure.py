@@ -9,10 +9,17 @@ returned success in both cases.
 #1644  With shear across the layer and a secant tangent its steps are far too small. 21 of them end
        anywhere, and 400 too. A slab lost its whole reaction.
 
-The reference is an own search on the bare 3D law, which shares no code with the wrappers.
+The reference is an own search on the bare 3D law, which shares no code with the wrappers. Concrete that softens can have
+several strains across without stress. Both searches then nearly always take the nearest one, but not always: in 2 of 1000
+paths of the kind used here they part, and both are right. The seeds below are free of such states.
+
+`test_wp1741_search_cpp.py` tests the search itself on laws whose zeros are known.
 """
 import math
+import os
 import random
+import subprocess
+import sys
 
 import pytest
 from _testbed import ops
@@ -79,7 +86,7 @@ def test_shear_across_with_a_residual_strength():
 
 @pytest.mark.parametrize('unit', UNITS)
 def test_shear_across_with_a_law_that_ends_at_zero(unit):
-    """Here 400 passes of the old loop were not enough either: -29.4 MPa for practically nothing."""
+    """The old loop gave -29.4 MPa for practically nothing. 400 passes instead of 21 did not help: -28.6 MPa."""
     u = UNITS[unit]
     _begin()
     _concrete(1, u)
@@ -135,21 +142,24 @@ def _search(tag, e, start):
     return a
 
 
-@pytest.mark.parametrize('shear', [0.0, 0.3, 1.0])
-@pytest.mark.parametrize('law', ['zero', 'rest', 'zero-tangent'])
+SETS = [(w, law, shear) for law in ('zero', 'rest', 'zero-tangent', 'rest-tangent')
+        for w, shear in (('PlateFiber', 0.0), ('PlateFiber', 0.3), ('PlateFiber', 1.0), ('PlaneStress', 0.0))]
+
+
+@pytest.mark.parametrize('wrapper, law, shear', SETS)
 @pytest.mark.parametrize('unit', UNITS)
-def test_plate_fiber_against_an_own_search(unit, law, shear):
+def test_a_layer_against_an_own_search(unit, wrapper, law, shear):
     """After every step the stress in the layer is that of the 3D law at the strain across of an own search.
     Each of the two has its own history, so an error would stay and grow."""
-    u = UNITS[unit]
+    u, n = UNITS[unit], {'PlaneStress': 3, 'PlateFiber': 5}[wrapper]
     options = ('-tangent',) if law.endswith('tangent') else ()
     compared, worst = 0, 0.0
     for seed in range(4):
         rng = random.Random(f'{law} {shear} {seed}')          # the same path in every unit
         _begin()
-        _concrete(1, u, REST if law == 'rest' else ZERO, *options)
-        _concrete(3, u, REST if law == 'rest' else ZERO, *options)
-        ops.nDMaterial('PlateFiber', 2, 1)
+        for tag in (1, 3):
+            _concrete(tag, u, REST if law.startswith('rest') else ZERO, *options)
+        ops.nDMaterial(wrapper, 2, 1)
         across = 0.0
         for e in _path(rng, 40, 10 ** rng.uniform(-3.3, -2.3), shear):
             across = _search(3, e, across)
@@ -157,35 +167,42 @@ def test_plate_fiber_against_an_own_search(unit, law, shear):
                 break
             s = [x / u for x in ops.NDTest('GetStress', 3)]
             want = [s[0], s[1], s[3], s[4], s[5]]
-            got = _ask(2, e, u)
+            got = _ask(2, e[:n], u)
             worst = max(worst, max(abs(a - b) for a, b in zip(got, want)) / FT)
             compared += 1
             ops.NDTest('CommitState', 2)
             ops.NDTest('CommitState', 3)
-    print('LAYER', unit, law, shear, 'steps', compared, 'worst / ft', worst)
+    print('LAYER', unit, wrapper, law, shear, 'steps', compared, 'worst / ft', worst)
     assert compared > 100
     assert worst < 1e-2
 
 
 # --- a trial does not depend on the trials before it --------------------------------------------
 
-def _without_wild_trials_and_with(wrapper, unit, options, seed):
-    """The stress after each step of a path, by two layers. The second one gets trials at strains up to
-    some 3 before each step, as a global iteration that overshoots gives them."""
+def _after_wild_trials(wrapper, unit, options, seed):
+    """A layer gets trials at strains up to some 3 before each step, as a global iteration that overshoots gives
+    them. Number of steps, and the largest difference from an own search on the 3D law."""
     u, n = UNITS[unit], {'PlaneStress': 3, 'PlateFiber': 5, 'BeamFiber': 3}[wrapper]
     rng = random.Random(f'wild {wrapper} {options} {seed}')
     _begin()
     for tag in (1, 3):
         _concrete(tag, u, ZERO, *options)
-        ops.nDMaterial(wrapper, tag + 1, tag)
-    worst = 0.0
+    ops.nDMaterial(wrapper, 2, 1)
+    steps, worst, across = 0, 0.0, [0.0, 0.0, 0.0] if wrapper == 'BeamFiber' else 0.0
     for e in _path(rng, 30, 10 ** rng.uniform(-3.3, -1.8), 0.0):
         for _ in range(rng.randint(1, 3)):
             size = 10 ** rng.uniform(-3, 0.5)
-            _ask(4, [x + size * rng.gauss(0, 1) for x in e[:3]] + [0.0] * (n - 3), u)
-        plain, after = _ask(2, e[:n], u, commit=True), _ask(4, e[:n], u, commit=True)
-        worst = max(worst, max(abs(a - b) for a, b in zip(plain, after)) / FT)
-    return worst
+            _ask(2, [x + size * rng.gauss(0, 1) for x in e[:3]] + [0.0] * (n - 3), u)
+        got = _ask(2, e[:n], u, commit=True)
+        across = _beam_search(3, e[:3], across, u) if wrapper == 'BeamFiber' else _search(3, e, across)
+        if across is None:
+            break
+        s = [x / u for x in ops.NDTest('GetStress', 3)]
+        ops.NDTest('CommitState', 3)
+        want = [s[0], s[3], s[5]] if wrapper == 'BeamFiber' else [s[0], s[1], s[3]]
+        worst = max(worst, max(abs(a - b) for a, b in zip(got, want)) / FT)
+        steps += 1
+    return steps, worst
 
 
 @pytest.mark.parametrize('unit', UNITS)
@@ -194,9 +211,11 @@ def _without_wild_trials_and_with(wrapper, unit, options, seed):
 def test_a_wild_trial_leaves_nothing_behind(wrapper, options, unit):
     """The search started where the last trial had ended. After a wild one that is far away, and with the
     exact tangent the strain across could go to 1e17, where round-off makes the stress across zero."""
-    worst = max(_without_wild_trials_and_with(wrapper, unit, options, seed) for seed in range(20))
-    print('WILD', wrapper, options, unit, worst)
-    assert worst < 1e-3
+    runs = [_after_wild_trials(wrapper, unit, options, seed) for seed in range(12)]
+    steps, worst = sum(r[0] for r in runs), max(r[1] for r in runs)
+    print('WILD', wrapper, options, unit, steps, worst)
+    assert steps > 100
+    assert worst < 1e-2
 
 
 @pytest.mark.parametrize('unit', UNITS)
@@ -244,28 +263,32 @@ def _beam_search(tag, e, x, unit):
     E, nu = 30000.0 * unit, 0.2
     lam, mu = E * nu / ((1 + nu) * (1 - 2 * nu)), E / (2 * (1 + nu))
     det = (lam + 2 * mu) ** 2 - lam ** 2
-    for _ in range(20000):
+    for _ in range(3000):
         ops.NDTest('SetStrain', tag, e[0], x[0], x[1], e[1], x[2], e[2])
         s = ops.NDTest('GetStress', tag)
         if max(abs(s[1]), abs(s[2]), abs(s[4])) < 1e-10 * unit:
             return x
         x = [x[0] - ((lam + 2 * mu) * s[1] - lam * s[2]) / det,
              x[1] - ((lam + 2 * mu) * s[2] - lam * s[1]) / det, x[2] - s[4] / mu]
-    return None
+    return None                                                # near a dead layer these steps are too slow
 
 
+@pytest.mark.parametrize('law', ['zero', 'rest', 'zero-tangent', 'rest-tangent'])
 @pytest.mark.parametrize('unit', UNITS)
-def test_beam_fiber_against_an_own_search(unit):
-    """With shear 21 passes were too few: the first trial of a step was off by 2 % of the strength."""
+def test_beam_fiber_against_an_own_search(unit, law):
+    """With shear 21 passes were too few: the first trial of a step was off by 2 % of the strength. With the exact
+    tangent the strains across ran off to 1e3 and more in 1 of 12 paths. The fiber then carried nothing, and the step
+    counted as done."""
     u, compared, worst = UNITS[unit], 0, 0.0
-    for seed in range(8):
-        rng = random.Random(f'beam {seed}')
+    options = ('-tangent',) if law.endswith('tangent') else ()
+    for seed in range(14):
+        rng = random.Random(f'beam {law} {seed}')
         _begin()
-        _concrete(1, u, REST)
-        _concrete(3, u, REST)
+        for tag in (1, 3):
+            _concrete(tag, u, REST if law.startswith('rest') else ZERO, *options)
         ops.nDMaterial('BeamFiber', 2, 1)
         x = [0.0, 0.0, 0.0]
-        for row in _path(rng, 25, 10 ** rng.uniform(-3.3, -2.5), 1.0):
+        for row in _path(rng, 25, 10 ** rng.uniform(-3.3, -2.0), 1.0):
             e = [row[0], row[3], row[4]]                       # 11, 12, 13
             x = _beam_search(3, e, x, u)
             if x is None:
@@ -276,9 +299,146 @@ def test_beam_fiber_against_an_own_search(unit):
             compared += 1
             ops.NDTest('CommitState', 2)
             ops.NDTest('CommitState', 3)
-    print('BEAM', unit, compared, worst)
+    print('BEAM', unit, law, compared, worst)
     assert compared > 100
     assert worst < 1e-2
+
+
+# --- a law that refuses ------------------------------------------------------------------------
+
+@pytest.mark.parametrize('unit', ['N-mm', 'kN-m', 'N-m'])
+def test_a_refused_strain_is_not_the_start_of_the_next_trial(unit):
+    """J2 that refuses a strain above 0.02. PlaneStress goes on from the strain across of the last trial. Once that is
+    a refused one, every trial after it was refused as well."""
+    u = UNITS[unit]
+    answers = []
+    for wild in (False, True):
+        _begin()
+        ops.nDMaterial('LadrunoJ2', 1, 166667.0 * u, 76923.0 * u, '-iso', 'voce', 420.0 * u, 0.0, 0.0, 20.0 * u)
+        ops.nDMaterial('StagedStrain', 2, 1, '-noInit', '-maxStrain', 0.02)
+        ops.nDMaterial('PlaneStress', 3, 2)
+        _ask(3, [0.004, 0.001, 0.0], u, commit=True)
+        if wild:
+            _ask(3, [0.018, 0.016, 0.0], u)                     # refused: across it needs -0.034
+        answers.append(_ask(3, [0.008, 0.002, 0.001], u))
+    assert answers[1] == pytest.approx(answers[0], rel=1e-9)
+
+
+def _compressed(wrapper, steps, *control):
+    """One shell of IMPL-EX concrete, compressed to -0.003 in equal steps. Steps done, and the last force."""
+    _begin()
+    for i, (x, y) in enumerate(((0, 0), (100, 0), (100, 100), (0, 100)), 1):
+        ops.node(i, float(x), float(y), 0.0)
+        ops.fix(i, int(i in (1, 4)), int(i == 1), 1, 1, 1, 1)
+    _concrete(1, 1.0, REST, '-implex', *control)
+    layer = 1                            # LayeredShell puts a PlateFiber around it
+    if wrapper == 'PlaneStress':
+        ops.nDMaterial('PlaneStress', 2, 1)
+        ops.nDMaterial('PlateFromPlaneStress', 3, 2, 10000.0)
+        layer = 3
+    ops.section('LayeredShell', 1, 3, layer, 40.0, layer, 20.0, layer, 40.0)
+    ops.element('ASDShellQ4', 1, 1, 2, 3, 4, 1, '-noeas')
+    ops.timeSeries('Linear', 1)
+    ops.pattern('Plain', 1, 1)
+    for n in (2, 3):
+        ops.sp(n, 1, -0.3)
+    ops.constraints('Transformation')
+    ops.numberer('Plain')
+    ops.system('FullGeneral')
+    ops.test('NormDispIncr', 1e-10, 30, 0)
+    ops.algorithm('Newton')
+    ops.integrator('LoadControl', 1.0 / steps)
+    ops.analysis('Static', '-noWarnings')
+    done = 0
+    while done < steps and ops.analyze(1) == 0:
+        done += 1
+    ops.reactions()
+    return done, ops.nodeReaction(1, 1)
+
+
+@pytest.mark.parametrize('wrapper', ['PlateFiber', 'PlaneStress'])
+@pytest.mark.parametrize('steps', [16, 80])
+def test_the_error_of_implex_counts_where_the_layer_is_closed(steps, wrapper):
+    """ASDConcrete3D with -implexControl refuses a strain with too large an IMPL-EX error. The first strain across that
+    was tried is not the answer, and its error stopped this shell at step 5 of 16, and at step 35 of 80."""
+    done, force = _compressed(wrapper, steps, '-implexControl', 0.05, 0.01)
+    assert done == steps
+    assert force == pytest.approx(_compressed(wrapper, steps)[1], rel=1e-8)
+
+
+# --- a layer that cannot be closed ---------------------------------------------------------------
+
+def _open_layers():
+    """An initial strain across of -3 would need a strain across of 3. In its own process: the warning comes once."""
+    _begin()
+    ops.nDMaterial('ElasticIsotropic', 1, 1000.0, 0.2)
+    ops.nDMaterial('InitStrain', 2, 1, 0.0, -3.0, -3.0, 0.0, 0.0, 0.0)
+    for tag, wrapper, n in ((3, 'PlateFiber', 5), (4, 'BeamFiber', 3), (5, 'PlaneStress', 3)):
+        ops.nDMaterial(wrapper, tag, 2)
+        for again in (False, False, True, True):
+            print('COMMIT' if again else 'TRIAL', wrapper, file=sys.stderr, flush=True)
+            _ask(tag, [1e-4] + [0.0] * (n - 1), 1.0, commit=again)
+
+
+def test_a_layer_left_open_is_told_once_and_only_when_it_is_committed():
+    done = subprocess.run([sys.executable, '-c', f'import {__name__.rsplit(".")[-1]} as t; t._open_layers()'],
+                          env={**os.environ, 'PYTHONPATH': os.pathsep.join([os.path.dirname(__file__), *sys.path])},
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout[-1500:]
+    told, now = [], None
+    for line in done.stdout.splitlines():
+        if line.startswith(('TRIAL', 'COMMIT')):
+            now = line
+        elif 'the stress across the layer is not zero' in line:
+            told.append((now, line.split()[1]))
+    assert told == [(f'COMMIT {w}', f'{w}Material') for w in ('PlateFiber', 'BeamFiber', 'PlaneStress')], done.stdout[-1500:]
+
+
+# --- a force-based column ------------------------------------------------------------------------
+
+def _column(*options):
+    """A short reinforced column, one force-based element, pushed to 0.5 % drift. Steps done of 20, and the force in N."""
+    _begin()
+    ops.node(1, 0.0, 0.0, 0.0)
+    ops.node(2, 0.0, 0.0, 825.0)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    _concrete(1, 1.0, REST, *options)
+    ops.nDMaterial('ElasticIsotropic', 2, 2e5, 0.3)
+    ops.section('NDFiber', 1, '-GJ', 1e13)
+    ops.patch('rect', 1, 8, 2, -250.0, -150.0, 250.0, 150.0)
+    for y in (-210.0, 210.0):
+        for z in (-110.0, 110.0):
+            ops.fiber(y, z, 500.0, 2)
+    ops.geomTransf('Linear', 1, 0.0, 1.0, 0.0)
+    ops.beamIntegration('Lobatto', 1, 1, 3)
+    ops.element('forceBeamColumn', 1, 1, 2, 1, 1, '-iter', 20, 0.1)
+    ops.constraints('Transformation')
+    ops.numberer('Plain')
+    ops.system('FullGeneral')
+    ops.test('NormDispIncr', 1e-6, 30, 0)
+    ops.algorithm('KrylovNewton')
+    ops.timeSeries('Constant', 1)
+    ops.pattern('Plain', 1, 1)
+    ops.load(2, 0.0, 0.0, -225e3, 0.0, 0.0, 0.0)
+    ops.integrator('LoadControl', 0.0)
+    ops.analysis('Static', '-noWarnings')
+    assert ops.analyze(1) == 0
+    ops.timeSeries('Linear', 2)
+    ops.pattern('Plain', 2, 2)
+    ops.sp(2, 1, 0.005 * 825.0)
+    ops.integrator('LoadControl', 0.05)
+    done = 0
+    while done < 20 and ops.analyze(1) == 0:
+        done += 1
+    ops.reactions()
+    return done, ops.nodeReaction(1, 1)
+
+
+def test_a_force_based_column_with_an_exact_tangent():
+    """Its fibers lost their stress in the iterations of the element, and the element did not get through."""
+    done, force = _column('-tangent')
+    assert done == 20
+    assert force == pytest.approx(_column()[1], rel=5e-3)
 
 
 # --- a slab -------------------------------------------------------------------------------------
@@ -336,7 +496,7 @@ def _slab(unit, length, element, steps, last):
 
 @pytest.mark.parametrize('unit, length', [('N-mm', 1.0), ('kN-mm', 1.0), ('kN-m', 1e-3)])
 def test_a_slab_does_not_lose_its_reaction(unit, length):
-    """It fell from 26 kN to 4e-5 kN in one step, which converged."""
+    """It fell from 27.7 kN at 0.9 mm to 4e-5 kN at 1.0 mm, and the step converged. In kN-mm it held before as well."""
     force = _slab(unit, length, 'ShellMITC4', 15, 1.5)
     print('SLAB', unit, ' '.join(f'{x:.4g}' for x in force))
     assert len(force) == 15

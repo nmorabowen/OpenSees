@@ -1,0 +1,206 @@
+// WP-1741: SRC/material/nD/LadrunoStressFreeStrain.h without OpenSees, on laws whose zeros are known.
+// Compiled and run by tests/test_wp1741_search_cpp.py. Prints one line per check and RESULT: PASS or FAIL.
+#include <LadrunoStressFreeStrain.h>
+#include <algorithm>
+#include <cstdio>
+#include <limits>
+#include <random>
+#include <vector>
+namespace L = LadrunoStressFreeStrain;
+typedef std::mt19937_64 Random;
+static double uniform(Random &r, double a, double b) { return a + (b - a)*(r()>>11)*0x1.0p-53; }
+static double power(Random &r, double a, double b) { return pow(10.0, uniform(r, a, b)); }
+static int failures = 0;
+static void check(bool ok, const char *what, long count = 0)
+{
+  printf("%s %s %ld\n", ok ? "ok  " : "FAIL", what, count);
+  failures += !ok;
+}
+
+// ---- one strain: a polygon through (x[i], y[i]). Beyond +-`bad` it refuses or gives a NaN
+struct Polygon {
+  std::vector<double> x, y;
+  double E = 3.0e4, bad = 9.0;
+  int beyond = 0, how = 0, n = 0;          // how: the tangent. 0 exact, 1 elastic, 2 secant, 3 none
+  double at = 0.0, stress = 0.0, factor = 1.0;
+  int piece(double z) const
+  {
+    const int i = int(std::upper_bound(x.begin(), x.end(), z) - x.begin()) - 1;
+    return std::max(0, std::min(i, int(x.size()) - 2));
+  }
+  double value(double z) const { const int i = piece(z); return y[i] + (y[i+1] - y[i])*(z - x[i])/(x[i+1] - x[i]); }
+  double slope(double z) const { const int i = piece(z); return (y[i+1] - y[i])/(x[i+1] - x[i]); }
+  int ask(double z, double &s)
+  {
+    n++;
+    at = z;
+    if (fabs(z) > bad && beyond == 1) { stress = s = 0.0; return -1; }
+    stress = s = (fabs(z) > bad) ? std::numeric_limits<double>::quiet_NaN() : value(z);
+    return 0;
+  }
+  double tangent() const
+  {
+    const double k = slope(at);
+    return how == 0 ? k : how == 1 ? E : how == 2 ? (fabs(at) > 1e-14 ? factor*stress/at : E) : 0.0;
+  }
+  int solve(double &strain, double &left)
+  {
+    n = 0;
+    return L::solve([&](double z, double &s) { return ask(z, s); }, [&] { return tangent(); }, [&] { return E; }, strain, left);
+  }
+};
+
+static void one(const char *what, std::vector<double> x, std::vector<double> y, int how, double start, double want, double bad = 9.0, int beyond = 0)
+{
+  Polygon w;
+  w.x = x; w.y = y; w.how = how; w.bad = bad; w.beyond = beyond;
+  double strain = start, left = 0.0;
+  const int result = w.solve(strain, left);
+  const bool ok = (want == want) ? result == L::CLOSED && fabs(strain - want) < 1.1e-9 : result == L::LEFT_OPEN;
+  printf("     result %d strain %.10g stress %.3g after %d\n", result, strain, left, w.n);
+  check(ok, what, w.n);
+}
+
+static void random_laws(long many)
+{
+  long state = 0, large = 0, falling = 0, nowhere = 0, outside = 0, worse = 0, tooMany = 0, closed = 0;
+  for (long k = 0; k < many; k++) {
+    Random r(k);
+    Polygon w;
+    w.E = 3.0e4*pow(10.0, 3*int(uniform(r, 0, 3)) - 3);
+    const double span = power(r, -4, 0.1), size = w.E*power(r, -7, -3);
+    std::vector<double> c;
+    for (int i = int(uniform(r, 1, 7)); i > 0; i--)
+      c.push_back(span*uniform(r, -1, 1));
+    std::sort(c.begin(), c.end());
+    w.x.push_back(-1.5);
+    for (double q : c)
+      if (q > w.x.back() + 1.0e-7 && q < 1.4)
+        w.x.push_back(q);
+    w.x.push_back(1.5);
+    for (size_t i = 0; i < w.x.size(); i++)          // no piece is steeper than the elastic law
+      w.y.push_back(i == 0 ? -size : w.y[i-1] + std::max(-w.E, std::min(w.E, (size*uniform(r, -1, 1) - w.y[i-1])/(w.x[i] - w.x[i-1])))*(w.x[i] - w.x[i-1]));
+    w.how = int(uniform(r, 0, 4));
+    w.factor = power(r, -2, 2);
+    double strain = 0.0, left = 0.0;
+    const double first = fabs(w.value(0.0));
+    const int result = w.solve(strain, left);
+    state += !(strain == w.at && left == w.stress);              // the strain and the stress of the state the law is in
+    outside += !(fabs(strain) <= 1.0);
+    tooMany += w.n > 130;
+    if (result == L::CLOSED) {
+      closed++;
+      large += !(fabs(left) <= 1.0e-9*w.E);
+      const double rise = w.value(strain + 2.0e-9) - w.value(strain - 2.0e-9);
+      falling += rise < 0.0 && fabs(left) > 1.0e-13*w.E;         // it may hit one, but it does not close an interval there
+      nowhere += fabs(left) > 1.0e-13*w.E && !((w.value(strain - 1.1e-9) < 0.0) != (w.value(strain + 1.1e-9) < 0.0));
+    } else
+      worse += !(fabs(left) <= first);
+  }
+  check(closed > many/2, "random laws: closed", closed);
+  check(state == 0, "random laws: the strain and stress returned are those of the state", state);
+  check(outside == 0, "random laws: nothing beyond a strain of 1", outside);
+  check(tooMany == 0, "random laws: the number of evaluations is bounded", tooMany);
+  check(large == 0, "random laws: closed means no stress across", large);
+  check(falling == 0, "random laws: no interval is closed where the stress falls", falling);
+  check(nowhere == 0, "random laws: closed at a change of sign", nowhere);
+  check(worse == 0, "random laws: left open no worse than at the start", worse);
+}
+
+// ---- three strains: isotropic damage around a point `to`, with a part that is not symmetric. The only zero is `to`
+struct Damage {
+  double E, nu, to[3], soft, rest, skew, at[3], s[3], tang[3][3], De[3][3];
+  bool exact;
+  double limit = 1.0e300;
+  int n = 0;
+  void set()
+  {
+    const double lam = E*nu/((1 + nu)*(1 - 2*nu)), mu = E/(2*(1 + nu));
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 3; j++)
+        De[i][j] = (i == j) ? (i < 2 ? lam + 2*mu : mu) : (i < 2 && j < 2 ? lam : 0.0);
+  }
+  double keep(double e, double &d) const          // what is left of the stiffness at a distance e, and its derivative
+  {
+    const double k = 1.0e-4;
+    d = 0.0;
+    if (e <= k)
+      return 1.0;
+    const double g = k/e*exp(-(e - k)/soft);
+    d = -(1.0 - rest)*g*(1.0/e + 1.0/soft);
+    return rest + (1.0 - rest)*g;
+  }
+  int ask(const double z[3], double out[3])
+  {
+    n++;
+    double v[3], e = 0.0, d;
+    for (int i = 0; i < 3; i++) { at[i] = z[i]; v[i] = z[i] - to[i]; e += v[i]*v[i]; }
+    e = sqrt(e);
+    if (e > limit)
+      return -1;
+    const double w = keep(e, d);
+    double f[3];
+    for (int i = 0; i < 3; i++)
+      f[i] = De[i][0]*v[0] + De[i][1]*v[1] + De[i][2]*v[2];
+    f[0] += skew*E*v[2];
+    f[2] -= skew*E*v[0];
+    for (int i = 0; i < 3; i++) {
+      s[i] = out[i] = w*f[i];
+      for (int j = 0; j < 3; j++) {
+        double D = De[i][j] + (i == 0 && j == 2 ? skew*E : i == 2 && j == 0 ? -skew*E : 0.0);
+        tang[i][j] = w*D + (exact && e > 0.0 ? d*f[i]*v[j]/e : 0.0);
+      }
+    }
+    return 0;
+  }
+};
+
+static void random_laws3(long many, bool exact, bool refuses, const char *what)
+{
+  long bad = 0, state = 0, most = 0;
+  for (long k = 0; k < many; k++) {
+    Random r(1000000 + k);
+    Damage w;
+    w.E = 3.0e4*pow(10.0, 3*int(uniform(r, 0, 3)) - 3);
+    w.nu = uniform(r, 0.0, 0.4); w.soft = power(r, -3.5, -2); w.rest = power(r, -3, -0.5); w.skew = uniform(r, 0.0, 0.2); w.exact = exact;
+    const double far = power(r, -5, -2);
+    double e = 0.0;
+    for (int i = 0; i < 3; i++) { w.to[i] = far*uniform(r, -1, 1); e += w.to[i]*w.to[i]; }
+    if (refuses)
+      w.limit = 1.05*sqrt(e);
+    w.set();
+    double strain[3] = {0.0, 0.0, 0.0}, left = 0.0;
+    const int result = L::solve3([&](const double z[3], double s[3]) { return w.ask(z, s); },
+                                 [&](double D[3][3]) { for (int i = 0; i < 9; i++) D[i/3][i%3] = w.tang[i/3][i%3]; },
+                                 [&](double D[3][3]) { for (int i = 0; i < 9; i++) D[i/3][i%3] = w.De[i/3][i%3]; }, 1.0e-2, strain, left);
+    double off = 0.0;
+    for (int i = 0; i < 3; i++) { off = std::max(off, fabs(strain[i] - w.to[i])); state += result >= 0 && strain[i] != w.at[i]; }
+    const bool ok = result == L::CLOSED && off < 2.0e-9;
+    if (!ok && bad < 3)
+      printf("     law %ld: result %d, off %.2g, left %.2g of %.3g, %d evaluations; soft %.2g rest %.2g skew %.2g, zero at %.3g\n", k, result, off, left, w.E, w.n, w.soft, w.rest, w.skew, sqrt(e));
+    bad += !ok;
+    most = std::max(most, long(w.n));
+  }
+  printf("     at most %ld evaluations\n", most);
+  check(bad == 0, what, bad);
+  check(state == 0, "  and the strains returned are those of the state", state);
+}
+
+int main()
+{
+  const double none = std::numeric_limits<double>::quiet_NaN();
+  one("linear", {-1.5, 1.5}, {-4.5e4, 4.5e4}, 0, 1e-3, 0.0);
+  one("a dead branch, then a crack that closes", {-1.5, -1e-3, 1.5}, {-4.5e4, 1e-9, 1e-9}, 0, 0.0, -1e-3);
+  one("the same, with a tangent that is not quite zero there", {-1.5, -1e-3, 1.5}, {-4.5e4, 1e-9, 1e-9 + 1e-12}, 0, 0.0, -1e-3);
+  one("a secant tangent a million times too stiff", {-1.5, 1.5}, {-1.5, 1.4}, 1, 1e-1, 0.05/0.9666666666666667 - 1e-12 + 0.0);
+  one("the law refuses a little beyond the zero", {-1.5, 0.04, 1.5}, {-3.0, 0.0, 30.0}, 3, 0.0, 0.04, 0.05, 1);
+  one("the law has no number a little beyond the zero", {-1.5, 0.04, 1.5}, {-3.0, 0.0, 30.0}, 3, 0.0, 0.04, 0.05, 2);
+  one("a softening tangent throws it out of the interval to where the law refuses", {-1.5, 0.0, 2e-3, 2.2e-3, 1.5}, {-300.0, -20.0, -19.9, 3.0, 2.9}, 0, 0.0, 0.002 + 2e-4*19.9/22.9, 0.5, 1);
+  one("no zero within a strain of 1", {-1.5, 1.5}, {1.0, 2.0}, 0, 0.0, none);
+  random_laws(200000);
+  random_laws3(20000, false, false, "three strains, secant tangent: always closed at the only zero");
+  random_laws3(20000, true, false, "three strains, exact tangent of a law that softens");
+  random_laws3(20000, true, true, "three strains, the law refuses a little beyond the zero");
+  printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
+  return failures != 0;
+}
