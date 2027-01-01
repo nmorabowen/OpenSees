@@ -31,6 +31,7 @@ Gates:
       in chunks of 20; before WP-133 that reallocation overwrote every
       existing material's constants with the newest material's). Plus two
       elements in one system agree with their single runs (to the Newton tol).
+  G4  a bad or incomplete flag is refused (no material is created).
 
 Two arithmetics (#1675). With KrylovNewton this deck turns the last bit of an
 input into another last step (30 to 100) and 1e-5 in the stresses. What was
@@ -38,7 +39,6 @@ recorded, or read off a recorded run, is checked in a child process on the
 arithmetic of the recording (``D.recorded_env()``, Windows only). The same
 claims about the brake are checked on every platform with Newton, whose path
 up to the crossing does not depend on round-off.
-  G4  a bad or incomplete flag is refused (no material is created).
 
 Wall time: ~50 s.
 """

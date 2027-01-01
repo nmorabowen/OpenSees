@@ -77,11 +77,11 @@ def pytest_collection_modifyitems(config, items):
 # means "I did not find the classic Tcl program"; when tcl_exe() finds it, that skip is a failure.
 # "not compiled into this build" is an answer of the program, so it was found: that skip stays.
 # The engine has other ways to be named in a reason ("engine at ... has no `system Pardiso`"), so there the reason must
-# say that it is missing.
+# say that it is missing. "Not installed" is not in the list: `stock openseespy not installed` is about the pip package.
 _TCL_PROGRAM = tcl_exe()
 _ENGINE = engine_dir()
-_NO_ENGINE = re.compile(r"\b(opensees(py)?(\.(pyd|so))?|[Ee]ngine)\b[^;,]{0,40}\b(not (built|found|present|available)|absent|missing)\b"
-                        r"|\b[Nn]o (opensees|engine)\b|[Cc]ould not import 'opensees'")
+_NO_ENGINE = re.compile(r"\b(opensees(py)?(\.(pyd|so))?|[Ee]ngine)\b[^;,]{0,40}\b(not (built|found|present|available|importable)|absent|missing)\b"
+                        r"|\b[Nn]o (opensees|engine)\b|[Cc](ould not|annot) import '?opensees\b")
 
 
 def _there_after_all(longrepr):

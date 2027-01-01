@@ -30,6 +30,12 @@ def test_mark(): pass
 
 def test_call(): pytest.skip("worktree engine not built: somewhere/dist/bin")
 
+def test_import(): pytest.skip("opensees module not importable: No module named 'openseespy'")
+
+def test_cannot(): pytest.skip("cannot import opensees")
+
+def test_stock_package(): pytest.skip("stock openseespy not installed in this environment")
+
 def test_parallel(): pytest.skip("needs dist/openseesmp (mpiexec + openseesmp.pyd) and dist/bin/opensees.pyd, not found")
 
 def test_answer_of_the_engine(): pytest.skip("engine at dist/bin has no `system Pardiso`")
@@ -87,9 +93,9 @@ def test_a_skip_for_lack_of_the_engine_that_is_there_fails(tmp_path, where):
         _place(tests.parent / "build" / "Release")
         extra["LADRUNO_DIST_BIN"] = str(tmp_path / "nowhere")
     p, n = _pytest(tests, "test_sample.py", **extra)
-    assert n == ({"failed": 1, "error": 1, "passed": 1, "xfailed": 1, "skipped": 3} if there else
-                 {"passed": 1, "xfailed": 1, "skipped": 5}), p.stdout + p.stderr
-    for test in ("test_mark", "test_call"):
+    assert n == ({"failed": 3, "error": 1, "passed": 1, "xfailed": 1, "skipped": 4} if there else
+                 {"passed": 1, "xfailed": 1, "skipped": 8}), p.stdout + p.stderr
+    for test in ("test_mark", "test_call", "test_import", "test_cannot"):
         assert (f"::{test} skips for lack of the Python engine" in p.stdout) == there, p.stdout
     p, n = _pytest(tests, "test_whole.py", "test_whole_other.py", **extra)
     assert n == ({"error": 1, "skipped": 1} if there else {"skipped": 2}), p.stdout + p.stderr

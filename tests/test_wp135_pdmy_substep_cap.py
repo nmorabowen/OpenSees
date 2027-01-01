@@ -33,12 +33,15 @@ Gates:
       own G1 (tests/test_wp133_pdmy03_cs_params.py), re-run unchanged.
 
 H1, H2 and H4 drive a wild KrylovNewton iterate, and whether, when and how
-often one appears depends on the last bit of the arithmetic (#1675: inputs
-changed by 1e-13 end the pair at step 20, 80 or 100). The children therefore
-run on the arithmetic of the recordings (``D.recorded_env()``), and the step
-counts read off that run are asserted on Windows only. Elsewhere the gates
-keep what holds on any path: the analysis returns, in bounded time, not
-before the steps that every path completes.
+often one appears depends on the last bit of the arithmetic. With inputs
+changed by 1e-16 to 1e-11 (#1675) the pair ends between step 17 and 100, the
+PDMY01 deck between 15 and 100 and sometimes without a refusal, and the
+halvings of H4 run out at step 20 in 4 runs of 112 (Newton does that more
+often). The children therefore run on the arithmetic of the recordings
+(``D.recorded_env()``), and what was read off that run is asserted on Windows
+only. Elsewhere H1, H2 and H4 assert bounded time and the first 15 steps,
+which all those runs completed; that an increment past the cap is refused is
+H3, whose increment does not come from an iterate.
 
 Every scenario that ground before WP-135 runs in a SUBPROCESS under a
 wall-clock timeout, so a regression fails instead of hanging the session.
@@ -102,9 +105,9 @@ def test_h1_two_element_pair_past_crossing_returns():
 # ---------------------------------------------------------------- H2
 def test_h2_pdmy01_one_element_deck_returns():
     res, out, dt = _scenario("pdmy01_full")
-    assert REFUSAL in out and "PressureDependMultiYield::setTrialStrain" in out
-    assert W.PDMY01_GRIND_STEP - 1 <= res["n"] < W.D.NSTEP, res
+    assert res["n"] >= W.PDMY01_GRIND_STEP - 1, res
     if RECORDED:
+        assert REFUSAL in out and "PressureDependMultiYield::setTrialStrain" in out
         assert res["n"] == W.PDMY01_GRIND_STEP - 1, res
     assert dt < 60.0, dt
 
@@ -130,8 +133,9 @@ def test_h3_absurd_increment_bounded_in_swallowing_host(mat):
 # ---------------------------------------------------------------- H4
 def test_h4_step_cutting_takes_the_pair_past_the_crossing():
     res, out, dt = _scenario("pair_cut", timeout=180.0)
-    assert res["n1"] == res["n2"] == W.D.NSTEP, res
+    assert res["n1"] == res["n2"] >= 15, res
     if RECORDED:
+        assert res["n1"] == W.D.NSTEP, res
         assert res["cuts"] >= 1, res
 
 
