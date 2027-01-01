@@ -79,9 +79,14 @@ class LadrunoHS : public NDMaterial {
 
   const Matrix& getTangent(void) override;
   const Matrix& getInitialTangent(void) override;
-  // Ladruno #1615: the elastic tangent that the next update starts from. In stage 1 it is getInitialTangent(); stage 0
-  // is linear elastic with its own Poisson ratio (integrate3D), which getInitialTangent() does not use.
-  const Matrix& ladrunoElasticTangentNow(void);
+  // Ladruno #1615: the elastic tangent that the next update starts from, at the committed stress. getInitialTangent() is
+  // not below its value at p_ref, and does not know the Poisson ratio of stage 0 (integrate3D). before: the numbers of
+  // ladrunoStiffnessNumbers() from before an update, or 0.
+  const Matrix& ladrunoElasticTangentNow(const double* before = 0);
+  // Ladruno #1615: the numbers that can make the soil stiffer than the tangent of the last step. The MPM host compares
+  // them before and after an updateParameter.
+  enum { STIFFNESS_NUMBERS = 13, STIFFNESS_E50 = 3 };
+  void ladrunoStiffnessNumbers(double* v);
   const Vector& getStress(void) override;
   const Vector& getStrain(void) override;
   double getStressZZ(void) override;

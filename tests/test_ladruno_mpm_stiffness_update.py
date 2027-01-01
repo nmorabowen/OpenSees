@@ -2,17 +2,21 @@
 
 Route S caches its limit (the drained pencil), and its materials answer the tangent of their last step. Until #1615 a
 stiffness raised in the run left the limit where it was, and the run went on far above the new one with return code 0.
-Now the host is in every Parameter of its particles, ahead of the materials. A particle whose elastic stiffness changed
-takes its elastic tangent with the new numbers until the next step is complete.
+Now the host is in every Parameter of its particles, ahead of the materials. A particle whose stiffness changed takes its
+elastic tangent with the new numbers until the next step is complete. LadrunoHS is compared by the numbers of its law,
+because its elastic tangent does not show all of them; every other material by its elastic tangent.
 
-"The right limit" below is the pencil after one step of 1e-9 s with the new stiffness and the limit switched off.
+"The right limit" below is the pencil after one step (LadrunoHS: two) of 1e-9 s with the new stiffness and the limit
+switched off.
 
 * every material, stiffness up: the old step is refused, nothing changes, the reason is named (route S and route F);
   stiffness down: the limit goes up at once;
 * the limit over the right one: 1 for an elastic point, less for a yielding one, never more. The rows of J2 and
   LadrunoHS would read 1.00 if an update were never forgotten; the same in assembled and matrix-free mode A;
-* what must not move the limit: a strength of J2, the value that is there already (also right after a stage change);
-* several materials, bodies and Parameters; save and restore on both sides of an update;
+* LadrunoHS, each number of its law alone, in shallow soil and above p_ref;
+* what must not move the limit: a strength of J2, Msf of LadrunoHS, the value that is there already (also right before
+  and right after a stage change);
+* several materials, bodies and Parameters, a name that nobody answers; save and restore on both sides of an update;
 * LadrunoSANISAND: IntScheme 1 (the default), 2 and 129, in MPM and in a finite element;
 * a pencil that ends below zero is computed again from the elastic tangents (LadrunoHS with small strain, lowered).
 
@@ -76,10 +80,10 @@ def material(ops, kind, f=1.0, tag=1):
     return {"refShearModulus": SAN[0]}, (1 if "stage 1" in kind else None)
 
 
-def column(ops, kind, f=1.0, two=True, q=0.0, ny=8, g=9.81):
+def column(ops, kind, f=1.0, two=True, q=0.0, ny=8, g=9.81, make=material):
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
-    names, stage = material(ops, kind, f)
+    names, stage = make(ops, kind, f)
     basis = "bspline2" if kind.startswith("SANI") else "gimp"
     ops.mpm("grid", 1, "-origin", 0., 0., "-h", .25, "-cells", 4, ny, "-basis", basis)
     ops.mpm("mode", "explicit")
@@ -145,12 +149,15 @@ def update(ops, kind, names, f, base=100):
         ops.updateParameter(base + i, v * f)
 
 
-def right(ops, ask=pencil):
+def right(ops, ask=pencil, n=1):
     ops.mpm("debug", "routeSLimit", "off")
-    assert step(ops, 1, 1e-9)
+    assert step(ops, n, 1e-9)
     r = ask(ops)
     ops.mpm("debug", "routeSLimit", "on")
     return r
+
+
+LIMIT = re.compile(r"exceeds s \* dt_\w+ = \S+ \* (\S+) =")
 
 
 def refused(ops, capfd, dt):
@@ -160,9 +167,9 @@ def refused(ops, capfd, dt):
     assert not step(ops, 1, dt)
     err = capfd.readouterr().err
     assert state(ops) == s, "a refused step changed the state"
-    m = re.search(r"exceeds s \* dt_\w+ = \S+ \* (\S+) =", err)
+    m = LIMIT.search(err)
     assert m, err[-600:]
-    n = re.search(r"a Parameter changed the elastic stiffness of (\d+) of (\d+) particles", err)
+    n = re.search(r"a Parameter changed the stiffness of (\d+) of (\d+) particles", err)
     return float(m[1]), (n and (int(n[1]), int(n[2])))
 
 
@@ -243,15 +250,15 @@ def test_a_softer_material_gets_the_longer_step(ops, kind):
 
 
 # the limit over the right one. Not in the table: 1. The bounds are about 10 % around what was measured
-RATIO = {("DP plastic", 16): (.95, .99), ("J2 plastic", 16): (.85, .95), ("HS stage 1", 16): (.5, .8), ("HS stage 1", 1 / 16): (.45, .8),
-         ("HS small stage 1", 16): (.35, .8), ("HS small stage 1", 1 / 16): (.35, .8)}
+RATIO = {("DP plastic", 16): (.95, .99), ("J2 plastic", 16): (.85, .95), ("HS stage 1", 1 / 16): (.45, .8),
+         ("HS small stage 1", 16): (.65, .8), ("HS small stage 1", 1 / 16): (.35, .65)}
 
 
 @pytest.mark.parametrize("f", [16, 1 / 16], ids=["up", "down"])
 @kinds
 def test_the_limit_after_an_update_over_the_right_one(ops, kind, f):
     """Never more than 1, or the step is too long. Less than 1 where the point yields, and for one step only: with a
-    note that is never forgotten the rows of J2 and HS would give 1.00, because both limits were the elastic one."""
+    note that is never forgotten the rows of J2 and HS in the table would give 1.00: both limits were the elastic one."""
     names = run(ops, kind)
     update(ops, kind, names, f)
     first = pencil(ops)
@@ -265,10 +272,10 @@ def test_the_limit_after_an_update_over_the_right_one(ops, kind, f):
 
 
 def test_a_yielding_soil_needs_a_smaller_first_step(ops, capfd):
-    """What the guide says: LadrunoHS that yields can refuse the step after an update, also after a lower stiffness. A
-    smaller first step, and the run goes on with the old one."""
-    names = run(ops, "HS stage 1")
-    update(ops, "HS stage 1", names, 1 / 4.)
+    """What the guide says: LadrunoHS with small strain can refuse the step after an update, also after a lower
+    stiffness. A smaller first step, and the run goes on with the old one."""
+    names = run(ops, "HS small stage 1")
+    update(ops, "HS small stage 1", names, 1 / 4.)
     first = pencil(ops)
     refused(ops, capfd, .49 * first / .8)
     assert step(ops, 1, .4 * first)
@@ -278,11 +285,121 @@ def test_a_yielding_soil_needs_a_smaller_first_step(ops, capfd):
 
 
 # --------------------------------------------------------------------------- #
+#  LadrunoHS: one number of its law alone                                       #
+# --------------------------------------------------------------------------- #
+def soil(ops, m=.8, small=False, q=0., more=()):
+    """c = 1 kPa, under its own weight (20 kPa at the base, p_ref = 100) or with a load q that comes in 0.1 s."""
+    def hs(ops, *_):
+        ops.nDMaterial("LadrunoHS", 1, *HS[:3], m, 1., 38., 8., "-nu", .2, "-pref", 100., "-Rf", .9, "-OCR", 1.0, "-stage", 0,
+                       *(["-smallStrain", 3e5, 1e-4] if small else []), *more)
+        return {}, 1
+    column(ops, "HS", q=q, make=hs)
+    ops.timeSeries("Path", 5, "-time", 0., .1, 1e3, "-values", 0., 1., 1., "-useLast")
+    ops.mpm("timeSeries", 5)
+    assert step(ops, 5, 1e-4)
+    ops.mpm("stage", 1, 1)
+    for _ in range(60):
+        assert step(ops, 1, .35 * pencil(ops)) or step(ops, 1, .1 * pencil(ops))
+
+
+def alone(ops, name, value):
+    ops.parameter(7, "loadPattern", 1, name, 1)
+    ops.updateParameter(7, value)
+
+
+LOADED = dict(small=True, q=200.)
+ALONE = {"c": (50., {}), "m": (.5, dict(m=.9)), "phi": (20., dict(more=("-K0nc", .5))), "E50": (35e2, dict(q=200.)),
+         "Eoed": (105e3, {}), "Rf": (.98, {}), "K0nc": (.7, {}), "pMinRatio": (.1, {}),
+         "nu": (.4, dict(small=True)), "G0": (6e5, dict(small=True)),
+         "Eur": (315e3, LOADED), "gamma07": (1e-2, LOADED), "resetSmallStrain": (1., LOADED)}
+
+
+@pytest.mark.parametrize("name", list(ALONE))
+def test_one_number_of_HS_alone(ops, capfd, name):
+    """The elastic tangent shows only nu, G0 and (without small strain) Eur in shallow soil. With c from 1 to 50 kPa the run
+    went on at 3.9 times the right limit, up to a velocity of 22. E50 to a tenth: the stress relaxes in the next step, and
+    the soil gets stiffer by it; the limit takes the stiffness at p_ref then. (K0nc follows phi if it is not given.)"""
+    value, deck = ALONE[name]
+    soil(ops, **deck)
+    old = refused(ops, capfd, 1.)[0]
+    alone(ops, name, value)
+    lim, n = refused(ops, capfd, 1.)
+    r = right(ops, n=2)
+    assert old > 1.05 * r, "this row shows nothing"
+    assert .2 * r < lim < 1.01 * r
+    assert n == (128, 128)
+    if name not in ("c", "m", "Eur"):
+        return
+    soil(ops, **deck)
+    alone(ops, name, value)
+    v = vmax(ops)
+    for _ in range(99):
+        assert step(ops, 1, .49 * lim)
+    assert vmax(ops) < 1.3 * v
+
+
+@pytest.mark.parametrize("name", ["psi", "sigmat", "OCR", "pop"])
+def test_what_is_no_stiffness_of_HS(ops, capfd, name):
+    soil(ops)
+    old = refused(ops, capfd, 1.)
+    alone(ops, name, {"psi": 20., "sigmat": .5, "OCR": 4., "pop": 50.}[name])
+    assert refused(ops, capfd, 1.) == old
+
+
+@pytest.mark.parametrize("small", [False, True], ids=["", "small"])
+def test_a_strength_reduction_costs_no_new_limit(ops, capfd, small):
+    """Msf changes c and phi, but during a reduction the numbers compared are those of Msf 1."""
+    soil(ops, small=small)
+    old, asked = refused(ops, capfd, 1.), pencil(ops)
+    for i in range(1, 6):
+        alone(ops, "Msf", 1. + .01 * i) if i == 1 else ops.updateParameter(7, 1. + .01 * i)
+        assert pencil(ops) == asked
+        assert refused(ops, capfd, 1.) == old
+        assert step(ops, 1, .2 * old[0])
+        asked = pencil(ops)
+    assert old[0] < 1.05 * right(ops, n=2)
+
+
+@pytest.mark.parametrize("way", ["reset", "restored in place", "restored anew", "new process"])
+def test_c_alone_then_a_reset_or_a_restore(ops, capfd, tmp_path, way):
+    """No step between. The note is gone, and the limit comes from the initial tangent, which is the one at p_ref: 0.62 and
+    0.68 of the right limit here, less with a small c."""
+    soil(ops)
+    if way == "restored in place":                # an FE node keeps the host; the first restore makes the model anew also then
+        ops.node(9001, 50., 50.)
+        ops.fix(9001, 1, 1)
+        ops.database("File", str(tmp_path / "db"))
+        ops.save(1)
+        ops.restore(1)
+    alone(ops, "c", 50.)
+    if way == "reset":
+        ops.mpm("reset")
+    else:
+        ops.database("File", str(tmp_path / "db"))
+        ops.save(2)
+        if way == "new process":
+            ops.wipe()
+            from _testbed.subprocess_run import run_python_script
+            rc, text = run_python_script(
+                "import sys; sys.path.insert(0, %r)\nfrom _testbed import ops\nimport %s as t\nops.model('basic', '-ndm', 2, '-ndf', 2)\n"
+                "ops.database('File', %r)\nops.restore(2)\nassert not t.step(ops, 1, 1.)\n"
+                "print('right', t.right(ops, n=2))" % (str(Path(__file__).parent), Path(__file__).stem, str(tmp_path / "db")))
+            assert rc == 0, text[-2000:]
+            assert .5 < float(LIMIT.search(text)[1]) / float(re.search(r"right (\S+)", text)[1]) < 1.01
+            return
+        ops.restore(2)
+        assert (7 in (ops.getParamTags() or [])) == (way == "restored in place")
+    lim, n = refused(ops, capfd, 1.)
+    assert n is None and .5 < lim / right(ops, n=2) < 1.01
+    assert step(ops, 20, .4 * lim)
+
+
+# --------------------------------------------------------------------------- #
 #  Mode A: no limit, but the same question to `mpm criticalTimeStep`             #
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("kind", ["J2 plastic", "HS stage 1"])
+@pytest.mark.parametrize("kind,f", [("J2 plastic", 16.), ("HS stage 1", 1 / 16.)], ids=["J2-up", "HS-down"])
 @pytest.mark.parametrize("mf", [False, True], ids=["assembled", "matrixFree"])
-def test_mode_A_forgets_the_update_after_a_step(ops, mf, kind):
+def test_mode_A_forgets_the_update_after_a_step(ops, mf, kind, f):
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
     names, stage = material(ops, kind)
@@ -307,9 +424,9 @@ def test_mode_A_forgets_the_update_after_a_step(ops, mf, kind):
         ops.mpm("stage", 1, stage)
     assert step(ops, 20, 5e-3)
     old = pencil(ops)
-    update(ops, kind, names, 16.)
+    update(ops, kind, names, f)
     first = pencil(ops)
-    assert first < .4 * old
+    assert .5 < first * f ** .5 / old < 1.05
     assert step(ops, 1, 1e-9)
     assert .3 < first / pencil(ops) < .95
 
@@ -335,12 +452,20 @@ def test_a_strength_of_J2_does_not_move_it(ops):
     assert pencil(ops) == old
 
 
-def test_the_cohesion_of_HS_is_an_elastic_stiffness_too(ops, capfd):
-    """E = E_ref ((c cot phi + s) / (c cot phi + p_ref))^m: the message says "elastic stiffness", not "you changed E"."""
-    run(ops, "HS stage 1", q=400.)
-    ops.parameter(7, "loadPattern", 1, "c", 1)
-    ops.updateParameter(7, 5.)
-    assert refused(ops, capfd, 1.0)[1][0] > 0
+@pytest.mark.parametrize("kind", ["DP plastic", "HS stage 0", "HS stage 1", "HS small stage 1"] + SAN1)
+def test_an_update_and_then_a_stage(ops, capfd, kind):
+    """No step between. With the value that is there already the limit is the one of `mpm stage` alone, and the message does
+    not blame the Parameter; LadrunoHS reads other numbers in stage 1. With a new value it does, and the limit holds."""
+    lim = {}
+    for f in (None, 1., 4.):
+        names, stage = column(ops, kind)
+        assert step(ops, 30, .2 * hc(ops))
+        if f:
+            update(ops, kind, names, f)
+        ops.mpm("stage", 1, 1 if stage is None else stage)
+        lim[f] = refused(ops, capfd, 1.)
+    assert lim[1.] == lim[None] and lim[None][1] is None
+    assert lim[4.][1] == (128, 128) and lim[4.][0] < 1.01 * right(ops)
 
 
 @pytest.mark.parametrize("two", [True, False], ids=["routeS", "routeF"])
@@ -450,7 +575,7 @@ def test_a_parameter_over_two_materials_a_removed_one_and_a_removed_host(ops, ca
 
 
 def test_a_name_that_no_material_answers(ops, capfd):
-    """The host is in that Parameter too. It must not hold a removed host, and it reports the name as before."""
+    """It is reported as before."""
     run(ops, "elastic", n=5)
     old = pencil(ops)
     capfd.readouterr()
@@ -466,6 +591,40 @@ def test_a_name_that_no_material_answers(ops, capfd):
     if 5 in (ops.getParamTags() or []):
         ops.updateParameter(5, 4.)
     ops.wipe()
+
+
+def test_such_a_name_leaves_no_pointer_to_a_removed_host():
+    """In a child process, which would crash: the host is removed, its memory is used again, and the Parameter is updated."""
+    from _testbed.subprocess_run import run_python_script
+    rc, text = run_python_script(
+        "import sys; sys.path.insert(0, %r)\nfrom _testbed import ops\nimport %s as t\nt.run(ops, 'J2 plastic', n=5)\n"
+        "try: ops.parameter(5, 'loadPattern', 1, 'noSuchName')\nexcept Exception: pass\nassert 5 in ops.getParamTags()\n"
+        "ops.remove('loadPattern', 1)\njunk = [bytearray(5000) for _ in range(20000)]\n"
+        "for k in range(5): ops.updateParameter(5, 4.)\nops.wipe()\nprint('end of the deck')"
+        % (str(Path(__file__).parent), Path(__file__).stem))
+    assert rc == 0 and "end of the deck" in text, (rc, text[-2000:])
+
+
+@pytest.mark.parametrize("first", ["element", "pattern"])
+def test_an_element_stays_in_a_parameter_whose_other_name_nobody_answers(ops, first):
+    """The Parameter of a finite element is also given to the pattern, with a name that no particle knows. It must still
+    reach the element when the pattern is gone."""
+    run(ops, "elastic", n=3)
+    ops.nDMaterial("ElasticIsotropic", 2, 1e4, .2, 2.)
+    for i, (x, y) in enumerate(((50., 0.), (51., 0.), (51., 1.), (50., 1.)), 1):
+        ops.node(9000 + i, x, y)
+        ops.fix(9000 + i, 1, 1)
+    ops.element("quad", 9000, 9001, 9002, 9003, 9004, 1., "PlaneStrain", 2)
+    where = {"element": ("element", 9000, "E"), "pattern": ("loadPattern", 1, "noSuchName")}
+    for command, w in zip((ops.parameter, ops.addToParameter), sorted(where, key=lambda k: k != first)):
+        try:
+            command(5, *where[w])
+        except Exception:
+            assert w == "pattern"
+    ops.remove("loadPattern", 1)
+    k = ops.eleResponse(9000, "material", "1", "tangent")[0]
+    ops.updateParameter(5, 2e4)
+    assert ops.eleResponse(9000, "material", "1", "tangent")[0] == pytest.approx(2 * k)
 
 
 def test_two_bodies_in_contact(ops, capfd):
@@ -501,7 +660,8 @@ def test_a_reset_keeps_the_new_stiffness(ops, capfd):
 @pytest.mark.parametrize("kind", ["elastic", "DP plastic", "J2 plastic", "HS stage 0 phi 20", "HS stage 1", "HS small stage 1"] + SAN1)
 def test_save_and_restore_on_both_sides_of_an_update(ops, capfd, tmp_path, kind):
     """1 is saved before the update, 2 after it. The step d is good for 1 and too long for 2. (The first limit after a
-    restore comes from the elastic tangent.) These restores make the model anew, without its Parameters."""
+    restore comes from the initial tangent, which LadrunoHS takes at p_ref: 0.6 of the new one here.) These restores make
+    the model anew, without its Parameters."""
     names, f = run(ops, kind), factor(kind)
     ops.database("File", str(tmp_path / "db"))
     ops.save(1)
@@ -523,7 +683,7 @@ def test_save_and_restore_on_both_sides_of_an_update(ops, capfd, tmp_path, kind)
     ops.restore(2)
     assert refused(ops, capfd, d) == (lim, None) and step(ops, 1, .33 * lim)
     if kind != "HS stage 0 phi 20":           # its first limit after any restore is 1.48 x the right one, as for a new body
-        assert lim == pytest.approx(new, rel=.03)
+        assert (.5 if "HS" in kind else .97) * new < lim < 1.03 * new
 
 
 @pytest.mark.parametrize("kind", ["elastic", "J2 plastic", "HS stage 1", "SANISAND scheme 1 stage 1"])
@@ -548,13 +708,16 @@ def test_a_restore_in_place_forgets_the_update_and_keeps_the_parameter(ops, capf
     ops.restore(2)
     assert sorted(ops.getParamTags()) == [100 + i for i in range(len(names))], "not a restore in place"
     assert refused(ops, capfd, 1.) == (a, None)
+    update(ops, kind, names, 1. + 1e-9)               # the limit of an update: LadrunoHS has another one after a restore
+    a = refused(ops, capfd, 1.)[0]
     update(ops, kind, names, 4.)
     b, n = refused(ops, capfd, 1.)
     assert n and b == pytest.approx(a / 2, rel=.02), "the Parameter does not reach the restored materials"
     ops.save(3)
     ops.restore(3)
-    assert refused(ops, capfd, 1.)[1] is None, "the update of the run left behind is still remembered"
-    assert step(ops, 1, .45 * b)
+    c, n = refused(ops, capfd, 1.)
+    assert n is None, "the update of the run left behind is still remembered"
+    assert step(ops, 1, .45 * c)
 
 
 @pytest.mark.parametrize("f", [1 / 16, 1 / 4, .98, 16])

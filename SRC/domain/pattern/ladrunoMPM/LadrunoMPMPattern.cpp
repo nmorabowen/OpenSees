@@ -885,39 +885,49 @@ LadrunoMPMPattern::setParameter(const char **argv, int argc, Parameter &param)
   return res;
 }
 
-// The host first (#1615), then every particle material that answers. The ParamRef is kept also when none answers: the
-// host is in the Parameter then, and detachParameters must take it out. Such a one stays over a restore (host = true).
+// The host first (#1615), then every particle material that answers. A Parameter of its own asks who does: when nobody
+// does, the user's stays as it is, and nothing of it is kept here
 int
 LadrunoMPMPattern::bindMaterials(const char **argv, int argc, Parameter &param, Domain *dom)
 {
+  size_t first = 0;
+  for (Parameter ask(0); first < mats.size(); first++)
+    if (mats[first] != 0 && mats[first]->setParameter(argv, argc, ask) >= 0) break;
+  if (first == mats.size()) return -1;
   param.addObject(MATERIAL_PARAM, this);
-  int res = -1;
-  for (NDMaterial *m : mats)
-    if (m != 0 && m->setParameter(argv, argc, param) >= 0) res = 0;
+  for (size_t p = first; p < mats.size(); p++)
+    if (mats[p] != 0) mats[p]->setParameter(argv, argc, param);
   std::vector<std::string> args;                   // WP-301 round 5: kept for rebindParameters
   for (int i = 0; i < argc; i++) args.push_back(argv[i] != 0 ? argv[i] : "");
-  paramRefs.push_back(ParamRef{dom, param.getTag(), &param, res < 0, args});
-  return res;
+  paramRefs.push_back(ParamRef{dom, param.getTag(), &param, false, args});
+  return 0;
 }
 
-// #1615: the elastic tangent with the parameters as they are now. LadrunoHS in stage 0 has its own Poisson ratio, which
-// getInitialTangent() does not know: 1.2 (phi 38) to 2.2 times (phi 20) too soft there
+// #1615: the elastic tangent with the parameters as they are now. LadrunoHS has its own: getInitialTangent() is too soft
+// in stage 0 (1.2 times with phi 38, 2.2 times with phi 20) and far too stiff in stage 1 under a small stress
 const Matrix &
-LadrunoMPMPattern::elasticTangent(NDMaterial *m)
+LadrunoMPMPattern::elasticTangent(NDMaterial *m, const double *before)
 {
-  return isHSTag(m->getClassTag()) ? static_cast<LadrunoHS *>(m)->ladrunoElasticTangentNow() : m->getInitialTangent();
+  return isHSTag(m->getClassTag()) ? static_cast<LadrunoHS *>(m)->ladrunoElasticTangentNow(before)
+                                   : m->getInitialTangent();
 }
+
+const int LadrunoMPMPattern::STIFF_N = LadrunoHS::STIFFNESS_NUMBERS;
 
 void
 LadrunoMPMPattern::stiffnessNow(std::vector<double> &k) const
 {
-  k.assign(2 * mats.size(), 0.0);
+  k.assign(STIFF_N * mats.size(), 0.0);
   for (size_t p = 0; p < mats.size(); p++) {
     NDMaterial *m = mats[p];
     if (m == 0) continue;
+    if (isHSTag(m->getClassTag())) {
+      static_cast<LadrunoHS *>(m)->ladrunoStiffnessNumbers(&k[STIFF_N * p]);
+      continue;
+    }
     const Matrix &D = elasticTangent(m);           // isotropic in every admitted material: two numbers
-    k[2 * p] = D(0, 0);
-    k[2 * p + 1] = D(0, 1);
+    k[STIFF_N * p] = D(0, 0);
+    k[STIFF_N * p + 1] = D(0, 1);
   }
 }
 
@@ -930,8 +940,17 @@ LadrunoMPMPattern::updatedStiffness(std::vector<char> &changed) const
   stiffnessNow(now);
   int n = 0;
   for (size_t i = 0; i < now.size() && i < stiffBefore.size(); i++)
-    if (now[i] != stiffBefore[i] && !changed[i / 2]) { changed[i / 2] = 1; n++; }
+    if (now[i] != stiffBefore[i] && !changed[i / STIFF_N]) { changed[i / STIFF_N] = 1; n++; }
   return n;
+}
+
+void
+LadrunoMPMPattern::renoteStiffness(const std::vector<char> &changed)
+{
+  std::vector<double> now;
+  stiffnessNow(now);
+  for (size_t i = 0; i < now.size() && i < stiffBefore.size(); i++)
+    if (!changed[i / STIFF_N]) stiffBefore[i] = now[i];
 }
 
 std::string
@@ -940,7 +959,7 @@ LadrunoMPMPattern::updatedText(void) const
   std::vector<char> changed;
   const int n = updatedStiffness(changed);
   if (n == 0) return "";
-  return "; a Parameter changed the elastic stiffness of " + std::to_string(n) + " of " +
+  return "; a Parameter changed the stiffness of " + std::to_string(n) + " of " +
          std::to_string((int)mats.size()) + " particles since the last step, and the limit is already the new one";
 }
 

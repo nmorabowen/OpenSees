@@ -207,8 +207,11 @@ LadrunoMPMPattern::stageWalk(int matTag, int stage, std::string &err)
           " (it has no stage: LadrunoSANISAND 0/1, LadrunoHS 0/1, DruckerPrager 0/1/2 do)";
     return -1;
   }
+  std::vector<char> updated;
+  updatedStiffness(updated);       // #1615: an update of a Parameter before this walk, not the walk itself
   int bad = 0;
   for (auto &kv : P) bad += kv.second->update((double)stage);
+  if (!stiffBefore.empty()) renoteStiffness(updated);
   if (bad != 0) {
     err = "a particle material refused the stage update";
     return -1;

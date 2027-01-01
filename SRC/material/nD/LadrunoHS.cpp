@@ -1472,16 +1472,56 @@ const Matrix& LadrunoHS::getInitialTangent(void) {
   return initTangentOut_;
 }
 
-const Matrix& LadrunoHS::ladrunoElasticTangentNow(void) {     // Ladruno #1615
+const Matrix& LadrunoHS::ladrunoElasticTangentNow(const double* before) {     // Ladruno #1615
   this->syncStageFromRegistry();
-  if (stage_ != 0) return this->getInitialTangent();
-  const double nu = std::max(params_.nu_ur, std::min(0.49, params_.K0nc / (1.0 + params_.K0nc)));   // integrate3D, stage 0
+  double G = params_.Gur_ref, K;
+  if (stage_ == 0) {                                          // as integrate3D
+    const double nu = std::max(params_.nu_ur, std::min(0.49, params_.K0nc / (1.0 + params_.K0nc)));
+    K = G * (2.0 * (1.0 + nu)) / (3.0 * (1.0 - 2.0 * nu));
+  } else {                                                    // as return_map_3d_comp, also at zero stress
+    double p_n = 0.0, q_n = 0.0, x_n = 1.0, Th_n = 1.0, dTh_dx_n = 0.0;
+    double k3_n = 1.0 / 3.0, dk3_dx_n = 0.0, Th_sig_n = 1.0, dTh_sig_dx_n = 0.0;
+    double norm_sig_n = 0.0, dq[6], dTh[6];
+    for (int i = 0; i < 6; ++i) norm_sig_n += st_n_.sig[i] * st_n_.sig[i];
+    if (norm_sig_n > 1.0e-24) {
+      invariants_and_lode_grad(params_, st_n_.sig, p_n, q_n, x_n, Th_n, dq, dTh);
+      lode_factors_and_derivs(params_, x_n, Th_n, dTh_dx_n, k3_n, dk3_dx_n, Th_sig_n, dTh_sig_dx_n);
+    }
+    double s_n = 1.0, ds_dp = 0.0, ds_dq = 0.0;
+    stiffness_scale_and_derivs(params_, p_n, q_n, s_n, ds_dp, ds_dq, k3_n);
+    // With a lower E50 the stress is outside the new yield surface. It relaxes in the next step, sigma_3 rises and the
+    // soil gets stiffer: the limit came out up to 1.15 times the one of two steps later. So the scale is not below the
+    // one at p_ref then, as in getInitialTangent(). Above p_ref up to 1.08 remains (E50 to a tenth)
+    if (before != 0 && params_.E50_ref < before[STIFFNESS_E50]) s_n = std::max(1.0, s_n);
+    if (params_.use_small_strain && params_.G0_ref > params_.Gur_ref) G = params_.G0_ref;
+    G *= s_n;
+    K = (params_.Kur_ref / params_.Gur_ref) * G;
+  }
   double Kt[6][6];
-  build_isotropic_elastic_tangent(params_.Gur_ref * (2.0 * (1.0 + nu)) / (3.0 * (1.0 - 2.0 * nu)), params_.Gur_ref, Kt);
+  build_isotropic_elastic_tangent(K, G, Kt);
   if (condense_) this->condenseTangent(Kt);
   for (int a = 0; a < ncomp_; ++a)
     for (int b = 0; b < ncomp_; ++b) initTangentOut_(a, b) = Kt[vmap_[a]][vmap_[b]];
   return initTangentOut_;
+}
+
+// Ladruno #1615: measured one Parameter at a time, up and down, in route S of the MPM host (own weight, above p_ref and
+// failing under a strip load; with and without small strain): each of these numbers left the old step limit up to 1.3
+// (Eoed) to 4.3 times (c) above the right one. gamma_hist_max is how resetSmallStrain shows. Not here, because they
+// never moved that ratio by more than 5 %: psi, sigmat, OCR, pop, rho. Nor is the factor of Msf, which would cost a new
+// limit in every step of a strength reduction: in steps of 0.01 it moved the ratio by 3 %, in one jump to 1.5 by 21 %.
+// During a reduction c and phi are therefore those of Msf 1. Stage 0 reads Eur, nu and K0nc only.
+void LadrunoHS::ladrunoStiffnessNumbers(double* v) {
+  this->syncStageFromRegistry();
+  const HSParams& P = params_;
+  const bool plastic = stage_ != 0, msf = srf_state_ == 1, small = plastic && P.use_small_strain;
+  const double n[STIFFNESS_NUMBERS] = {
+      P.Eur_ref, P.nu_ur, P.K0nc,
+      plastic ? P.E50_ref : 0.0, plastic ? P.Eoed_ref : 0.0, plastic ? P.m : 0.0, plastic ? P.Rf : 0.0,
+      plastic ? P.p_min_ratio : 0.0, plastic ? (msf ? srf_c_ref_ : P.c) : 0.0,
+      plastic ? (msf ? srf_phi_ref_ : P.phi_deg) : 0.0,
+      small ? P.G0_ref : 0.0, small ? P.gamma_07 : 0.0, small ? st_n_.gamma_hist_max : 0.0};
+  for (int i = 0; i < STIFFNESS_NUMBERS; ++i) v[i] = n[i];
 }
 
 const char* LadrunoHS::getType(void) const {

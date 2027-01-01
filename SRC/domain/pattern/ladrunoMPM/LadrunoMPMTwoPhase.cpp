@@ -1359,7 +1359,8 @@ LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err, bool asked, 
       const double k0 = m->getInitialTangent()(0, 0), k1 = m->getTangent()(0, 0);
       updated = k0 > 1.01 * k1 || k1 > 1.01 * k0;
     }
-    const Matrix &T = opened ? m->getInitialTangent() : updated ? elasticTangent(m) : m->getTangent();
+    const Matrix &T = opened ? m->getInitialTangent()
+                    : updated ? elasticTangent(m, changed[p] ? &stiffBefore[STIFF_N * p] : 0) : m->getTangent();
     if (T.noRows() != nvv || T.noCols() != nvv) { err = "a particle tangent is not " + std::to_string(nvv) + " x " +
                                                        std::to_string(nvv); return -1.0; }
     for (int a = 0; a < nvv; a++) for (int b = 0; b < nvv; b++) D[((size_t)p * nvv + a) * nvv + b] = T(a, b);

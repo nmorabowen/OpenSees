@@ -699,14 +699,17 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::vector<ParamRef>   paramsToRebind;  // WP-301 round 5: material-bound, cleaned by a restore
 
   // #1615: a Parameter changes the particle materials without the host. The host is in it before them, so an update
-  // comes here first: stiffBefore keeps the stiffness from before the first update since the last complete step (per
-  // particle D(0,0) and D(0,1) of the elastic tangent; empty: no update)
+  // comes here first: stiffBefore keeps the stiffness from before the first update since the last complete step (empty:
+  // no update). Per particle STIFF_N numbers: those of its law for LadrunoHS, whose elastic tangent does not show every
+  // Parameter that makes the soil stiffer, and D(0,0) and D(0,1) of the elastic tangent for every other material
   static constexpr int    MATERIAL_PARAM = 999999;      // below the stage ids
+  static const int        STIFF_N;
   std::vector<double>     stiffBefore;
   int  bindMaterials(const char **argv, int argc, Parameter &param, Domain *dom);
-  static const Matrix &elasticTangent(NDMaterial *m);
+  static const Matrix &elasticTangent(NDMaterial *m, const double *before = 0);   // before: its numbers in stiffBefore
   void stiffnessNow(std::vector<double> &k) const;
   int  updatedStiffness(std::vector<char> &changed) const;     // how many particles; changed[p] = 1
+  void renoteStiffness(const std::vector<char> &changed);      // after a stage walk: a stage is no update
   std::string updatedText(void) const;                         // for a refused step: "" or why the limit is new
   void detachParameters(void);
   void detachMaterialParameters(void);  // WP-301 round 5: material-bound only -> paramsToRebind
