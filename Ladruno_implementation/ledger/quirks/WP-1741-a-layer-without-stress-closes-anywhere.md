@@ -2,7 +2,7 @@
 wp: WP-1741
 title: "A layer that carries nothing closes at any strain across: absolute stress tolerances in wrappers of a 3D law"
 date: 2027-01-01
-pr: "#PRNUM"
+pr: "#1747"
 ---
 ### A bent slab loses its whole reaction in one converged step, or a wall gives other forces in kN-mm than in N-mm
 
