@@ -1,6 +1,6 @@
 ---
 wp: WP-1725
-pr: "TBD"
+pr: "#1740"
 title: "constraints Transformation loses memory at every change of the domain, for elements above 64 DOFs"
 date: 2027-01-01
 status: "fixed-by WP-1725"
