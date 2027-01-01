@@ -225,20 +225,22 @@ BeamFiberMaterial::setTrialStrain(const Vector &strainFromElement)
         D[i][j] = threeDtangent(across[i], across[j]);
   };
   auto tangent = [&](double D[3][3]) { part(theMaterial->getTangent(), D); };
-  auto elastic = [&](double D[3][3]) { part(theMaterial->getInitialTangent(), D); };
+  auto elastic = [&](double D[3][3]) { part(LadrunoStressFreeStrain::elasticTangent(*theMaterial, 1), D); };
 
   // from the last commit: the state of a trial does not depend on the trials before it
   double z[3] = {Cstrain22, Cstrain33, Cgamma23}, left = 0.0;
   const int result = LadrunoStressFreeStrain::solve3(law, tangent, elastic, fmax(1.0e-02, strain.Norm()), z, left);
+  if (result >= 0) {
+    Tstrain22 = z[0];
+    Tstrain33 = z[1];
+    Tgamma23  = z[2];
+    leftOpen = (result == LadrunoStressFreeStrain::LEFT_OPEN
+                && left > LadrunoStressFreeStrain::tolOpen*fabs(LadrunoStressFreeStrain::elasticTangent(*theMaterial, 1)(1,1))) ? left : 0.0;
+  }
   if (result < 0 || missed) {
     opserr << "BeamFiberMaterial::setTrialStrain - setStrain failed in material with strain " << threeDstrain;
     return -1;
   }
-  Tstrain22 = z[0];
-  Tstrain33 = z[1];
-  Tgamma23  = z[2];
-  leftOpen = (result == LadrunoStressFreeStrain::LEFT_OPEN
-              && left > LadrunoStressFreeStrain::tolOpen*fabs(theMaterial->getInitialTangent()(1,1))) ? left : 0.0;
 
   return 0;
 }

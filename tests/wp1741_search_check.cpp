@@ -61,6 +61,28 @@ static void one(const char *what, std::vector<double> x, std::vector<double> y, 
   check(ok, what, w.n);
 }
 
+// A crack that opens without end: the stress goes towards zero from one side and never reaches it
+static void without_end(const char *what, double refusedFrom)
+{
+  const double E = 3.0e4;
+  double at = 0.0, stress = 0.0, strain = 0.0, left = 0.0;
+  const int result = L::solve([&](double z, double &s) { at = z; stress = s = -1.0e-4*E*exp(-25.0*z); return z > refusedFrom ? -1 : 0; },
+                              [&] { return -25.0*stress; }, [&] { return E; }, strain, left);
+  printf("     result %d strain %.10g stress %.3g\n", result, strain, left);
+  check(result == L::LEFT_OPEN && fabs(left) <= 1.0e-9*E && strain <= 1.0 && strain == at && left == stress, what);
+}
+
+// A smooth law with zeros at a < b < c: it rises at a and c, and falls at b. Newton steps from near b close there
+static void falling_zero(const char *what, double a, double b, double c, double start)
+{
+  const double k = 3.0e4/((c - a)*(c - a));
+  double at = 0.0, strain = start, left = 0.0;
+  const int result = L::solve([&](double z, double &s) { at = z; s = k*(z - a)*(z - b)*(z - c) + 1.0e-17; return 0; },
+                              [&] { return k*((at - b)*(at - c) + (at - a)*(at - c) + (at - a)*(at - b)); }, [&] { return 3.0e4; }, strain, left);
+  printf("     result %d strain %.10g stress %.3g\n", result, strain, left);
+  check(result == L::CLOSED && (fabs(strain - a) < 1.1e-9 || fabs(strain - c) < 1.1e-9), what);
+}
+
 static void random_laws(long many)
 {
   long state = 0, large = 0, falling = 0, nowhere = 0, outside = 0, worse = 0, tooMany = 0, closed = 0;
@@ -186,6 +208,86 @@ static void random_laws3(long many, bool exact, bool refuses, const char *what)
   check(state == 0, "  and the strains returned are those of the state", state);
 }
 
+// A linear law whose tangent is `stiff` times too large: 200 steps with it end half way
+static void slow3(const char *what, double stiff)
+{
+  const double E = 3.0e4, to[3] = {1.0e-3, -4.0e-4, 7.0e-4};
+  double strain[3] = {0.0, 0.0, 0.0}, left = 0.0;
+  auto part = [&](double D[3][3], double k) { for (int i = 0; i < 9; i++) D[i/3][i%3] = (i%4 == 0) ? k*E : 0.2*k*E; };
+  int n = 0;
+  const int result = L::solve3([&](const double z[3], double s[3]) {
+                                 double D[3][3];
+                                 part(D, 1.0/stiff);
+                                 for (int i = 0; i < 3; i++)
+                                   s[i] = D[i][0]*(z[0] - to[0]) + D[i][1]*(z[1] - to[1]) + D[i][2]*(z[2] - to[2]);
+                                 n++;
+                                 return 0; },
+                               [&](double D[3][3]) { part(D, 1.0); }, [&](double D[3][3]) { part(D, 1.0); }, 1.0e-2, strain, left);
+  double off = 0.0;
+  for (int i = 0; i < 3; i++)
+    off = std::max(off, fabs(strain[i] - to[i]));
+  printf("     result %d, off %.2g, %d evaluations\n", result, off, n);
+  check(result == L::CLOSED && off < 2.0e-9, what, n);
+}
+
+// The crack laws again, but without a rest: far away the stress is zero, and nothing tells that from an answer. The steps
+// have to stay short enough to find the crack that closes. 1 in 200 of these laws still ends dead, without the limit 1 in 5
+static void dead_far_away(long many, const char *what)
+{
+  long bad = 0;
+  for (long k = 0; k < many; k++) {
+    Random r(5000000 + k);
+    Damage w;
+    w.E = 3.0e4; w.nu = uniform(r, 0.0, 0.4); w.soft = power(r, -2.5, -2.0); w.rest = 0.0; w.skew = 0.0; w.exact = true;
+    const double far = w.soft*uniform(r, 0.3, 1.0), a = uniform(r, 0.0, 6.28), b = uniform(r, -1, 1);
+    w.to[0] = far*cos(a)*sqrt(1 - b*b); w.to[1] = far*sin(a)*sqrt(1 - b*b); w.to[2] = far*b;
+    w.set();
+    double strain[3] = {0.0, 0.0, 0.0}, left = 0.0;
+    const int result = L::solve3([&](const double z[3], double s[3]) { return w.ask(z, s); },
+                                 [&](double D[3][3]) { for (int i = 0; i < 9; i++) D[i/3][i%3] = w.tang[i/3][i%3]; },
+                                 [&](double D[3][3]) { for (int i = 0; i < 9; i++) D[i/3][i%3] = w.De[i/3][i%3]; }, 1.0e-2, strain, left);
+    double off = 0.0;
+    for (int i = 0; i < 3; i++)
+      off = std::max(off, fabs(strain[i] - w.to[i]));
+    bad += !(result == L::CLOSED && off < 2.0e-9);
+  }
+  check(bad < many/100, what, bad);
+}
+
+// A tangent with one direction that carries nothing does not rise, whatever its axes are. Round-off must not decide
+static void rising(long many)
+{
+  long dead = 0, alive = 0;
+  for (long k = 0; k < many; k++) {
+    Random r(7000000 + k);
+    double q[4], n = 0.0;                            // a random rotation
+    for (double &v : q) { v = uniform(r, -1, 1); n += v*v; }
+    for (double &v : q) v /= sqrt(n);
+    const double w = q[0], x = q[1], y = q[2], z = q[3];
+    const double Q[3][3] = {{1 - 2*(y*y + z*z), 2*(x*y - w*z), 2*(x*z + w*y)}, {2*(x*y + w*z), 1 - 2*(x*x + z*z), 2*(y*z - w*x)}, {2*(x*z - w*y), 2*(y*z + w*x), 1 - 2*(x*x + y*y)}};
+    for (int kind = 0; kind < 2; kind++) {
+      const double E = 3.0e4, value[3] = {E, 0.6*E, kind*1.0e-6*E};
+      double D[3][3];
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+          D[i][j] = Q[0][i]*value[0]*Q[0][j] + Q[1][i]*value[1]*Q[1][j] + Q[2][i]*value[2]*Q[2][j];
+      (kind ? alive : dead) += L::rising3(D, E);
+    }
+  }
+  check(dead == 0, "a tangent with a dead direction does not rise", dead);
+  check(alive == many, "one with a millionth of the stiffness there does", alive);
+}
+
+// Infinite between a stress below zero and one above it: no answer, and no end of an interval
+static void infinite(const char *what)
+{
+  double strain = 0.0, left = 0.0;
+  const int result = L::solve([&](double z, double &s) { s = z < 1.0e-3 ? -1.0 : z < 2.0e-3 ? std::numeric_limits<double>::infinity() : 1.0; return 0; },
+                              [&] { return 300.0; }, [&] { return 3.0e4; }, strain, left);
+  printf("     result %d strain %.10g stress %.3g\n", result, strain, left);
+  check(result == L::LAW_FAILED, what);
+}
+
 int main()
 {
   const double none = std::numeric_limits<double>::quiet_NaN();
@@ -197,10 +299,18 @@ int main()
   one("the law has no number a little beyond the zero", {-1.5, 0.04, 1.5}, {-3.0, 0.0, 30.0}, 3, 0.0, 0.04, 0.05, 2);
   one("a softening tangent throws it out of the interval to where the law refuses", {-1.5, 0.0, 2e-3, 2.2e-3, 1.5}, {-300.0, -20.0, -19.9, 3.0, 2.9}, 0, 0.0, 0.002 + 2e-4*19.9/22.9, 0.5, 1);
   one("no zero within a strain of 1", {-1.5, 1.5}, {1.0, 2.0}, 0, 0.0, none);
+  one("a stress that jumps over zero is left open", {-1.5, 1e-4, 1e-4, 1.5}, {-48.003, -3.0, 2.0, 46.997}, 0, 0.0, none);
+  falling_zero("a zero at which the stress falls is no answer", -1.0e-3, 1.3e-4, 1.1e-3, 1.0e-4);
+  infinite("a law that is infinite where its stress turns round is refused");
+  rising(20000);
+  without_end("a crack that opens without end is left where next to nothing is left", 9.0);
+  without_end("the same, and the law refuses wider cracks", 0.7);
   random_laws(200000);
   random_laws3(20000, false, false, "three strains, secant tangent: always closed at the only zero");
   random_laws3(20000, true, false, "three strains, exact tangent of a law that softens");
   random_laws3(20000, true, true, "three strains, the law refuses a little beyond the zero");
+  slow3("three strains, a tangent 300 times too stiff", 300.0);
+  dead_far_away(20000, "three strains, no answer far away where the law is dead");
   printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
   return failures != 0;
 }

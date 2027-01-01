@@ -41,9 +41,16 @@ def _concrete(tag, unit, tension=ZERO, *options):
                    '-Te', *strain, '-Ts', *[x * unit for x in stress], '-Td', *damage, *options)
 
 
-def _begin():
+def _begin(law=True):
+    """A new model. For a law alone it holds one truss as well: ASDConcrete3D asks the last element for its size, and after
+    a wipe that one is deleted (#1494, a crash)."""
     ops.wipe()
     ops.model('basic', '-ndm', 3, '-ndf', 6)
+    if law:
+        ops.node(9001, 0.0, 0.0, 0.0)
+        ops.node(9002, 1.0, 0.0, 0.0)
+        ops.uniaxialMaterial('Elastic', 9001, 1.0)
+        ops.element('Truss', 9001, 9001, 9002, 1.0, 9001)
 
 
 def _ask(tag, strain, unit, commit=False):
@@ -324,9 +331,140 @@ def test_a_refused_strain_is_not_the_start_of_the_next_trial(unit):
     assert answers[1] == pytest.approx(answers[0], rel=1e-9)
 
 
+HIDDEN = [
+    ('PlateFiber', [[-0.00054, -0.00089, 0.00049, -0.0013, 0.0003]]),
+    ('PlateFiber', [[-0.00036, -0.0011, -0.00022, 0.0013, -0.00017]]),
+    ('BeamFiber', [[-0.00086, -0.0012, -0.00028]]),
+    ('PlaneStress', [[-0.0013, -0.0012, -0.0013], [-0.001, -0.00063, -0.0004]]),
+    ('PlaneStress', [[-0.00043, -0.00048, -0.00042], [4.9e-05, -0.00013, -9.7e-05]]),
+]
+
+
+@pytest.mark.parametrize('wrapper, path', HIDDEN)
+def test_a_refusal_that_parallel_hides(wrapper, path):
+    """Parallel3D answers -1 where one of its laws refuses, and adds up the old stress of that law. A search that took it
+    for a stress ended at one that no strain across has, and PlaneStress stopped at the first refusal on its way. The answer
+    lies inside the cap, so the law without the cap has the same one."""
+    answers = []
+    for cap in (False, True):
+        _begin()
+        _concrete(1, 1.0, REST, '-tangent')
+        ops.nDMaterial('StagedStrain', 2, 1, '-noInit', '-maxStrain', 0.006)
+        ops.nDMaterial('ElasticIsotropic', 3, 300.0, 0.2)
+        ops.nDMaterial('Parallel3D', 4, 2 if cap else 1, 3, '-weights', 0.99, 0.01)
+        ops.nDMaterial(wrapper, 5, 4)
+        answers.append([_ask(5, strain, 1.0, commit=True) for strain in path][-1])
+    assert answers[1] == pytest.approx(answers[0], abs=1e-3)
+
+
+@pytest.mark.parametrize('tangent', [False, True])
+@pytest.mark.parametrize('strain', [[0.0013, -0.00054, 0.00087], [0.001, -0.00085, -0.001], [-0.0016, 0.00097, 0.0012]])
+def test_a_wall_that_needs_shear_strain_across(strain, tangent):
+    """InitStrain with a shear strain across: PlaneStress has to take it back. The search for the normal strain alone leaves
+    a shear stress across, and it was taken for the answer once that was no larger than the stress the loop had left."""
+    option = ('-tangent',) if tangent else ()
+    answers = []
+    for shear in (0.0, 5.0e-4):
+        _begin()
+        _concrete(1, 1.0, REST, *option)
+        ops.nDMaterial('InitStrain', 2, 1, 0.0, 0.0, 0.0, 0.0, shear, 0.4 * shear)
+        ops.nDMaterial('PlaneStress', 3, 2)
+        answers.append(_ask(3, strain, 1.0))
+    assert answers[1] == pytest.approx(answers[0], abs=1e-3)
+
+
+def test_a_law_that_gives_both_tangents_in_one_matrix():
+    """LadrunoConcrete3D, like many laws, answers getTangent() and getInitialTangent() in the same Matrix. PlateFiber kept the
+    start of the next trials from the second where it meant the first, and the layer then closed at a far zero, without a
+    warning. Parallel3D has a Matrix for each, so around the same law it shows what is right."""
+    for seed in range(12):
+        rng = random.Random(f'one matrix {seed}')
+        _begin()
+        ops.nDMaterial('LadrunoConcrete3D', 1, 30000.0, 0.2, 30.0, 3.0, 0.1, 25.0, '-lch', 100.0)
+        ops.nDMaterial('Parallel3D', 2, 1, '-weights', 1.0)
+        ops.nDMaterial('PlateFiber', 3, 1)
+        ops.nDMaterial('PlateFiber', 4, 2)
+        for step, strain in enumerate(_path(rng, 25, 10 ** rng.uniform(-3.5, -2.3), 0.3)):
+            one, two = (_ask(tag, strain, 1.0, commit=True) for tag in (3, 4))
+            assert one == pytest.approx(two, abs=1e-3), (seed, step)
+
+
+@pytest.mark.parametrize("wrapper, n", [("PlateFiber", 5), ("PlaneStress", 3), ("BeamFiber", 3)])
+def test_a_law_without_an_initial_tangent(wrapper, n):
+    """Simplified3DJ2 answers getInitialTangent() with zero before its first trial, and Parallel3D keeps that zero. Nothing
+    is a small part of zero, so no layer counted as closed, and walls and beam fibers went back to where they had started."""
+    _begin()
+    ops.nDMaterial('Simplified3DJ2', 1, 2e5 / 2.6, 2e5 / 1.2, 300.0, 1000.0, 500.0)
+    ops.nDMaterial('Parallel3D', 2, 1, '-weights', 1.0)
+    ops.nDMaterial(wrapper, 3, 1)
+    ops.nDMaterial(wrapper, 4, 2)
+    for step in range(1, 41):
+        strain = [1e-4 * step * x for x in (1.0, -0.35, 0.5, 0.2, 0.3)[:n]]
+        one, two = (_ask(tag, strain, 1.0, commit=True) for tag in (3, 4))
+        assert two == pytest.approx(one, abs=1e-5), step
+
+
+@pytest.mark.parametrize("seed, step", [(1, 12), (31, 14), (49, 23)])
+def test_a_fiber_that_has_let_go_stays_that_way(seed, step):
+    """The fiber is cracked through and carried next to nothing in the step before. In this one the crack opens by more than
+    the search could go: with a tangent that is made to rise each step was a small one, and 200 of them ended half way, with
+    0.3, 5.8 and 12.2 MPa. Now they double while the stress keeps its sign. (Steps with the elastic tangent go the same way,
+    but 20000 of them are not enough.)"""
+    rng = random.Random(f'grow {seed}')
+    _begin()
+    _concrete(1, 1.0, ZERO, '-tangent')
+    ops.nDMaterial('BeamFiber', 2, 1)
+    stress = [_ask(2, (row[0], row[3], row[4]), 1.0, commit=True) for row in _path(rng, 25, 10 ** rng.uniform(-3.3, -1.9), 0.3)[:step]]
+    assert max(abs(s) for s in stress[-2]) < 0.01
+    assert max(abs(s) for s in stress[-1]) < 0.01
+
+
+def _shell_forces(fail):
+    """One ShellMITC4 in compression and shear across. With `fail` a step to some 8 % of strain comes in between, fails and is
+    taken back, and initialize() commits. This shell computes nothing in between, so its layers are committed as they are."""
+    _begin(law=False)
+    for i, (x, y) in enumerate(((0, 0), (100, 0), (100, 100), (0, 100)), 1):
+        ops.node(i, float(x), float(y), 0.0)
+        ops.fix(i, int(i in (1, 4)), int(i == 1), int(i in (1, 4)), 1, 1, 1)
+    _concrete(1, 1.0, REST)
+    ops.section('LayeredShell', 1, 3, 1, 40.0, 1, 20.0, 1, 40.0)
+    ops.element('ShellMITC4', 1, 1, 2, 3, 4, 1)
+    ops.timeSeries('Linear', 1)
+    ops.pattern('Plain', 1, 1)
+    for n in (2, 3):
+        ops.sp(n, 1, -0.02)
+        ops.sp(n, 3, 0.02)
+
+    def analysis(step, iterations):
+        ops.wipeAnalysis()
+        ops.constraints('Transformation')
+        ops.numberer('Plain')
+        ops.system('FullGeneral')
+        ops.test('NormDispIncr', 1e-9, iterations, 0)
+        ops.algorithm('Newton')
+        ops.integrator('LoadControl', step)
+        ops.analysis('Static', '-noWarnings')
+    analysis(1.0, 50)
+    assert ops.analyze(5) == 0
+    if fail:
+        analysis(400.0, 1)
+        assert ops.analyze(1) != 0
+        ops.initialize()
+        analysis(1.0, 50)
+    forces = []
+    for _ in range(5):
+        assert ops.analyze(1) == 0
+        forces.append(ops.eleForce(1)[:3])
+    return [f for step in forces for f in step]
+
+
+def test_a_failed_step_is_not_the_start_of_the_next_one():
+    assert _shell_forces(True) == pytest.approx(_shell_forces(False), rel=1e-6, abs=1.0)
+
+
 def _compressed(wrapper, steps, *control):
     """One shell of IMPL-EX concrete, compressed to -0.003 in equal steps. Steps done, and the last force."""
-    _begin()
+    _begin(law=False)
     for i, (x, y) in enumerate(((0, 0), (100, 0), (100, 100), (0, 100)), 1):
         ops.node(i, float(x), float(y), 0.0)
         ops.fix(i, int(i in (1, 4)), int(i == 1), 1, 1, 1, 1)
@@ -394,11 +532,31 @@ def test_a_layer_left_open_is_told_once_and_only_when_it_is_committed():
     assert told == [(f'COMMIT {w}', f'{w}Material') for w in ('PlateFiber', 'BeamFiber', 'PlaneStress')], done.stdout[-1500:]
 
 
+# --- a crack that opens without end --------------------------------------------------------------
+
+def test_a_crack_that_opens_without_end():
+    """No strain across makes the stress across zero in this state. It falls towards zero as the crack opens, so the stress in
+    the layer is that of the open crack. A search that gives up and goes back to an early point is off by 1 MPa."""
+    unit, e = 1.0, [-0.000965401, 2.20299e-05, 0.000355958, 0.000311567, 0.000718739]
+    _begin()
+    for tag in (1, 2):
+        ops.nDMaterial('ASDConcrete3D', tag, 30000.0, 0.0,
+                       '-Ce', 0.0, 0.00128670962, 0.00321677405, 0.0120560934, '-Cs', 0.0, 38.6012886, 48.2516108, 12.8215558,
+                       '-Cd', 0.0, 0.0, 0.25602023, 0.94682541, '-Te', 0.0, 0.000134931793, 0.000819319951, 0.00666225636,
+                       '-Ts', 0.0, 4.04795379, 0.0402873931, 0.0, '-Td', 0.0, 0.0, 0.998524335, 0.99999998, '-Kc', 1.0, '-tangent')
+    ops.nDMaterial('PlateFiber', 3, 1)
+    got = _ask(3, e, unit)
+    ops.NDTest('SetStrain', 2, e[0], e[1], 1.0, *e[2:])
+    wide = ops.NDTest('GetStress', 2)
+    assert abs(wide[2]) < 1e-5
+    assert got == pytest.approx([wide[i] for i in (0, 1, 3, 4, 5)], abs=0.05)
+
+
 # --- a force-based column ------------------------------------------------------------------------
 
 def _column(*options):
     """A short reinforced column, one force-based element, pushed to 0.5 % drift. Steps done of 20, and the force in N."""
-    _begin()
+    _begin(law=False)
     ops.node(1, 0.0, 0.0, 0.0)
     ops.node(2, 0.0, 0.0, 825.0)
     ops.fix(1, 1, 1, 1, 1, 1, 1)
@@ -447,7 +605,7 @@ def _slab(unit, length, element, steps, last):
     """A short cantilever strip, 600 x 300 x 200 mm, with bars, in bending and shear across: 4 x 2 shells,
     eight layers of the 3D law. Base force in kN after each step of the deflection `last` (mm)."""
     u, L, kN = UNITS[unit], length, UNITS[unit] * 1e3 * length ** 2
-    _begin()
+    _begin(law=False)
 
     def n(i, j):
         return 1 + i + 5 * j

@@ -41,6 +41,13 @@
 // the layer is dead. The search takes the first one that its steps lead to. That is nearly always the nearest, but a step
 // can jump over two of them (1 in 5000 states of a law that ends at zero stress, in paths made to provoke it).
 //
+// Known limits:
+//   - A stress across of exactly zero ends a search at once, also where the stress falls with the strain.
+//   - Part 1 of solve3() does not ask for a tangent that rises. With an exact tangent it can close where the stress falls
+//     along one of the strains. To ask for it there was tried: up to 4 times the evaluations, and more fibers left open.
+//   - A law that refuses in the middle of an interval in part 2b of solve(), and not beyond it, refuses the trial. No law
+//     here is known to do that.
+//
 // Header only. No state: a wrapper keeps the stress that was left open, and warns in commitState().
 
 #ifndef LadrunoStressFreeStrain_h
@@ -49,7 +56,6 @@
 #include <math.h>
 #include <atomic>
 #include <OPS_Globals.h>
-#include <LadrunoMaterialStatus.h>
 #include <LadrunoThreads.h>
 
 namespace LadrunoStressFreeStrain {
@@ -69,6 +75,15 @@ inline bool closed(double s, double c, double most, Elastic elastic)
   return fabs(c) <= most && fabs(s) <= (fabs(c) <= tolStep ? tolOpen : tolStep)*fabs(elastic());
 }
 
+// The tangent that the two limits and the first steps are measured with. SimplifiedJ2 answers getInitialTangent() with zero
+// until it has had a trial, and Parallel3DMaterial keeps that zero for good. Then the current one has to do
+template <class Material>
+inline auto elasticTangent(Material &law, int i) -> decltype(law.getInitialTangent())
+{
+  const auto &initial = law.getInitialTangent();
+  return initial(i,i) != 0.0 ? initial : law.getTangent();
+}
+
 // A layer that is still open in a finished step: the analysis goes on with it, as before, but not in silence. From
 // commitState(), since a trial that is left open may still be followed by one that is not. `told` is the wrapper's own
 inline void warnLeftOpen(std::atomic<bool> &told, const char *who, int tag, double stress, double strain)
@@ -81,13 +96,16 @@ inline void warnLeftOpen(std::atomic<bool> &told, const char *who, int tag, doub
          << endln;
 }
 
-// For the `law` below. Only LADRUNO_MATERIAL_REFUSED says that there is no state at this strain. Any other negative code of a
-// law comes with one (LadrunoMaterialStatus.h), such as an IMPL-EX error above its limit. That counts at the strains across
+// For the `law` below. A negative code means that there is no stress to use at this strain, whatever its value:
+// Parallel3DMaterial turns LADRUNO_MATERIAL_REFUSED into -1 and keeps the old stress. The one exception is the IMPL-EX error of
+// ASDConcrete3D above its limit (EC_IMPLEX_Error_Control). That state is there, and the error counts at the strains across
 // that close the layer, not on the way there: `missed` is the answer for the last strain that was asked
+const int implexError = -10;
+
 inline bool refuses(int code, bool &missed)
 {
-  missed = code < 0;
-  return code == LADRUNO_MATERIAL_REFUSED;
+  missed = code == implexError;
+  return code < 0 && !missed;
 }
 
 // A trial that strains the layer by more than this in one step comes from a global iteration that overshoots, and is thrown
@@ -134,7 +152,7 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
   };
 
   double zOld = z, sOld = s;
-  double zBest = z, sBest = s;                     // of part 1
+  double zBest = z, sBest = s;                     // where the least stress across was left
   double za = 0.0, sa = 0.0, zb = 0.0, sb = 0.0;   // ends of the interval: sa < 0, sb > 0, za < zb
   bool hasA = false, hasB = false;
 
@@ -180,10 +198,11 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
 
   const double E = fabs(elastic());
 
-  // without an answer: refused if the law refused on the way, else back to the best point of part 1, to go on from there as
-  // the loops before did
+  // Without an answer: back to the best point. A crack can open without end while the stress across falls towards zero from
+  // one side. Then the nearest point with next to nothing left is good, and the wrapper takes it as closed. Else the trial
+  // is refused if the law refused on the way
   auto giveUp = [&]() -> int {
-    if (refused || law(zBest, s) < 0)
+    if ((refused && fabs(sBest) > tolOpen*E) || law(zBest, s) < 0)
       return LAW_FAILED;
     strain = zBest;
     stress = s;
@@ -225,6 +244,7 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
       }
       if ((s < 0.0) != (way > 0.0))
         break;
+      if (fabs(s) < fabs(sBest) && fabs(sBest) > tolOpen*E) { zBest = z; sBest = s; }
       if (s < 0.0) { za = z; sa = s; }
       else         { zb = z; sb = s; }
       step *= 2.0;
@@ -258,7 +278,7 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
     if (law(z, s) < 0)
       return LAW_FAILED;
     n++;
-    if (s != s)
+    if (!(fabs(s) < 1.0e+300))
       return LAW_FAILED;
     if (s == 0.0) {
       strain = z;
@@ -312,8 +332,9 @@ inline bool rising3(const double A[3][3], double E)
 {
   const double a = A[0][0]/E, b = A[1][1]/E, c = A[2][2]/E, least = 1.0e-09;
   const double d = 0.5*(A[0][1] + A[1][0])/E, e = 0.5*(A[1][2] + A[2][1])/E, f = 0.5*(A[0][2] + A[2][0])/E;
-  return a > least && a*b - d*d > least*least
-         && a*(b*c - e*e) - d*(d*c - e*f) + f*(d*e - b*f) > least*least*least;
+  const double I1 = a + b + c, I2 = (a*b - d*d) + (b*c - e*e) + (a*c - f*f);      // det/I2 is at most the least eigenvalue
+  return a > least && a*b - d*d > least*(a + b) && I2 > least*I1
+         && a*(b*c - e*e) - d*(d*c - e*f) + f*(d*e - b*f) > least*I2;
 }
 
 // law(z, s)      as in solve(), with three strains and three stresses
@@ -389,7 +410,7 @@ int solve3(Law law, Tangent tangent, Elastic elastic, double most, double strain
     N = norm3(s);
     plain = 0;
   }
-  double zBest[3] = {z[0], z[1], z[2]}, best = N;
+  double zBest[3] = {z[0], z[1], z[2]}, best = N, grow = 1.0;
   for (int n = 0; n < nMax; n++) {
     tangent(D);
     double shift = 0.0, B[3][3];
@@ -419,26 +440,32 @@ int solve3(Law law, Tangent tangent, Elastic elastic, double most, double strain
         for (int i = 0; i < 3; i++)
           step[i] = c[i] + dc/dd*((z[i] - c[i]) - (zOld[i] - cOld[i]));
     }
+    if (shift > 0.0)                     // as in 2a of solve(): each step twice the last one until the stress turns round
+      for (int i = 0; i < 3; i++)
+        step[i] *= grow;
     const double length = norm3(step);
     double part = (length > most) ? most/length : 1.0;
     if (part < 1.0)
       plain = 0;
     const double along = step[0]*s[0] + step[1]*s[1] + step[2]*s[2];
-    bool there = false;
+    bool there = false, whole = true, ahead = false;
     for (int k = 0; k < 12; k++) {       // shorter, if the law refuses or the stress along the step turns round
       for (int i = 0; i < 3; i++)
         next[i] = z[i] - part*step[i];
       n += (k > 0);
       there = step_to(next, sNext);
       const double turned = there ? step[0]*sNext[0] + step[1]*sNext[1] + step[2]*sNext[2] : 0.0;
+      ahead = turned > 0.0;
       if (there && !(along > 0.0 && turned < -0.5*along))
         break;
+      whole = false;
       part *= there ? fmin(fmax(along/(along - turned), 0.1), 0.5) : 0.25;
       plain = 0;
     }
     if (!there)
       break;
     for (int i = 0; i < 3; i++) { zOld[i] = z[i]; cOld[i] = c[i]; z[i] = next[i]; s[i] = sNext[i]; }
+    grow = (shift > 0.0 && whole && ahead && norm3(s) < N) ? 2.0*grow : 1.0;
     N = norm3(s);
     if (N == 0.0)
       return keep(CLOSED);

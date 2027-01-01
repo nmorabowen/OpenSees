@@ -1,7 +1,8 @@
 """WP-1741 -- the searches of SRC/material/nD/LadrunoStressFreeStrain.h without OpenSees.
 
-`wp1741_search_check.cpp` runs them on laws whose zeros are known: eight single cases, 200000 random polygons for the
-search with one strain across, and 60000 laws that soften for the one with three. It fails where a layer counts as closed
+`wp1741_search_check.cpp` runs them on laws whose zeros are known: single cases, 200000 random polygons for the search
+with one strain across, and 80000 laws that soften for the one with three. Each part of the searches has a case that fails
+without it, except the steps that grow in the one with three: test_wp1741_layer_closure.py has that one. It fails where a layer counts as closed
 with stress across, at a strain that is not the one of its state, or between two strains where the stress falls.
 Skipped without a C++ compiler.
 """
@@ -22,7 +23,7 @@ def test_the_search_on_laws_with_known_zeros(tmp_path):
     if gpp is None:
         pytest.skip("no C++ compiler available")
     exe = str(tmp_path / "wp1741_search_check.exe")
-    include = [x for part in (("material", "nD"), ("material",), (), ("handler",), ("actor", "actor"), ("utility",))
+    include = [x for part in (("material", "nD"), (), ("handler",), ("actor", "actor"), ("utility",))
                for x in ("-I", os.path.join(_SRC, *part))]
     cc = subprocess.run([gpp, "-O2", "-std=c++17", *include, os.path.join(_HERE, "wp1741_search_check.cpp"), "-o", exe,
                          *cxx_runtime_flags()],
