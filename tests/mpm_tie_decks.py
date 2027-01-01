@@ -94,10 +94,11 @@ def solver(ops, driver, gamma, beta):
         ops.analysis("Transient")
 
 
-def build(ops, d, cells=1, basis="gimp", fbar=False, driver="mfImplicit", ties="x", held="", shift=None):
+def build(ops, d, cells=1, basis="gimp", fbar=False, driver="mfImplicit", ties="x", held="", shift=None, light=None):
     """The layer before its first step. cells: along x, or (x, y) in 3D. ties: the tied axes. held: the horizontal axes
-    with their normal fixed on both faces. shift: added to the first positions, a row per particle. A step that fails is
-    not cut (`mpm cut 2 0`), it raises: a cut step alone makes two lengths differ by 1 %."""
+    with their normal fixed on both faces. shift: added to the first positions, a row per particle. light: what
+    `mpm emptyNodes` does with nodes of little mass. A step that fails is not cut (`mpm cut 2 0`), it raises: a cut step
+    alone makes two lengths differ by 1 %."""
     plan = (cells,) if isinstance(cells, int) else tuple(cells)
     nd, H, h = len(plan) + 1, d["H"], d["h"]
     size = [n * h for n in plan] + [H]
@@ -131,6 +132,8 @@ def build(ops, d, cells=1, basis="gimp", fbar=False, driver="mfImplicit", ties="
     ops.timeSeries("Path", 7, "-time", 0.0, 300.0, 1.0e9, "-values", 0.0, 1.0, 1.0)
     ops.mpm("timeSeries", 7)
     ops.mpm("cut", 2.0, 0)
+    if light:
+        ops.mpm("emptyNodes", light)
     ops.mpm("flip", 0.0)
     solver(ops, driver, 1.0, 0.5625)
     return nd

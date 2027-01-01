@@ -485,7 +485,7 @@ tied axis has `n_d = 1` or `n_d ≥ 4` cells. The ties are fixed for an epoch; `
   `x_p − (x0 + i·h)`, and the cell is `floor((x_p − x0)/h)` without the clamp. From 4 cells on a particle meets no node
   twice.
 - **One cell.** The particle has one node on that axis, with the factor 1 and the derivative 0: the exact sum of all entries
-  that meet there.
+  that meet there. `mpm emptyNodes ghost` adds a term per entry that carries no weight, so it is refused there.
 - **Particles are not moved back.** `x_p` goes on beyond the side, so `x_p − x_p(0)` is the displacement. m, V, v, a, F, R, the
   strain and the stress do not change when a particle crosses.
 - **Admissibility** (§4.1, §4.2, §6.1, §6.6). On a tied axis the box rule is replaced by `|x_p − x0| ≤ 1e6 h`. The rule for

@@ -284,9 +284,10 @@ mode F.
 
 - The file is created when the first stage opens: `mpm output` followed by `-close` with no step
   leaves no file.
-- A stage opens when the first step of an epoch has passed its refusals, and its output 0 is the
+- In the explicit mode a stage opens when the first step of an epoch has passed its refusals, and its output 0 is the
   state before that step; so bodies and initial conditions set after a refused or zero-step analyze
-  reach the file. `mpm reset` starts a new epoch, hence a new stage (`PARTICLE_EPOCH` + 1). The
+  reach the file. The implicit and static drivers open it before they check that step (#1712): after a refusal call
+  `mpm reset` before you change the model. `mpm reset` starts a new epoch, hence a new stage (`PARTICLE_EPOCH` + 1). The
   particle set is fixed once a stage is open; a mismatch is refused, never written short.
 - **Flush:** by default the file is flushed after EVERY output (`-flush 0`): particle outputs are
   already throttled by `-every` / `-dt`, and an HDF5 file is crash-consistent only at a flush —
@@ -806,7 +807,8 @@ its motion.
   saw, not a slope.
 
 Where this section gives no other source, its numbers come from a program outside the fork: 2D, friction soil 20 m deep, h 2 m,
-2 Hz on a fixed base. In models without a tie it gives the stresses of the fork to 4e-10.
+2 Hz on a fixed base. Unless the text says otherwise the soil is `DruckerPrager` with q = 0.9 p, without cohesion and without
+contraction. In models without a tie that program gives the stresses of the fork to 4e-10.
 
 ### One cell for a level site
 
@@ -863,7 +865,8 @@ The fork prints 5.504 mm, and the program outside gives the same. In 3D the grid
 tie `xy`, the base `mpm fix zmin xyz`, and the record one line per axis.
 
 - **Choose the cell size and the time step with the column.** For soil that compacts they change the settlement by 10 to 20 %:
-  10.5, 11.4 and 12.7 mm at h = 2, 1 and 0.5 m (dt = 0.02, 0.01 and 0.005 s), and 13.0, 12.1 and 13.8 mm with F-bar.
+  10.5, 11.4 and 12.7 mm at h = 2, 1 and 0.5 m (dt = 0.02, 0.01 and 0.005 s), and 13.0, 12.1 and 13.8 mm with F-bar. This is
+  the soil above, with 2 kPa of cohesion, plus a contraction of 0.1 (`rhoBar` −0.0272), at 0.15 g for 10 s.
 - **Tie every horizontal axis that is shaken.** In 3D the other one may be tied too, or have its normal fixed
   (`mpm fix ymin y`, `mpm fix ymax y`) and be one cell thick. Shake x and y in one run: for soil that yields, two runs added
   are wrong (4.5 mm instead of 5.6 mm on an absorbing base).
@@ -871,9 +874,10 @@ tie `xy`, the base `mpm fix zmin xyz`, and the record one line per axis.
 ### A wide model: compare it with the column
 
 **A wide model has the free field of the column only while its rows stay uniform.** Where soil that compacts yields strongly,
-round-off grows into bands, and the settlement then depends on round-off and on the length of the model. At 0.2 g for 15 s the
-column gave 114.1 mm in every run, 4 cells 133 to 141 mm; with F-bar 130.0 mm against 100 to 112 mm. The tie does not cause
-this and cannot cure it. So run the column beside every wide model and compare the rows of particles far from the structure:
+round-off grows into bands, and the settlement then depends on round-off and on the length of the model. At 0.2 g for 15 s, in
+soil without cohesion and with a contraction of 0.1, the column gave 114.1 mm in every run, 4 cells 133 to 141 mm; with F-bar
+130.0 mm against 100 to 112 mm. The tie does not cause this and cannot cure it. So run the
+column beside every wide model and compare the rows of particles far from the structure:
 
 ```python
 x, down, stress = site(20)                             # the wide model, here without a structure
@@ -894,7 +898,8 @@ for y in np.unique(x[:, 1]):
 
 Both sides are one, so they need the same height and the same layers, and the soil must fill the grid from side to side. Nothing
 else would show a mistake: the model runs and looks right. The checks run at the first step of an epoch, column by column in
-3D. H is the thickness of the soil at the thicker side.
+3D. Give `mpm gravity` before that step: without it only the period and the particles outside the grid are checked, and the
+rest is not made up for until `mpm reset`. H is the thickness of the soil at the thicker side.
 
 | Check | Answer |
 |---|---|
@@ -903,12 +908,16 @@ else would show a mistake: the model runs and looks right. The checks run at the
 | a gap across the side of more than 0.25 h, in a row of cells below the lower of the two grounds | warning. Half a cell left empty at both sides gave −67 to +21 mm instead of 6.2 mm. With a whole cell the weight stage stopped |
 | the ground at the two sides differs by up to 0.1 % of H | nothing |
 | by more, up to 5 % of H or one cell, whichever is less | warning |
-| by more than that | refused |
-| a row of cells below both grounds in which the mass differs by more than 10 %, or more than 10 % of it is another material tag | warning. A layer that jumped by one cell made the settlement wrong by half or more, also in the middle of the model |
-| 3D: nothing ties or holds the other horizontal axis | warning: the soil flows out there |
+| by more than that | refused. A structure or a trench at the side counts as ground: move the whole model along x by some cells, so that level ground is at both sides. The place of the side inside the period changes nothing |
+| a row of cells below both grounds in which more than 10 % of the mass is another material tag | warning. A layer that jumped by one cell made the settlement wrong by half or more, also in the middle of the model |
+| the same materials, and the mass in such a row differs by more than 10 % | warning: a hole, another density, or particles of a file that are unequal or do not fit the cells. One soil from `mpm body` never gives it |
+| 3D: nothing ties or holds the other horizontal axis | warning: level ground flows out there. A dam that ends in its own slopes needs neither |
 | 3D: another side holds the component of a tied axis too (`mpm fix ymin xy`) | warning: the soil cannot move with the wave. The surface moved at 0.003 instead of 0.43 m/s |
 | gravity is largest along a tied axis | warning: nothing stops the soil |
 | implicit and static drivers, every step: a particle moved more than one cell along a tied axis | one warning with the step: nothing stops the soil there, or the step is too large. A slope that could not stand slid 9.8 m in one accepted step |
+
+After a refusal the explicit driver goes on as soon as the soil is right. The implicit and static ones have written output 0 by
+then if there is an output file: call `mpm reset`, then repair the soil (#1712).
 
 The limits of the height are strict because small steps do harm. Here the ground rose evenly over a period of 40 m and came
 back in one step at the side (0.2 g for 5 s, level site 6.18 mm):
@@ -918,7 +927,8 @@ back in one step at the side (0.2 g for 5 s, level site 6.18 mm):
 | largest settlement | +3 % | +14 % | +56 % | +127 % | +439 % |
 | in the middle | 0 % | +0.5 % | +12 % | +33 % | +74 % |
 
-They come from one soil and one frequency. Layers and random soil must be equal at both sides too; the check compares
+They come from one soil and one frequency; with 2 kPa of cohesion the step of 5 % gave +87 %. Layers and random soil must be
+equal at both sides too; the check compares
 material tags, not stiffnesses.
 
 ### What is refused
@@ -927,6 +937,7 @@ material tags, not stiffnesses.
 |---|---|
 | two-phase bodies, `mpm plate`, `mpm traction`, `mpm pfix`, on any face | the next part of #1669 |
 | `mpm contact` | a later part of #1669 |
+| `mpm emptyNodes ghost`, on one cell only | stays: the springs would be weaker than in a longer model. `renormalize` (the default) and `exclude` work |
 | `mpm solver matrixFree -precond twoLevel` | not planned. Use `-precond block`: a level site took 15 Krylov iterations a weight step with 30,720 and with 491,520 particles (fork, rollers in place of the tie). For the weight under a stiff structure add `-krylov 150` |
 | `mpm seam`, and with it `pattern H5DRM` | stays: the seam does not look for particles across a tied side |
 | `mpm gridvel … affine` whose velocity changes along a tied axis | stays: the two sides are one and have one velocity |
@@ -937,6 +948,8 @@ material tags, not stiffnesses.
 A box of `mpm gridvel` may touch or cross a tied side: `xmin` and `xmax` are the same nodes, and each node counts once.
 
 ### With a building or an embankment
+
+Keep the structure and its slopes at least one cell away from a tied side; where it stands inside the period changes nothing.
 
 The structure repeats too, and its copies answer. On the fixed base of `mpm baseAcceleration` no wave leaves the model, so the
 copies must be far away. No message says so. Error of the motion at the top of the structure (2D, elastic, one pulse at the
@@ -961,14 +974,16 @@ the run with a longer period, because the error does not fall steadily. For larg
 - **Restart.** The database keeps the ties (pack version 13), and `restore` gives the model those of the save. So a save without
   ties unties a tied model, and the run goes on with free sides and looks right. A WARNING says so only when the restore keeps
   the live model. After `wipe` or `mpm reset`, and in every model without finite element nodes, it builds the model anew and
-  is silent: check `mpm info tie`.
+  is silent (#1713): check `mpm info tie`.
 - **The assembled solver** joins nodes at both ends of the model, which doubles the band: take `system Pardiso` or `UmfPack`,
   not a band or profile solver. A drawing of the Domain shows long elements from side to side; no result reads them.
-- **Not tried:** the sand models, `LadrunoSANISAND` and `LadrunoHS`, in a tied model.
+- **Sand models:** level sites of `LadrunoSANISAND` and `LadrunoHS` gave the same numbers with 1, 4, 5 and 6 cells, to 1e-9, in
+  a check by hand. No test of the repository has one.
 
 **Verification.** `tests/test_ladruno_mpm_tie.py`; `tests/test_ladruno_mpm_tie_messages.py` for the checks and the refusals;
 `tests/test_ladruno_mpm_tie_io.py` for a block that crosses the side, the output and the restart. Where the soil stays
-uniform, 1, 4 and 8 cells agree to 2.5e-8 (limit 1e-6), and with the program outside the fork to 1.5e-7 (limit 1e-5). The
+uniform, 1 and 4 cells agree to 2.5e-8 and 8 cells to 6e-8 (limit 1e-6; the tests run 8 cells for one deck), and with the
+program outside the fork to 1.5e-7 (limit 1e-5). The
 settlement by shaking of a closed column is 6.073 mm against (1 − K₀)ρgH²/(3K) = 6.131 mm, and that of elastic soil under an
 initial stress 109.433 mm against 109.445 mm. A block that slides through the side five times has the stresses of the same
 block on a long grid: every bit in the explicit mode, to 5e-9 in the matrix-free one (limit 1e-6). Mass and momentum are no

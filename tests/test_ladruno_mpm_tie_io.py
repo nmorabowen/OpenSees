@@ -171,6 +171,40 @@ def test_t4_a_tied_side_is_no_side(ops, drv, parts, n, soil, basis, fbar):
     assert max(worst.values()) <= 1.0e-6, worst
 
 
+@pytest.mark.parametrize("basis,fbar", BASES, ids=["gimp", "linear", "gimp-fbar"])
+@pytest.mark.parametrize("drv,n", [("explicit", 640), ("mfImplicit", 320), ("implicit", 160)], ids=MOVING)
+def test_t4_a_block_that_lies_across_the_side(ops, drv, n, basis, fbar):
+    """Its two halves are seeded at the two sides of the grid, 0 to 3 m and 13 to 16 m, and are one block of 6 m. The same
+    block in one piece flies over a grid without a tie. This is the block that sees a wrong period: its halves would part."""
+    r = []
+    for cells, axes, x0 in ((16, "x", 0.0), (64, None, -16.0)):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.nDMaterial(*SOIL["elastic"])
+        ops.mpm("grid", 1, "-origin", x0, 0.0, "-h", 1.0, "-cells", cells, 10, "-basis", basis)
+        _mode(ops, drv)
+        at = [(0.25 + 0.5 * i, 3.25 + 0.5 * k) for i in range(-6, 6) for k in range(8)]
+        for tag, (a, b) in enumerate(at, 1):
+            ops.mpm("particle", tag, 1, 1, RHO, 0.25, "-x", a + 16.0 if axes and a < 0.0 else a, b, "-lp", 0.25, 0.25)
+        if fbar:
+            ops.mpm("antiLocking", "fbar")
+        if axes:
+            ops.mpm("tie", axes)
+        ops.mpm("particleVelocity", *[q for a, b in at for q in (20.0 + _exact(math.sin(math.pi * a / 6.0)),
+                                                                 _exact(0.5 * math.sin(math.pi * (b - 5.3) / 4.0)))])
+        if drv != "explicit":
+            ops.mpm("cut", 2.0, 0)
+        _solver(ops, drv)
+        start = _l(ops.mpm("particleData", "x"))
+        ops.mpm("analyze", n, DT[drv])
+        r.append((start, _state(ops)))
+    (a0, tied), (b0, whole) = r
+    assert min(whole["x"][::2]) > 12.0 and np.abs(whole["sig"]).max() > 1.0e4, "the block did not go around, or is at rest"
+    worst = _far(tied, whole, (a0, b0))
+    print(drv, basis, fbar, worst)
+    assert max(worst.values()) <= 1.0e-6, worst
+
+
 @pytest.mark.parametrize("drv,n", [("explicit", 200), ("mfImplicit", 100), ("implicit", 100)], ids=MOVING)
 def test_t4_three_dimensions(ops, drv, n):
     """Two and a half periods along x and one along y: the shortest period with more than one node, 4 cells, on both"""

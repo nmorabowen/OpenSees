@@ -122,8 +122,9 @@ code that touches the grid:
 - **A new load, solver or basis** needs a row in `settingsAdmission` and a deck with a tie, or a refusal. Two-phase bodies,
   loads on faces, contact, `mpm seam` and `-precond twoLevel` are refused today.
 - **The output** brings `POSITION` into the box and writes `SIDE_CROSSINGS`; the restart pack holds the mask since version 13.
-- **Tests:** mass, momentum and a level site do not find a wrong tie. Use the spread of stress in a row of particles and a
-  block that slides through the side (quirk WP-1669). Mutants TIEDROP, TIEPERIOD, TIECORNER, TIEONE.
+- **Tests:** mass and momentum do not find a wrong tie, and the settlement of a level site may miss a mild one. Use the
+  spread of stress in a row on a level site of 4 cells, and a block that lies across the side or slides through it (quirk
+  WP-1669). Mutants TIEDROP, TIEPERIOD, TIECORNER, TIEONE.
 
 ## Particle state and the kernel entry
 

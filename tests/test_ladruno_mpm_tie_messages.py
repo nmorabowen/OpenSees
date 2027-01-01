@@ -37,16 +37,21 @@ GAP = ("%s: a gap of %s (%s h) stays between the soil at %smax and its copy at %
 STEP_UP = ("%s: the ground at %s is %s higher than at %s (%s %% of its thickness). They are one side, so this is a step in"
            " the ground, and it spoils the settlement (a step of 5 %% more than doubles it beside the step). Let the"
            " ground come back to the same height")
-TOO_HIGH = ("%s: the ground at %s is %s higher than at %s (%s %% of its thickness, %s cells), and they are one side: the"
-            " step would collapse. For an endless slope keep the surface level and incline mpm gravity")
+TOO_HIGH = ("%s: the ground at %s is %s higher than at %s (%s %% of its thickness, %s cells), and they are one side: a step"
+            " that high in the ground would collapse. Move a structure or a trench along %s until level ground is at both"
+            " sides. For an endless slope keep the surface level and incline mpm gravity")
 LAYER = ("x: between heights %s and %s the soil at xmin and xmax is not the same. A layer that jumps by one cell makes the"
          " settlement wrong by half or more, and nothing else will show it")
-FLOWS = "x: nothing holds ymin and ymax, so the soil flows out there. Tie y too, or fix ymin y and ymax y"
+LESS = ("x: between heights %s and %s the soil at %s has %s %% less mass than at %s: a hole, another density, or particles"
+        " that are unequal or do not fit the cells")
+FLOWS = ("x: nothing holds ymin and ymax, so level ground flows out there. Tie y too, or fix ymin y and ymax y. A dam that"
+         " ends in its own slopes needs neither")
 HOLDS = "x: %s also holds x, so the soil cannot move with the wave. Fix only y there, or tie y"
 FALLS = "y: gravity points along a tied axis, so nothing stops the soil"
 OUTSIDE = "x: particle 5000 starts at x = %s, outside the grid (0 to 8). Place it at %s"
 FAR = ("x: a particle moved %s cells along x in the step that ended at t = %s. Nothing stops the soil there, or the step is"
        " too large")
+OPENED = ". Output 0 is already in the file: call mpm reset before you change the soil"
 END = "; step refused, nothing changed"
 NOTHING = "Refused, nothing changed"
 USAGE = "tie <axes> | off: axes is a string over x, y[, z], for example xy"
@@ -329,13 +334,13 @@ def test_t12_a_gap_across_the_side(ops, deck, gap, cells):
                                             (_left_out(8.0, 9.0), None, None)],
                          ids=["half-one", "lowest-row", "a-hole"])
 def test_t12_a_gap_at_one_side_only(ops, edit, gap, cells):
-    """The column beside it has half the mass, so the warning on unequal soil stands there too. A hole that leaves another
-    particle of its row of cells at the side is no gap."""
+    """The column beside it has half the mass, and a warning says so. A hole that leaves another particle of its row of cells
+    at the side is no gap."""
     _site(ops, edit)
     said = _said(_run(ops))[1]
     assert sum((GAP % ("x", gap, cells, "x", "x") if gap else "a gap of") in w for w in said) == (1 if gap else 0), said
     assert len([w for w in said if "a gap of" in w]) == (1 if gap else 0), said
-    assert all("a gap of" in w or "is not the same" in w for w in said), said
+    assert all("a gap of" in w or "less mass than at" in w for w in said), said
 
 
 @pytest.mark.parametrize("seed", range(3))
@@ -387,7 +392,18 @@ def test_t12_a_small_step_in_the_ground_warns(ops, deck, hi, dh, lo, part):
 def test_t12_a_large_step_in_the_ground_is_refused(ops, deck, hi, dh, lo, part, cells):
     ax = deck.get("tie", "x")
     _site(ops, **deck)
-    _refuses(ops, _analyze(ops), "mpm tie " + TOO_HIGH % (ax, hi, dh, lo, part, cells) + END)
+    _refuses(ops, _analyze(ops), "mpm tie " + TOO_HIGH % (ax, hi, dh, lo, part, cells, ax) + END)
+
+
+@pytest.mark.parametrize("at,hi,lo", [(0.0, "xmin", "xmax"), (8.0, "xmax", "xmin"), (2.0, None, None), (4.0, None, None)])
+def test_t12_a_structure_at_the_side_is_moved(ops, at, hi, lo):
+    """4 m wide and 4 m high, of another material. The place of the side is free, so the same model runs as soon as level
+    ground is at both sides, and the message says so."""
+    _site(ops, lambda x, z: {"mat": 3 if z > 20.0 else 1} if z < 20.0 or at < x < at + 4.0 else None, high=24.0)
+    if hi:
+        _refuses(ops, _analyze(ops), "mpm tie " + TOO_HIGH % ("x", hi, "4", lo, "16.67", "2", "x") + END)
+    else:
+        assert len(_warns(ops)) == 1
 
 
 def test_t12_one_cell_has_no_step_in_the_ground(ops):
@@ -403,19 +419,76 @@ def test_t12_one_cell_has_no_step_in_the_ground(ops):
 @pytest.mark.parametrize("edit,ppc", [
     (lambda x, z: {"mat": 2 if z > (12.0 if x < 6.0 else 14.0) else 1}, 2),     # a layer that jumps by one cell
     (lambda x, z: {"mat": 2 if x > 10.0 and 12.0 < z < 13.0 else 1}, 2),        # half of the last cell
-    (lambda x, z: {"rho": 1.2 * SOIL if x < 2.0 and 12.0 < z < 14.0 else SOIL}, 2),
-    (lambda x, z: None if 10.0 < x < 11.0 and 12.0 < z < 13.0 else {}, 2),
+    (lambda x, z: {"mat": 2, "rho": 0.5 * SOIL} if x > 10.0 and 12.0 < z < 14.0 else {}, 2),        # lighter as well
     (lambda x, z: {"mat": 2 if x > 11.5 and 12.0 < z < 13.0 else 1}, 4)],
-    ids=["layer", "half-a-cell", "20%-mass", "a-hole", "12.5%"])
+    ids=["layer", "half-a-cell", "lighter-layer", "12.5%"])
 def test_t12_other_soil_at_the_other_side(ops, edit, ppc):
     _site(ops, edit, ppc=ppc)
     _warns(ops, LAYER % ("12", "14"))
+
+
+@pytest.mark.parametrize("edit,side,part,other", [
+    (lambda x, z: {"rho": 1.2 * SOIL if x < 2.0 and 12.0 < z < 14.0 else SOIL}, "xmax", "16.67", "xmin"),
+    (lambda x, z: None if 10.0 < x < 11.0 and 12.0 < z < 13.0 else {}, "xmax", "25", "xmin"),
+    (lambda x, z: None if x < 1.0 and 12.0 < z < 13.0 else {}, "xmin", "25", "xmax")],
+    ids=["20%-mass", "a-hole", "a-hole-at-xmin"])
+def test_t12_less_mass_at_one_side(ops, edit, side, part, other):
+    """The same soil, but less of it: the warning does not speak of a layer, which would be the wrong place to look."""
+    _site(ops, edit)
+    _warns(ops, LESS % ("12", "14", side, part, other))
+
+
+def test_t12_a_layer_and_a_hole_are_two_warnings(ops):
+    """The larger difference does not hide the other one."""
+    def edit(x, z):
+        return None if x > 10.0 and z < 1.0 else {"mat": 2 if x > 11.5 and 12.0 < z < 13.0 else 1}
+    _site(ops, edit, ppc=4)
+    _warns(ops, LAYER % ("12", "14"), LESS % ("0", "2", "xmax", "50", "xmin"))
 
 
 def test_t12_a_sixteenth_of_a_cell_is_not_another_soil(ops):
     """6 % of the mass of the row of cells, under the limit of 10 %"""
     _site(ops, lambda x, z: {"mat": 2 if x > 11.5 and 12.0 < z < 12.5 else 1}, ppc=4)
     assert len(_warns(ops)) == 1
+
+
+# --------------------------------------------------------------------------- #
+#  T12: particles on the grid lines                                           #
+# --------------------------------------------------------------------------- #
+
+def _lattice(ops, nx, h, ppc, first, noise=0.0, lower=None):
+    """Columns of particles at first + k h / ppc along x, 8 cells deep; `mpm body` never puts one on a grid line. noise: in
+    the heights, whose rows are on grid lines too. lower: the column k that has so many rows less."""
+    _start(ops, (nx, 9), h)
+    s, r, tag = h / ppc, random.Random(7), 0
+    for k in range(nx * ppc):
+        for m in range(1, 8 * ppc + 1 - (2 if k == lower else 0)):
+            tag += 1
+            ops.mpm("particle", tag, 1, 1, SOIL, s * s, "-x", first + k * s, m * s + noise * r.uniform(-1.0, 1.0),
+                    "-lp", 0.5 * s, 0.5 * s)
+    ops.mpm("fix", "ymin", "xy")
+    ops.mpm("tie", "x")
+    _drive(ops, "explicit", (0.0, -GRAV))
+
+
+@pytest.mark.parametrize("nx,h,ppc,first,noise", [(4, 0.35, 2, 0.0, 0.0), (4, 0.7, 2, 0.0, 0.0), (10, 1.0, 2, 0.5, 0.0),
+                                                  (4, 0.35, 2, 0.175, 0.0), (4, 2.0, 2, 1.0, 0.0), (10, 1.0, 1, 1.0, 0.0),
+                                                  (4, 1.0, 2, 0.25, 1e-15)],
+                         ids=["from-xmin-0.35", "from-xmin-0.7", "to-xmax-1", "to-xmax-0.35", "to-xmax-2", "one-to-xmax",
+                              "rows-with-noise"])
+def test_t12_uniform_soil_on_the_grid_lines_is_silent(ops, nx, h, ppc, first, noise):
+    """The last digit of a position decides on which side of a line a particle lies, and one on xmax is one on xmin."""
+    _lattice(ops, nx, h, ppc, first, noise)
+    assert len(_warns(ops, dt=1.0e-5)) == 1
+
+
+@pytest.mark.parametrize("nx,h,first", [(10, 1.0, 1.0), (4, 0.35, 0.35), (4, 0.35, 0.0)])
+def test_t12_a_step_between_columns_on_the_grid_lines_is_refused(ops, nx, h, first):
+    """One particle per cell: when the last digit empties a cell at the side, nobody compares the two grounds."""
+    _lattice(ops, nx, h, 1, first, lower=nx - 1)
+    lo, hi = ("xmin", "xmax") if first else ("xmax", "xmin")
+    _refuses(ops, lambda: ops.mpm("analyze", 1, 1.0e-5),
+             "mpm tie x: the ground at %s is %s higher than at %s (25 %% of its thickness, 2 cells)" % (hi, "%g" % (2 * h), lo))
 
 
 # --------------------------------------------------------------------------- #
@@ -476,10 +549,30 @@ def test_t12_each_column_of_cells_across_the_other_axis(ops, what):
         return {"mat": 2 if last and 1.0 < z < 2.0 else 1}
     _box(ops, edit)
     if what == "ground-refused":
-        _refuses(ops, _analyze(ops), "mpm tie " + TOO_HIGH % ("x", "xmin", "1", "xmax", "25", "1"))
+        _refuses(ops, _analyze(ops), "mpm tie " + TOO_HIGH % ("x", "xmin", "1", "xmax", "25", "1", "x"))
     else:
         _warns(ops, {"ground": STEP_UP % ("x", "xmin", "0.1", "xmax", "2.5"), "gap": GAP % ("x", "0.3", "0.3", "x", "x"),
                      "layer": LAYER % ("1", "2")}[what])
+
+
+@pytest.mark.parametrize("deep,shallow,says", [(0.059, 0.014, ("0.014", "0.28")), (0.061, 0.004, ("0.061", "0.1017"))],
+                         ids=["the-shallow-one", "the-deep-one"])
+def test_t12_a_step_that_is_allowed_hides_no_other(ops, deep, shallow, says):
+    """Two canyons along x, 60 and 5 m deep. 0.1 % of the depth is silent, so 0.059 m is nothing in the deep one; the
+    0.014 m of the shallow one is less, and too much there."""
+    _start(ops, (4, 2, 61), 1.0)
+    tag = 0
+    for i, j in itertools.product(range(4), range(2)):
+        top = (60, 5)[j]
+        for k in range(top):
+            tag += 1
+            z = k + 0.5 - ((deep, shallow)[j] if i == 3 and k == top - 1 else 0.0)
+            ops.mpm("particle", tag, 1, 1, SOIL, 1.0, "-x", i + 0.5, j + 0.5, z, "-lp", 0.5, 0.5, 0.5)
+    for f in (("zmin", "xyz"), *SIDES):
+        ops.mpm("fix", *f)
+    ops.mpm("tie", "x")
+    ops.mpm("gravity", 0.0, 0.0, -GRAV)
+    _warns(ops, STEP_UP % ("x", "xmin", says[0], "xmax", says[1]))
 
 
 @pytest.mark.parametrize("tie,lines", [("y", 1), ("xy", 2)])
@@ -549,7 +642,7 @@ def test_t12_a_refusal_comes_again_and_changes_nothing(ops, drv):
         _site(ops, lambda x, z: None if x > 10.0 and z > 18.0 else {"mat": 3}, drv, tie=tie)
 
     deck("x")
-    texts = [_refuses(ops, _analyze(ops, drv), "mpm tie " + TOO_HIGH % ("x", "xmin", "2", "xmax", "10", "1"))
+    texts = [_refuses(ops, _analyze(ops, drv), "mpm tie " + TOO_HIGH % ("x", "xmin", "2", "xmax", "10", "1", "x") + END)
              for _ in range(3)]
     assert sum(len(_said("\n".join(ln for ln in t.splitlines() if "ERROR" not in ln))[0]) for t in texts) <= 1, texts
     ops.mpm("tie", "off")
@@ -621,7 +714,7 @@ def test_t12_a_particle_that_moves_more_than_a_cell(ops, drv, v, cells):
 @pytest.mark.parametrize("cells", [1, 4])
 def test_t12_a_slope_that_cannot_stand(ops, cells):
     """15 degrees with a strength of 40 kPa, 8 m deep, in steps of 10 s: the steps fail, or the one that throws the soil over
-    more than a cell says so."""
+    more than a cell says so. By hand the lowest row of cells yields at 182 s, so nothing may fail before 150 s."""
     _start(ops, (cells, 9), 1.0)
     ops.nDMaterial("LadrunoJ2", 4, K, G, "-iso", "voce", 4.0e4, 0.0, 0.0, 0.0)
     ops.mpm("mode", "implicit", "-matrixFree")
@@ -642,6 +735,7 @@ def test_t12_a_slope_that_cannot_stand(ops, cells):
         most = max(abs(p - q) for p, q in zip(new, x))
         x, said = new, _said("\n".join(ln for ln in text.splitlines() if "ERROR" not in ln))[1]
         if err is not None:
+            assert "step failed at t" in text and ops.getTime() >= 150.0, text
             break
         assert said == ([FAR % ("%.4g" % most, "%.4g" % ops.getTime())] if most > 1.0 and not far else []), (k, most)
         far = far or most > 1.0
@@ -840,13 +934,33 @@ def test_t13_a_first_step_that_is_refused_has_opened_the_output(ops, drv, tmp_pa
     `tie off` waits for `mpm reset` then. The explicit one opens the file with the first step that it accepts."""
     _site(ops, lambda x, z: None if x > 10.0 and z > 18.0 else {"mat": 3}, drv)
     _output(ops, tmp_path)
-    _refuses(ops, _analyze(ops, drv), "the ground at xmin is 2 higher than at xmax")
+    text = _refuses(ops, _analyze(ops, drv), "the ground at xmin is 2 higher than at xmax", END)
+    assert (OPENED + END in text) == (drv in IMPLICIT), text
     if drv in IMPLICIT:
         _command(ops, ("tie", "off"), "mpm " + LATE)
         ops.mpm("reset")
         assert _tie(ops) == [1.0, 0.0]
     ops.mpm("tie", "off")
     assert _warns(ops, drv=drv) == []
+
+
+@pytest.mark.parametrize("drv", TIED)
+def test_t13_the_soil_is_put_right_after_mpm_reset(ops, drv, tmp_path):
+    """What the message says works: the run goes on and the last stage of the file begins with the soil that was put right."""
+    h5py = pytest.importorskip("h5py")
+    _with_5000(ops, 9.25, drv)
+    _output(ops, tmp_path)
+    text = _refuses(ops, _analyze(ops, drv), "mpm tie " + OUTSIDE % ("9.25", "1.25"))
+    assert (OPENED + END in text) == (drv in IMPLICIT), text
+    ops.mpm("reset")
+    ops.mpm("shift", 2, -8.0, 0.0)
+    _run(ops, drv, 2)
+    ops.mpm("output", "-close")
+    with h5py.File(tmp_path / "p.ladruno", "r") as f:
+        stages = sorted(k for k in f if k.startswith("MODEL_STAGE"))
+        assert len(stages) == (2 if drv in IMPLICIT else 1)
+        on = f[stages[-1] + "/RESULTS/ON_PARTICLES"]
+        assert len(on["OFFSETS"]) == 4 and not on["SIDE_CROSSINGS/DATA"][...].any()
 
 
 # --------------------------------------------------------------------------- #
@@ -885,6 +999,22 @@ def test_t13_what_is_not_built_with_a_tie(ops, what, drv):
     else:
         ops.mpm("tie", "off")
     _warns(ops, drv=drv)
+
+
+@pytest.mark.parametrize("drv", TIED)
+def test_t13_ghost_springs_on_one_cell(ops, drv):
+    """`mpm emptyNodes ghost` adds a spring per node that a particle reaches. On one cell two or three of them are one, and
+    the column would not be that of a longer model. The explicit step has no such nodes and only says so."""
+    for nx, deck in ((1, {}), (4, {}), (1, TURNED)):
+        for args in (("ghost", 1.0e-3), ("exclude",), ("renormalize",)):
+            _site(ops, nx=nx, drv=drv, **deck)
+            ops.mpm("emptyNodes", *args)
+            if nx == 1 and args[0] == "ghost" and drv != "explicit":
+                for _ in range(2):
+                    _refuses(ops, _analyze(ops, drv), "`mpm tie` on one cell is refused with `mpm emptyNodes ghost`",
+                             "use `mpm emptyNodes renormalize` (the default) or `exclude`")
+                ops.mpm("emptyNodes", "exclude")
+            assert len(_warns(ops, drv=drv)) == 1
 
 
 TOP = ("gridvel", "g", "box", -0.1, 0.9, 1.1, 1.1, "affine")
@@ -962,7 +1092,7 @@ def test_t13_classic_tcl(tmp_path):
             (1, "mpm tie y", "mpm tie y -- mpm fix acts on ymin, and a tied side has no face"),
             (1, "mpm tie x", None),
             (1, "mpm fix xmax x", "mpm fix -- xmax is tied to xmin (mpm tie x): it is no longer a face"),
-            (1, "mpm analyze 1 1.0e-4", "mpm tie " + TOO_HIGH % ("x", "xmin", "0.25", "xmax", "25", "1")),
+            (1, "mpm analyze 1 1.0e-4", "mpm tie " + TOO_HIGH % ("x", "xmin", "0.25", "xmax", "25", "1", "x")),
             (1, "mpm analyze 1 1.0e-4", "the ground at xmin is 0.25 higher than at xmax"),
             (1, "mpm tie off", None), (1, "mpm analyze 1 1.0e-4", None), (1, "mpm tie x", LATE),
             (1, "mpm reset; mpm tie x", None)]

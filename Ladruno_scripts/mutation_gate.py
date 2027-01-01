@@ -455,12 +455,13 @@ FAMILIES = {
                           # #1669: `mpm tie`. TIEDROP: no node beyond a tied side; TIEPERIOD: node numbers modulo
                           # n + 1; TIECORNER: the F-bar corner at node n is not node 0; TIEONE: one of the two
                           # corners that are one node on a single cell. Measured 2027-01-01 on gcc mutants of
-                          # a642e1395, module by PYTHONPATH, baseline @B@ passing:
-                          #   TIEDROP   @1@. Survivors: one cell (no node is dropped there), messages and packs.
-                          #   TIEPERIOD @2@. The block of T4 cannot see it: it is shorter than the ring, so one
-                          #     node more changes nothing. The level sites on 4 cells do.
-                          #   TIECORNER @3@: every F-bar row that compares numbers.
-                          #   TIEONE    @4@: only the tangent of the particle element and the threaded explicit
+                          # a2d0eaff4, module by PYTHONPATH, baseline 186 passing:
+                          #   TIEDROP   103/186 = 0.554. Survivors: one cell (no node is dropped there), messages and packs.
+                          #   TIEPERIOD 72/186 = 0.387. A lone block cannot see it: it is shorter than the ring, so
+                          #     one node more changes nothing. The block that is seeded across the side and the
+                          #     level sites on 4 cells do.
+                          #   TIECORNER 32/186 = 0.172: every F-bar row that compares numbers.
+                          #   TIEONE    14/186 = 0.075: only the tangent of the particle element and the threaded explicit
                           #     step add over the corners; the matrix-free step (most rows) does not.
                           "TIEDROP": ["test_ladruno_mpm_tie.py", "test_ladruno_mpm_tie_io.py"],
                           "TIEPERIOD": ["test_ladruno_mpm_tie.py", "test_ladruno_mpm_tie_io.py"],
@@ -579,12 +580,14 @@ FAMILIES = {
                                   "test_ladruno_mpm_tie_io::test_t4_", "test_ladruno_mpm_tie_io::test_t10_a_sled_"],
                       "TIEPERIOD": ["test_ladruno_mpm_tie::test_t1_", "test_ladruno_mpm_tie::test_t3_",
                                     "test_ladruno_mpm_tie::test_t8_", "test_ladruno_mpm_tie::test_t9_",
+                                    "test_ladruno_mpm_tie_io::test_t4_a_block_that_lies_across_the_side",
                                     "test_ladruno_mpm_tie_io::test_t10_a_sled_"],
                       "TIECORNER": ["test_ladruno_mpm_tie::test_t2_the_numbers_of_the_reference_program[A-gimp-fbar]",
                                     "test_ladruno_mpm_tie::test_t3_the_particles_of_one_row_are_alike[A-gimp-fbar]",
                                     "test_ladruno_mpm_tie_io::test_t4_three_dimensions",
                                     "test_ladruno_mpm_tie_io::test_t10_a_sled_"],
                       "TIEONE": ["test_ladruno_mpm_tie::test_the_tangent_of_the_element_on_one_cell",
+                                 "test_ladruno_mpm_tie::test_the_explicit_step[gimp-fbar]",
                                  "test_ladruno_mpm_tie_io::test_t11_threads_give_the_same_bits[explicit]",
                                  "test_ladruno_mpm_tie_io::test_t11_threads_on_a_column_in_three_dimensions[explicit]"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
@@ -603,7 +606,7 @@ FAMILIES = {
                       # #1639: measured, see paths_by_mode
                       "BASESIGN": 0.36, "BASELAMBDA": 0.05, "BASESTART": 0.29, "BASENOFLUID": 0.05,
                       # #1669: measured, see paths_by_mode
-                      "TIEDROP": 0.52, "TIEPERIOD": 0.34, "TIECORNER": 0.16, "TIEONE": 0.07},
+                      "TIEDROP": 0.54, "TIEPERIOD": 0.37, "TIECORNER": 0.16, "TIEONE": 0.07},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

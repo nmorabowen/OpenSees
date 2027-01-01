@@ -11,17 +11,20 @@ Mutants (-DLADRUNO_MUTATE_FAMILY=MPM -DLADRUNO_MUTATE_MODE=<name>) that the test
 
   | name      | wrong version                                              | tests                                      |
   |-----------|------------------------------------------------------------|--------------------------------------------|
-  | TIEDROP   | the support beyond the side is dropped and renormalised    | T3 on 4 cells; weaker T1, T7, T9, explicit |
+  | TIEDROP   | the support beyond the side is dropped and renormalised    | T1, T3, T7, T9 and the explicit, on 4      |
+  |           |                                                            | cells                                      |
   | TIEPERIOD | node numbers modulo n + 1                                  | T1, T3, T6 to T9, T16, T17 on 4 cells, and |
   |           |                                                            | T2 with F-bar on one cell                  |
   | TIECORNER | the corner n of a cell is not mapped to node 0             | T1, T2, T3 and T9 with F-bar               |
-  | TIEONE    | on one cell only one of the two corners of a node counts   | the tangent; the assembled step with F-bar |
+  | TIEONE    | on one cell only one of the two corners of a node counts   | the tangent; with F-bar the assembled step |
+  |           |                                                            | and the explicit one on 2 threads          |
 
 TIEONE is not for T1 and T2: the matrix-free step uses none of the three places that it changes. The explicit step uses one
-of them, only with 2 threads, and there T11 in test_ladruno_mpm_tie_io.py finds it; the site here does not change its volume.
-The block of T4 in that file does not see TIEPERIOD, because it is shorter than the ring. The numbers of a level site see a wrong tie weakly, 6e-5 of the settlement of deck A with
-TIEDROP; the spread of stress within a row is the sharp measure, 1e-2 there (T3). T15 to T17 are the independent numbers:
-soil that compacts for long, and two closed forms.
+of them, only with 2 threads. A lone block that goes through the side does not see TIEPERIOD, because it is shorter than the
+ring; T4 in test_ladruno_mpm_tie_io.py has a block that lies across the side for it. A milder mistake than TIEDROP, only the
+node beyond the side is lost, changes the settlement of deck A by 6e-5 and the spread of stress within a row by 1e-2 (in
+the program of the study), so the spread is the sharp measure (T3). T15 to T17 are the independent numbers: soil that
+compacts for long, and two closed forms.
 
 Left out because it catches nothing new: 8 cells, except for deck C with F-bar, whose particles cross the side (T1); `linear`
 with F-bar, which is `linear` on these decks; 4 x 4 cells in 3D, because 4 x 5 also tell the two axes apart (T9); F-bar in
@@ -284,13 +287,27 @@ def test_the_explicit_step(ops, site, base):
     assert D.numbers(one)[2] > 0.05, "the soil does not move"
     assert _off(D.numbers(four), D.numbers(one)) <= 1e-6
     assert D.row_spread(four) <= 1e-8 and D.row_spread(one) == 0.0
-    threads = int(ops.ladrunoThreads(1))
+    threads = int(ops.ladrunoThreads())                  # with a number it gives that number back
     try:
-        alone = D.run(ops, "explicit", 1, *base, driver="explicit")
+        ends = []
+        for n in (1, 2):
+            assert int(ops.ladrunoThreads(n)) == n
+            ends.append(D.run(ops, "explicit", 1, *base, driver="explicit")["end"])
     finally:
         ops.ladrunoThreads(threads)
     for f in ("x", "v", "sig"):
-        assert (alone["end"][f] == one["end"][f]).all(), f
+        assert (ends[0][f] == ends[1][f]).all(), f
+
+
+@pytest.mark.parametrize("light", ["renormalize", "exclude"])
+def test_a_surface_between_two_grid_lines(ops, light):
+    """Deck A raised by 0.14 h: the row of nodes above the surface gets almost no weight, and each treatment of such nodes
+    that one cell allows gives the site of 4 cells. `ghost` does not, 1.5 % in the settlement, and is refused on one cell."""
+    r = []
+    for cells in (1, 4):
+        up = np.tile([0.0, 0.28], (40 * cells, 1))
+        r.append(D.numbers(D.run(ops, "A", cells, shift=up, light=light, steps=50)))
+    assert _off(r[1], r[0]) <= 1e-6
 
 
 # --------------------------------------------------------------------------- #
