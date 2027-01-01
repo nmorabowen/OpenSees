@@ -126,12 +126,17 @@ def test_a_member_past_its_capacity(engine, jd, tmp_path):
     got, _ = _run(engine, [*_beam(), *VARIABLE, *_pattern(engine, 1, ("load", 2, 0.0, 1.0, 0.0)), step, *STATE,
                            *_pattern(engine, 2, OVERLOAD), step, *STATE,
                            ("remove", "loadPattern", 2), step, *STATE], tmp_path)
+    calm, _ = _run(engine, [*_beam(), *VARIABLE, *_pattern(engine, 1, ("load", 2, 0.0, 1.0, 0.0)), step, *STATE,
+                            step, *STATE], tmp_path)
     (r1, t1, u1), (r2, t2, u2), (r3, t3, u3) = got[:3], got[3:6], got[6:]
     assert r1 == 0 and r3 == 0
     assert r2 in (-2, -3)                                 # what Transient returns when a step fails
     assert (t2, u2) == (t1, u1)
     assert t3 == pytest.approx(4.0e-3, rel=1e-9)
-    assert 0.0 < u1 < u3
+    # the failed step leaves nothing behind (#1697): the same as without the overload
+    (_, _, v1), (_, _, v3) = calm[:3], calm[3:]
+    assert u1 == v1 > 0.0
+    assert u3 == pytest.approx(v3, rel=1e-9)
 
 
 # --------------------------------------------------------------------------
