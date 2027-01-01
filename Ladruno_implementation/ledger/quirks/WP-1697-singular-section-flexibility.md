@@ -1,6 +1,7 @@
 ---
 wp: WP-1697
 title: "getSectionFlexibility returns the stiffness of a section on its plateau"
+pr: "#1724"
 date: 2027-01-01
 ---
 ### `getSectionFlexibility()` of a section on its plateau returns the stiffness, and says nothing

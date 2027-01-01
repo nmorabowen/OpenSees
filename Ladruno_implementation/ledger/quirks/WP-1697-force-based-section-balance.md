@@ -1,6 +1,7 @@
 ---
 wp: WP-1697
 title: "forceBeamColumn commits section forces that are not those of the member"
+pr: "#1724"
 date: 2027-01-01
 ---
 ### `forceBeamColumn` reports a converged step although its sections do not carry the member forces
