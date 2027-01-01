@@ -9,6 +9,7 @@ converts both ways between these files and the version-0 records of ``tests/limi
 """
 
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -42,22 +43,22 @@ def _names(node, allowed_attrs, allowed_items):
 
 
 def _attr(node, name):
-    """The stored type, the shape and the value of an attribute. h5py's own value is already converted, so the type comes
-    from the file."""
+    """The stored type and the shape of an attribute. The value is read after both were looked at: h5py converts it, and fails
+    on some types."""
     require(name in node.attrs, "h5_missing", f"{node.name}@{name}")
     stored = h5py.h5a.open(node.id, name.encode())
     require(stored.get_space().get_simple_extent_type() != h5py.h5s.NULL, "h5_shape", f"{node.name}@{name}")
-    return stored.get_type(), stored.shape, node.attrs[name]
+    return stored.get_type(), stored.shape
 
 
 def _text(node, name, optional=False):
     """A string attribute, scalar or of length 1. Absent means "" where the layout says so."""
     if optional and name not in node.attrs:
         return ""
-    stored, shape, value = _attr(node, name)
+    stored, shape = _attr(node, name)
     require(shape in ((), (1,)), "h5_shape", f"{node.name}@{name}")
     require(stored.get_class() == h5py.h5t.STRING, "h5_dtype", f"{node.name}@{name}")
-    value = value[0] if shape else value
+    value = node.attrs[name][0] if shape else node.attrs[name]
     try:
         value = value.decode("utf-8") if isinstance(value, bytes) else str(value)
         value.encode("utf-8")  # h5py hides bytes that are not UTF-8 in a variable-length text as surrogates
@@ -69,18 +70,28 @@ def _text(node, name, optional=False):
 
 def _numbers(node, name, dtype, count=None):
     """A numeric attribute: a scalar (``count`` None, also stored with length 1) or ``count`` values."""
-    stored, shape, value = _attr(node, name)
+    stored, shape = _attr(node, name)
     require(stored.equal(STORED_TYPES[dtype]), "h5_dtype", f"{node.name}@{name}")
     require(shape in (((), (1,)) if count is None else ((count,),)), "h5_shape", f"{node.name}@{name}")
-    value = np.asarray(value).reshape(-1)
+    value = np.asarray(node.attrs[name]).reshape(-1)
     return value[0].item() if count is None else [item.item() for item in value]
 
 
 def _item(parent, name, kind):
-    """A child of the right kind. A link to nothing is no child."""
-    child = parent.get(name) if name in parent else None
+    """A child of the right kind. A link to nothing, or to itself, is no child."""
+    try:
+        child = parent[name]
+    except (KeyError, OSError, RuntimeError):
+        child = None
     require(isinstance(child, kind), "h5_missing", f"{parent.name}/{name}")
     return child
+
+
+def _stored(data):
+    """Every value has its bytes in the file (layout page 1). The product is exact here; in 64 bits it can wrap around."""
+    layout = data.id.get_create_plist()
+    return (layout.get_layout() in (h5py.h5d.CONTIGUOUS, h5py.h5d.COMPACT) and layout.get_external_count() == 0
+            and data.id.get_storage_size() == math.prod(data.shape) * data.id.get_type().get_size())
 
 
 def _dataset(group, name, dtype, trailing, rows=None):
@@ -90,9 +101,7 @@ def _dataset(group, name, dtype, trailing, rows=None):
     require(data.shape is not None and data.ndim == 1 + len(trailing) and data.shape[1:] == trailing, "h5_shape", data.name)
     require(rows is None or data.shape[0] == rows, "h5_shape", data.name)
     require(data.shape[0] > 0, "h5_shape", f"{data.name}: a dataset without rows is left out")
-    layout = data.id.get_create_plist()
-    require(layout.get_nfilters() == 0 and layout.get_external_count() == 0 and not data.is_virtual
-            and data.id.get_space_status() == h5py.h5d.SPACE_STATUS_ALLOCATED, "h5_storage", data.name)
+    require(_stored(data), "h5_storage", data.name)
     return data[()]
 
 
