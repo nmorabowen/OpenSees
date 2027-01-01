@@ -2,7 +2,7 @@
 wp: WP-1571
 title: "A restore into a live model never calls setDomain() on the elements, and after a wipe setDomain() skips what an 'initialized' flag guards"
 date: 2027-01-01
-pr: "#@@PR@@"
+pr: "#1743"
 ---
 ### `recvSelf()` has to leave an element that works in both restores: after a `wipe`, and into a live model
 
