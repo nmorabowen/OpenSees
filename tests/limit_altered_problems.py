@@ -3,8 +3,9 @@
 A problem that the contract's validator refuses must never get a certificate. ``compare`` starts from valid problems
 (``bases``), alters each copy one to three times, rebuilds its hash, and asks both programs. The checker's answer is
 ``problem_failure``: the tests that ``check`` makes of a problem before it reads a field. ``certificates`` does not rely on that:
-it offers results of the base to ``check`` itself and counts what is certified. On a mesh with other nodes or elements it offers
-the same uniform velocity gradient or stress. The base ``two materials`` has no result that certifies.
+it offers results of the base to ``check`` itself and counts what is certified. On a mesh with another number of nodes or elements
+it offers the same uniform velocity gradient or stress; a body that was only moved or deformed keeps the nodal values of the base,
+so there the answer rests on ``problem_failure``. The base ``two materials`` has no result that certifies.
 
 The alterations (``ALTERATIONS``), each drawn at random:
 

@@ -5471,6 +5471,9 @@ def test_a_lone_surrogate_is_a_malformed_document():
         assert error.value.code == "malformed_document"
     record = dict(outcome.certificate, query_id="\ud800")
     assert lc.gate_failures(record, "ray", outcome.method) == ["method_malformed"]
+    broken = dict(result, producer=dict(result["producer"], name="\ud800"))
+    assert lc.gate_failures(outcome.certificate, "ray", outcome.method, fields, broken) == ["malformed_document"]
+    assert lc.gate_failures(outcome.certificate, "ray", outcome.method, {**fields, "\ud800": fields["velocity"]}, result) == ["malformed_document"]
 
 
 @pytest.mark.parametrize("formulation", [ct.CONTROL_ID, ct.JUMP_ID])

@@ -51,7 +51,8 @@ Version 0.3.3 takes no problem that ``validate_problem`` refuses, and follows co
 ``facets`` is compared as a pair: as the number 4 e + f, the row (e + 1, f - 4) passed for (e, f), another facet was read, and
 a false bound could be certified. A node is a vertex or the mid-edge node of one edge, and ``b1`` counts as a reference load
 only in a region that has elements. The limits on the length scale, on a mid-edge node and on the volume of an element are decided
-with the contract's own expressions too, so that the two programs do not part by a rounding. For a problem that it takes, this
+with the contract's own expressions too, so that the two programs do not part by a rounding where numpy's norm of one vector and
+its norm along an axis agree. They do on every processor with SSE4 or AVX that was tried, not in BLAS code for older ones. For a problem that it takes, this
 version computes what 0.3.2 computed; 0.3.1 has the same rules and acceptance tests, but another elimination order, so its
 numbers can differ by rounding and a proof can end differently. So a record of 0.3.1 or 0.3.2 still counts, but only together with
 its problem, which ``gate_failures`` and ``bracket`` then hold to the rules of this version: the record itself does not show
@@ -3828,10 +3829,11 @@ def result_arrays_failure(record, result, result_arrays):
     """None when ``result`` with ``result_arrays`` is the result the record names, by the 15.1 hash; else a code."""
     if result is None or result_arrays is None:
         return "result_arrays_missing"
-    if result.get("result_sha256") != record.get("result_sha256") or \
-            document_hash(result, result_arrays, "result_sha256") != record.get("result_sha256"):
-        return "hash_mismatch"
-    return None
+    try:
+        same = result.get("result_sha256") == record.get("result_sha256") == document_hash(result, result_arrays, "result_sha256")
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError):        # a lone surrogate is a ValueError
+        return "malformed_document"
+    return None if same else "hash_mismatch"
 
 
 def problem_failure(record, problem):
