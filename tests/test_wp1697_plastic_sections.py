@@ -1,4 +1,4 @@
-"""forceBeamColumn with sections that have no stiffness left (#1697, second round).
+"""forceBeamColumn with sections that have no stiffness left (#1697).
 
 Once every fibre of a section is on its plateau the section stiffness is singular, and what
 getSectionFlexibility returned then was the stiffness itself, or noise. The element took such a
@@ -237,6 +237,82 @@ def test_fibres_that_harden_carry_on(ndm, steps):
         assert ops.analyze(1) == 0
         check(ndm)
     assert base_moment() > 1.1 * MP
+
+
+# ------------------------------------------------------------------------------ a component without any stiffness
+DEAD_2D = (("T",), ("My", "T"), ("Vz",))
+
+
+def pushed(ndm, section, dead=()):
+    """A cantilever pushed at its tip; `dead` are components of the section with an Elastic of E = 0."""
+    begin(ndm)
+    ops.uniaxialMaterial("Elastic", 5, 0.0)
+    extra = [x for code in dead for x in (5, code)]
+    if section == "hinge law":
+        ops.uniaxialMaterial("Steel01", 1, MP, EI, 0.0)
+        ops.uniaxialMaterial("Elastic", 2, E * WIDTH * DEPTH)
+        ops.uniaxialMaterial("Elastic", 3, EI)
+        ops.section("Aggregator", 1, 2, "P", 1, "Mz", *((3, "My") if ndm == 3 else ()), *extra)
+    else:
+        steel("Steel01" if section == "hardening fibres" else "ElasticPP", b=0.02)
+        ops.section("Fiber", 2 if dead else 1, *(("-GJ", 1.0e5) if ndm == 3 else ()))
+        ops.patch("rect", 1, LAYERS, 1 if ndm == 2 else 2, -DEPTH / 2, -WIDTH / 2, DEPTH / 2, WIDTH / 2)
+        if dead:
+            ops.section("Aggregator", 1, *extra, "-section", 2)
+    member(ndm)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    nodal_load(ndm, fy=1.0)
+    analysis()
+
+
+def moments(turns, steps=20):
+    """Base moment by statics after each step to the drifts `turns`."""
+    history, position = [], 0.0
+    for turn in turns:
+        ops.integrator("DisplacementControl", 2, 2, (turn - position) * H / steps)
+        position = turn
+        for _ in range(steps):
+            assert ops.analyze(1) == 0
+            check(2)                                            # the plane of bending, also in 3-D
+            history.append(ops.getLoadFactor(1) * H)
+    return history
+
+
+@pytest.mark.parametrize("ndm, section, dead", [(2, section, dead) for section in ("fibres", "hinge law") for dead in DEAD_2D]
+                         + [(3, "hinge law", ("T",))])
+@pytest.mark.parametrize("turns", ((0.04,), (0.04, -0.04, 0.04)), ids=("once", "cyclic"))
+def test_a_component_without_stiffness_does_not_hide_the_plateau(ndm, section, dead, turns):
+    """E = 0 leaves a zero row in the initial stiffness too, so that alone cannot make the section soft."""
+    pushed(ndm, section, dead)
+    history = moments(turns)
+    for k, turn in enumerate(turns, 1):
+        assert history[20 * k - 1] == pytest.approx(MP if turn > 0 else -MP, rel=1e-6)
+
+
+def test_fibres_in_space_without_shear_stiffness_stay_in_balance():
+    """Vz belongs to the member here, so round-off in its force can stop the run. What is accepted has to be right."""
+    pushed(3, "fibres", ("Vz",))
+    largest = 0.0
+
+    def right():
+        nonlocal largest
+        check(3)
+        largest = max(largest, ops.getLoadFactor(1) * H)
+
+    for _ in range(20):
+        if not advance(2, 0.002 * H, right):
+            break
+    assert 0.9 * MP < largest <= MP * (1 + 1e-6)
+
+
+@pytest.mark.parametrize("dead", DEAD_2D)
+def test_a_component_without_stiffness_leaves_hardening_fibres_alone(dead):
+    turns = (0.04, -0.04)
+    pushed(2, "hardening fibres")
+    alone = moments(turns)
+    pushed(2, "hardening fibres", dead)
+    assert moments(turns) == pytest.approx(alone, rel=1e-9)
 
 
 # ------------------------------------------------------------------------------ member loads
