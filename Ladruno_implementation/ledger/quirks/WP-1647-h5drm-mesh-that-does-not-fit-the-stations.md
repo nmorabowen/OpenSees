@@ -1,6 +1,7 @@
 ---
 wp: WP-1647
 date: 2026-12-31
+pr: "#1685"
 title: "H5DRM with a mesh that does not fit the stations: nodes take the motion of the nearest station; a mesh finer than the stations is far off and only the log says so"
 ---
 ### `pattern H5DRM` runs with a mesh that does not fit the stations, and the motion can be far off
