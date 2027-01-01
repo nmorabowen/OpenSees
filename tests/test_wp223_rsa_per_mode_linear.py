@@ -10,7 +10,7 @@ part, two passes; -oneSided is the one-pass increment these tests began with.
 
   (a) -oneSided: byte-identical to the default of the build before #1621. The
       baseline tests/data/wp223_rsa_flagoff_golden.json was recorded there
-      (ladruno 0997e3845); it also stores a fingerprint of the modal input
+      (ladruno 99097b91f with #1658, #1687, #1688); it also stores a fingerprint of the modal input
       (eigenvalues, eigenvectors, modalProperties), and a case whose input
       differs on this platform is skipped, not compared;
   (b) flag on agrees with flag off on linear models: the shell / Timoshenko

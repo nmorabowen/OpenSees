@@ -429,7 +429,7 @@ linear members, at the same tolerances.
 | 3 × 2 column, 4-storey frame, 6 modes × 2 directions, with and without a committed lean: every column end force against K du + P₀·dΔ/L + dP·Δ₀/L from beam theory | 1e-8 at every scale; one-sided off by 3.7e-2; without dP·Δ₀ the hand answer itself is off by > 1e-3 |
 | the same frame: first-order free body of every column, balance of every joint with λ M u, column at the support = reaction | 1e-8, 1e-7, 1e-12 |
 | `-oneSided` = the stock `-increment` state; its excess over the default = dP·dΔ/L by hand, × 4 at twice the amplitude | 1e-12; 1e-6 |
-| `-oneSided` = the default of the build before, byte for byte: the golden of §3.1, recorded again on 0997e3845 | identical. The tower rows recorded on d56fbfc48 had moved by 5e-16 with the ASDShellQ4 changes merged since |
+| `-oneSided` = the default of the build before, byte for byte: the golden of §3.1, recorded again on `ladruno` 99097b91f with #1658, #1687 and #1688 | identical. The tower rows recorded on 0997e3845 had moved by at most 5e-10 with the shear strains of #1620 (one mode changed sign) |
 | Linear frames, towers with Linear frames and frozen `-pDelta` shells: default = `-oneSided` | 1e-12 (measured 4e-15) |
 | `-linear` on PDelta frames, and on the portal with a committed lean for the four elements | accepted, 1e-12; with `-oneSided` refused |
 | `-linear` on Steel01 springs held past yield (either sense, and an opposite pair whose sum is the same for both signs), on a no-tension spring at zero force | refused, `linearCheckError` = (difference of the stiffnesses)/2 over their mean; the default is the mean, by hand; held below yield: accepted |
