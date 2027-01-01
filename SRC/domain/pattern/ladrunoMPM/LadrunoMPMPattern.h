@@ -577,10 +577,10 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   void   setRouteSLimit(bool on) { routeSLimitOff = !on; routeSLimitOffWarned = false; }
  private:
   std::vector<long>       pencilCell;              // ... and the particle-to-cell map it was computed on
-  // #1615: ... and K and G of every particle in it, and how many complete steps it has had; the same of the limit that the
-  // last complete step had (stepPencil < 0: none). It can be up to 100 steps old
+  // #1615: ... and K and G of every particle in it, and how many complete steps it has had; the same of the pencil that the
+  // last complete step had (stepPencil < 0: none), which can be up to 100 steps old; stepLimit: with the s of that step
   std::vector<double>     pencilKG, stepKG;
-  double                  stepPencil = -1.0;
+  double                  stepPencil = -1.0, stepLimit = 0.0;
   int                     limitSteps = 0, stepAge = 0;
   // #1615: the elastic stiffness of the next update: of a particle (K, G, and the matrix when D is given), and K and G of
   // all of them; and the largest ratio between two such lists

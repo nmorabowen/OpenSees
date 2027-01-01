@@ -952,6 +952,24 @@ def test_the_message_names_the_limit_of_the_last_step_and_its_age(ops, capfd):
     assert ages[-2:] == [30, 30] and ages.count(1) == 2, ages
 
 
+@pytest.mark.parametrize("s", [.25, .7])
+def test_a_new_safety_does_not_change_the_limit_of_the_last_step(ops, capfd, s):
+    """`mpm safety` after the last step: that one had 0.5 times its pencil, 0.002988 s. The message gave its pencil times the new
+    factor: 0.001494 and 0.004183."""
+    d = body(ops, LOADS["LadrunoHS"], q=200., ramp=.1)
+    walk(ops, d, 1)
+    first = pencil(ops)
+    assert step(ops, 60, .02 * first)
+    ops.mpm("safety", s)
+    _, r, old, n = refused(ops, capfd, whole=True)
+    assert n == 60 and r > 1.3 and old == pytest.approx(.5 * first, rel=1e-3)
+    now = pencil(ops)
+    assert step(ops, 1, .1 * now)
+    put(ops, 7, "c", 50., 1)
+    _, r, old, n = refused(ops, capfd, whole=True)
+    assert n == 1 and r > 1.3 and old == pytest.approx(s * now, rel=1e-3), "the next step has the new factor"
+
+
 def test_a_step_refused_for_a_load_or_a_stage(ops, capfd):
     d = body(ops, LOADS["LadrunoHS"], q=200., ramp=.1)
     assert step(ops, 5, 1e-4)
