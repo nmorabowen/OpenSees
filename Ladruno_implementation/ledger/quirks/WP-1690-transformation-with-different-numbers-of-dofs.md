@@ -8,10 +8,10 @@ status: "fixed-by WP-1690"
 ### Another answer in each run, or no convergence, with `constraints Transformation` and nodes with 3 and 6 DOFs
 
 - **Bites:** every build of the fork before WP-1690, and upstream before its commit `78df25b4f`. One element has two or more
-  nodes that an MP constraint ties (`equalDOF`, `rigidLink`, `rigidDiaphragm`, `LadrunoRigidBody`), and these nodes do not have
-  the same number of DOFs. Return code 0, unless Newton gives up:
+  constrained nodes of MP constraints (`equalDOF`, `rigidLink`, `rigidDiaphragm`, `LadrunoRigidBody`), and these nodes do not have
+  the same number of DOFs. A retained node (the first one of `equalDOF`) does not count. Return code 0, unless Newton gives up:
 
-| Model (tied nodes) | Before | Right |
+| Model (constrained nodes) | Before | Right |
 |---|---|---|
 | `LadrunoRigidBody` over a 3- and a 6-DOF node, static, displacement | 0.00238 in most processes, 0.00216, 0.00209, nan | 0.00189167 |
 | the same body, 20 steps of `CentralDifferenceLadruno` | 6.266e-5 | 6.104e-5 |
@@ -30,10 +30,10 @@ status: "fixed-by WP-1690"
   the memory, so the answer depends on what the process did before.
 - **What was wrong:** tangent, mass and damping of the element. The residual was right, so Newton gives the right answer where it
   converges. `algorithm Linear`, explicit integrators, `eigen`, `AlphaOS` and the DDM sensitivities have no such repair.
-- **Not affected:** an element whose tied nodes all have the same number of DOFs (same bits before and after); nodes with only `fix` or
-  `sp`; the handlers Plain, Penalty, Lagrange and Auto.
+- **Not affected:** an element with one constrained node, or whose constrained nodes all have the same number of DOFs (same bits before and
+  after); nodes with only `fix` or `sp`; the handlers Plain, Penalty, Lagrange and Auto.
 - **Workaround in an older build:** `constraints Lagrange`, `Penalty` or `Auto` (the last two as exact as their penalty), or the same
-  number of DOFs at all tied nodes of the element (then fix the DOFs that are left over).
+  number of DOFs at all constrained nodes of the element (then fix the DOFs that are left over).
 - **For code:** in a product the inner loop goes to the number of columns of the left factor. A test with square matrices does not see
   it: `tests/test_transformation_rectangular_blocks.py` fills the free memory with nan before the model is made.
 - **Not this fault:** the random crash of a pile with a large rigid coupling under Transformation (#913) is the one of WP-216, an
