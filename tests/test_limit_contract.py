@@ -923,6 +923,7 @@ def validate_problem(doc, arrays):
     sets = doc["boundary_sets"]
     require(isinstance(sets, list) and sets, "boundary_sets")
     names = [item.get("name") for item in sets]
+    require(all(isinstance(name, str) for name in names), "boundary_set_name", "no text")
     require(len(set(names)) == len(names), "boundary_set_name", "duplicate")
     footing_seen = set()
     for item in sets:

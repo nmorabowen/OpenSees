@@ -133,9 +133,10 @@ grad N_ab = 4 grad L_b  if a = m;   4 grad L_a  if b = m;   0 otherwise
 - The mesh must be conforming: shared edges share their mid-edge node and no facet has three owners.
 - *Amendment 6.* The two owners of an interior facet lie on opposite sides of it: read in the order of 3.2, its vertices
   in `e+` are an odd permutation of those in `e-`. A fold is `mesh_nonconforming` (19.6.4).
-- *Amendment 7.* Every node is either a vertex or the mid-edge node of exactly one edge. A node that two elements use in two
-  roles or on two edges is `mesh_nonconforming` (19.7); a node repeated inside one element is `tet_index`, and a node of no
-  element is `orphan_node`. A row of `facets` is compared as a pair, not as the number `4 element + local_facet`.
+- *Amendment 7.* Every node is either a vertex or the mid-edge node of exactly one edge (19.7). The first rule that finds a
+  breach names it: `orphan_node` for a node of no element, `tet_index` for a node twice in one element, `element_curved` for a
+  mid-edge node away from the middle, and `mesh_nonconforming` for the rest. A row of `facets` is compared as a pair, not as the
+  number `4 element + local_facet`.
 - *Amendment 7.* These rules compare node numbers, never positions. Elements that touch without sharing nodes are separate
   there: a doubled node, or a vertex that lies on an edge or a facet of its neighbour, also at the midpoint, because 3.5 gives
   the long edge a mid-edge node of its own. Their facets have one owner, count as exterior and must be listed. No rule can tell

@@ -5162,8 +5162,7 @@ def refusal_code(problem, arrays):
 @pytest.mark.parametrize("label,mutate,code", BROKEN_PROBLEMS, ids=[item[0] for item in BROKEN_PROBLEMS])
 def test_every_rule_on_a_problem_has_a_document_that_breaks_it(label, mutate, code):
     """R5: for each rule of interface 15.2 that a mutant survived, one document that breaks this rule and no other. The
-    contract's validator refuses it too, but for a version ``false``, a set name that is no text, and two lists that are
-    something else."""
+    contract's validator refuses it too."""
     problem, arrays = case_problem("vm_plate_shear")
     problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
     mutate(problem, arrays)
@@ -5176,7 +5175,7 @@ def test_every_rule_on_a_problem_has_a_document_that_breaks_it(label, mutate, co
     except (ct.ContractError, KeyError, TypeError, AttributeError, ValueError, IndexError) as error:
         theirs = getattr(error, "code", type(error).__name__)
     assert ours == code
-    assert (theirs is None) == (label in ("version_is_a_boolean", "units_no_object", "set_name_no_text", "truncation_no_list")), theirs
+    assert theirs is not None
 
 
 def test_every_rule_on_a_problem_accepts_what_it_should():

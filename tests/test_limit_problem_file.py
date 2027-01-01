@@ -162,10 +162,11 @@ def test_a_malformed_file_is_refused_by_its_code(code, edit, tmp_path):
 
 @pytest.mark.parametrize("change", [lambda d: d["queries"][0].update(id="q\0x"), lambda d: d["regions"][0].update(name=3),
                                     lambda d: d["units"].update(length=None), lambda d: d.update(arrays="a\0.npz"),
-                                    lambda d: d["boundary_sets"][0].update(name="s\0x"), lambda d: d.update(name="\0")],
-                         ids=["zero byte", "number", "null", "zero byte in arrays", "zero byte in a set", "zero byte in the name"])
+                                    lambda d: d["boundary_sets"][0].update(name="s\0x"), lambda d: d.update(name="\0"),
+                                    lambda d: d["footings"][0].update(name="f\0x")],
+                         ids=["zero byte", "number", "null", "zero byte in arrays", "zero byte in a set", "zero byte in the name", "zero byte in a footing"])
 def test_a_text_the_file_cannot_hold_is_refused_before_it_is_written(change, tmp_path):
-    doc, arrays = contract.case_problem_cached(CASES[0], 0)
+    doc, arrays = contract.load_document(contract.DATA / "vm_plate_shear.m0.problem.json")
     doc = json.loads(json.dumps(doc))
     change(doc)
     doc["problem_sha256"] = contract.document_hash(doc, arrays, "problem_sha256")
@@ -209,7 +210,7 @@ def test_what_hdf5_cannot_list_is_refused(where, name, tmp_path):
         files.read_problem(path)
 
 
-@pytest.mark.parametrize("name", ["../victim.npz", "a/b.npz", "C:/victim.npz", "D:victim.npz", "a\\b.npz", "victim.json", "a*.npz", "a\n.npz"])
+@pytest.mark.parametrize("name", ["../victim.npz", "a/b.npz", "C:/victim.npz", "Q:victim.npz", "a\\b.npz", "victim.json", "a*.npz", "a\n.npz"])
 def test_the_converter_writes_only_in_its_folder(name, tmp_path):
     doc, arrays = contract.case_problem_cached(CASES[0], 0)
     (tmp_path / "out").mkdir()
