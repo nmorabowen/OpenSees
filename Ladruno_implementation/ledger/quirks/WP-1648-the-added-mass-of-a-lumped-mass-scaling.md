@@ -1,6 +1,6 @@
 ---
 wp: WP-1648
-pr: "TBD"
+pr: "#1691"
 title: "A lumped mass scaling is not the only one that writes a node mass"
 date: 2026-12-28
 status: "open"
