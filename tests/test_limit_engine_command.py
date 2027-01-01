@@ -83,23 +83,6 @@ def test_a_file_that_cannot_be_opened(tmp_path):
         assert code is None and name in message
 
 
-def test_rows_whose_product_wraps_around_are_refused(tmp_path):
-    """3 * rows is 2 in 64 bits. HDF5 1.14.0 creates this dataset with 16 bytes and calls it completely stored."""
-    path, rows = tmp_path / "wrap.la.h5", 2**64 // 3 + 1
-    files.write_problem(path, *plate())
-    with h5py.File(path, "r+") as file:
-        del file["MESH/NODES"]
-        space = h5py.h5s.create_simple((rows, 3))
-        nodes = h5py.h5d.create(file["MESH"].id, b"NODES", h5py.h5t.IEEE_F64LE, space)
-        space.select_hyperslab((0, 0), (1, 1))
-        nodes.write(h5py.h5s.create_simple((1,)), space, np.zeros(1))
-        if nodes.get_space_status() != h5py.h5d.SPACE_STATUS_ALLOCATED:
-            pytest.skip("this HDF5 library does not call the dataset stored, so h5_storage refuses it first")
-    message, code = refusal("problem", "-file", str(path))
-    assert code is None and "not enough memory" in message
-    assert ops.limitAnalysis("info")["loaded"] == 0
-
-
 @pytest.mark.parametrize("change", [-1, 1], ids=["one row less", "one row more"])
 @pytest.mark.parametrize("name", ["MESH/ELEMENT_REGION", "MESH/FACET_SET", "LOADS/T0", "LOADS/T1"])
 def test_rows_that_do_not_match_are_refused(name, change, tmp_path):

@@ -55,7 +55,7 @@ const int MUT_RESULTANTFLIP = 35;   // the footing resultant has the wrong sign
 const int MUT_WEAKCONE = 36;     // the yield cone is 1.5 times too large
 const double MUT_CONE_FACTOR = 1.5;
 // The rules of contract amendment 7 and of page 2.8 in Ladruno_implementation/237f_limit_files.md, each one switched off.
-const int MUT_LAXSTORAGE = 37;    // a filter and a dataset written in part pass (without any rule, a test file ends the process)
+const int MUT_LAXSTORAGE = 37;    // chunks with a filter pass (without the whole rule, a test file ends the process)
 const int MUT_ZEROTEXT = 38;      // a text may hold a zero byte
 const int MUT_SHAREDNODE = 39;    // a mid-edge node may be a vertex too, or serve two edges
 const int MUT_ONEVERTEX = 40;     // one vertex of a roller facet is tested against the plane

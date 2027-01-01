@@ -31,7 +31,7 @@ _GATE = os.path.normpath(os.path.join(_HERE, "..", "Ladruno_scripts", "mutation_
 MEASURED_FLOORS = {"CONTINUUM": 0.40, "SHELLMOD": 0.55, "CPML": 0.65, "MPM": 0.90}
 # WP-237f: LIMIT writes a matrix and has no tangent, so no IDENT mutant (CMake refuses the pair); these are all its modes
 # with their floors, just under the measured scores (mutation_gate.py comment)
-OWN_MODES = {"LIMIT": {"NOTRACTION": 0.05, "NOGRAVITY": 0.18, "RESULTANTFLIP": 0.06, "WEAKCONE": 0.40, "LAXSTORAGE": 0.004,
+OWN_MODES = {"LIMIT": {"NOTRACTION": 0.05, "NOGRAVITY": 0.18, "RESULTANTFLIP": 0.06, "WEAKCONE": 0.40, "LAXSTORAGE": 0.002,
                        "ZEROTEXT": 0.006, "SHAREDNODE": 0.004, "ONEVERTEX": 0.002, "IDLELOAD": 0.002}}
 GATE_FILES = {"CONTINUUM": ("test_continuum_tangent_gate.py", 14),   # min. passing legs
               "SHELLMOD": ("test_shellmod_tangent_gate.py", 1)}

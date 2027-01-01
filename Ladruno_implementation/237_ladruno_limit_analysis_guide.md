@@ -41,7 +41,8 @@ limitAnalysis export -query q -formulation lower.p1d-vertex.v0 -file footing.q.l
 | `limitAnalysis reset` | forgets the problem. `wipe` does it too |
 
 The options of a command go in any order, each of them once. Python removes blanks at both ends of every text argument, so do not pass a
-text with blanks at its ends from Python (#1720): a query id or a file name that starts or ends with a blank can only be used from Tcl.
+text with blanks at its ends from Python (#1720): a query id or a file name that starts or ends with a blank can only be used from Tcl. Python
+also cuts a text at a zero byte, so `"q\0x"` asks for the query `q`.
 
 There is no `material` and no `query` sub-command, because the problem file already holds the strengths and the queries, and its hash
 covers them. A second way to give them would let the program and the hash disagree.
@@ -84,9 +85,10 @@ WARNING limitAnalysis problem -- element_curved: element 14
 The codes of the file are in §2.8 of the files page, and those of the problem in `validate_problem` of `tests/test_limit_contract.py`, the
 executable form of the contract. A problem with two faults gets the code of the first check that fails.
 
-- **`h5_storage`: a dataset is not stored in the file as it is.** It has a compression filter, it is virtual or external, or a part of it was
-  never written. Write every dataset whole and without a filter; with h5py that is `create_dataset(name, data=values)` and nothing more. The
-  engine checks this before it reads, so a small file cannot make it ask for more memory than the file holds.
+- **`h5_storage`: a dataset is not stored as one plain block.** It is chunked, compressed, virtual or external, or it was never written. Write every
+  dataset whole; with h5py that is `create_dataset(name, data=values)` and nothing more, because `chunks`, `maxshape` and `compression` all make
+  chunks. The engine checks this before it reads, so no dataset can state more values than its file has room for. Rows that were left out of a plain
+  block are not noticed here: HDF5 reserves the whole block at the first write, and only the hash of the intended values shows them.
 - **A failed export leaves no program** under its name. An older program there is deleted, because it could pass for the one that was refused.
   If it cannot be deleted, the message says that it is still there; on Windows this happens while another program has it open. A command with
   a missing or misspelled option changes no file.

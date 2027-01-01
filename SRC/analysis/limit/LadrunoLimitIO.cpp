@@ -201,19 +201,23 @@ bool validUtf8(const std::string &s)
   return true;
 }
 
-// The names of a group's links.
+herr_t addName(hid_t, const char *name, const H5L_info2_t *, void *names)
+{
+  try {
+    static_cast<std::vector<std::string> *>(names)->push_back(name);
+    return 0;
+  } catch (const std::bad_alloc &) {   // no exception may cross the C library
+    return -1;
+  }
+}
+
+// The names of a group's links, sorted. One pass: asked for by index, HDF5 sorts all the links again for every name.
 std::vector<std::string> linkNames(const Group &group)
 {
   std::vector<std::string> names;
-  H5G_info_t info;
-  if (H5Gget_info(group.id, &info) < 0) return names;
-  for (hsize_t i = 0; i < info.nlinks; i++) {
-    const ssize_t n = H5Lget_name_by_idx(group.id, ".", H5_INDEX_NAME, H5_ITER_INC, i, NULL, 0, H5P_DEFAULT);
-    if (n < 0) continue;
-    std::vector<char> text((std::size_t)n + 1, '\0');
-    H5Lget_name_by_idx(group.id, ".", H5_INDEX_NAME, H5_ITER_INC, i, text.data(), text.size(), H5P_DEFAULT);
-    names.push_back(text.data());
-  }
+  if (H5Literate2(group.id, H5_INDEX_NAME, H5_ITER_NATIVE, NULL, addName, &names) < 0)
+    throw std::runtime_error("the names in " + group.path + " cannot be read");
+  std::sort(names.begin(), names.end());
   return names;
 }
 
@@ -349,26 +353,27 @@ template <class T> struct Dataset {
   {
     const T *tag = NULL;
     std::size_t n = 1;
-    for (hsize_t d : dims) {
-      if (d > out.max_size() / n) throw std::bad_alloc();   // or n wraps, and H5Dread runs past a short buffer
-      n *= (std::size_t)d;
-    }
+    for (hsize_t d : dims) n *= (std::size_t)d;   // cannot wrap: storedHere() compared it with the bytes in the file
     out.resize(n);
     if (H5Dread(id, memoryType(tag), H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data()) < 0)
       throw std::runtime_error(path + " cannot be read");
   }
 };
 
-// Every value lies in this file as it is, so the file is at least as large as the memory its datasets ask for. The space
-// status alone does not say so: virtual and external datasets report theirs as allocated.
-bool storedHere(hid_t data)
+// Every value has its bytes in the file (237f_limit_files.md 1). H5Dget_space_status does not say so: it calls virtual and
+// external datasets allocated, and chunks too, which H5Dwrite_chunk can write with fewer bytes than H5Dread then copies. The
+// product of the shape must be exact: HDF5 stores 16 bytes for (2^64/3 + 1, 3) doubles and calls them complete.
+bool storedHere(hid_t data, const std::vector<hsize_t> &dims, std::size_t valueBytes)
 {
-  const bool lax = LADRUNO_MUTATE_LIMIT == MUT_LAXSTORAGE;
   Handle layout(H5Dget_create_plist(data), H5Pclose);
-  H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
-  return layout >= 0 && (lax || H5Pget_nfilters(layout) == 0) && H5Pget_external_count(layout) == 0 &&
-         H5Pget_layout(layout) != H5D_VIRTUAL && H5Dget_space_status(data, &status) >= 0 &&
-         (status == H5D_SPACE_STATUS_ALLOCATED || (lax && status == H5D_SPACE_STATUS_PART_ALLOCATED));
+  const H5D_layout_t kind = layout >= 0 ? H5Pget_layout(layout) : H5D_LAYOUT_ERROR;
+  if (LADRUNO_MUTATE_LIMIT == MUT_LAXSTORAGE && kind == H5D_CHUNKED && H5Pget_nfilters(layout) > 0) return true;
+  hsize_t bytes = valueBytes;
+  for (hsize_t d : dims) {
+    if (d > (hsize_t)-1 / bytes) return false;
+    bytes *= d;
+  }
+  return (kind == H5D_CONTIGUOUS || kind == H5D_COMPACT) && H5Pget_external_count(layout) == 0 && H5Dget_storage_size(data) == bytes;
 }
 
 // Opens a dataset of shape (rows,) + trailing and exactly the type of T. rows < 0 takes any number; no dataset is empty.
@@ -389,7 +394,7 @@ Dataset<T> openDataset(const Group &group, const char *name, const std::vector<h
           "h5_shape", path);
   require(rows < 0 || dims[0] == (hsize_t)rows, "h5_shape", path);
   require(dims[0] > 0, "h5_shape", path + ": a dataset without rows is left out");
-  require(storedHere(data), "h5_storage", path + " has a filter, lies in another file or was not written completely");
+  require(storedHere(data, dims, sizeof(T)), "h5_storage", path + " is not a contiguous or compact dataset with all its bytes in the file");
   return Dataset<T>{std::move(data), path, dims};
 }
 
