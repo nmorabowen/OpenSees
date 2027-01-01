@@ -78,8 +78,9 @@ reference scripts were not read. Decisions are numbered (D*n.m*) so a review can
   the Rayleigh forces (lint).
 - **D1.8 Rayleigh:** `alphaM` and `betaK` admitted; `betaK0` and `betaKc` refused at
   `mpm analyze` (they name a stiffness of an earlier support). `commitState` calls
-  `Element::commitState()` first (lint; `Kc` stays null). The element overrides no threading
-  opt-in (`Element.h:143`, `:155`, default `false`): off every WP-107 / WP-192 path. Ground-motion
+  `Element::commitState()` first (lint; `Kc` stays null). The element overrode no threading
+  opt-in in phase 1; since WP-260f it answers the update and form ones with its material's flags, one-phase
+  bodies only, and its commit stays serial. Ground-motion
   patterns are refused at `mpm analyze` in phase 1.
 - **D1.9 `commitState()` — G2P, never failing (W11).** `Element::commitState()`, material
   commit, then a host counter. **G2P is batched:** the commit of the N-th particle element in
@@ -147,6 +148,8 @@ reference scripts were not read. Decisions are numbered (D*n.m*) so a review can
    cases file's `retry_bar_reference` schedule; the accepted sequence is logged
    (`mpm info dtHistory`). `mpm cut <factor> <maxCuts>` (default 2, 4); exhausted →
    `mpm analyze` fails with the particles at the last accepted step. Nothing to undo.
+   The matrix-free solver (WP-298) cuts step by step instead: the next step begins with the full dt and
+   counts its cuts from 1. Its `mpm info mf*` work counters and times include the failed attempts (#1590).
 9. Return < 0 after a commit began (`Domain::commit` returned −1 on a refusal → −4): the run is
    aborted (W17); `mpm reset` clears it.
 10. After the last step: `Domain::flushRecorders()`.
@@ -158,6 +161,9 @@ reference scripts were not read. Decisions are numbered (D*n.m*) so a review can
 | `implicit` | a transient analysis | `getClassTag()` ∈ {Newmark 1, HHT 2, GeneralizedAlpha 44}, as `LadrunoStaggeredDriver.cpp:160` | LadrunoHHT 33013, LadrunoGeneralizedAlpha 33014, every other tag; `VariableTransient` by `dynamic_cast<VariableTimeStepDirectIntegrationAnalysis*>` (both engines store it as the transient analysis: `commands.cpp:3386`, `OpenSeesCommands.cpp:884`); `PFEMAnalysis` likewise |
 | `quasiStatic` | a static analysis | `LoadControl` (6), its Δλ set per step by the driver | DisplacementControl (7) — on a grid node by ADR §5.3, and phase 1 has no free FE node to drive (free FE DOFs stay refused); ArcLength (8), ArcLength1 (13), LadrunoArcLength (33004), every other static integrator |
 | both | — | Plain handler for homogeneous conditions | a prescribed-velocity condition under `PlainHandler`, which warns and assumes homogeneous (`PlainHandler.cpp:92`); `betaK0` / `betaKc`; ground-motion patterns; `mpm wall`, `mpm damping local` (mode F only) |
+
+> **WP-298:** the matrix-free solver needs no analysis objects. If a transient integrator exists it must be Newmark (its
+> γ and β are adopted); HHT and GeneralizedAlpha are refused.
 
 `mpm mode explicit | implicit | quasiStatic` (default `explicit`: slice 1 unchanged) is fixed at
 the first step of an epoch; changing it needs `mpm reset`. Mode F's Δt refusal does not apply to
@@ -189,6 +195,9 @@ Spellings follow `tests/mpm_implicit_cases.txt` (232f-V's grammar); its keys map
 | `mpm debug failAttempt <k> [<attempts>]` | the cases' `inject fail_attempt step k attempts m`: the first m attempts of step k (1-based in the epoch) fail before commit — every element's `update()` returns −1 |
 | `mpm debug reseed default\|always\|skip` | `default`: shipped (unconditional `domainChange()`, nodes kept while active). `always` (`force_domainchange_every_step`): also retire and recreate every grid node each step with fresh tags, so node continuity is shown not to matter. `skip` (`skip_domainchange_without_crossing`): no `domainChange()` on a step whose node set and every connectivity are unchanged (with GIMP stricter than "no cell change": the support edge is at h + l_p); P2G still writes the nodes, so the integrator keeps the last step's U, U̇, Ü — W1, made visible |
 
+The `mf*` counters of the matrix-free solver are in `298_mpm_matrix_free_implicit.md` §2 and in the guide. Its `dtHistory`
+grows over all calls of `mpm analyze`, and `mpm reset` does not clear it (#1635).
+
 ## 6. Restart (database)
 
 > **WP-301 (2026-12-14):** mode F restarts too, and the pack is version 6 in both modes (+ the
@@ -200,6 +209,11 @@ Spellings follow `tests/mpm_implicit_cases.txt` (232f-V's grammar); its keys map
 > `MFConfig`, the matrix-free counters); a matrix-free host sends its particle materials itself and
 > saves before its first step too, and a pack below 7 restores on the assembled solver with a
 > WARNING: `tests/mpm_interface.md` §6.9.
+>
+> **WP-1505 (2026-12-27, #1578, #1465):** the restored host links its elements and their materials
+> when the restore ends, in place or after `wipe`. Every command between the restore and the next
+> step finds them, and `save` is admitted there. A save before the first step of a run stays refused.
+> What the record does not hold, and what is said about it: `tests/mpm_interface.md` §6.9.
 
 - The slice-1 refusal (`LadrunoMPMPattern.cpp:185-197`) stays in mode F and is lifted in mode A.
 - **Host `sendSelf`:** grid, parameters, faces, `gridvel` and `pforce` definitions, mode and options,
@@ -211,9 +225,10 @@ Spellings follow `tests/mpm_implicit_cases.txt` (232f-V's grammar); its keys map
   tag, db tag and its own `sendSelf`. Save only between `mpm analyze` calls (COMMITTED).
 - **Restore:** the stamp moves every step, so `Domain::recvSelf` takes its clear-and-rebuild
   branch (`Domain.cpp:4094`) through the broker. A RESTORED element answers the `update()` that
-  `Domain::addElement` makes (`:520`) with 0, then behaves as COMMITTED; the host re-links its
-  elements (tag eleBase + p, class-tag checked) at the next `mpm analyze`. `recvSelf` into a live
-  element drops every cache.
+  `Domain::addElement` makes (`:520`) with 0, then behaves as COMMITTED; the host links its
+  elements (tag eleBase + p, class-tag checked) at the end of its own `recvSelf`, or in `setDomain`
+  when the Domain is made anew (WP-1505; before, at the next `mpm analyze`). `recvSelf` into a live
+  element drops every cache and makes it RESTORED until the Domain's `update()`.
 - **Broker:** `getNewElement` (`FEM_ObjectBrokerAllClasses.cpp:935`) ← `ELE_TAG_LadrunoMPMPoint`;
   `getNewLoadPattern` (`:2771`) ← `PATTERN_TAG_LadrunoMPM` (the overlay case `:2793` is the model).
 

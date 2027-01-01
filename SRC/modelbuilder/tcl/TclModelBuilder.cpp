@@ -2046,6 +2046,9 @@ TclCommand_addElementalLoad(ClientData clientData, Tcl_Interp *interp, int argc,
 	opserr << "WARNING eleLoad - invalid wa for beamUniform \n";
 	return TCL_ERROR;
       }      
+      // Ladruno #1619: elements silently drop a load whose end is not on the member
+      if (ladrunoCheckLoadSpan(*theTclDomain, theEleTags, aL, bL) < 0)
+	return TCL_ERROR;
       for (int i=0; i<theEleTags.Size(); i++) {
 	if (aL > 0.0 || bL < 1.0 || wta != wtb || waa != wab)
 	  theLoad = new Beam2dPartialUniformLoad(eleLoadTag, wta, wtb, waa, wab, aL, bL, theEleTags(i));
@@ -2127,6 +2130,10 @@ TclCommand_addElementalLoad(ClientData clientData, Tcl_Interp *interp, int argc,
         opserr << "WARNING eleLoad - invalid wx for beamUniform \n";
         return TCL_ERROR;
       }
+
+      // Ladruno #1619: elements silently drop a load whose end is not on the member
+      if (ladrunoCheckLoadSpan(*theTclDomain, theEleTags, aL, bL) < 0)
+        return TCL_ERROR;
 
       // Ladruno: the end values make a full-span load partial too (as in the 2-D branch)
       const bool partial = aL > 0.0 || bL < 1.0 || wy != wyb || wz != wzb || wx != wxb;

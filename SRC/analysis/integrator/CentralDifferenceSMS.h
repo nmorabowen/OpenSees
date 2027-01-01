@@ -39,9 +39,10 @@
 // at a global step set by the bulk: for each such element, scale its mass by
 // s_e=(dtTarget/dt_e)^2 (so dt_e -> dtTarget) by ADDING the increment (s_e-1)*m to
 // its nodes (additive nodal mass; energy still closes because the
-// EnergyBalanceRecorder KE reads nodal mass too). Re-baselined on every
-// domainChanged (the injected increment is recorded and removed before recompute)
-// so node masses are never permanently or doubly mutated.
+// EnergyBalanceRecorder KE reads nodal mass too). Every domainChanged takes the
+// added mass off before it sizes a new one, and the destructor does too. The
+// integrator is not the only one that writes a node mass: see
+// LadrunoAddedNodeMass.h (#1648).
 //
 // dt_e comes from the shared CriticalTimeStep kernel (self-report aware), so SMS
 // lumps/eigensolves EXACTLY as the dt_cr query. -cflAbort and -recompute are
@@ -58,10 +59,7 @@
 // assembly under `system MPIDiagonal` (see LadrunoConsistentRefine.h).
 
 #include <CentralDifferenceLadruno.h>
-#include <Vector.h>
-#include <map>
-
-class Domain;
+#include <LadrunoAddedNodeMass.h>
 
 class CentralDifferenceSMS : public CentralDifferenceLadruno
 {
@@ -86,15 +84,10 @@ private:
     CTSLumping lumpingSMS;    // own copy of the lump (base member is private)
     bool   useTangentSMS;     // own copy of useTangent
 
-    std::map<int, Vector> injected;  // per-node-tag injected diagonal ΔM (re-baseline)
-    bool scaled;                     // is `injected` currently committed to the Domain?
-    Domain *appliedDomain;           // Domain the injection was committed to; used to
-                                     //   restore in the destructor (SMS-NO-RESTORE) so
-                                     //   a later stage / integrator on the same model
-                                     //   sees the ORIGINAL masses.
+    Ladruno::AddedNodeMass addedMass;  // the mass that this integrator has on the nodes
     bool warnedLimitations;          // one-time guard for the v1-limitation warnings
 
-    void removeScaling(void);        // subtract injected ΔM from node masses, clear map
+    void removeScaling(void);        // take the added mass off the nodes and forget it
 };
 
 #endif

@@ -73,6 +73,7 @@ GLOBS = [
     "SRC/analysis/analysis/LadrunoResidualModes.*",    # WP-213
     "SRC/analysis/analysis/LadrunoRitzVectors.*",      # WP-215
     "SRC/analysis/analysis/LadrunoRSAPerMode.*",       # WP-216
+    "SRC/analysis/analysis/LadrunoRestored.h",         # WP-1505: what `restore` tells the analysis
     "SRC/system_of_eqn/eigenSOE/FeastEigenSOE.*",
     "SRC/system_of_eqn/eigenSOE/FeastEigenSolver.*",
     "SRC/system_of_eqn/eigenSOE/LadrunoBlockZKernel.*",
@@ -115,6 +116,7 @@ GLOBS = [
     "SRC/analysis/integrator/CentralDifferenceSMSConsistent.*",
     "SRC/analysis/integrator/LadrunoMassLumping.h",
     "SRC/analysis/integrator/LadrunoMassScaling.h",
+    "SRC/analysis/integrator/LadrunoAddedNodeMass.h",
     "SRC/analysis/integrator/LadrunoConsistentRefine.h",
     "SRC/analysis/integrator/LadrunoMassScalingEnergy.*",
     "SRC/analysis/integrator/LadrunoEnergyChannels.h",
@@ -169,6 +171,7 @@ GLOBS = [
     "SRC/analysis/integrator/LadrunoThreadedAssembly.*",   # WP-192
     "SRC/system_of_eqn/linearSOE/mumps/LadrunoMumpsMixed*",   # WP-194
     "SRC/system_of_eqn/linearSOE/LadrunoSymmetryGuard*.h",   # WP-221
+    "SRC/system_of_eqn/linearSOE/LadrunoUnsymmetricTangent.h",   # #1652
     "SRC/domain/domain/LadrunoActivation.*",   # WP-296
     # WP-122: fork-added files that were never stamped, so the quirk lint never scanned
     # them (WP-120 R1: added on ladruno, absent upstream and at the merge-base)

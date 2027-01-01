@@ -121,6 +121,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   ~LadrunoMPMPattern();
 
   // ---- LoadPattern overrides -----------------------------------------------
+  void         setDomain(Domain *theDomain);      // #1578: a restored host links its particle elements here
   void         applyLoad(double pseudoTime = 0.0);
   void         setTimeSeries(TimeSeries *theSeries);
   double       getLoadFactor(void);
@@ -294,7 +295,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // their support nodes (free DOFs), their trial stress, tangent ratio and apex flag.
   int    setFailDump(const std::string &path, int k);
   // `mpm info` counters (interface §5)
-  long   infoCounter(const std::string &what, bool &ok) const;
+  long long infoCounter(const std::string &what, bool &ok) const;
   const std::vector<double> &dtHistory(void) const { return dtLog; }
   void   gridNodeTags(std::vector<double> &out) const;
 
@@ -459,19 +460,22 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::unique_ptr<ladruno_mpm::MFCoarseSolver> mfCoarseSolver;   // Ladruno WP-1483: made when a step first needs it
   long                    mfCoarseBuildsTotal = 0, mfCoarseFallbackTotal = 0;
   int                     mfCoarseDofs = 0;
-  long                    mfWallCoarseUs = 0;      // forming, factoring and solving; the products inside the cycle are in mfWallMatVecUs
+  // The mfWall* times are microseconds in 64 bits: `long` has 32 on Windows, which end after 36 minutes (#1590)
+  long long               mfWallCoarseUs = 0;      // forming, factoring and solving; the products inside the cycle are in mfWallMatVecUs
   double                  mfCoarseCheck = -1.0;    // `mpm debug coarseCheck`: largest relative error of an entry
   void                    clearCoarseRecord(void)
   {
     eng.mfPrev.clear();
-    mfCoarseBuildsTotal = mfCoarseFallbackTotal = mfWallCoarseUs = 0;
+    mfCoarseBuildsTotal = mfCoarseFallbackTotal = 0;
+    mfWallCoarseUs = 0;
     mfCoarseDofs = 0;
     mfCoarseCheck = -1.0;
   }
   long                    mfNewtonTotal = 0, mfKrylovTotal = 0, mfResEvalsTotal = 0;
   long                    mfMatVecsTotal = 0, mfFdFallbackTotal = 0, mfNonMonotoneTotal = 0;
-  long                    mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;
+  long long               mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;
   int                     mfLastActiveNodes = 0;
+  void                    addMatrixFreeWork(const ladruno_mpm::MFStats &m);   // #1590: of one attempt, accepted or not
   bool                    tangentFull = TANGENT_FULL_DEFAULT;   // WP-318: `mpm tangent`
   bool                    masscutUser;     // `mpm massCutoff` given: wins in both modes
   double                  ghostGamma;      // < 0 exclude (phase 1), else ghost spring factor γ
@@ -550,7 +554,9 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int         routeSConstants(ladruno_mpm::UPStep &u, std::string &err);
   void        routeSLoads(ladruno_mpm::UPStep &u);
  public:
-  double      pencilTimeStep(bool undrained, std::string &err);   // `criticalTimeStep drainedPencil`
+  // `criticalTimeStep drainedPencil`. asked: the command asks, and gets no answer from a tangent that did not come
+  // back (#1578); route S asks for its own step limit, and must be able to take the first step after a restore
+  double      pencilTimeStep(bool undrained, std::string &err, bool asked = false);
   const std::vector<double> &gridPressure(void) const { return lastGridP; }
  private:
   struct PSup;
@@ -619,7 +625,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    seamNextTag(void);
   int    prepareStep(double h, std::string &err);
   int    createElements(std::string &err);
-  int    relinkElements(std::string &err, bool say = true);   // say = false: the host goes away, no warning
+  int    relinkElements(std::string &err);
   void   removeHostSPs(void);
   void   retireNode(long ext);
   void   teardownModeA(void);
@@ -627,6 +633,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // prepareStep and the analysis: a stamp that reads the same although the Domain changed is raised once more
   void   freshDomainStamp(int analysisStamp);
   bool   restoredSinceStep = false;         // #1512: recvSelf ran since the last call of freshDomainStamp
+  bool   noStepSinceRestore = false;        // #1578: ... and no step is complete since then (a failed one is none)
   // #1510: the mode-A debug hooks make particle elements and grid nodes. An assembled host keeps them for its next
   // step. A matrix-free host has none, and `save` refuses it with some: for the time of one hook this object
   // lends it copies of its materials, and then puts back everything the hook touched
@@ -696,6 +703,10 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int  restoreCount = 0;                // WP-301 (round 4): restoreProbe
   int  restoreReleased = -1;            // WP-301 (round 4): restoreProbe
   bool restoreRefusedFlag = false;      // WP-301 round 5: a restore failed after it began to write
+  void linkRestored(void);                  // #1578
+  bool stressNotBack(const NDMaterial *m) const;                    // #1578
+  bool stressCorrected(const NDMaterial *m) const;                  // #1578: LadrunoHS -implex
+  bool tangentNotBack(const NDMaterial *m) const;                   // #1578: every material but the elastic ones
   int  recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker, bool &began);
   // WP-232k (D9, D10, D13)
   struct StageReg { int matTag; bool intPath; };

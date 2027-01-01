@@ -898,10 +898,8 @@ Truss::sendSelf(int commitTag, Channel &theChannel)
   int matDbTag = theMaterial->getDbTag();
   
   data(12) = useInitialDisp ? 1.0 : -1.0;
-  if (useInitialDisp && initialDisp != 0) {
-    for (int i=0; i<dimension; i++) {
-      data[9+i] = initialDisp[i];
-    }
+  for (int i=0; i<dimension; i++) {
+    data[9+i] = (useInitialDisp && initialDisp != 0) ? initialDisp[i] : 0.0;   // Ladruno #1505: the Vector is static, it had those of another element
   }
 
   // NOTE: we do have to ensure that the material has a database

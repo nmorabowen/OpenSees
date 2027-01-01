@@ -61,21 +61,20 @@ Run:  py -3.12 -m pytest tests/test_ladruno_up_element_analytic.py -x -q
 (the worktree dist/bin opensees.pyd is CPython 3.12 — plain `python` is 3.11
 and will not import it).
 """
-import os
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir
+
 # --------------------------------------------------------------------------
 # bootstrap: THIS worktree's engine (evict any boot-.pth preloaded stale pyd)
 # --------------------------------------------------------------------------
-_DIST = str(Path(__file__).resolve().parents[1] / "dist" / "bin")
-if not os.path.isfile(os.path.join(_DIST, "opensees.pyd")):
-    pytest.skip(f"worktree engine not built: {_DIST}", allow_module_level=True)
+_DIST = engine_dir()
+if _DIST is None:
+    pytest.skip(NOT_BUILT, allow_module_level=True)
 
-from _engine import bind_worktree_engine  # noqa: E402
 ops = bind_worktree_engine(_DIST)
 
 pytestmark = [pytest.mark.zone_b]

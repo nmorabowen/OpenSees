@@ -46,6 +46,8 @@
 #include <Information.h>
 #include <ElementResponse.h>
 #include <LadrunoResponseTokens.h>   // Ladruno — shared recorder-token aliases
+#include <LadrunoAddedNodeMass.h>       // Ladruno #1648
+#include <LadrunoMassScalingEnergy.h>   // Ladruno #1648
 #include <classTags.h>
 #include <OPS_Globals.h>
 #include <math.h>
@@ -205,8 +207,13 @@ void LadrunoRigidBody::setDomain(Domain* theDomain)
   this->allocateZeroReturns();
 
   // CoM + total mass + body-frame inertia (ADR 58 D3), and zero the slaves'
-  // nodal mass so it is not double-counted once condensed onto the CoM node
-  if (this->resolveCentroidAndMass() != 0)   // warns on failure
+  // nodal mass so it is not double-counted once condensed onto the CoM node.
+  // Ladruno #1648: the body gets the bare masses. What a lumped mass scaling added stays on the slaves until its next set-up
+  Ladruno::AddedNodeMass *const added = Ladruno::MassScalingEnergyRegistry::instance().nodalMass(theDomain);
+  if (added != 0) added->hide();
+  const int massOk = this->resolveCentroidAndMass();   // warns on failure
+  if (added != 0) added->show();                       // Ladruno #1648
+  if (massOk != 0)
     return;
 
   if (this->createInternalNode(theDomain) < 0) return;
@@ -387,12 +394,16 @@ void LadrunoRigidBody::teardown(Domain* theDomain)
   // restore the slaves' captured nodal mass — fetch by tag (theSlaves may dangle
   // during a Domain wipe; a tag lookup returns 0 if the node is already gone)
   if (slaveMass0 != 0) {
+    // Ladruno #1648: these are bare masses, and the mass that a lumped mass scaling has on the nodes comes on top
+    Ladruno::AddedNodeMass *const added = Ladruno::MassScalingEnergyRegistry::instance().nodalMass(theDomain);
+    if (added != 0) added->hide();
     for (int i = 0; i < nSlave; i++) {
       if (slaveMass0[i] != 0) {
         Node* sn = theDomain->getNode(slaveTags(i));
         if (sn != 0) sn->setMass(*slaveMass0[i]);
       }
     }
+    if (added != 0) added->show();                     // Ladruno #1648
   }
   if (theIntNode != 0) {
     Node* n = theDomain->removeNode(intNodeTag);

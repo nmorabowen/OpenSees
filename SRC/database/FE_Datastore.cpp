@@ -39,6 +39,8 @@
 #include <Domain.h>
 #include <OPS_Globals.h>
 #include <ID.h>
+#include <LadrunoAddedNodeMass.h>        // Ladruno #1648
+#include <LadrunoMassScalingEnergy.h>    // Ladruno #1648
 
 int FE_Datastore::lastDbTag(0);
 
@@ -120,7 +122,13 @@ FE_Datastore::commitState(int commitTag)
   // invoke sendSelf on the domain object with this as an arg
   int res = 0;
   if (theDomain != 0) {
+    // Ladruno #1648: a database holds the node masses without the part that a lumped mass scaling added. The file cannot say what was added
+    Ladruno::AddedNodeMass *const added = Ladruno::MassScalingEnergyRegistry::instance().nodalMass(theDomain);
+    if (added != 0)
+      added->hide();
     res = theDomain->sendSelf(commitTag, *this);
+    if (added != 0)                       // Ladruno #1648: also after a save that failed
+      added->show();
     if (res < 0) {
       opserr << "FE_Datastore::commitState - domain failed to sendSelf\n";
       return res;
@@ -128,7 +136,8 @@ FE_Datastore::commitState(int commitTag)
     ID maxlastDbTag(1);
     maxlastDbTag(0) = lastDbTag;
     if (this->sendID(0,0,maxlastDbTag) < 0) {
-      opserr << "FE_Datastore::commitState - failed to get max lastDbTag data from database - problems may ariise\n";
+      opserr << "FE_Datastore::commitState - failed to store the max lastDbTag\n";   // Ladruno #1505
+      return -1;                         // Ladruno #1505: a save without it is not whole
     }
   }
   
@@ -150,9 +159,14 @@ FE_Datastore::restoreState(int commitTag)
     ID maxlastDbTag(1);
     if (this->recvID(0,0,maxlastDbTag) < 0) {
       opserr << "FE_Datastore::restoreState - failed to get max lastDbTag data from database - problems may ariise\n";
+      this->lastTagLost();                // Ladruno #1577
     } else
-      lastDbTag = maxlastDbTag(0);
+      this->tagInUse(maxlastDbTag(0));    // Ladruno #1577: never down
 
+    // Ladruno #1648: the run that is there goes on with its added mass, also after a restore that failed. A new set-up takes it off again
+    Ladruno::AddedNodeMass *const added = Ladruno::MassScalingEnergyRegistry::instance().nodalMass(theDomain);
+    if (added != 0)
+      added->putBack();
   }
     
   return res;

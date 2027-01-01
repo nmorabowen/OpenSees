@@ -1704,7 +1704,7 @@ Node::recvSelf(int cTag, Channel &theChannel,
       // recv the committed disp
       if (theChannel.recvVector(dbTag1, cTag, *commitDisp) < 0) {
 	opserr << "Node::recvSelf - failed to receive Disp data\n";
-	return res;
+	return -1;      // Ladruno #1505: res is not negative here
       }
 
       // set the trial quantities equal to committed
@@ -1716,6 +1716,11 @@ Node::recvSelf(int cTag, Channel &theChannel,
       commitDisp->Zero();
       trialDisp->Zero();
     }
+
+    // Ladruno #1541. A restore in place finds a node with a state: what the save does not hold was zero then and must not stay
+    if (disp != 0)
+      for (int i=2*numberDOF; i<4*numberDOF; i++)
+	disp[i] = 0.0;              // the increments of a trial that was not committed
       
     
     if (data(3) == 0) {
@@ -1732,6 +1737,9 @@ Node::recvSelf(int cTag, Channel &theChannel,
       // set the trial quantity
       for (int i=0; i<numberDOF; i++)
 	vel[i] = vel[i+numberDOF];  // set trial equal committed
+    } else if (commitVel != 0) {    // Ladruno #1541
+      commitVel->Zero();
+      trialVel->Zero();
     }
 
     if (data(4) == 0) {
@@ -1748,6 +1756,9 @@ Node::recvSelf(int cTag, Channel &theChannel,
       // set the trial values
       for (int i=0; i<numberDOF; i++)
 	accel[i] = accel[i+numberDOF];  // set trial equal committed
+    } else if (commitAccel != 0) {  // Ladruno #1541
+      commitAccel->Zero();
+      trialAccel->Zero();
     }
 
     if (data(5) == 0) {
@@ -1763,7 +1774,8 @@ Node::recvSelf(int cTag, Channel &theChannel,
 	opserr << "Node::recvSelf() - failed to receive Mass data\n";
 	return -6;
       }
-    }            
+    } else if (mass != 0)           // Ladruno #1541
+      mass->Zero();
     
     if (data(12) == 0) {
       // create a matrix for R
@@ -1778,7 +1790,7 @@ Node::recvSelf(int cTag, Channel &theChannel,
       // now recv the R matrix
       if (theChannel.recvMatrix(dbTag2, cTag, *R) < 0) {
 	opserr << "Node::recvSelf() - failed to receive R data\n";
-	return res;
+	return -1;      // Ladruno #1505: res is not negative here
       }
     }
 
@@ -1794,9 +1806,10 @@ Node::recvSelf(int cTag, Channel &theChannel,
       }
       if (theChannel.recvVector(dbTag4, cTag, *unbalLoad) < 0) {
 	opserr << "Node::recvSelf() - failed to receive Load data\n";
-	return res;
+	return -1;      // Ladruno #1505: res is not negative here
       }
-    }        
+    } else if (unbalLoad != 0)      // Ladruno #1541
+      unbalLoad->Zero();
 
 
   index = -1;

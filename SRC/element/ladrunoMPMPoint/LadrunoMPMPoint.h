@@ -68,8 +68,8 @@
 // (its force is in the residual), also in what `reactions -rayleigh` and `eleResponse` report, and so
 // do the small kinematics and the initial matrix.
 //
-// The element overrides no threading opt-in: it stays off every WP-107 / WP-192
-// path (its scratch is static, shared by size).
+// Threads: since WP-260f the element answers the update and form opt-ins with its material's
+// flags, one-phase bodies only (its scratch is one per thread); its commit stays serial.
 
 #ifndef LadrunoMPMPoint_h
 #define LadrunoMPMPoint_h

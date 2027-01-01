@@ -32,6 +32,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from _tcl_exe import tcl_exe
 from _testbed import ops
 from _testbed.rsa_tower import build_tower, spectrum
 
@@ -410,9 +411,9 @@ def test_c_non_positive_eigenvalue_is_refused():
 
 # --------------------------------------------------------------------------- Tcl
 def test_classic_tcl_bridge(tmp_path):
-    exe = ROOT / 'dist' / 'bin' / 'OpenSees.exe'
-    if not exe.exists():
-        pytest.skip('dist/bin/OpenSees.exe not built')
+    exe = tcl_exe()
+    if exe is None:
+        pytest.skip('classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)')
     lines = ['model basic -ndm 2 -ndf 3',
              'node 1 0 0', 'fix 1 1 1 1', 'node 2 0 3', 'mass 2 2.0 0 0',
              'node 3 0 6', 'mass 3 1.0 0 0', 'geomTransf Linear 1',
@@ -432,10 +433,13 @@ def test_classic_tcl_bridge(tmp_path):
              'set out [open res.txt w]',
              'puts $out [dict get $r reactions]', 'puts $out [dict get $r ele:c1]',
              'puts $out [dict get $r inertia:top]', 'puts $out $bad',
-             'puts $out [string equal $r $r2]', 'close $out']
+             # key by key: the dict's order of keys is not part of the answer, and it can differ between two calls
+             'set same [string equal [lsort [dict keys $r]] [lsort [dict keys $r2]]]',
+             'dict for {k v} $r { if {![string equal $v [dict get $r2 $k]]} { set same 0 } }',
+             'puts $out $same', 'close $out']
     (tmp_path / 'deck.tcl').write_text('\n'.join(lines) + '\n')
     env = dict(os.environ, LADRUNO_OPENSEES_QUIET='1')
-    subprocess.run([str(exe), 'deck.tcl'], cwd=tmp_path, env=env, check=True,
+    subprocess.run([exe, 'deck.tcl'], cwd=tmp_path, env=env, check=True,
                    stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     lines = (tmp_path / 'res.txt').read_text().split('\n')
     got = [np.array(l.split(), float) for l in lines[:3]]

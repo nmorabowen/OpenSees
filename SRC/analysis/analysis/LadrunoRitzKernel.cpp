@@ -43,6 +43,7 @@
 #include <NodalLoadIter.h>
 #include <ElementalLoadIter.h>
 #include <OPS_Globals.h>
+#include <LadrunoUnsymmetricTangent.h>   // Ladruno #1652
 #include <cmath>
 #include <map>
 #include <set>
@@ -762,6 +763,20 @@ LadrunoRitzKernel::run(const std::vector<Vector>& F,
     // ---- factor K ----------------------------------------------------------
     if (formTangent() < 0)
         return -1;
+
+    // Ladruno #1652: rayleighRitz takes the symmetric part of the reduced K and
+    // gives M-orthonormal vectors, which the modes of an unsymmetric K are not
+    if (Ladruno::unsymmetricTangentSeen()) {
+        if (m_soe->getStrictSymmetry()) {
+            m_err = "`geomTransf PDelta -fullTangent` makes the stiffness UNSYMMETRIC and "
+                    "-strictSymmetry is set on the system: refused";
+            return -1;
+        }
+        opserr << "WARNING ritzVectors and residualModes take the stiffness for symmetric, but "
+                  "`geomTransf PDelta -fullTangent` makes it UNSYMMETRIC: the vectors and their periods are "
+                  "off, and a Ritz value can lie below the eigenvalue. Use `eigen -fullGenLapack` for modes, "
+                  "or leave the option out.\n";
+    }
 
     // x = K^-1 b for every b; the first batch is checked: the solves must
     // actually be K^-1 b (catches an SOE that cannot hold K - a diagonal /

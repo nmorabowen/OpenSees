@@ -142,6 +142,8 @@ extern "C" int         OPS_ResetInputNoBuilder(ClientData clientData, Tcl_Interp
 
 // analysis model
 #include <AnalysisModel.h>
+#include <LadrunoRestored.h>   // Ladruno #1540
+#include <LadrunoMassScalingEnergy.h>   // Ladruno #1648
 
 // convergence tests
 #include <CTestNormUnbalance.h>
@@ -1332,6 +1334,14 @@ TclCommand_ladrunoStaggeredAnalyze(ClientData clientData, Tcl_Interp *interp, in
 }
 
 
+// Ladruno #1540: for the `restore` command (TclDatabaseCommands.cpp), which does not see the objects of the analysis
+void
+ladrunoTclAfterRestore(bool failed)
+{
+  ladrunoAfterRestore(failed, theDomain, theStaticAnalysis, theTransientAnalysis, theSOE, theAnalysisModel, numEigen);
+}
+
+
 // Ladruno WP-168: the classic-Tcl Ladruno_registerCommands hook. Included here,
 // after every bridge the command table names is declared or defined.
 #include "LadrunoCommandsClassicTcl.h"   // Ladruno WP-168
@@ -2061,6 +2071,7 @@ wipeAnalysis(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
       theTransientAnalysis->clearAll();
       delete theTransientAnalysis;  
   }
+  Ladruno::MassScalingEnergyRegistry::instance().endMassScaling();   // Ladruno #1648: a transient integrator that lost its analysis to `analysis Static` is not deleted above
 
   // NOTE : DON'T do the above on theVariableTimeStepAnalysis
   // as it and theTransientAnalysis are one in the same
@@ -2942,6 +2953,8 @@ printA(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
       }
       currentArg++;
   }
+  if (ladrunoNotSetUp("printA", theSOE, theAnalysisModel))   // Ladruno #1540
+    return TCL_ERROR;
   if (theSOE != 0) {
     if (theStaticIntegrator != 0)
       theStaticIntegrator->formTangent();
@@ -3057,6 +3070,8 @@ printB(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
       }
       currentArg++;
   }
+  if (ladrunoNotSetUp("printB", theSOE, theAnalysisModel))   // Ladruno #1540
+    return TCL_ERROR;
   if (theSOE != 0) {
     if (theStaticIntegrator != 0)
       theStaticIntegrator->formUnbalance();
@@ -6770,6 +6785,8 @@ specifyIntegrator(ClientData clientData, Tcl_Interp *interp, int argc,
   TransientIntegrator *prevTI = theTransientIntegrator;
 
   int res = ladrunoSpecifyIntegratorImpl(clientData, interp, argc, argv);
+  if (theTransientIntegrator != 0 && theTransientIntegrator != prevTI && theTransientAnalysis == 0)
+    Ladruno::MassScalingEnergyRegistry::instance().endMassScaling();   // Ladruno #1648: no analysis has the old integrator, so nobody deletes it
 
   bool created = (theStaticIntegrator != 0 && theStaticIntegrator != prevSI) ||
                  (theTransientIntegrator != 0 && theTransientIntegrator != prevTI);
@@ -9322,8 +9339,10 @@ setNodeVel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
       vel(dof) = value;
       theNode->setTrialVel(vel);
     }
-    if (commit)
+    if (commit) {
       theNode->commitState();
+      theDomain.ladrunoStateChanged();   // Ladruno #1540
+    }
 	
     return TCL_OK;
 }
@@ -9374,8 +9393,10 @@ setNodeDisp(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv
       vel(dof) = value;
       theNode->setTrialDisp(vel);
     }
-    if (commit)
+    if (commit) {
       theNode->commitState();
+      theDomain.ladrunoStateChanged();   // Ladruno #1540
+    }
 
     return TCL_OK;
 }
@@ -9426,8 +9447,10 @@ setNodeAccel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
       vel(dof) = value;
       theNode->setTrialAccel(vel);
     }
-    if (commit)
+    if (commit) {
       theNode->commitState();
+      theDomain.ladrunoStateChanged();   // Ladruno #1540
+    }
 	
     return TCL_OK;
 }
@@ -11172,10 +11195,14 @@ getParamValue(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **ar
   }
 
   Parameter *theEle = theDomain.getParameter(paramTag);
+  if (theEle == 0) {   // Ladruno #1630: e.g. after a restore, a database holds no Parameters
+    opserr << "WARNING getParamValue -- parameter " << paramTag << " is not found\n";
+    return TCL_ERROR;
+  }
 
-  char buffer[40];
+  char buffer[400];   // Ladruno #1630: the largest double has 309 digits before the point
 
-  sprintf(buffer, "%35.20f", theEle->getValue());
+  snprintf(buffer, sizeof(buffer), "%35.20f", theEle->getValue());
   Tcl_SetResult(interp, buffer, TCL_VOLATILE);
 
   return TCL_OK;

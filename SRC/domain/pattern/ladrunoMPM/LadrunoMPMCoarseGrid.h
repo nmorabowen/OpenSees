@@ -32,14 +32,17 @@
 // Coarse space: the multilinear functions of the nodes with even indices (cell size 2h), one per free
 // component, plus the displacement increments of the last accepted steps. A parent node that is not in
 // the step's node set (air) is left out and the other weights rescaled; a fixed parent counts as zero.
-// Any set of columns gives a valid preconditioner, so odd cell counts, B-spline folds and the ghost
-// layer need no special case.
+// Any set of columns gives a valid projection P^T K P, so odd cell counts, B-spline folds and the ghost
+// layer need no special case. The folded matrix is not one, and can be singular where P^T K P is not:
+// factor() then refuses it and the caller sets up without folding.
 //
 // Coarse matrix: P^T K P is summed particle by particle with the same linearized stress update the
-// matrix-free product uses (the caller's kernel), F-bar's corner coupling included, so it is the
-// projection of the product to round-off and may be unsymmetric. Particles are binned by the coarse
-// cell they start in and the bins are coloured: bins of one colour touch disjoint rows, and the sum
-// in every entry has one fixed order, so the matrix is bit-identical at every thread count.
+// matrix-free product uses (the caller's kernel), F-bar's corner coupling included, so it may be
+// unsymmetric. Unfolded it is the projection of the product to round-off; folded (foldBox, the
+// setting in use) it keeps the 3^nd-point stencil. Particles are binned by the coarse cell they
+// start in and the bins are coloured: bins of one colour touch disjoint rows and disjoint fine nodes
+// (the node blocks), and the sum in every entry has one fixed order, so both are bit-identical at
+// every thread count.
 
 #ifndef LadrunoMPMCoarseGrid_h
 #define LadrunoMPMCoarseGrid_h
@@ -77,19 +80,22 @@ class MFCoarse {
  public:
   int nCoarse() const { return nC; }                   // grid unknowns of the coarse space
   int nIncrements() const { return kX; }
+  long nonzeros() const { return (long)row.size(); }   // of the grid part
   const std::vector<double> &increment(int q) const { return X[q]; }
 
   // Once per step: the coarse functions, the bins and their colours, the matrix pattern.
-  // loop(n, fn(lo, hi, block)) is the caller's threaded loop.
-  void setup(const Grid &g, const std::vector<long> &ext, const MFElementView &v, int N)
+  // loop(n, fn(lo, hi, block)) is the caller's threaded loop. fold = false keeps the exact P^T K P.
+  template <class Loop>
+  void setup(const Grid &g, const std::vector<long> &ext, const MFElementView &v, int N, bool fold, const Loop &loop)
   {
-    nd = v.nd; nAct = v.nAct; kX = 0; X.clear(); patternNew = true;
-    int cn[3] = {1, 1, 1};
+    nd = v.nd; nAct = v.nAct; kX = 0; X.clear(); patternNew = true; folded = fold;
+    cn[0] = cn[1] = cn[2] = 1;
     const int c0 = half(-g.ghost);
     for (int d = 0; d < nd; d++) cn[d] = half(g.n[d] + g.ghost + 1) - c0 + 1;
     const long nLat = (long)cn[0] * cn[1] * cn[2];
     // coarse nodes in ascending order, and every fine node's coarse box
-    std::vector<int> latNode((size_t)nLat, -1), lo((size_t)nAct * 3, 0), hi((size_t)nAct * 3, 0);
+    latNode.assign((size_t)nLat, -1);
+    std::vector<int> lo((size_t)nAct * 3, 0), hi((size_t)nAct * 3, 0);
     cIjk.clear(); cDof.clear(); cFree.clear(); nC = 0;
     for (int i = 0; i < nAct; i++) {
       int ijk[3];
@@ -126,31 +132,72 @@ class MFCoarse {
       for (size_t q = 0; q < np; q++) pWgt.push_back(1.0 / (double)np);
       pPtr[i + 1] = (int)pIdx.size();
     }
-    // bins: particles by the first coarse node of their box; span = the widest box
+    // every particle's box of coarse nodes. One that reaches over three planes in a direction is folded: the
+    // outer plane it leans on least is left out (addParticle), and one without a node before any other
     std::vector<int> pLo((size_t)N * 3, 0), pExt((size_t)N * 3, 1);
-    span = 1;
+    pBox.assign((size_t)N * 3, 0); pDrop.assign((size_t)N * 3, 0);
+    std::vector<int> pNear((size_t)N, 0), pFar((size_t)N, 0);   // its fine nodes, counted from the box's first plane
     const int nc = 1 << nd;
-    for (int p = 0; p < N; p++) {
-      int a[3] = {0, 0, 0}, b[3] = {0, 0, 0};
-      bool first = true;
-      auto grow = [&](int loc) {
+    loop(N, [&](long pa, long pb, int) {
+      for (int p = (int)pa; p < (int)pb; p++) {
+        int a[3] = {0, 0, 0}, b[3] = {0, 0, 0};
+        bool first = true;
+        auto grow = [&](int loc) {
+          for (int d = 0; d < nd; d++) {
+            const int l = lo[3 * (size_t)loc + d], h = hi[3 * (size_t)loc + d];
+            a[d] = first ? l : std::min(a[d], l);
+            b[d] = first ? h : std::max(b[d], h);
+          }
+          first = false;
+        };
+        for (int k = v.pOff[p]; k < v.pOff[p + 1]; k++) grow(v.pLoc[k]);
+        if (v.isAvg(p)) for (int q = 0; q < nc; q++) grow(v.corner[v.cornerOff[p] + q]);
         for (int d = 0; d < nd; d++) {
-          const int l = lo[3 * (size_t)loc + d], h = hi[3 * (size_t)loc + d];
-          a[d] = first ? l : std::min(a[d], l);
-          b[d] = first ? h : std::max(b[d], h);
+          pBox[3 * (size_t)p + d] = pLo[3 * (size_t)p + d] = a[d];
+          pExt[3 * (size_t)p + d] = b[d] - a[d] + 1;
+          if (!fold || b[d] - a[d] != 2) continue;
+          // how much of the gradients each outer plane takes; a held component of a fine node takes nothing
+          double low = 0.0, high = 0.0;
+          for (int k = v.pOff[p]; k < v.pOff[p + 1]; k++) {
+            const int i = v.pLoc[k];
+            double w = 0.0;
+            int nf = 0;
+            for (int c = 0; c < nd; c++) {
+              w += std::fabs(v.pdW[(size_t)k * nd + c]);
+              if (!v.isFixed[nd * i + c]) nf++;
+            }
+            w *= nf;
+            for (int q = pPtr[i]; q < pPtr[i + 1]; q++) {
+              const int at = cIjk[(size_t)nd * pIdx[q] + d];
+              if (at == a[d]) low += pWgt[q] * w;
+              if (at == b[d]) high += pWgt[q] * w;
+            }
+          }
+          pDrop[3 * (size_t)p + d] = (low < high) ? -1 : 1;
+          pExt[3 * (size_t)p + d] = 2;
+          if (low < high) pLo[3 * (size_t)p + d]++;
         }
-        first = false;
-      };
-      for (int k = v.pOff[p]; k < v.pOff[p + 1]; k++) grow(v.pLoc[k]);
-      if (v.isAvg(p)) for (int q = 0; q < nc; q++) grow(v.corner[v.cornerOff[p] + q]);
-      for (int d = 0; d < nd; d++) {
-        pLo[3 * (size_t)p + d] = a[d];
-        pExt[3 * (size_t)p + d] = b[d] - a[d] + 1;
-        span = std::max(span, b[d] - a[d] + 1);
+        for (int k = v.pOff[p]; k < v.pOff[p + 1]; k++)
+          for (int d = 0; d < nd; d++) {
+            const int at = lo[3 * (size_t)v.pLoc[k] + d] + hi[3 * (size_t)v.pLoc[k] + d] - 2 * pLo[3 * (size_t)p + d];
+            pNear[p] = std::min(pNear[p], at);
+            pFar[p] = std::max(pFar[p], at);
+          }
       }
+    });
+    // bins: particles by the first coarse node of their box; span = the widest box
+    span = 1; box = 1;
+    for (size_t q = 0; q < pExt.size(); q++) {
+      span = std::max(span, pExt[q]);
+      box = std::max(box, pExt[q] + (pDrop[q] != 0 ? 1 : 0));
     }
+    // bins of one colour are `apart` coarse nodes from each other. The rows of the matrix need the span; the node
+    // blocks are summed on the fine nodes, and those still reach into a plane that was folded away
+    int nearest = 0, farthest = 0;
+    for (int p = 0; p < N; p++) { nearest = std::min(nearest, pNear[p]); farthest = std::max(farthest, pFar[p]); }
+    const int apart = std::max(span, (farthest - nearest) / 2 + 1);
     mLoc = 1; wAdj = 1; int nCol = 1;
-    for (int d = 0; d < nd; d++) { mLoc *= span; wAdj *= 2 * span - 1; nCol *= span; }
+    for (int d = 0; d < nd; d++) { mLoc *= span; wAdj *= 2 * span - 1; nCol *= apart; }
     std::vector<int> latCnt((size_t)nLat + 1, 0), pKey((size_t)N);
     for (int p = 0; p < N; p++) {
       const int *a = &pLo[3 * (size_t)p];
@@ -162,7 +209,7 @@ class MFCoarse {
     for (long key = 0; key < nLat; key++) {
       if (latCnt[(size_t)key + 1] == 0) continue;
       const int x = (int)(key % cn[0]), y = (int)((key / cn[0]) % cn[1]), z = (int)(key / ((long)cn[0] * cn[1]));
-      byColor[(size_t)((x % span) + span * ((y % span) + span * (nd == 3 ? z % span : 0)))].push_back((int)key);
+      byColor[(size_t)((x % apart) + apart * ((y % apart) + apart * (nd == 3 ? z % apart : 0)))].push_back((int)key);
     }
     std::vector<int> binOf((size_t)nLat, -1);
     binBase.clear(); binPtr.assign(1, 0);
@@ -212,6 +259,16 @@ class MFCoarse {
         }
       }
     }
+    // a function that folding left without any particle would be a zero column: taken out, it counts as zero in P
+    std::vector<char> held((size_t)nAct, 0), had(cFree.size(), 0);
+    for (int k = 0; k < v.pOff[N]; k++) held[(size_t)v.pLoc[k]] = 1;
+    for (int i = 0; i < nAct; i++)
+      if (held[i]) for (int q = pPtr[i]; q < pPtr[i + 1]; q++) had[(size_t)pIdx[q]] = 1;
+    for (size_t I = 0; I < cFree.size(); I++) {
+      if (!had[I] || adj[I * wAdj + wAdj / 2]) continue;
+      for (int a = 0; a < nd; a++) cDof[nd * I + a] = -1;
+      cFree[I] = 0;
+    }
     // equations by nested dissection of the lattice, for a factor with little fill
     std::vector<int> order(cFree.size());
     for (size_t I = 0; I < order.size(); I++) order[I] = (int)I;
@@ -229,7 +286,7 @@ class MFCoarse {
       std::vector<std::pair<int, int>> nb;               // (first equation, adjacency offset)
       for (int o = 0; o < wAdj; o++) {
         if (!adj[(size_t)J * wAdj + o]) continue;
-        const int I = neighbour(J, o, cn, latNode);
+        const int I = neighbour(J, o);
         for (int a = nd - 1, f = -1; a >= 0; a--)
           if ((f = std::max(f, cDof[nd * I + a])) >= 0 && a == 0) nb.emplace_back(f - cFree[I] + 1, o);
       }
@@ -237,7 +294,7 @@ class MFCoarse {
       std::vector<int> r;
       for (const std::pair<int, int> &q : nb) {
         adjRow[(size_t)J * wAdj + q.second] = (int)r.size();
-        for (int a = 0; a < cFree[neighbour(J, q.second, cn, latNode)]; a++) r.push_back(q.first + a);
+        for (int a = 0; a < cFree[neighbour(J, q.second)]; a++) r.push_back(q.first + a);
       }
       for (int a = 0; a < nd; a++) {
         if (cDof[nd * J + a] < 0) continue;
@@ -328,8 +385,18 @@ class MFCoarse {
 
   // Factor the grid part and eliminate it from the increments' few equations, where a pivot that is
   // round-off (an increment the grid functions already contain) is dropped. False = do not use it.
+  // Folding can cancel all gradients of a loose piece next to a gap. Its row is then round-off, which the known
+  // solution below cannot show, as its right side comes from the same row. Unfolded, a small row is a node with
+  // little material, and sound.
   bool factor(MFCoarseSolver &s)
   {
+    double least = 1e300, most = 0.0;
+    for (int j = 0; folded && j < nC; j++) {
+      const double a = std::fabs(entry(j, j));
+      least = std::min(least, a);
+      most = std::max(most, a);
+    }
+    if (folded && !(least > 1.0e-14 * most)) return false;
     if (nC == 0 || !s.factor(nC, ptr, row, val, patternNew)) return false;
     patternNew = false;
     std::vector<double> w((size_t)nC), b((size_t)nC, 0.0);   // a known solution shows a singular matrix
@@ -411,10 +478,12 @@ class MFCoarse {
   }
 
  private:
-  int nd = 0, nAct = 0, nC = 0, kX = 0, span = 1, mLoc = 1, wAdj = 1;
-  bool patternNew = true;
+  int nd = 0, nAct = 0, nC = 0, kX = 0, span = 1, box = 1, mLoc = 1, wAdj = 1, cn[3] = {1, 1, 1};
+  bool patternNew = true, folded = false;
   const char *fixedMask = nullptr;
-  std::vector<int> cIjk, cDof, cFree;                      // coarse nodes: lattice position, unknowns
+  std::vector<int> latNode, cIjk, cDof, cFree;             // coarse nodes by lattice position; theirs, their unknowns
+  std::vector<int> pBox;                                   // a particle's first coarse node before folding,
+  std::vector<signed char> pDrop;                          // and the plane left out: -1 first, 1 last, 0 none
   std::vector<int> pPtr, pIdx;                             // fine node -> parents
   std::vector<double> pWgt;
   std::vector<int> binBase, binPtr, binP, binNode, colorPtr;
@@ -424,7 +493,7 @@ class MFCoarse {
   std::vector<std::vector<double>> X;
   std::vector<double> rhs, sol;
 
-  struct Scratch { std::vector<double> G, g; std::vector<int> pos, list; };
+  struct Scratch { std::vector<double> D, G, g; std::vector<char> on; std::vector<int> list; };
 
   static int half(int i) { return (i >= 0) ? i / 2 : -((1 - i) / 2); }   // floor(i / 2)
   // order[a, b): halves first, then the separator, as wide as the couplings reach
@@ -466,7 +535,7 @@ class MFCoarse {
     for (int d = nd - 1; d >= 0; d--) o = o * w + (cIjk[nd * J + d] - cIjk[nd * I + d] + span - 1);
     return o;
   }
-  int neighbour(int J, int o, const int cn[3], const std::vector<int> &latNode) const
+  int neighbour(int J, int o) const
   {
     const int w = 2 * span - 1;
     int q[3] = {0, 0, 0};
@@ -493,6 +562,55 @@ class MFCoarse {
       }
   }
 
+  // Folding. A coarse function reaches the particle through nodes one fine cell beyond its own, so a particle near
+  // a coarse plane sees three planes a direction, the outermost with little weight. Kept, they turn the 3^nd-point
+  // stencil into a 5^nd-point one, and a factor costs six times as much (#1500). The value on that plane is
+  // extrapolated from the two others instead, u2 = 2 u1 - u0, which is exact for linear fields, for the rows as for
+  // the columns: a symmetric tangent stays symmetric. What it gives up: the matrix is no longer P^T K P. Next to a
+  // fixed face the linear fields that are zero on it stay exact; next to the air, where a plane has no node, only
+  // constants do; near nodes fixed inside the body (a footing) the extrapolation does not know that they are held.
+  void foldBox(int p, int nBox, bool avg, Scratch &w) const
+  {
+    const signed char *drop = &pDrop[3 * (size_t)p];
+    const int *pb = &pBox[3 * (size_t)p], stride[3] = {1, box, box * box};
+    auto isNode = [&](int l) {
+      const int q[3] = {l % box, (l / box) % box, l / (box * box)};
+      return latNode[(size_t)(pb[0] + q[0] + (long)cn[0] * (pb[1] + q[1] + (long)cn[1] * (pb[2] + q[2])))] >= 0;
+    };
+    auto add = [&](int from, int to, double f) {
+      w.on[to] = 1;
+      for (int h = 0; h < (avg ? 18 : 9); h++) w.D[(size_t)h * nBox + to] += f * w.D[(size_t)h * nBox + from];
+    };
+    for (int d = 0; d < nd; d++) {
+      if (drop[d] == 0) continue;
+      const int out = drop[d] > 0 ? 2 : 0, in = (1 - out) * stride[d];
+      for (int l = 0; l < nBox; l++) {
+        if (!w.on[l] || (l / stride[d]) % box != out) continue;
+        w.on[l] = 0;
+        const bool mid = isNode(l + in), far = isNode(l + 2 * in);
+        if (mid && far) { add(l, l + in, 2.0); add(l, l + 2 * in, -1.0); }
+        else if (mid) add(l, l + in, 1.0);
+        else if (far) add(l, l + 2 * in, 1.0);
+        else {                                             // equal shares to the nodes of the box that is left
+          std::vector<int> left;
+          for (int q = 0; q < nBox; q++) {
+            bool keep = true;
+            for (int c = 0; c < nd; c++) {
+              const int at = (q / stride[c]) % box;
+              keep = keep && (drop[c] == 0 ? at < 2 : at != (drop[c] > 0 ? 2 : 0));
+            }
+            if (keep && inLattice(pb, q) && isNode(q)) left.push_back(q);
+          }
+          for (int q : left) add(l, q, 1.0 / (double)left.size());
+        }
+      }
+    }
+  }
+  bool inLattice(const int *pb, int l) const
+  {
+    return pb[0] + l % box < cn[0] && pb[1] + (l / box) % box < cn[1] && pb[2] + l / (box * box) < cn[2];
+  }
+
   template <class Kernel>
   void addParticle(const MFElementView &v, int p, int b, const Kernel &kernel, int M, double *A,
                    double *blk, Scratch &w) const
@@ -501,23 +619,25 @@ class MFCoarse {
     const bool avg = v.isAvg(p);
     const int *base = &binBase[3 * (size_t)b];
     const double *Fi = &v.Fi[(size_t)nn * p];
-    std::vector<int> &pos = w.pos, &list = w.list;
-    pos.assign((size_t)mLoc, -1);
+    std::vector<int> &list = w.list;
+    std::vector<char> &on = w.on;
     list.clear();
-    // gradients of the coarse functions, by component c, axis j and position in `list`:
-    // G at the particle, H at the cell centre (F-bar); the increments' L and Lhat
-    w.G.assign((size_t)19 * mLoc, 0.0);
-    double *G = w.G.data(), *H = G + 9 * (size_t)mLoc, *acc = H + 9 * (size_t)mLoc;
+    // gradients of the coarse functions, by component c and axis j: at the particle, at the cell centre
+    // (F-bar). First by position in the particle's box; the increments' L and Lhat
+    const int *pb = &pBox[3 * (size_t)p], nBox = box * box * (nd == 3 ? box : 1);
+    on.assign((size_t)nBox, 0);
+    w.D.assign((size_t)18 * nBox, 0.0);
+    double *DG = w.D.data(), *DH = DG + 9 * (size_t)nBox;
     double Lx[8][9] = {{0}}, Lhx[8][9] = {{0}};
     auto spread = [&](int loc, const double g[3][3], double *D, double (*Lq)[9]) {
       const char *fx = &v.isFixed[nd * loc];
       for (int q = pPtr[loc]; q < pPtr[loc + 1]; q++) {
         const int *ci = &cIjk[nd * pIdx[q]];
-        const int l = (ci[0] - base[0]) + span * ((ci[1] - base[1]) + (nd == 3 ? span * (ci[2] - base[2]) : 0));
-        if (pos[l] < 0) { pos[l] = (int)list.size(); list.push_back(l); }
+        const int l = (ci[0] - pb[0]) + box * ((ci[1] - pb[1]) + (nd == 3 ? box * (ci[2] - pb[2]) : 0));
+        on[l] = 1;
         for (int c = 0; c < nd; c++) {
           if (fx[c]) continue;
-          for (int j = 0; j < nd; j++) D[(size_t)(3 * c + j) * mLoc + pos[l]] += pWgt[q] * g[c][j];
+          for (int j = 0; j < nd; j++) D[(size_t)(3 * c + j) * nBox + l] += pWgt[q] * g[c][j];
         }
       }
       for (int x = 0; x < k; x++)
@@ -539,7 +659,7 @@ class MFCoarse {
           g[c][j] = s;
         }
       }
-      spread(v.pLoc[e], g, G, Lx);
+      spread(v.pLoc[e], g, DG, Lx);
     }
     if (avg)
       for (int q = 0; q < nc; q++) {
@@ -547,8 +667,24 @@ class MFCoarse {
         double g[3][3];
         for (int c = 0; c < nd; c++)
           for (int j = 0; j < nd; j++) g[c][j] = v.cornerG[(size_t)ci * nd + j];
-        spread(v.corner[ci], g, H, Lhx);
+        spread(v.corner[ci], g, DH, Lhx);
       }
+    foldBox(p, nBox, avg, w);
+    for (int l = 0; l < nBox; l++) {                       // and then by position in `list`, a list of the bin's
+      const int q[3] = {l % box, (l / box) % box, l / (box * box)};
+      if (on[l]) list.push_back(pb[0] + q[0] - base[0] + span * (pb[1] + q[1] - base[1] + span * (pb[2] + q[2] - base[2])));
+    }
+    w.G.resize((size_t)19 * mLoc);
+    double *G = w.G.data(), *H = G + 9 * (size_t)mLoc, *acc = H + 9 * (size_t)mLoc;
+    for (int l = 0, e = 0; l < nBox; l++) {
+      if (!on[l]) continue;
+      for (int c = 0; c < nd; c++)
+        for (int j = 3 * c; j < 3 * c + nd; j++) {
+          G[(size_t)j * mLoc + e] = DG[(size_t)j * nBox + l];
+          H[(size_t)j * mLoc + e] = DH[(size_t)j * nBox + l];
+        }
+      e++;
+    }
     // the linearized stress update on the unit gradients: node stress S and corner stress T
     const int nIn = avg ? 2 * nn : nn, nL = (int)list.size();
     const double vol = v.vol[p];

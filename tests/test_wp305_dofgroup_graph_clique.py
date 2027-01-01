@@ -26,14 +26,14 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
+from _engine import NOT_BUILT, engine_dir
+
 pytestmark = pytest.mark.zone_a
 
-REPO = Path(__file__).resolve().parent.parent
-BIN_DIR = Path(os.environ.get("LADRUNO_BIN", REPO / "dist" / "bin"))
+BIN_DIR = engine_dir()
 
 _SCRIPT = r"""
 import json, os, sys
@@ -89,8 +89,6 @@ print("JSON " + json.dumps(out))
 
 
 def _has(system: str) -> bool:
-    if not (BIN_DIR / "opensees.pyd").exists() and not list(BIN_DIR.glob("opensees*.so")):
-        return False
     probe = (
         "import opensees as ops\n"
         "ops.model('basic','-ndm',1,'-ndf',1)\n"
@@ -101,13 +99,12 @@ def _has(system: str) -> bool:
 
 def _child(script: str, extra_env: dict[str, str], check: bool = True):
     env = dict(os.environ)
-    env["LADRUNO_BIN"] = str(BIN_DIR)
     pp = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = f"{BIN_DIR}{os.pathsep}{pp}" if pp else str(BIN_DIR)
+    env["PYTHONPATH"] = f"{BIN_DIR}{os.pathsep}{pp}" if pp else BIN_DIR
     env.update(extra_env)
-    prefix = f"import sys\nsys.path.insert(0, {str(BIN_DIR)!r})\n"
+    prefix = f"import sys\nsys.path.insert(0, {BIN_DIR!r})\n"
     proc = subprocess.run(
-        [sys.executable, "-c", prefix + script],
+        [sys.executable, "-S", "-c", prefix + script],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         env=env, timeout=120,
     )
@@ -132,6 +129,8 @@ _SYSTEMS = ["UmfPack", "Pardiso"]
 @pytest.mark.parametrize("system", _SYSTEMS)
 @pytest.mark.parametrize("handler", ["Penalty", "Lagrange"])
 def test_nodal_block_has_pattern_slots(handler, system, bulk):
+    if BIN_DIR is None:
+        pytest.skip(NOT_BUILT)
     if not _has(system):
         pytest.skip(f"engine at {BIN_DIR} has no `system {system}`")
     res, log = _run(handler, system, bulk)

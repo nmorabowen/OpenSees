@@ -73,6 +73,10 @@ class MPIDiagonalSOE : public LinearSOE
     int setChannels(int nChannels, Channel **theC);
 
     int setAnalysisModel(AnalysisModel &theModel);
+    // Ladruno (#1161): wire theModel when system MPIDiagonal is re-issued in a
+    // running analysis (DirectIntegrationAnalysis/StaticAnalysis::setLinearSOE
+    // calls virtual LinearSOE::setLinks, not setAnalysisModel).
+    int setLinks(AnalysisModel &theAnalysisModel) { return this->setAnalysisModel(theAnalysisModel); }
 
     
     void intersections(ID& arrayA, ID& arrayB, int sizeA, int sizeB, int* numShared, int* sharedDOFs);

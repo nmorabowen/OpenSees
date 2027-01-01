@@ -146,6 +146,8 @@ def _run(tmp_path, name, deck):
     (d / "m.tcl").write_text(deck)
     p = subprocess.run([TCL_EXE, "m.tcl"], cwd=d, capture_output=True, text=True, timeout=300)
     out = p.stdout + p.stderr
+    if "FEAST requires the MKL Extended" in out:           # the stub of FeastEigenSolver::solve
+        pytest.skip("FEAST requires MKL, and this build has none")
     assert p.returncode == 0, out
     return d, out
 

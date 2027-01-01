@@ -68,6 +68,7 @@ class EigenSOE : public MovableObject
      EigenSolver *theSolver;
      
   private:     
+     bool ladrunoToldSymmetric = false;   // Ladruno #1652: the warning of solve() came once
      
 };
 

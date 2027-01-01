@@ -130,28 +130,25 @@ the wrapper was 3e-3 from itself and 2e-3 from the native law. To compare two ru
 
 ## On a building
 
-A wall building with 21,234 shells and 36,305 nodes: gravity, then 24 push steps, static or as a slow transient ramp, `dc874e361`,
-1 thread (the later `de416349a` changes `-shearRetention` only, which this model does not use). Largest difference of any displacement of any node at the worst step, over the largest movement in that step. The
+A wall building with 21,234 shells and 36,305 nodes: gravity, then 24 push steps, static or as a slow transient ramp with Rayleigh damping on `betaKc`, `0997e3845`,
+1 thread. Largest difference of any displacement of any node at the worst step, over the largest movement in that step. The
 limits are the owner's: 1e-6 with linear drilling, and with `-drillingNL` twice what the wrapper shows against itself.
 
 | Drilling | Push | wrapper against itself, load x (1 + 1e-10) | native against wrapper | Limit | |
 |---|---|---|---|---|---|
-| linear | static | 2.9e-10 | 8.0e-9 | 1e-6 | met |
-| linear | ramp | 3.6e-6 | 2.6e-6 | 1e-6 | **missed** in 5 steps of 24 |
-| `-drillingNL` | static | 7.1e-10 | 2.0e-7 | 1.4e-9 | **missed** in 8 steps of 24 |
-| `-drillingNL` | ramp | 4.8e-9 | 1.00e-8 | 9.6e-9 | **missed** at step 1 |
+| linear | static | 1.1e-9 | 1.0e-7 | 1e-6 | met |
+| linear | ramp | 9.3e-7 | 9.3e-7 | 1e-6 | met |
+| `-drillingNL` | static | 7.7e-10 | 6.1e-9 | 1.5e-9 | **missed** in 5 steps of 24 |
+| `-drillingNL` | ramp | 1.2e-6 | 1.2e-7 | 2.4e-6 | met |
 
-The owner [accepted the three misses][owner] on 2026-12-27. The largest difference is 0.002 mm in a
-movement of about 1 m. Their causes:
+- **The miss that is left is small:** 2.4e-6 mm at most. The limit in that row is twice the scatter of the wrapper, which is now next to nothing.
+- **In the ramps the wrapper sets the difference.** In the first 16 steps the two laws agree to 2e-8. After that two wrapper runs whose loads differ by 1e-10 are up to 1.2e-6 apart, and the native law is closer to one of them than they are to each other.
 
-- *Linear, ramp:* the wrapper. From step 18 on, three wrapper runs with loads that differ by 1e-8 or less are 2.6e-6 to 3.6e-6
-  apart. The native law is 1.3e-6 to 3.6e-6 from them, and repeats itself within 2.3e-10.
-- *`-drillingNL`, static:* the rule for a principal stress of zero. Without it the difference is 8.3e-10. It comes in at step 21 and
-  fades after it.
-- *`-drillingNL`, ramp:* not the rule, the value is the same without it. The tolerance of the wrapper's inner loop, 1e-8, has this
-  size.
+**These runs replace those of `dc874e361`** (repeated in WP-260i, 2026-12-28). There three rows missed their limits (differences of 2.6e-6, 2.0e-7 and 1.00e-8), and the owner [accepted the three misses][owner] on 2026-12-27. That build has #1498: with linear
+drilling a `-noeas` shell formed part of its drilling term with the Jacobian of the shell that ran before it. Both laws ran the same faulty building, so they were compared fairly, but not on the right one: its first period was
+1.926 s instead of 1.984 s. #1570 fixes that, and changes `-drillingNL` for other reasons. The times below are from before #1570; they use `-drillingNL`, which #1498 does not reach.
 
-With 16 threads two wrapper runs of the ramp were 5.7e-7 apart in one job and 1.8e-8 in another. Two native runs were within 1.8e-9.
+On builds before #1570, with 16 threads, two wrapper runs of the ramp were 5.7e-7 apart in one job and 1.8e-8 in another. Two native runs were within 1.8e-9.
 
 ## Speed
 

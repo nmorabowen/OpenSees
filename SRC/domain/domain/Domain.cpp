@@ -1218,6 +1218,8 @@ Domain::clearAll(void) {
   currentGeoTag = 0;
   lastGeoSendTag = -1;
   lastChannel = 0;
+  ladrunoStateTags.clear();    // Ladruno #1540
+  ladrunoPartOfSave = false;   // Ladruno #1541
 
   // rest the flag to be as initial
   hasDomainChangedFlag = false;
@@ -2311,6 +2313,8 @@ Domain::record(bool fromAnalysis)
 int
 Domain::commit(void)
 {
+    ladrunoStateTags.clear();   // Ladruno #1540: also when the commit is refused or is one of the contact augmentation
+
     // Ladruno (ADR-310 P4b): pre-commit topology & volume check for -principal AEM faces.
     // Runs before nodes or elements commit so a refused volume leaves the model unchanged.
     // Inline no-op while the model does not change and no -principal face exists.
@@ -2462,6 +2466,7 @@ Domain::commit(void)
 int
 Domain::revertToLastCommit(void)
 {
+    ladrunoStateTags.clear();     // Ladruno #1540: a step that failed can leave its trace in the integrator
     ladrunoSetTimeStands(true);   // Ladruno WP-260r: see ladrunoAtCommittedState; before the element reverts
     // 
     // first invoke revertToLastCommit  on all nodes and elements in the domain
@@ -2497,6 +2502,7 @@ Domain::revertToLastCommit(void)
 int
 Domain::revertToStart(void)
 {
+    ladrunoStateTags.clear();    // Ladruno #1540
     m_loadConstActive = false;   // Ladruno WP-209
     // 
     // first invoke revertToLastCommit  on all nodes and 
@@ -3635,6 +3641,13 @@ Domain::buildNodeGraph(Graph *theNodeGraph)
 int 
 Domain::sendSelf(int cTag, Channel &theChannel)
 {
+  // Ladruno #1541
+  if (ladrunoPartOfSave && theChannel.isDatastore() == 1) {
+    opserr << "ERROR Domain::sendSelf - save " << cTag << " refused: the last restore failed, and the model holds only a part of what was"
+              " saved. Restore a save, or wipe and build the model again\n";
+    return -1;
+  }
+
   // update the commitTag and currentGeoTag
   commitTag = cTag;
 
@@ -3650,7 +3663,9 @@ Domain::sendSelf(int cTag, Channel &theChannel)
   numMPs = theMPs->getNumComponents();  
   numEQs = theEQs->getNumComponents();  
   numLPs = theLoadPatterns->getNumComponents();
-  numParam = theParameters->getNumComponents();
+  // Ladruno #1252: a database holds no Parameters. None came back from one: an ElementParameter sends its name through sendMsg, which a
+  // FileDatastore does not have, and all of them send under one database tag; the other kinds send nothing, or under a wrong number
+  numParam = (theChannel.isDatastore() == 1) ? 0 : theParameters->getNumComponents();
 
   // Ladruno (ADR-78 P2): 17 -> 19. Slot 17 carries the packed size of the contact
   // engine's DEFINITIONS Vector (0 = no engine / nothing declared), slot 18 its
@@ -3664,7 +3679,14 @@ Domain::sendSelf(int cTag, Channel &theChannel)
     dbContact = theChannel.getDbTag();
 
   ID domainData(19);
-  domainData(0) = currentGeoTag;
+  // Ladruno #1541. In a database the lists of the components go with every save, under its number, and slot 0 says so: it holds -1 - stamp.
+  // Stored once under the stamp, as before, they were overwritten when a stamp came twice: a restore sets it back, and the next change
+  // makes one that another save has used. A build before #1541 finds no list under that slot and refuses the save.
+  const bool toDatabase = (theChannel.isDatastore() == 1);
+  // They have the negative of their database tag: a list of an older build, under a stamp equal to this number, stays what it is.
+  const int listTag = toDatabase ? commitTag : currentGeoTag;
+  const int listKey = toDatabase ? -1 : 1;
+  domainData(0) = toDatabase ? -1 - currentGeoTag : currentGeoTag;
   domainData(1) = numNod;
   domainData(2) = numEle;
   domainData(3) = numSPs;
@@ -3733,7 +3755,10 @@ Domain::sendSelf(int cTag, Channel &theChannel)
   }
   */
 
-  if (lastChannel != theChannel.getTag() || lastGeoSendTag != currentGeoTag) {
+  if (lastChannel != theChannel.getTag())
+    ladrunoStateTags.clear();   // Ladruno #1540: they are numbers of another database
+
+  if (toDatabase || lastChannel != theChannel.getTag() || lastGeoSendTag != currentGeoTag) {
 
     lastChannel = theChannel.getTag();
     
@@ -3767,7 +3792,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
       }    
 
       // now send the ID
-      if (theChannel.sendID(dbNod, currentGeoTag, nodeData) < 0) {
+      if (theChannel.sendID(listKey*dbNod, listTag, nodeData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the node ID\n";
 	return -2;
       }
@@ -3797,7 +3822,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
       }
 
       // now send the ID
-      if (theChannel.sendID(dbEle, currentGeoTag, elementData) < 0) {
+      if (theChannel.sendID(listKey*dbEle, listTag, elementData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the element ID\n";
 	return -3;
       }
@@ -3826,7 +3851,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(dbSPs, currentGeoTag, spData) < 0) {
+      if (theChannel.sendID(listKey*dbSPs, listTag, spData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the SP_Constraint ID\n";
 	return -4;
       }
@@ -3855,7 +3880,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
             loc+=2;
         }    
         
-        if (theChannel.sendID(dbPCs, currentGeoTag, pData) < 0) {
+        if (theChannel.sendID(listKey*dbPCs, listTag, pData) < 0) {   // Ladruno #1541
             opserr << "Domain::send - channel failed to send the Pressure_Constraint ID\n";
             return -4;
         }
@@ -3884,7 +3909,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(dbMPs, currentGeoTag, mpData) < 0) {
+      if (theChannel.sendID(listKey*dbMPs, listTag, mpData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the MP_Constraint ID\n";
 	return -5;
       }
@@ -3913,7 +3938,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(dbEQs, currentGeoTag, eqData) < 0) {
+      if (theChannel.sendID(listKey*dbEQs, listTag, eqData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the EQ_Constraint ID\n";
 	return -5;
       }
@@ -3943,7 +3968,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(dbLPs, currentGeoTag, lpData) < 0) {
+      if (theChannel.sendID(listKey*dbLPs, listTag, lpData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the LoadPattern ID\n";
 	return -6;
       }    
@@ -3969,7 +3994,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
 	loc+=2;
       }    
 
-      if (theChannel.sendID(dbParam, currentGeoTag, paramData) < 0) {
+      if (theChannel.sendID(listKey*dbParam, listTag, paramData) < 0) {   // Ladruno #1541
 	opserr << "Domain::send - channel failed to send the Parameter ID\n";
 	return -7;
       }    
@@ -4063,7 +4088,7 @@ Domain::sendSelf(int cTag, Channel &theChannel)
   // send the parameters
   Parameter *theParam;
   ParameterIter &theParams = this->getParameters();
-  while ((theParam = theParams()) != 0) {
+  while (toDatabase == false && (theParam = theParams()) != 0) {   // Ladruno #1252
     if (theParam->sendSelf(commitTag, theChannel) < 0) {
       opserr << "Domain::send - Parameter with tag " << theParam->getTag() << " failed in sendSelf\n";
       return -12;
@@ -4080,7 +4105,23 @@ Domain::sendSelf(int cTag, Channel &theChannel)
   }
 
   // if get here we were successful
+  ladrunoStateTags.insert(commitTag);   // Ladruno #1540
   return commitTag;
+}
+
+
+// Ladruno #1541: does the Domain hold the components of the save? Parameters are not asked: a database holds none (#1252), and a restore in
+// place keeps the user's own.
+static bool
+ladrunoSameModel(Domain &theDomain, const ID &domainData, int listKey, int listTag, Channel &theChannel)
+{
+  return sameAsStored(theDomain.getNodes(), domainData(1), listKey*domainData(6), listTag, theChannel)
+    && sameAsStored(theDomain.getElements(), domainData(2), listKey*domainData(7), listTag, theChannel)
+    && sameAsStored(theDomain.getSPs(), domainData(3), listKey*domainData(8), listTag, theChannel)
+    && sameAsStored(theDomain.getPCs(), domainData(13), listKey*domainData(14), listTag, theChannel)
+    && sameAsStored(theDomain.getMPs(), domainData(4), listKey*domainData(9), listTag, theChannel)
+    && sameAsStored(theDomain.getEQs(), domainData(15), listKey*domainData(16), listTag, theChannel)
+    && sameAsStored(theDomain.getLoadPatterns(), domainData(5), listKey*domainData(10), listTag, theChannel);
 }
 
 
@@ -4128,12 +4169,24 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
   }
   */
 
-  if (currentGeoTag == 0 || lastChannel != theChannel.getTag() || domainData(0) != currentGeoTag) {
+  // Ladruno #1541: where the lists are (see sendSelf; a database of an older build has them under the stamp). One stamp can name two models
+  // there, so the lists are compared too before the live components receive in place.
+  int listTag = domainData(0);
+  int listKey = 1;
+  if (domainData(0) < 0) {
+    listTag = commitTag;
+    listKey = -1;
+    domainData(0) = -1 - domainData(0);
+  }
+
+  std::set<int> sameState;   // Ladruno #1540: the saves of this state, when the state that is there already is received
+
+  if (currentGeoTag == 0 || lastChannel != theChannel.getTag() || domainData(0) != currentGeoTag ||
+      (theChannel.isDatastore() == 1 && !ladrunoSameModel(*this, domainData, listKey, listTag, theChannel))) {
 
     lastChannel = theChannel.getTag();
     
-    // set the currrentGeoTag
-    int geoTag = domainData(0);
+    int geoTag = listTag;      // Ladruno #1541
 
     int i, loc;
     int numEle, numNod, numSPs, numPCs, numMPs, numEQs, numLPs;
@@ -4171,7 +4224,10 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     }
 
     // clear out the all the components in the current domain
+    ladrunoRestored = 2;   // Ladruno #1540
     this->clearAll();
+    this->domainChange();  // Ladruno #1540: if the rest fails, no analysis takes the part that is here for the model it has set up
+    ladrunoPartOfSave = ladrunoRestoreBegun = true;   // Ladruno #1541: until the end of this method
 
     currentTime = domainTime(0);
     committedTime = currentTime;
@@ -4190,7 +4246,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
       ID nodeData(2*numNod);
 
       // now receive the ID about the nodes, class tag and dbTags
-      if (theChannel.recvID(dbNod, geoTag, nodeData) < 0) {
+      if (theChannel.recvID(listKey*dbNod, geoTag, nodeData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the node ID\n";
 	return -2;
       }
@@ -4236,7 +4292,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numEle != 0) {
       ID eleData(2*numEle);
 
-      if (theChannel.recvID(dbEle, geoTag, eleData) < 0) {
+      if (theChannel.recvID(listKey*dbEle, geoTag, eleData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the Ele ID\n";
 	return -2;
       }
@@ -4276,7 +4332,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numSPs != 0) {
       ID spData(2*numSPs);
 
-      if (theChannel.recvID(dbSPs, geoTag, spData) < 0) {
+      if (theChannel.recvID(listKey*dbSPs, geoTag, spData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the SP_Constraints ID\n";
 	return -2;
       }
@@ -4317,7 +4373,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numPCs != 0) {
       ID pData(2*numPCs);
 
-      if (theChannel.recvID(dbPCs, geoTag, pData) < 0) {
+      if (theChannel.recvID(listKey*dbPCs, geoTag, pData) < 0) {   // Ladruno #1541
           opserr << "Domain::recv - channel failed to recv the Pressure_Constraints ID\n";
           return -2;
       }
@@ -4358,7 +4414,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numMPs != 0) {
       ID mpData(2*numMPs);
 
-      if (theChannel.recvID(dbMPs, geoTag, mpData) < 0) {
+      if (theChannel.recvID(listKey*dbMPs, geoTag, mpData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the MP_Constraints ID\n";
 	return -2;
       }
@@ -4399,7 +4455,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numEQs != 0) {
       ID eqData(2*numEQs);
 
-      if (theChannel.recvID(dbEQs, geoTag, eqData) < 0) {
+      if (theChannel.recvID(listKey*dbEQs, geoTag, eqData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the EQ_Constraints ID\n";
 	return -2;
       }
@@ -4440,7 +4496,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     if (numLPs != 0) {
       ID lpData(2*numLPs);
       
-      if (theChannel.recvID(dbLPs, geoTag, lpData) < 0) {
+      if (theChannel.recvID(listKey*dbLPs, geoTag, lpData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the LoadPatterns ID\n";
 	return -2;
       }
@@ -4472,13 +4528,13 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     }
 
 
-    int numParameters = domainData(11);
+    int numParameters = (theChannel.isDatastore() == 1) ? 0 : domainData(11);   // Ladruno #1252: also when an older build wrote some
     int dbParameters = domainData(12);
 
     if (numParameters != 0) {
       ID paramData(2*numParameters);
       
-      if (theChannel.recvID(dbParameters, geoTag, paramData) < 0) {
+      if (theChannel.recvID(listKey*dbParameters, geoTag, paramData) < 0) {   // Ladruno #1541
 	opserr << "Domain::recv - channel failed to recv the Parameters ID\n";
 	return -2;
       }
@@ -4522,6 +4578,14 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
     // in this block .. we have the components they just have to recv themselves again
     
+    // Ladruno #1540: a restore of the state that is there changes nothing for an analysis. A LoadPattern can still make it 2.
+    if (ladrunoStateTags.count(cTag) != 0)
+      sameState.swap(ladrunoStateTags);
+    else if (ladrunoRestored == 0)
+      ladrunoRestored = 1;
+    ladrunoStateTags.clear();   // until the end of this method, like the next one
+    ladrunoPartOfSave = ladrunoRestoreBegun = true;   // Ladruno #1541
+
     Node *theNode;
     NodeIter &theNodes = this->getNodes();
     while ((theNode = theNodes()) != 0) {
@@ -4588,7 +4652,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
     Parameter *theParam;
     ParameterIter &theParams = this->getParameters();
-    while ((theParam = theParams()) != 0) {
+    while (theChannel.isDatastore() != 1 && (theParam = theParams()) != 0) {   // Ladruno #1252
       if (theParam->recvSelf(commitTag, theChannel, theBroker) < 0) {
 	opserr << "Domain::recv - Parameter with tag" << theParam->getTag() << " failed in recvSelf";
 	return -12;
@@ -4612,11 +4676,15 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
         opserr << "Domain::recv - the contact engine failed in recvSelf\n";
         return -13;
       }
-    }
+    } else if (theContactDomain != 0 && theChannel.isDatastore() == 1)
+      theContactDomain->recvSelf(commitTag, theChannel, 0, 0);   // Ladruno #1541: warns if contact was defined after the save
   }
 
   // now set the domains lastGeoSendTag and currentDomainChangedFlag
   lastGeoSendTag = currentGeoTag;
+  sameState.insert(cTag);
+  ladrunoStateTags.swap(sameState);   // Ladruno #1540
+  ladrunoPartOfSave = ladrunoRestoreBegun = false;   // Ladruno #1541
 
   // if get here we were successful
   return 0;

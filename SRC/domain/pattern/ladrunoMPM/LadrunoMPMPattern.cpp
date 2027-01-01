@@ -58,6 +58,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>              // WP-282 (G04): std::strcmp in setParameter
 #include <filesystem>
@@ -375,7 +376,7 @@ LadrunoMPMPattern::~LadrunoMPMPattern()
   // host relinks first, so its elements leave the Domain before their nodes do.
   if (elementsRestored) {
     std::string err;
-    relinkElements(err, false);
+    relinkElements(err);
   }
   teardownModeA();
   link->host = 0;        // an element that outlives us is an orphan, never a dangling caller
@@ -532,12 +533,21 @@ LadrunoMPMPattern::sendSelf(int commitTag, Channel &theChannel)
               " holds particle elements; database save refused\n";
     return -1;
   }
+  if (elementsRestored) {                           // #1578: linkRestored could not link them
+    std::string err;
+    if (relinkElements(err) < 0) {
+      opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- " << err.c_str() << ": save " << commitTag
+             << " refused\n";
+      return -1;
+    }
+  }
   if (!modeF && eles.empty() && eng.P.size() > 0) {
     opserr << "ERROR LadrunoMPMPattern " << this->getTag()
            << " -- database save in mode A needs the particle elements: save after the first"
               " `mpm analyze` step (interface §6). Mode F saves before its first step too.\n";
     return -1;
   }
+  if (restoredSinceStep && !modeF) warnOldBackStress();   // the new pack has version 11: no later restore says it
   const int N = modeF ? eng.P.size() : 0;
   if (modeF && (int)mats.size() != N) {
     opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- internal: " << (int)mats.size()
@@ -638,11 +648,31 @@ LadrunoMPMPattern::releaseOwnMaterials(void)
 bool
 LadrunoMPMPattern::materialsComplete(void) const
 {
-  if (!hostSendsMaterials()) return true;           // WP-303: a matrix-free host holds them too
   if ((int)mats.size() != eng.P.size()) return false;
   for (size_t p = 0; p < mats.size(); p++)
     if (mats[p] == 0) return false;
   return true;
+}
+
+// #1578. A restored mode-A host has its particle elements in the Domain and the materials with them. They are
+// linked as soon as both sides are there, so no command between the restore and the next step sees a host without
+// materials. Domain::recvSelf makes the elements before the load patterns: a Domain made anew hands itself over in
+// addLoadPattern (setDomain), a live one is there when recvSelfBody ends. A failure leaves elementsRestored set, so
+// every command that needs the elements refuses with the same reason.
+void
+LadrunoMPMPattern::linkRestored(void)
+{
+  if (!elementsRestored || this->getDomain() == 0) return;
+  std::string err;
+  if (relinkElements(err) < 0)
+    opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- " << err.c_str() << "\n";
+}
+
+void
+LadrunoMPMPattern::setDomain(Domain *theDomain)
+{
+  this->LoadPattern::setDomain(theDomain);
+  linkRestored();
 }
 
 // WP-301 round 5: a restore that fails BEFORE it writes anything leaves the host as it was; one
@@ -684,6 +714,7 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
   }
   began = true;
   restoredSinceStep = true;                  // #1512: the Domain's stamp went back to the saved number
+  noStepSinceRestore = true;                 // #1578
   restoreReleased = releaseOwnMaterials();   // WP-301 (Q1): a restore without `wipe`
   restoreCount++;                            // WP-301 (round 4): restoreProbe
   this->setTag(hdr(0));
@@ -782,6 +813,7 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
     this->setTimeSeries(0);            // #1539: the saved host had none; a live one got it after the save
   }
   closeOutput();          // the writer is not restored: re-issue `mpm output` (D4, both modes)
+  linkRestored();         // #1578: a live Domain; one made anew comes with setDomain
   return 0;
 }
 
@@ -840,7 +872,7 @@ LadrunoMPMPattern::setParameter(const char **argv, int argc, Parameter &param)
   }
   int res = -1;
   for (NDMaterial *m : mats)
-    if (m->setParameter(argv, argc, param) >= 0) res = 0;
+    if (m != 0 && m->setParameter(argv, argc, param) >= 0) res = 0;
   if (res >= 0) {
     std::vector<std::string> args;                 // WP-301 round 5: kept for rebindParameters
     for (int i = 0; i < argc; i++) args.push_back(argv[i] != 0 ? argv[i] : "");
@@ -1482,8 +1514,9 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
           }
           cells[p] = c;
         }
-        // ... and on a stage walk or a parameter update (they reset pencilDt), and at least
-        // every 100 steps (review of record)
+        // ... and after a stage walk or the first step after a restore (they reset pencilDt), and at least
+        // every 100 steps (review of record). Not after `updateParameter` of a material parameter: the
+        // materials answer it themselves, and nothing here hears of it (#1615)
         if (pencilDt < 0.0 || cells != pencilCell || pencilAge >= 100) {
           pencilAge = 0;
           std::string perr;
@@ -1620,6 +1653,8 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
       break;
     }
     stepped = true;
+    if (noStepSinceRestore) pencilDt = -1.0;                  // route S: that limit came from the elastic tangent
+    noStepSinceRestore = false;                               // #1578
     // ---- 8. Domain::commit: committed time, commit tag, recorders ----------
     { OPS_PROFILE_SCOPE("commit");
       if (dom->commit() < 0) {
@@ -1739,6 +1774,35 @@ LadrunoMPMPattern::debugTrialStateless(int p, double scale, std::vector<double> 
     }
   out = {sDiff / std::max(sNorm, 1e-12), dDiff / std::max(dNorm, 1e-12)};
   return 0;
+}
+
+// #1590: the work counters count work done, so every attempt goes through here once, whatever became of it. What
+// describes the accepted step (its active nodes, its coarse space) is recorded where the step is accepted.
+void
+LadrunoMPMPattern::addMatrixFreeWork(const ladruno_mpm::MFStats &m)
+{
+  auto us = [](double s) { return std::llround(s * 1e6); };
+  mfNewtonTotal         += m.newtonIters;
+  mfKrylovTotal         += m.krylovIters;
+  mfResEvalsTotal       += m.resEvals;
+  mfMatVecsTotal        += m.matVecs;
+  mfFdFallbackTotal     += m.fdFallbackSteps;
+  mfNonMonotoneTotal    += m.nonMonotoneSteps;
+  mfWallP2GUs           += us(m.wallP2GS);
+  mfWallResUs           += us(m.wallResS);
+  mfWallMatVecUs        += us(m.wallMatVecS);
+  mfCoarseBuildsTotal   += m.coarseBuilds;              // WP-1483
+  mfCoarseFallbackTotal += m.coarseFallbacks;
+  mfWallCoarseUs        += us(m.wallCoarseBuildS + m.wallCoarseFactorS + m.wallCoarseSolveS);
+  if (m.coarseCheck > mfCoarseCheck) mfCoarseCheck = m.coarseCheck;
+}
+
+// #1590: the end of the line of a failed attempt, cut or given up
+static void
+printLostWork(const ladruno_mpm::MFStats &m, double seconds)
+{
+  opserr << ". Work lost: " << m.newtonIters << " Newton iterations, " << m.krylovIters << " Krylov iterations, "
+         << seconds << " s\n";
 }
 
 int
@@ -1933,9 +1997,13 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       ops_TheActiveElement = 0;
       adapter->trialFail = -1;
       eng.lastMatFail = -1;
+      const auto tTry = std::chrono::steady_clock::now();
       const int res = eng.advanceMatrixFree(hActual, lamNow, *adapter, cfgRun, mfIn, mfStats, err);
+      const double secTry = std::chrono::duration<double>(std::chrono::steady_clock::now() - tTry).count();
+      addMatrixFreeWork(mfStats);              // #1590: before any branch, so a failed attempt counts too
       // R2-8(e): deterministic lowest failing particle index across all thread counts
-      if (eng.lastMatFail >= 0) adapter->trialFail = eng.lastMatFail;
+      // (#1590: not the adapter's own record, which keeps a refusal that the line search got over)
+      adapter->trialFail = eng.lastMatFail;
 
       if (res == -3) {
         dom->revertToLastCommit();
@@ -1953,41 +2021,34 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       if (res < 0) {
         { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278
           dom->revertToLastCommit(); }
+        if (adapter->trialFail >= 0) err += " (" + refuserText(adapter->trialFail) + ")";
         if (cuts < maxCutCount) {
           cuts++;
           nRetries++;
           hStep /= cutFactor;
+          // From "-- the step failed" to "(cut k of n)" the words are those of analyzeImplicit (the prefix is not):
+          // other programs read them, so change both or none
+          opserr << "mpm analyze (matrixFree) -- the step failed before commit at t = " << t0
+                 << "; retried with dt = " << hStep << " (cut " << cuts << " of " << maxCutCount << "): " << err.c_str();
+          printLostWork(mfStats, secTry);
           continue;
         }
-        if (adapter->trialFail >= 0) err += " (" + refuserText(adapter->trialFail) + ")";
         opserr << "ERROR mpm analyze (matrixFree) -- step failed at t = " << t1 << ": "
-               << err.c_str() << "\n";
+               << err.c_str();
+        printLostWork(mfStats, secTry);
         rc = -1;
         break;
       }
 
       // Accepted sub-step: update host counters, condForce, Domain::commit, output
       stepped = true;
+      noStepSinceRestore = false;                             // #1578
       nAccepted++;
       nG2P++;
       epochSteps++;
       dtLog.push_back(hActual);
-      mfNewtonTotal      += mfStats.newtonIters;
-      mfKrylovTotal      += mfStats.krylovIters;
-      mfResEvalsTotal    += mfStats.resEvals;
-      mfMatVecsTotal     += mfStats.matVecs;
-      mfFdFallbackTotal  += mfStats.fdFallbackSteps;
-      mfNonMonotoneTotal += mfStats.nonMonotoneSteps;
-      mfWallP2GUs        += (long)std::llround(mfStats.wallP2GS * 1e6);
-      mfWallResUs        += (long)std::llround(mfStats.wallResS * 1e6);
-      mfWallMatVecUs     += (long)std::llround(mfStats.wallMatVecS * 1e6);
       mfLastActiveNodes = mfStats.nActiveNodes;
-      mfCoarseBuildsTotal   += mfStats.coarseBuilds;       // WP-1483
-      mfCoarseFallbackTotal += mfStats.coarseFallbacks;
       mfCoarseDofs = mfStats.coarseDofs;
-      mfWallCoarseUs += (long)std::llround((mfStats.wallCoarseBuildS + mfStats.wallCoarseFactorS +
-                                            mfStats.wallCoarseSolveS) * 1e6);
-      if (mfStats.coarseCheck > mfCoarseCheck) mfCoarseCheck = mfStats.coarseCheck;
 
       for (size_t gi = 0; gi < gridVels.size(); gi++) {
         gridVels[gi].force.assign(nd, 0.0);

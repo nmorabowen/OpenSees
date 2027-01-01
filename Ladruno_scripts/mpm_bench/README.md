@@ -71,7 +71,7 @@ what is recorded), `ladrunoThreads` read back, `OMP/MKL_NUM_THREADS`, N, steps, 
   bspline2 elastic 10^5 F at 8; 3D gimp elastic 10^4 A at 1. 3 repeats, no deep run. A row
   regresses when median T falls by more than max(10 %, 2 x baseline spread). Exit 0 / 1 / 2.
   The orchestrator records `baseline_nmb.json` with `--record` (not committed here).
-- **esmeralda.** `sbatch --exclude=node1,node2,node12,node13 --mem-per-cpu=4G --exclusive ...`,
+- **esmeralda.** `sbatch --exclude=gpu01,gpu02 --mem-per-cpu=4G --exclusive ...`,
   `OMP_PROC_BIND=close OMP_PLACES=cores`, runs from a fresh clone given as an argument and refuses
   `~/ladruno_build_test/OpenSees`; `--affinity none`; machine and `lscpu` saved with the results.
   Mode A is nmb-only (as the pre-registration's matrix).
