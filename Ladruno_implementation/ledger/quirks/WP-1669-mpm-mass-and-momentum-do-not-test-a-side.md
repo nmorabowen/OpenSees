@@ -12,6 +12,7 @@ date: 2027-01-01
 - **What finds it** (wrong against right, in a program outside the fork):
   - the spread of stress within one row of particles over the largest stress: 3e-3 to 9e-1 against 2e-9;
   - a block that slides through the side five times against the same block on a long grid: stress off by 0.2 to 0.9 against
-    1e-10;
+    1e-10. It sees a support that is cut at the side. It does not see a wrong period, because the block is shorter than the
+    ring;
   - one check against a closed form, so that an error shared by both programs shows.
 - **A lost F-bar corner** (the corner at node n that is not mapped to node 0) changes little but the spread: 2e-2 and more.

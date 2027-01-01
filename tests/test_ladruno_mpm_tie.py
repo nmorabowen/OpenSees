@@ -15,10 +15,11 @@ Mutants (-DLADRUNO_MUTATE_FAMILY=MPM -DLADRUNO_MUTATE_MODE=<name>) that the test
   | TIEPERIOD | node numbers modulo n + 1                                  | T1, T3, T6 to T9, T16, T17 on 4 cells, and |
   |           |                                                            | T2 with F-bar on one cell                  |
   | TIECORNER | the corner n of a cell is not mapped to node 0             | T1, T2, T3 and T9 with F-bar               |
-  | TIEONE    | on one cell only one of the two corners of a node counts   | the tangent; the explicit step with F-bar  |
+  | TIEONE    | on one cell only one of the two corners of a node counts   | the tangent; the assembled step with F-bar |
 
-TIEONE is not for T1 and T2: the matrix-free step uses none of the three places that it changes, and the explicit step one
-of them, only with 2 threads. The numbers of a level site see a wrong tie weakly, 6e-5 of the settlement of deck A with
+TIEONE is not for T1 and T2: the matrix-free step uses none of the three places that it changes. The explicit step uses one
+of them, only with 2 threads, and there T11 in test_ladruno_mpm_tie_io.py finds it; the site here does not change its volume.
+The block of T4 in that file does not see TIEPERIOD, because it is shorter than the ring. The numbers of a level site see a wrong tie weakly, 6e-5 of the settlement of deck A with
 TIEDROP; the spread of stress within a row is the sharp measure, 1e-2 there (T3). T15 to T17 are the independent numbers:
 soil that compacts for long, and two closed forms.
 

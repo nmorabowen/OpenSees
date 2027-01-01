@@ -451,7 +451,21 @@ FAMILIES = {
                           "BASESIGN": ["test_ladruno_mpm_base_acceleration.py"],
                           "BASELAMBDA": ["test_ladruno_mpm_base_acceleration.py"],
                           "BASESTART": ["test_ladruno_mpm_base_acceleration.py"],
-                          "BASENOFLUID": ["test_ladruno_mpm_base_acceleration.py"]},
+                          "BASENOFLUID": ["test_ladruno_mpm_base_acceleration.py"],
+                          # #1669: `mpm tie`. TIEDROP: no node beyond a tied side; TIEPERIOD: node numbers modulo
+                          # n + 1; TIECORNER: the F-bar corner at node n is not node 0; TIEONE: one of the two
+                          # corners that are one node on a single cell. Measured 2027-01-01 on gcc mutants of
+                          # a642e1395, module by PYTHONPATH, baseline @B@ passing:
+                          #   TIEDROP   @1@. Survivors: one cell (no node is dropped there), messages and packs.
+                          #   TIEPERIOD @2@. The block of T4 cannot see it: it is shorter than the ring, so one
+                          #     node more changes nothing. The level sites on 4 cells do.
+                          #   TIECORNER @3@: every F-bar row that compares numbers.
+                          #   TIEONE    @4@: only the tangent of the particle element and the threaded explicit
+                          #     step add over the corners; the matrix-free step (most rows) does not.
+                          "TIEDROP": ["test_ladruno_mpm_tie.py", "test_ladruno_mpm_tie_io.py"],
+                          "TIEPERIOD": ["test_ladruno_mpm_tie.py", "test_ladruno_mpm_tie_io.py"],
+                          "TIECORNER": ["test_ladruno_mpm_tie.py", "test_ladruno_mpm_tie_io.py"],
+                          "TIEONE": ["test_ladruno_mpm_tie.py", "test_ladruno_mpm_tie_io.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
@@ -558,7 +572,21 @@ FAMILIES = {
                                     "test_ladruno_mpm_base_acceleration::test_a4_",
                                     "test_ladruno_mpm_base_acceleration::test_a5_"],
                       "BASENOFLUID": ["test_ladruno_mpm_base_acceleration::test_a2_two_phase_",
-                                      "test_ladruno_mpm_base_acceleration::test_a8_"]},
+                                      "test_ladruno_mpm_base_acceleration::test_a8_"],
+                      # #1669
+                      "TIEDROP": ["test_ladruno_mpm_tie::test_t1_", "test_ladruno_mpm_tie::test_t3_",
+                                  "test_ladruno_mpm_tie::test_t8_", "test_ladruno_mpm_tie::test_t9_",
+                                  "test_ladruno_mpm_tie_io::test_t4_", "test_ladruno_mpm_tie_io::test_t10_a_sled_"],
+                      "TIEPERIOD": ["test_ladruno_mpm_tie::test_t1_", "test_ladruno_mpm_tie::test_t3_",
+                                    "test_ladruno_mpm_tie::test_t8_", "test_ladruno_mpm_tie::test_t9_",
+                                    "test_ladruno_mpm_tie_io::test_t10_a_sled_"],
+                      "TIECORNER": ["test_ladruno_mpm_tie::test_t2_the_numbers_of_the_reference_program[A-gimp-fbar]",
+                                    "test_ladruno_mpm_tie::test_t3_the_particles_of_one_row_are_alike[A-gimp-fbar]",
+                                    "test_ladruno_mpm_tie_io::test_t4_three_dimensions",
+                                    "test_ladruno_mpm_tie_io::test_t10_a_sled_"],
+                      "TIEONE": ["test_ladruno_mpm_tie::test_the_tangent_of_the_element_on_one_cell",
+                                 "test_ladruno_mpm_tie_io::test_t11_threads_give_the_same_bits[explicit]",
+                                 "test_ladruno_mpm_tie_io::test_t11_threads_on_a_column_in_three_dimensions[explicit]"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.38, "NORMALFLIP": 0.52, "NOFRICTION": 0.48,
                       "RSTFRESH": 0.46, "RSTNOTALLY": 0.23, "RSTNOROWS": 0.29,   # whole file, see paths_by_mode
@@ -573,7 +601,9 @@ FAMILIES = {
                       "OLDNORMAL": 0.59, "NOFALLBACK": 0.15,   # WP-319: measured, see paths_by_mode
                       "HELDNOISE": 0.62,   # WP-319 (N17): measured, see paths_by_mode
                       # #1639: measured, see paths_by_mode
-                      "BASESIGN": 0.36, "BASELAMBDA": 0.05, "BASESTART": 0.29, "BASENOFLUID": 0.05},
+                      "BASESIGN": 0.36, "BASELAMBDA": 0.05, "BASESTART": 0.29, "BASENOFLUID": 0.05,
+                      # #1669: measured, see paths_by_mode
+                      "TIEDROP": 0.52, "TIEPERIOD": 0.34, "TIECORNER": 0.16, "TIEONE": 0.07},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
