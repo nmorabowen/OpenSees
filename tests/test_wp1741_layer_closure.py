@@ -199,6 +199,26 @@ def test_a_wild_trial_leaves_nothing_behind(wrapper, options, unit):
     assert worst < 1e-3
 
 
+@pytest.mark.parametrize('unit', UNITS)
+@pytest.mark.parametrize('wrapper', ['PlaneStress', 'PlateFiber', 'BeamFiber'])
+def test_a_committed_layer_gives_the_same_stress_again(wrapper, unit):
+    """A restored model asks each layer once more for the strain of the last step. The stress has to belong to
+    the strain across that was kept, not to the one before a last correction. With LadrunoJ2, because
+    ASDConcrete3D and J2Plasticity themselves give another stress after a commit."""
+    u, n = UNITS[unit], {'PlaneStress': 3, 'PlateFiber': 5, 'BeamFiber': 3}[wrapper]
+    worst = 0.0
+    for seed in range(20):
+        rng = random.Random(f'again {wrapper} {seed}')
+        _begin()
+        ops.nDMaterial('LadrunoJ2', 1, 166667.0 * u, 76923.0 * u, '-iso', 'voce', 300.0 * u, 100.0 * u, 20.0, 500.0 * u)
+        ops.nDMaterial(wrapper, 2, 1)
+        for e in _path(rng, 30, 10 ** rng.uniform(-2.5, -1.5), 0.0 if wrapper == 'PlaneStress' else 0.5):
+            kept, again = _ask(2, e[:n], u, commit=True), _ask(2, e[:n], u)
+            worst = max(worst, max(abs(a - b) for a, b in zip(kept, again)) / 300.0)
+    print('AGAIN', wrapper, unit, worst)
+    assert worst < 1e-11                            # the law alone: 2e-12; with the last correction added: 5e-11
+
+
 # --- what was right stays ----------------------------------------------------------------------
 
 @pytest.mark.parametrize('unit', UNITS)

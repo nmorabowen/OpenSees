@@ -22,6 +22,9 @@ pr: "#PRNUM"
   **last commit**: a start from the last trial makes the result depend on the trials before, and
   after one wild trial it is far off. That start needs a search without a small limit of passes;
   with 21 passes it is worse than the other one.
+- **Keep the strain that the stress was computed at,** not that strain plus the last correction.
+  A restored model asks each layer once more, and with the correction added the stresses of a
+  cracked wall came back off by 3e-10 (`test_wp1499_asdshell_state.py` allows 1e-12).
 - **An exact tangent can throw the strain to 1e17,** where round-off makes the stress across
   exactly zero. Nothing farther than a strain of 1 from the last commit may count as closed.
 - **`ASDConcrete3D` has a switch at zero.** A principal stress above 1e-6 of the smallest stress step

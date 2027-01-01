@@ -314,15 +314,22 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
     if (dd22.Solve(condensedStress, strainIncrement) != 0)
       strainIncrement.addVector(0.0, condensedStress, 1.0/theMaterial->getInitialTangent()(2,2));
 
+    // Ladruno WP-1741 (#1741): the last correction decides too, not the stress alone. A layer that carries nothing has a
+    // stress below 1e-8 at any strain, and sooner in kN-mm than in N-mm. That correction is not added: the stress belongs
+    // to these strains, and a restored model asks for it again. A NaN ends the loop, as before.
+    open = norm;
+    if (norm == norm) {
+      if (LadrunoStressFreeStrain::closed(norm, strainIncrement.Norm(), 1.0e-09, elastic)) {
+        norm = 0.0;
+        break;
+      }
+      norm = 1.0;
+    }
+
     //update out of plane strains
     this->Tstrain22 -= strainIncrement(0);
     this->Tgamma12  -= strainIncrement(1);
     this->Tgamma02  -= strainIncrement(2);
-    // Ladruno WP-1741 (#1741): the last correction decides too, not the stress alone. A layer that carries nothing has a
-    // stress below 1e-8 at any strain, and sooner in kN-mm than in N-mm. A NaN ends the loop, as before.
-    open = norm;
-    if (norm == norm)
-      norm = LadrunoStressFreeStrain::closed(norm, strainIncrement.Norm(), 1.0e-09, elastic) ? 0.0 : 1.0;
     if (count == 6 && norm > tolerance) {
       const int found = search();
       if (found != 0)

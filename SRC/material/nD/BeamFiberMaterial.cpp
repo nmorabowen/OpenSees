@@ -265,16 +265,20 @@ BeamFiberMaterial::setTrialStrain(const Vector &strainFromElement)
     if (dd22.Solve(condensedStress, strainIncrement) != 0)
       strainIncrement.addVector(0.0, condensedStress, 1.0/theMaterial->getInitialTangent()(1,1));
 
+    // Ladruno WP-1741 (#1741): the last correction decides, not the stress, as in PlaneStressMaterial. From pass 21 on,
+    // where the loop used to return in any case, 1e-9 is enough. It is not added: the stress belongs to these strains,
+    // and a restored model asks for it again. A NaN ends the loop, as before.
+    open = norm;
+    if (norm == norm && (LadrunoStressFreeStrain::closed(norm, strainIncrement.Norm(), 1.0e-09, elastic)
+                         || (count >= 20 && strainIncrement.Norm() <= 1.0e-09)))
+      return 0;
+    if (norm == norm)
+      norm = 1.0;
+
     //update out of plane strains
     this->Tstrain22 -= strainIncrement(0);
     this->Tstrain33 -= strainIncrement(1);
     this->Tgamma23  -= strainIncrement(2);
-    // Ladruno WP-1741 (#1741): the last correction decides, not the stress, as in PlaneStressMaterial. From pass 21 on,
-    // where the loop used to return in any case, 1e-9 is enough. A NaN ends the loop, as before.
-    open = norm;
-    if (norm == norm)
-      norm = (LadrunoStressFreeStrain::closed(norm, strainIncrement.Norm(), 1.0e-09, elastic)
-              || (count >= 20 && strainIncrement.Norm() <= 1.0e-09)) ? 0.0 : 1.0;
 
   } while (count++ < maxCount && norm > tolerance);
   if (norm > tolerance)

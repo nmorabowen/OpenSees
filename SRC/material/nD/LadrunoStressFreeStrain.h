@@ -105,7 +105,7 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
     if (!(fabs(c) < 1.0))                // no tangent across, or none that helps
       c = s/elastic();
     if (d > 0.0 && closed(s, c, 1.0e-12, elastic)) {
-      strain = z - c;
+      strain = z;                        // not z - c: the stress belongs to z, and a restored model asks for it again
       return CLOSED;
     }
     if (s < 0.0) {
@@ -125,12 +125,12 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
   }
 
   // without an answer: back to the last point of part 1, where the loops before would have gone on from
-  const double zBack = z, cBack = (fabs(z - c - zStart) <= reach) ? c : 0.0;
+  const double zBack = z;
   auto giveUp = [&]() -> int {
     if (law(zBack, s) < 0)
       return LAW_FAILED;
     stress = s;
-    strain = zBack - cBack;
+    strain = zBack;
     return LEFT_OPEN;
   };
 
