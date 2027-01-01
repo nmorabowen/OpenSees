@@ -178,7 +178,10 @@ It does **not** solve for `a₀` — Δt is unset and the SOE is unfactored ther
   `initialize` sits between `restore` and `analyze`. Any other mismatch (`setNodeVel`, new node,
   removed `fix`, or a prior failed step) likewise starts anew via the starter.
   **Limits:** (a) parallel systems of equations (`MumpsParallel`, `MPIDiagonal`, `Distributed*`,
-  `Petsc`) always start anew so ranks never diverge on the collective starter solve; (b)
+  `Petsc`) always start anew so ranks never diverge on the collective starter solve. So a run in
+  `OpenSeesMP` and the same run in one process differ a little after a change of the model: by
+  first order in the step when forces or masses jump there, and with damping at every change.
+  Before WP-1528 both started anew and agreed to rounding; (b)
   `-projectICs` starts the model anew with `rigidLink beam` and with any tie added during the
   run, and adding/removing a partial tie under `Transformation` also starts anew; (c) when
   forces or masses jump at a kept change, the velocity misses `dt/2` times the jump of the

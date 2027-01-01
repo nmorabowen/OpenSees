@@ -243,7 +243,10 @@ suppress inertia in the residual).
   by the two SMS subclasses — so `reset`, `InitialStateAnalysis off`, and `restore` (when the
   restored state differs from the one the model is in; if nothing was committed since that save
   or restore, nothing is told and the run goes on with its digits) start anew including across
-  `restore -> initialize -> analyze`, and starting anew on parallel SOEs, `setNodeVel`, new
+  `restore -> initialize -> analyze`, and starting anew on parallel SOEs — so a run in
+  `OpenSeesMP` and the same run in one process differ a little after a change of the model: by
+  first order in the step when forces or masses jump there, and with damping at every change;
+  before WP-1528 both started anew and agreed to rounding — as well as on `setNodeVel`, new
   free DOFs, `-projectICs` with `rigidLink beam` or any tie added during the run, partial-tie
   add/remove under `Transformation`, or a failed step — WP-1528 R1, `#1591`; note that when
   forces or masses jump at a kept change the velocity misses `dt/2` times the acceleration jump

@@ -1985,6 +1985,127 @@ exit
             )
 
 
+# ci-coverage: local-only -- needs OpenSeesMP and mpiexec
+@pytest.mark.skipif(
+    MP_EXE is None or MPIEXEC is None or TCL_EXE is None,
+    reason="OpenSeesMP, OpenSees, or mpiexec not found",
+)
+def test_r1_known_limit_mpidiagonal_vs_serial_first_order_jump(tmp_path):
+    """Known limit (WP-1528 R1): on a parallel SOE (`system MPIDiagonal`),
+    `CentralDifferenceLadruno` always starts anew across a mid-run model change,
+    whereas in one process (`system Diagonal`) it keeps its half-step velocity.
+    When an element is added under load (no loose node), the two runs agree to
+    rounding before the change and differ after it at first order in `dt`.
+    If parallel velocity preservation is added later, the post-change gap will
+    drop to rounding and this limit test should be replaced accordingly."""
+    mp_env = _tcl_env(MP_EXE)
+    mp_env["PATH"] = str(MPIEXEC.parent) + os.pathsep + mp_env.get("PATH", "")
+
+    def run_dt(dt: float):
+        n1 = int(round(0.04 / dt))
+        n2 = int(round(0.08 / dt))
+        deck = f"""
+set is_mp %(is_mp)d
+if {{$is_mp}} {{ set pid [getPID] }} else {{ set pid -1 }}
+model BasicBuilder -ndm 1 -ndf 1
+uniaxialMaterial Elastic 1 1.0e4
+if {{!$is_mp || $pid == 0}} {{
+    node 1 0.0; fix 1 1
+    node 2 1.0; mass 2 1.0
+    node 3 2.0; mass 3 [expr {{$is_mp ? 0.5 : 1.0}}]
+    element truss 1 1 2 1.0 1 -rho 1.0
+    element truss 2 2 3 1.0 1 -rho 1.0
+}}
+if {{!$is_mp || $pid == 1}} {{
+    if {{$is_mp}} {{ node 3 2.0; mass 3 0.5 }}
+    node 4 3.0; mass 4 1.0
+    node 5 4.0; mass 5 1.0
+    element truss 3 3 4 1.0 1 -rho 1.0
+    element truss 4 4 5 1.0 1 -rho 1.0
+}}
+if {{!$is_mp || $pid == 1}} {{
+    timeSeries Constant 1
+    pattern Plain 1 1 {{ load 5 100.0 }}
+}}
+constraints Plain
+if {{$is_mp}} {{ numberer ParallelPlain; system MPIDiagonal }} else {{ numberer Plain; system Diagonal }}
+algorithm Linear
+integrator CentralDifferenceLadruno
+analysis Transient -noWarnings
+if {{[analyze {n1} {dt}] != 0}} {{ exit 2 }}
+if {{!$is_mp || $pid == 1}} {{
+    puts "BEFORE [format %%.17g [nodeDisp 5 1]]"
+}}
+if {{!$is_mp || $pid == 0}} {{ element truss 10 2 3 2.0 1 -rho 1.0 }} else {{ domainChange }}
+if {{[analyze {n2} {dt}] != 0}} {{ exit 3 }}
+if {{!$is_mp || $pid == 1}} {{
+    puts "AFTER [format %%.17g [nodeDisp 5 1]]"
+}}
+flush stdout
+if {{$is_mp}} {{ barrier }}
+wipe
+exit
+"""
+        tag = f"dt_{str(dt).replace('.', 'p')}"
+        f_ser = tmp_path / f"{tag}_ser.tcl"
+        f_mp = tmp_path / f"{tag}_mp.tcl"
+        f_ser.write_text(deck % {"is_mp": 0}, encoding="utf-8")
+        f_mp.write_text(deck % {"is_mp": 1}, encoding="utf-8")
+
+        p_ser = subprocess.run(
+            [str(TCL_EXE), str(f_ser)],
+            capture_output=True,
+            text=True,
+            env=_tcl_env(TCL_EXE),
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+        ser_out = p_ser.stdout + "\n" + p_ser.stderr
+        assert p_ser.returncode == 0, f"Serial dt={dt} failed:\n{ser_out}"
+
+        rc, timed_out, mp_out = _run_in_job(
+            [str(MPIEXEC), "-n", "2", str(MP_EXE), str(f_mp)],
+            env=mp_env,
+            log_path=tmp_path / f"{tag}_mp.log",
+            timeout=30,
+        )
+        assert not timed_out, f"OpenSeesMP dt={dt} hung (>30s):\n{mp_out}"
+        assert rc == 0, f"OpenSeesMP dt={dt} failed (rc={rc}):\n{mp_out}"
+
+        def parse(txt: str):
+            vals = {}
+            for ln in txt.splitlines():
+                parts = ln.strip().split()
+                if len(parts) == 2 and parts[0] in ("BEFORE", "AFTER"):
+                    vals[parts[0]] = float(parts[1])
+            return vals
+
+        r_ser = parse(ser_out)
+        r_mp = parse(mp_out)
+        assert set(r_ser) == {"BEFORE", "AFTER"} and set(r_mp) == {"BEFORE", "AFTER"}
+        rel_before = abs(r_mp["BEFORE"] - r_ser["BEFORE"]) / max(abs(r_ser["BEFORE"]), 1.0e-30)
+        rel_after = abs(r_mp["AFTER"] - r_ser["AFTER"]) / max(abs(r_ser["AFTER"]), 1.0e-30)
+        return rel_before, rel_after
+
+    dts = (0.002, 0.001, 0.0005)
+    after_errs = []
+    for dt in dts:
+        rel_before, rel_after = run_dt(dt)
+        assert rel_before <= 1.0e-12, f"Before change dt={dt}: rel_before={rel_before:.3e}"
+        after_errs.append(rel_after)
+
+    assert after_errs[0] > 1.0e-4, (
+        f"Known parallel-vs-serial jump gap disappeared (after_errs={after_errs}); "
+        "if parallel velocity preservation was implemented, replace this limit test."
+    )
+    for i in range(len(dts) - 1):
+        order = math.log(after_errs[i] / after_errs[i + 1], 2.0)
+        assert 0.85 <= order <= 1.15, (
+            f"Expected first-order decay across dt {dts[i]}->{dts[i+1]}, "
+            f"got order={order:.3f} (errs={after_errs})"
+        )
+
+
 @pytest.mark.parametrize("name,args,is_imp,n_steps,dt", [
     ("CentralDifferenceLadruno", (), False, 150, 2.0e-5),
     ("CentralDifferenceSMS", (8.0e-4,), False, 150, 2.0e-5),

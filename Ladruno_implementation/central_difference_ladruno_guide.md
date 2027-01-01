@@ -430,7 +430,10 @@ goes on with its digits) start anew — including across
 `restore -> initialize -> analyze`. Otherwise (`setNodeVel`, new node,
 removed `fix`, or a prior failed step), `firstStep = true` starts the whole
 model anew. **Limits:** parallel systems of equations always start anew (to
-prevent collective-solve hangs); `-projectICs` starts the model anew with
+prevent collective-solve hangs). So a run in `OpenSeesMP` and the same run in
+one process differ a little after a change of the model: by first order in the
+step when forces or masses jump there, and with damping at every change. Before
+WP-1528 both started anew and agreed to rounding; `-projectICs` starts the model anew with
 `rigidLink beam` and with any tie added during the run, and adding/removing a
 partial tie under `Transformation` starts anew; when forces or masses jump at a
 kept change, the velocity misses `dt/2` times the jump of the acceleration once
