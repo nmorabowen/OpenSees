@@ -413,7 +413,7 @@ J2PlateFiber::recvSelf (int commitTag, Channel &theChannel,
 
   // Ladruno WP-1575 (#1497): of the plane stress state, as getInitialTangent()
   this->setElasticTangent();
-  const double c = tangent[0][0][2][2] * tangent[2][2][0][0] / tangent[2][2][2][2] ;
+  const double c = tangent[2][2][2][2] != 0.0 ? tangent[0][0][2][2] * tangent[2][2][0][0] / tangent[2][2][2][2] : 0.0 ;
   for (int i=0; i<2; i++)
     for (int k=0; k<2; k++)
       tangent[i][i][k][k] -= c ;

@@ -254,11 +254,11 @@ def _child(mode, folder, out):
 @pytest.fixture(scope="module")
 def processes(tmp_path_factory):
     """Two processes save the same models, and a third one goes on from what the first has saved. glibc fills new memory
-    with MALLOC_PERTURB_, which differs; elsewhere the variable does nothing."""
+    with MALLOC_PERTURB_, which differs, once its cache of small blocks is off; elsewhere the variables do nothing."""
     base = tmp_path_factory.mktemp("rc_processes")
     for run, mode, folder, fill in (("a", "save", "a", 85), ("b", "save", "b", 170), ("c", "go-on", "a", 42)):
         argv, env = pinned_child([os.path.abspath(__file__), mode, str(base / folder), str(base / (run + ".json"))])
-        env.update(MALLOC_PERTURB_=str(fill), MKL_NUM_THREADS="1", MKL_CBWR="COMPATIBLE")
+        env.update(MALLOC_PERTURB_=str(fill), GLIBC_TUNABLES="glibc.malloc.tcache_count=0", MKL_NUM_THREADS="1", MKL_CBWR="COMPATIBLE")
         p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", env=env, timeout=300)
         assert p.returncode == 0, (run, p.returncode, p.stdout[-1000:], p.stderr[-3000:])

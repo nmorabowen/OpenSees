@@ -285,6 +285,30 @@ def test_the_tangent_is_elastic_until_the_first_strain(case, tmp_path):
     assert d == pytest.approx(elastic(view), rel=1e-12, abs=1e-9 * E)
 
 
+@pytest.mark.parametrize('view', ['PlateFiber', 'PlaneStress'])
+def test_a_material_without_stiffness(view, tmp_path):
+    """The plane stress views divide by a stiffness: K = G = 0 comes back as zeros, not as 0/0."""
+    plate = view == 'PlateFiber'
+
+    def build():
+        ops.nDMaterial('J2Plasticity', 1, 0.0, 0.0, *J2[2:])
+        for n, x in QUAD.items():
+            ops.node(n, *x, *([0.0] if plate else []))
+        if plate:
+            ops.section('LayeredShell', 1, 3, 1, 0.4, 1, 0.2, 1, 0.4)
+            ops.element('ShellMITC4', 1, *QUAD, 1)
+        else:
+            ops.element('enhancedQuad', 1, *QUAD, 1.0, view, 1)
+        return 3, [0.0] * (6 if plate else 2)
+
+    model = (3, 6, build) if plate else (2, 2, build)
+    _start(model)
+    _save(tmp_path / 'db')
+    _restore(tmp_path / 'db', model)
+    d = _tangent(fiber=plate)
+    assert np.array_equal(d, np.zeros_like(d))
+
+
 def test_two_j2_materials_keep_their_own_tangents(tmp_path):
     """The initial tangent of the J2 classes is one array for all of them: the material restored last must not leave its
     numbers in the others."""

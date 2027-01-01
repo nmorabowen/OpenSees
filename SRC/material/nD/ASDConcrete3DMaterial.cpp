@@ -1247,15 +1247,18 @@ void ASDConcrete3DMaterial::HardeningLaw::deserialize(Vector& data, int& pos, bo
 	HardeningLaw original;
 	lam(original);
 	// Ladruno WP-1575 (#1575): a database of an older build can have the law of another concrete here, and fc/ft comes from
-	// this one. Regularization does not move the points up to the first peak, nor any of a law that does not soften, so
-	// they tell. The law of the point itself is then the nearest to its original. A later change of its size scales it twice.
+	// this one. Regularization moves neither the points up to the first peak nor their damage, nothing of a law that does not soften,
+	// and not the tolerances, so they tell. The law of the point itself is then the nearest to its original. A later change of its
+	// size scales it twice.
+	auto agree = [](double a, double b) { return a == b || std::abs(a - b) <= 1.0e-6 * b; };
 	bool ours = m_fracture_energy_is_bounded == original.m_fracture_energy_is_bounded &&
-		m_softening_begin == original.m_softening_begin && m_points.size() == original.m_points.size();
+		m_softening_begin == original.m_softening_begin && m_points.size() == original.m_points.size() &&
+		agree(m_xtolerance, original.m_xtolerance) && agree(m_ytolerance, original.m_ytolerance);
 	std::size_t fixed = m_fracture_energy_is_bounded ? m_softening_begin + 1 : m_points.size();
 	for (std::size_t i = 0; ours && i < fixed && i < m_points.size(); ++i) {
 		const auto& p = m_points[i];
 		const auto& p0 = original.m_points[i];
-		ours = std::abs(p.x - p0.x) <= 1.0e-6 * p0.x && std::abs(p.y - p0.y) <= 1.0e-6 * p0.y;
+		ours = agree(p.x, p0.x) && agree(p.y, p0.y) && agree(p.q, p0.q);
 	}
 	if (!ours) {
 		m_original = std::make_shared<const HardeningLaw>(*this);

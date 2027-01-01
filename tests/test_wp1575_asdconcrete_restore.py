@@ -269,6 +269,12 @@ def _given(te, ts, ce, cs):
     return ('-Te', *te, '-Ts', *ts, '-Td', 0.0, 0.0, 0.3, 0.8, '-Ce', *ce, '-Cs', *cs, '-Cd', 0.0, 0.0, 0.1, 0.7)
 
 
+def _again(second=60.0, damage=0.0, peak=2e-3, third=(3e-3, 25.0)):
+    """A law that hardens again in compression: its second peak, the damage and the strain at the first one, and the point after that."""
+    return ('-Te', *T4, '-Ts', *SOFT_T, '-Td', 0.0, 0.0, 0.3, 0.8, '-Ce', 0.0, 5e-4, peak, third[0], 5e-3, 9e-3,
+            '-Cs', 0.0, 15.0, 30.0, third[1], second, 3.0, '-Cd', 0.0, 0.0, damage, damage + 0.05, damage + 0.1, 0.9)
+
+
 T4, C4 = (0.0, 1e-4, 4e-4, 2e-3), (0.0, 5e-4, 2e-3, 1e-2)
 SOFT_T, SOFT_C = (0.0, 3.0, 1.5, 0.3), (0.0, 15.0, 30.0, 6.0)
 # the concrete that was saved, with fc/ft = 10, and the one that had its tag: what tells them apart is ...
@@ -279,16 +285,20 @@ FOREIGN = {
     'the place of the peak': (_given(T4, (0.0, 3.0, 4.5, 0.3), C4, (0.0, 15.0, 45.0, 6.0)), _given(T4, SOFT_T, C4, SOFT_C)),
     'the other one does not soften': (_given(T4, SOFT_T, C4, SOFT_C), _given(T4, SOFT_T, C4, (0.0, 15.0, 60.0, 60.0))),
     'this one does not soften': (_given(T4, SOFT_T, C4, (0.0, 15.0, 30.0, 30.0)), _given(T4, SOFT_T, C4, (0.0, 15.0, 60.0, 12.0))),
+    'the damage at the peak': (_again(20.0), _again(damage=0.45)),
+    'the strain at the peak': (_again(20.0), _again(peak=2.5e-3)),
+    'the smallest step in strain': (_again(20.0), _again(third=(2.4e-3, 25.0))),
+    'the smallest step in stress': (_again(20.0), _again(third=(3e-3, 26.0))),
     'neither softens': (_given(T4, SOFT_T, C4, (0.0, 15.0, 30.0, 30.0)), _given(T4, SOFT_T, C4, (0.0, 15.0, 60.0, 60.0))),
 }
 
 
-@pytest.mark.parametrize('what', FOREIGN)
-def test_a_database_with_the_law_of_another_concrete(what, tmp_path):
+@pytest.mark.parametrize('name, what', [*(('3D', w) for w in FOREIGN), ('1D', 'the number of points')])
+def test_a_database_with_the_law_of_another_concrete(name, what, tmp_path):
     """As the build before WP-1575 wrote it. The state and the law of each point are right, and fc/ft was: 10. Now it comes from
     the original in the record, so the law of the other concrete must be recognized. ASDConcrete1D has no such ratio, and keeps
     what is in the record."""
-    kind, (law, other) = Brick, FOREIGN[what]
+    kind, (law, other) = KINDS[name], FOREIGN[what]
     _build(kind, {1: other})
     _save(tmp_path / 'other')
     _, t0, _, c0 = _records(kind, tmp_path / 'other')[0]
@@ -309,8 +319,9 @@ def test_a_database_with_the_law_of_another_concrete(what, tmp_path):
     _restore(kind, tmp_path / 'again')
     _same(alone, _run(kind, MORE))
     kept = [x for r in _records(kind, tmp_path / 'again') for x in r]
+    assert {len(_laws(kind, v)[1]) for _, _, v in _vectors(kind, tmp_path / 'again')} == {kind.tail}, 'the length of the record'
     assert [x for x in (t0, c0) if x not in own], 'the two concretes are the same'
-    assert not [x for x in (t0, c0) if x not in own and x in kept]
+    assert any(x in kept for x in (t0, c0) if x not in own) == (name == '1D')
 
 
 @pytest.mark.parametrize('present', [None, 'fewer points'], ids=lambda x: x or 'nothing there')
@@ -334,12 +345,15 @@ def test_an_element_added_to_a_restored_model(kind, present, tmp_path):
 
 ONE_STRAIN = [('-Te', 0.0, 1e-4, x, 4e-4, 2e-3, '-Ts', 0.0, 3.0, 3.3, 3.5, 0.5, '-Ce', 0.0, 1e-3, 1e-2, '-Cs', 0.0, 30.0, 6.0)
               for x in (2e-4, 3e-4)]
+ONE_DAMAGE = [('-Te', 0.0, 1e-4, 2e-3, '-Ts', 0.0, 3.0, 0.5, '-Td', 0.0, 0.0, x, '-Ce', 0.0, 1e-3, 1e-2, '-Cs', 0.0, 30.0, 6.0)
+              for x in (0.5, 0.8)]
 
 
-@pytest.mark.parametrize('refused, law', [(OTHER['fewer points'], CONCRETE), ONE_STRAIN], ids=['another law', 'one strain'])
+@pytest.mark.parametrize('refused, law', [(OTHER['fewer points'], CONCRETE), ONE_STRAIN, ONE_DAMAGE],
+                         ids=['another law', 'one strain', 'one damage'])
 @both
 def test_a_refused_definition_leaves_nothing_behind(kind, refused, law):
-    """The second pair has the same energy, number of points and peak: only a strain before the peak differs."""
+    """The others have the same energy, number of points and peak: only a strain before the peak differs, or the last damage."""
     _build(kind, {})
     with pytest.raises(Exception):
         kind.concrete(1, refused, *LCH, '-implexClock', 'step')      # needs -implex
@@ -388,14 +402,16 @@ def test_strength_ratio_after_a_restore(ratio, cdf, tmp_path):
     _same(_path(Brick, law, options), _path(Brick, law, options, tmp_path / 'db'))
 
 
-def test_strength_ratio_of_a_law_that_hardens_again(tmp_path):
-    """Its second peak, 5 MPa, is the tensile strength, and the one of this element is lower:
-    what follows the first peak is scaled, and cut where it gets steeper than elastic. The
-    ratio is that of the law as given, 12."""
-    law = ('-Te', 0.0, 1e-4, 2e-4, 4e-4, 2e-3, '-Ts', 0.0, 3.0, 1.0, 5.0, 0.5, '-Td', 0.0, 0.0, 0.3, 0.3, 0.9,
-           '-Ce', 0.0, 1e-3, 4e-3, 1e-2, '-Cs', 0.0, 30.0, 60.0, 10.0)
+@pytest.mark.parametrize('law, stresses, peak', [
+    (('-Te', 0.0, 1e-4, 2e-4, 4e-4, 2e-3, '-Ts', 0.0, 3.0, 1.0, 5.0, 0.5, '-Td', 0.0, 0.0, 0.3, 0.3, 0.9,
+      '-Ce', 0.0, 1e-3, 4e-3, 1e-2, '-Cs', 0.0, 30.0, 60.0, 10.0), 1, 5.0),
+    (_again(third=(3.5e-3, 25.0)), 4, 60.0)], ids=['in tension', 'in compression'])
+def test_strength_ratio_of_a_law_that_hardens_again(law, stresses, peak, tmp_path):
+    """Its second peak is the strength, and the one of this element is lower: what follows the
+    first peak is scaled, and cut where it gets steeper than elastic. The ratio is that of the
+    law as given, 12 and 20."""
     a = _path(Brick, law, LCH[:1] + (80.0,))
-    assert max(Brick.law(1)[1]) < 4.0                           # regularized: another ratio
+    assert max(Brick.law(1)[stresses]) < 0.8 * peak             # regularized: another ratio
     _same(a, _path(Brick, law, LCH[:1] + (80.0,), tmp_path / 'db'))
 
 
