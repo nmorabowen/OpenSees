@@ -87,6 +87,7 @@ class ForceBeamColumnCBDI2d: public Element
   ~ForceBeamColumnCBDI2d();
   
   const char *getClassType(void) const {return "ForceBeamColumnCBDI2d";};
+  static int maxSections(void) {return maxNumSections;}   // Ladruno #1698
 
   int getNumExternalNodes(void) const;
   const ID &getExternalNodes(void);
@@ -177,7 +178,11 @@ class ForceBeamColumnCBDI2d: public Element
   int    maxIters;               // maximum number of local iterations
   double tol;	                   // tolerance for relative energy norm for local iterations
   
+  // Ladruno #1698: what a database has to say about the state, in idData(10). Older builds wrote 0 there.
+  enum {ladrunoUnderLoad = 1, ladrunoIsCSBDI = 2, ladrunoFlagsKnown = 4};
+
   int    initialFlag;            // indicates if the element has been initialized
+  bool   ladrunoSolveAgain = false; // Ladruno #1698: the last state had element loads, or was not found
   
   Node *theNodes[2];   // pointers to the nodes
   

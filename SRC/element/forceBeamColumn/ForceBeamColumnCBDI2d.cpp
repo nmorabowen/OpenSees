@@ -76,6 +76,7 @@ Journal of Structural Engineering, Approved for publication, February 2007.
 #include <ElementResponse.h>
 #include <CompositeResponse.h>
 #include <ElementalLoad.h>
+#include <LadrunoCBDISupport.h>   // Ladruno #1698
 #include <LadrunoBeamLoadSensitivity.h>   // Ladruno #1695
 
 #include <elementAPI.h>
@@ -171,6 +172,11 @@ void* OPS_ForceBeamColumnCBDI2d()
 	}
     }
 
+    if (!ladrunoCBDISectionsFit(iData[0], secTags.Size(), ForceBeamColumnCBDI2d::maxSections(), sections, false)) {   // Ladruno #1698
+	delete [] sections;
+	return 0;
+    }
+
     Element *theEle =  new ForceBeamColumnCBDI2d(iData[0],iData[1],iData[2],secTags.Size(),sections,
 						 *bi,*theTransf,mass,includeShear,maxIter,tol);
     delete [] sections;
@@ -256,6 +262,11 @@ void* OPS_ForceBeamColumnCSBDI2d()
 	    delete [] sections;
 	    return 0;
 	}
+    }
+
+    if (!ladrunoCBDISectionsFit(iData[0], secTags.Size(), ForceBeamColumnCBDI2d::maxSections(), sections, false)) {   // Ladruno #1698
+	delete [] sections;
+	return 0;
     }
 
     Element *theEle =  new ForceBeamColumnCBDI2d(iData[0],iData[1],iData[2],secTags.Size(),sections,
@@ -781,8 +792,9 @@ ForceBeamColumnCBDI2d::update()
 
   dv = crdTransf->getBasicIncrDeltaDisp();    
 
-  if (initialFlag != 0 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0)
+  if (initialFlag != 0 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0 && !ladrunoSolveAgain)   // Ladruno #1698
     return 0;
+  ladrunoSolveAgain = true;   // Ladruno #1698: until this update ends well
 
   static Vector vin(NEBD);
   vin = v;
@@ -840,6 +852,10 @@ ForceBeamColumnCBDI2d::update()
   //   if they both fail we subdivide dV & try to get compatible forces
   //   and deformations. if they work and we have subdivided we apply
   //   the remaining dV.
+
+  // Ladruno #1698: a section that came in another way than by the element command
+  if (!ladrunoCBDISectionsFit(this->getTag(), numSections, maxNumSections, sections, false))
+    return -1;
 
   // Assuming all sections have same order -- MHS
   int order = sections[0]->getOrder();
@@ -963,22 +979,11 @@ ForceBeamColumnCBDI2d::update()
       dstilde += sLoad;   // Ladruno #1695
     
     kEtilde.Zero();
+    // Ladruno #1698: was with the columns next to the moment and the shear
+    ladrunoAddCBDITerms(kEtilde, code, numSections, SeTrial(0), L, ls, lsg, lskp, lsgp,
+			SECTION_RESPONSE_MZ, SECTION_RESPONSE_VY, isGamma);
     for (int i = 0; i < numSections; i++) {
       int orderi = order*i;
-      for (int j = 0; j < numSections; j++) {
-        int orderj = order*j;
-	for (int k = 0; k < order; k++) {
-	  if (code(k) == SECTION_RESPONSE_MZ) {
-	    kEtilde(orderi+k,orderj+k) += ls(i,j)*L*L*SeTrial(0);
-	    if (isGamma) 
-	      kEtilde(orderi+k,orderj+k+1) += lsg(i,j)*L*SeTrial(0);
-	  }
-	  if (isGamma && code(k) == SECTION_RESPONSE_VY) {
-	    kEtilde(orderi+k,orderj+k-1) -= lskp(i,j)*L*SeTrial(0);
-	    kEtilde(orderi+k,orderj+k) -= lsgp(i,j)*SeTrial(0);
-	  }
-	}
-      }
 
       fsSubdivide[i] = sections[i]->getSectionFlexibility();
 
@@ -1015,6 +1020,9 @@ ForceBeamColumnCBDI2d::update()
     }
 
     kEtilde.Zero();
+    // Ladruno #1698: was with the columns next to the moment and the shear
+    ladrunoAddCBDITerms(kEtilde, code, numSections, SeTrial(0), L, ls, lsg, lskp, lsgp,
+			SECTION_RESPONSE_MZ, SECTION_RESPONSE_VY, isGamma);
     for (int i = 0; i < numSections; i++) {
 
       sections[i]->setTrialSectionDeformation(vsSubdivide[i]);
@@ -1041,20 +1049,6 @@ ForceBeamColumnCBDI2d::update()
       }
      
       int orderi = order*i;
-      for (int j = 0; j < numSections; j++) {
-        int orderj = order*j;
-	for (int k = 0; k < order; k++) {
-	  if (code(k) == SECTION_RESPONSE_MZ) {
-	    kEtilde(orderi+k,orderj+k) += ls(i,j)*L*L*SeTrial(0);
-	    if (isGamma)
-	      kEtilde(orderi+k,orderj+k+1) += lsg(i,j)*L*SeTrial(0);
-	  }
-	  if (isGamma && code(k) == SECTION_RESPONSE_VY) {
-	    kEtilde(orderi+k,orderj+k-1) -= lskp(i,j)*L*SeTrial(0);
-	    kEtilde(orderi+k,orderj+k) -= lsgp(i,j)*SeTrial(0);
-	  }
-        }
-      }
 
       fsSubdivide[i] = sections[i]->getSectionFlexibility();
       const Matrix &ks = sections[i]->getSectionTangent();
@@ -1245,6 +1239,7 @@ ForceBeamColumnCBDI2d::update()
   }
   
   initialFlag = 1;
+  ladrunoSolveAgain = (numEleLoads > 0);   // Ladruno #1698
 
   return 0;
 }
@@ -1716,7 +1711,7 @@ ForceBeamColumnCBDI2d::sendSelf(int commitTag, Channel &theChannel)
       beamIntegr->setDbTag(beamIntegrDbTag);
   }
   idData(9) = beamIntegrDbTag;
-  idData(10) = numEleLoads > 0 ? 1 : 0;   // Ladruno #1695
+  idData(10) = ladrunoFlagsKnown | (CSBDI ? ladrunoIsCSBDI : 0) | (numEleLoads > 0 ? ladrunoUnderLoad : 0);   // Ladruno #1695, #1698
 
   if (theChannel.sendID(dbTag, commitTag, idData) < 0) {
     opserr << "ForceBeamColumnCBDI2d::sendSelf() - failed to send ID data\n";
@@ -1845,7 +1840,14 @@ ForceBeamColumnCBDI2d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBr
 
   int beamIntegrClassTag = idData(8);
   int beamIntegrDbTag = idData(9);
-  restoredWithLoad = idData(10) != 0;   // Ladruno #1695
+
+  // Ladruno #1695, #1698
+  const int flags = idData(10);
+  const bool blank = numSections == 0;   // made by the broker, not by the element command
+  if (flags & ladrunoFlagsKnown)
+    CSBDI = (flags & ladrunoIsCSBDI) != 0;
+  restoredWithLoad = (flags & ladrunoUnderLoad) != 0;
+  ladrunoSolveAgain = restoredWithLoad;
 
   // create a new crdTransf object if one needed
   if (crdTransf == 0 || crdTransf->getClassTag() != crdTransfClassTag) {
@@ -2037,6 +2039,19 @@ ForceBeamColumnCBDI2d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBr
     }
   }
   
+  // Ladruno #1698: with shear in the section the two elements differ, and an older build did not save which one it was
+  if (blank && !(flags & ladrunoFlagsKnown)) {
+    for (int ii = 0; ii < numSections; ii++) {
+      const ID &code = sections[ii]->getType();
+      for (int jj = 0; jj < code.Size(); jj++)
+	if (code(jj) == SECTION_RESPONSE_VY || code(jj) == SECTION_RESPONSE_VZ) {
+	  opserr << "ForceBeamColumnCBDI2d::recvSelf() - element " << this->getTag() << ": this database is of an older"
+	    " build and does not say if the element is forceBeamColumnCBDI or forceBeamColumnCSBDI\n";
+	  return -1;
+	}
+    }
+  }
+
   // into a vector place distrLoadCommit, rho, UeCommit, Secommit and kvcommit
   int secDefSize = 0;
   for (int ii = 0; ii < numSections; ii++) {
@@ -2069,6 +2084,16 @@ ForceBeamColumnCBDI2d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBr
   for (i=0; i<NEBD; i++) 
      for (j=0; j<NEBD; j++)
         kvcommit(i,j) = dData(loc++);
+
+  // Ladruno #1698: no stiffness means that no step was committed. Then there is no state to keep, and update() has to
+  // solve, because that builds the stiffness.
+  bool hasStiffness = false;
+  for (i=0; i<NEBD; i++)
+    for (j=0; j<NEBD; j++)
+      if (kvcommit(i,j) != 0.0)
+	hasStiffness = true;
+  if (!hasStiffness)
+    restoredWithLoad = false;
 
   kv   = kvcommit;
   Se   = Secommit;
@@ -2296,7 +2321,7 @@ ForceBeamColumnCBDI2d::getHgp(int numSections, double xi[], Matrix &H)
   for (int i = 0; i < numSections; i++) {
     H(i,0) = 0;
     for (int j = 1; j < numSections; j++)
-      H(i,j) = pow(xi[i],j) - 1/(j+1);
+      H(i,j) = pow(xi[i],j) - 1.0/(j+1);   // Ladruno #1698: was 1/(j+1), in integers
   }
 }
 
@@ -3765,14 +3790,6 @@ ForceBeamColumnCBDI2d::getMassSensitivity(int gradNumber)
 int
 ForceBeamColumnCBDI2d::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)   // Ladruno #1695
 {
-  // not with shear in w(x): computedqdh() divides the shear term of the axial force by L once too often, with and
-  // without a member load
-  if (theLoad != 0 && CSBDI && numSections > 0) {
-    const ID &code = sections[0]->getType();
-    for (int i = 0; i < code.Size(); i++)
-      if (code(i) == SECTION_RESPONSE_VY)
-	return -1;
-  }
   return ladrunoForceBeamLoadSensitivity(theLoad, true);
 }
 
@@ -4073,10 +4090,9 @@ ForceBeamColumnCBDI2d::computedqdh(int gradNumber)
 	dvdh(0) += 0.5*wi[i]*dei;
 	break;
       case SECTION_RESPONSE_VY:
-	dei = oneOverL*dei;
-	dvdh(1) -= dei;
-	dvdh(2) -= dei;
-	dvdh(0) -= 0.5*wpi[i]*dei;
+	dvdh(1) -= oneOverL*dei;
+	dvdh(2) -= oneOverL*dei;
+	dvdh(0) -= 0.5*wpi[i]*dei;   // Ladruno #1698: was divided by L
       default:
 	break;
       }

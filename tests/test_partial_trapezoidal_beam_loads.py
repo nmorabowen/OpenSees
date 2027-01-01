@@ -515,6 +515,8 @@ def test_t1_1_force_beam_column_trapezoidal_fef_and_section_forces(family):
             exp_Vy = -Vy1 + wya * dx + 0.5 * (wyy - wya) * dx
             exp_Vz = Vz1 - wza * dx - 0.5 * (wzz - wza) * dx
 
+        if family == "ForceBeamColumnCBDI3d":      # V = -dM/dx in this element, for the end forces as well (#1698)
+            exp_Vy, exp_Vz = -exp_Vy, -exp_Vz
         assert sf == pytest.approx([exp_P, exp_Mz, exp_My, 0.0, exp_Vy, exp_Vz], rel=1e-11, abs=1e-8)
 
 

@@ -19,8 +19,7 @@ date: 2027-01-01
 
 - It is `+dM/dx` in `forceBeamColumn`. The sign matters as soon as shear and load meet: the load's shear has to be
   turned before it is added to `-(q1 + q2)/L`.
-- **In 3-D it is not turned.** A cantilever with a uniform load has shears of 0, 15, 30 from the clamp to the tip instead of
-  30, 15, 0. `Vz` has the same error (read in the code, not run). Not repaired.
+- In 3-D it was not turned before #1698, see `WP-1698-cbdi-remaining-faults.md`.
 
 #### Still wrong in 2-D
 
@@ -29,16 +28,8 @@ date: 2027-01-01
 - **Axial load along the member:** the second-order moment inside one member is `q0 w(x)`, with the axial force `q0` at end
   J. What the load adds to the axial force on the way to end I is left out, in 3-D too. A simply supported member under a
   uniform load, whose axial load adds up to half its Euler load at end I, has 1.00 times the first-order midspan moment
-  instead of 1.33. With 16 members and `PDelta` it is 1.32; with `Linear` dividing the member does not help.
-- **CSBDI with a shear section:** `getHgp` divides integers, `1/(j+1)`, so the shear part of `w'` is off and the stiffness is
-  not symmetric. It grows with `N/GA`. With a member load the shortening of the bent axis is off without an axial force
-  too: -9.02e-5 instead of -9.96e-5 in a cantilever.
-- **Order of the section:** `update()` takes the entry after `Mz` for `Vy`. Any other order has a wrong
-  Jacobian, and with `Mz` last or `Vy` first it writes outside the matrix and can crash. Put `Mz` directly before `Vy`.
-- **DDM of CSBDI with a shear section:** `computedqdh` divides the shear term of the axial force by `L` once too often.
-  The axial displacement gets a wrong gradient, the others are right. Element loads warn for it.
+  instead of 1.35. With 16 members and `PDelta` it is 1.32; with `Linear` dividing the member does not help.
 - **DDM for the coordinate of a node of an inclined member with a load:** `getGlobalResistingForceShapeSensitivity` leaves
   out the reactions of the load. `forceBeamColumn` has the same error.
-- **After `remove loadPattern`** the sections keep the forces of the load until a node moves: `update()` returns early.
-  `forceBeamColumn` does the same.
-- **Classic Tcl** reads `-iter` and does not pass it to these elements.
+
+The other faults of this list were repaired by #1698, see `WP-1698-cbdi-remaining-faults.md`.
