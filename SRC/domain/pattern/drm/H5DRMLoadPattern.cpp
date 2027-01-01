@@ -43,6 +43,7 @@
 #include <set>
 #include <cstring>  // Ladruno WP-187: strcmp (flag parse)
 #include <cctype>   // Ladruno WP-187: isalpha (flag parse)
+#include <cmath>    // Ladruno #1647: std::isfinite
 #include <algorithm>
 #include <vector>
 #include <Message.h>
@@ -651,40 +652,132 @@ void H5DRMLoadPattern::do_intitialization()
     // non-interpolatory Bernstein basis. Elements that do not implement the
     // interface behave exactly as before this ADR.
     //
-    // Ladruno (ADR-88, primary-node fallback): a uniform mesh (any `elem`, including one that
-    // does not equal the .h5drm's own native station spacing) can legitimately place a
-    // DRM-boundary element's PRIMARY (corner) nodes past the real box's fixed physical extent --
-    // the box's own two shells (internal/external) are exactly `elem_base` apart, fixed at
-    // ShakerMaker generation time, independent of whatever `elem` this model chooses. When that
-    // happens the corner simply has no real station within `distance_tolerance` at all (not a
-    // near-miss -- there is nothing there), and pre-ADR-88 behaviour just drops the whole
-    // element from DRM_Elements. `kPrimaryNodeFallbackTolerance` below is a SECOND, more
-    // generous distance threshold that only ever applies to a node this loop has independently
-    // classified as PRIMARY (via getDRMInterpolation()==false, or an element with no
-    // DRMHigherOrderNode support at all) -- SECONDARY (mid-edge) nodes NEVER reach this branch
-    // regardless of distance, so this cannot reintroduce the original bug (a mid-edge node
-    // spuriously direct-matching a nearby-but-wrong real station instead of going through the
-    // exact parent interpolation above). 10 m comfortably covers the largest overshoot measured
-    // so far (2.5 m, elem=5.0 m vs elem_base=2.5 m) while staying much smaller than any real
-    // domain zone thickness (o_thick>=20 m by the existing floor), so it cannot make the whole
-    // domain look like a DRM boundary.
-    const double kPrimaryNodeFallbackTolerance = 10.0;
-    // Ladruno (ADR-88): cheap bounding-box pre-filter, expanded by the fallback tolerance --
-    // measured necessary, not a guess: without it every primary node in the WHOLE domain (most
-    // of which are nowhere near the real box, e.g. deep in drm_inner or out in drm_outer) still
-    // ran the full O(Nstations) nearest-station search below before being rejected by distance,
-    // and every element sharing an already-rejected node repeated that same expensive search
-    // again (no negative-result cache) -- a real BezierTet10_h5 rerun (115K nodes, 16 ranks)
-    // still had not finished this loop after 5 minutes. `primaryFallbackFailed` below is the
-    // negative-result cache; this bbox check is the O(1) rejection that makes the cache actually
-    // matter (most rejections now never touch the O(Nstations) loop at all).
-    const double bx_lo = std::min(drmbox_xmin, drmbox_xmax) - kPrimaryNodeFallbackTolerance;
-    const double bx_hi = std::max(drmbox_xmin, drmbox_xmax) + kPrimaryNodeFallbackTolerance;
-    const double by_lo = std::min(drmbox_ymin, drmbox_ymax) - kPrimaryNodeFallbackTolerance;
-    const double by_hi = std::max(drmbox_ymin, drmbox_ymax) + kPrimaryNodeFallbackTolerance;
-    const double bz_lo = std::min(drmbox_zmin, drmbox_zmax) - kPrimaryNodeFallbackTolerance;
-    const double bz_hi = std::max(drmbox_zmin, drmbox_zmax) + kPrimaryNodeFallbackTolerance;
-    std::set<int> primaryFallbackFailed;
+    // Ladruno (ADR-88, primary-node fallback; rule of #1647): a mesh may not fit the stations. The two
+    // shells of the box are one station spacing apart, whatever the size of the elements, so a corner
+    // node of a layer element may have no station within `distance_tolerance`. Such a node takes the
+    // motion and the side (boundary or exterior) of its nearest station.
+    //
+    // The first rule gave this to every node within 10 length units of a station, so elements that are
+    // no part of the box were loaded: a footing above its edge, for example. The rule now looks at the
+    // element, in the frame of the box. An element with unmatched corner nodes takes part only if
+    //   (1) it reaches into the box of the stations. What stands on the free surface, hangs above it or
+    //       lies beside the box only touches it or stays outside;
+    //   (2) its nodes are on both sides of the layer. Other elements get no force anyway;
+    //   (3) no node is farther from its station than the diagonal of the element plus that of one cell
+    //       of the layer. No element that meets the layer is, so this only stops strays.
+    // All lengths come from the element and from the stations, so the units do not matter, and the
+    // result does not depend on the order of the elements. A demand that the element shares a matched
+    // node would not do: a mesh of 1.5 m on stations 1 m apart has no matched node in the whole layer,
+    // and a footing on the layer has four.
+    // SECONDARY (mid-edge) nodes never take a station: they follow their parents (above).
+    Matrix toBox(3, 3);   // model axes -> box axes
+    toBox(0, 0) = toBox(1, 1) = toBox(2, 2) = 1.0;
+    bool boxFrameOk = true;
+    if (do_coordinate_transformation)
+        boxFrameOk = (T.Invert(toBox) == 0);
+    auto to_box = [&toBox](double x, double y, double z, double q[3]) {
+        for (int c = 0; c < 3; ++c)
+            q[c] = toBox(c, 0) * x + toBox(c, 1) * y + toBox(c, 2) * z;
+    };
+    const double inf = std::numeric_limits<double>::infinity();
+    double box_lo[3] = {inf, inf, inf}, box_hi[3] = {-inf, -inf, -inf};   // all stations
+    double in_lo[3] = {inf, inf, inf}, in_hi[3] = {-inf, -inf, -inf};     // stations of the inner shell
+    for (int ii = 0; ii < xyz.noRows(); ++ii)
+    {
+        double q[3];
+        to_box(xyz(ii, 0), xyz(ii, 1), xyz(ii, 2), q);
+        for (int c = 0; c < 3; ++c)
+        {
+            box_lo[c] = std::min(box_lo[c], q[c]);
+            box_hi[c] = std::max(box_hi[c], q[c]);
+            if (internal(ii))
+            {
+                in_lo[c] = std::min(in_lo[c], q[c]);
+                in_hi[c] = std::max(in_hi[c], q[c]);
+            }
+        }
+    }
+    double layerCell = 0.0;   // diagonal of one cell of the layer
+    for (int c = 0; c < 3; ++c)
+    {
+        const double t = std::max(in_lo[c] - box_lo[c], box_hi[c] - in_hi[c]);
+        layerCell += t * t;
+    }
+    layerCell = sqrt(layerCell);
+    boxFrameOk = boxFrameOk && std::isfinite(layerCell);   // false without an inner shell
+
+    // The nearest station of a node, searched once: O(number of stations)
+    struct NearestStation { int id; double dist; };
+    std::map<int, NearestStation> nearestStation;
+    auto nearest_station = [&](int node_tag) -> NearestStation {
+        std::map<int, NearestStation>::iterator it = nearestStation.find(node_tag);
+        if (it != nearestStation.end())
+            return it->second;
+        NearestStation best = {-1, inf};
+        const Vector& p = theDomain->getNode(node_tag)->getCrds();
+        for (int ii = 0; ii < xyz.noRows(); ++ii)
+        {
+            const double dx = p(0) - xyz(ii, 0), dy = p(1) - xyz(ii, 1), dz = p(2) - xyz(ii, 2);
+            const double d = dx * dx + dy * dy + dz * dz;
+            if (d < best.dist) { best.dist = d; best.id = ii; }
+        }
+        best.dist = sqrt(best.dist);
+        nearestStation[node_tag] = best;
+        return best;
+    };
+    auto is_matched = [&](int node_tag) -> bool {
+        std::map<int, int>::iterator it = nodetag2local_pos.find(node_tag);
+        return it != nodetag2local_pos.end() && it->second < n_nodes_found;
+    };
+    // Does an element with unmatched corner nodes take part? `dmax` returns its largest distance.
+    auto fallback_serves = [&](const ID& nodes, double& dmax) -> bool {
+        if (!boxFrameOk)
+            return false;
+        double lo[3] = {inf, inf, inf}, hi[3] = {-inf, -inf, -inf};
+        for (int i = 0; i < nodes.Size(); ++i)
+        {
+            Node* nodePtr = theDomain->getNode(nodes(i));
+            if (nodePtr == 0 || nodePtr->getCrds().Size() != 3 || nodePtr->getNumberDOF() > 6)
+                return false;   // node_matching_BruteForce leaves nodes of more than 6 dof out as well
+            const Vector& p = nodePtr->getCrds();
+            double q[3];
+            to_box(p(0), p(1), p(2), q);
+            for (int c = 0; c < 3; ++c)
+            {
+                lo[c] = std::min(lo[c], q[c]);
+                hi[c] = std::max(hi[c], q[c]);
+            }
+        }
+        const double diagonal = sqrt((hi[0]-lo[0])*(hi[0]-lo[0]) + (hi[1]-lo[1])*(hi[1]-lo[1])
+                                     + (hi[2]-lo[2])*(hi[2]-lo[2]));
+        bool insideInnerShell = true;
+        for (int c = 0; c < 3; ++c)
+        {
+            // (1) 1 % of the size of the element allows for a surface that is not quite level. An
+            // element without thickness in this direction (a shell) has to lie in the box.
+            const double extent = hi[c] - lo[c];
+            const double common = std::min(hi[c], box_hi[c]) - std::max(lo[c], box_lo[c]);
+            if (extent > 0.01 * diagonal ? common <= 0.01 * extent : common < -0.01 * diagonal)
+                return false;
+            insideInnerShell = insideInnerShell && lo[c] >= in_lo[c] && hi[c] <= in_hi[c];
+        }
+        if (insideInnerShell)
+            return false;   // the nearest stations are all of the inner shell: no search needed
+        // (2) and (3)
+        bool boundary = false, exterior = false;
+        dmax = 0.0;
+        for (int i = 0; i < nodes.Size(); ++i)
+        {
+            const NearestStation near_i = nearest_station(nodes(i));
+            if (near_i.id < 0 || near_i.dist > diagonal + layerCell)
+                return false;
+            dmax = std::max(dmax, near_i.dist);
+            if (internal(near_i.id)) boundary = true; else exterior = true;
+        }
+        return boundary && exterior;
+    };
+    int n_fallback_elements = 0;
+    double fallback_dmax = 0.0;
     int next_local_pos = n_nodes_found;
     int n_interpolated_secondary = 0;
     int n_fallback_primary = 0;
@@ -696,6 +789,24 @@ void H5DRMLoadPattern::do_intitialization()
         const ID& element_nodelist = element_ptr->getExternalNodes();
         int nnodes = element_nodelist.Size();
         DRMHigherOrderNode* higherOrder = dynamic_cast<DRMHigherOrderNode*>(element_ptr);
+        // Ladruno #1647: corner nodes without a station: the element takes part as a whole or not at all
+        bool usesFallback = false;
+        for (int nodenum = 0; nodenum < nnodes && !usesFallback; ++nodenum)
+        {
+            std::vector<int> primaryLocal;
+            std::vector<double> weights;
+            if (!is_matched(element_nodelist(nodenum)) &&
+                !(higherOrder != 0 && higherOrder->getDRMInterpolation(nodenum, primaryLocal, weights)))
+                usesFallback = true;
+        }
+        if (usesFallback)
+        {
+            double dmax = 0.0;
+            if (!fallback_serves(element_nodelist, dmax))
+                continue;
+            ++n_fallback_elements;
+            fallback_dmax = std::max(fallback_dmax, dmax);
+        }
         int count = 0;
         for (int nodenum = 0; nodenum < nnodes; ++nodenum)
         {
@@ -722,36 +833,7 @@ void H5DRMLoadPattern::do_intitialization()
                     count++;
                     continue;
                 }
-                if (primaryFallbackFailed.find(node_tag) != primaryFallbackFailed.end())
-                    continue; // already tried and rejected via a different element -- do not retry
-
-                Node* nodePtr = theDomain->getNode(node_tag);
-                const Vector& nodeXyz = nodePtr->getCrds();
-
-                if (nodeXyz(0) < bx_lo || nodeXyz(0) > bx_hi ||
-                    nodeXyz(1) < by_lo || nodeXyz(1) > by_hi ||
-                    nodeXyz(2) < bz_lo || nodeXyz(2) > bz_hi)
-                {
-                    primaryFallbackFailed.insert(node_tag);
-                    continue; // outside the box's own extent, even generously expanded -- O(1) reject
-                }
-
-                double nearestDist = std::numeric_limits<double>::infinity();
-                int nearestStationId = -1;
-                for (int ii = 0; ii < xyz.noRows(); ++ii)
-                {
-                    double dx = nodeXyz(0) - xyz(ii, 0);
-                    double dy = nodeXyz(1) - xyz(ii, 1);
-                    double dz = nodeXyz(2) - xyz(ii, 2);
-                    double d = dx * dx + dy * dy + dz * dz;
-                    if (d < nearestDist) { nearestDist = d; nearestStationId = ii; }
-                }
-                if (nearestStationId < 0 || sqrt(nearestDist) > kPrimaryNodeFallbackTolerance)
-                {
-                    primaryFallbackFailed.insert(node_tag);
-                    continue; // still no usable real station within the generous fallback radius
-                }
-
+                const int nearestStationId = nearest_station(node_tag).id;   // Ladruno #1647
                 int local_pos = next_local_pos++;
                 DRM_Nodes[local_pos] = node_tag;
                 DRM_Boundary_Flag[local_pos] = internal(nearestStationId);
@@ -842,8 +924,9 @@ void H5DRMLoadPattern::do_intitialization()
             H5DRMout << "ADR-88: resolved " << (next_local_pos - n_nodes_found)
                      << " additional node(s) -- " << n_interpolated_secondary
                      << " SECONDARY via element-provided interpolation (DRMHigherOrderNode), "
-                     << n_fallback_primary << " PRIMARY via nearest-station fallback "
-                     << "(tol=" << kPrimaryNodeFallbackTolerance << ") -- " << n_nodes_found
+                     << n_fallback_primary << " PRIMARY via nearest-station fallback in "
+                     << n_fallback_elements << " element(s) of the layer (farthest station at "
+                     << fallback_dmax << ") -- " << n_nodes_found
                      << " matched a real H5DRM station directly, "
                      << next_local_pos << " DRM nodes total.\n";
         }
