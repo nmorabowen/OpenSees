@@ -151,7 +151,7 @@ static thread_local Matrix B(6,3) ;   // Ladruno WP-192
 //null constructor
 Brick::Brick( ) 
 :Element( 0, ELE_TAG_Brick ),
- connectedExternalNodes(8), applyLoad(0), load(0), Ki(0),
+ connectedExternalNodes(8), applyLoad(0), load(0), Ki(0), massType(0),   // Ladruno #1464: massType
  ladrunoKcache(0), ladrunoKcacheState(0), ladrunoKcacheCap(0), ladrunoKcacheMisses(0),
    ladrunoKcacheIdle(0), ladrunoKcacheReprobes(0.0),
  ladrunoKcacheOn(ladrunoBrickTangentCacheWanted()),
@@ -1667,6 +1667,8 @@ int  Brick::sendSelf (int commitTag, Channel &theChannel)
     idData(25) = 1;
   else
     idData(25) = 0;
+  if (massType != 0)
+    idData(25) += 2;   // Ladruno #1464: the mass type as a second bit, so the record keeps its length
   
   int i;
   for (i = 0; i < 8; i++) {
@@ -1767,6 +1769,7 @@ int  Brick::recvSelf (int commitTag,
   }
 
   this->setTag(idData(24));
+  massType = idData(25) / 2;   // Ladruno #1464: 0 (consistent) from a database written before
 
   static thread_local Vector dData(7);   // Ladruno WP-192
   if (theChannel.recvVector(dataTag, commitTag, dData) < 0) {
