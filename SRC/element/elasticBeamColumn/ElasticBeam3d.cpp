@@ -1882,6 +1882,24 @@ ElasticBeam3d::getResponse (int responseID, Information &eleInfo)
 
 
 int
+ElasticBeam3d::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)   // Ladruno #1674
+{
+  return loadSensitivity.set(theLoad, loadFactor, theCoordTransf->getInitialLength(), releasez, releasey);
+}
+
+// Ladruno #1674: the element loads only. A, E, I, the mass and the nodes are not differentiated.
+const Vector &
+ElasticBeam3d::getResistingForceSensitivity(int gradNumber)
+{
+  static Vector dqdh(6);   // the torque stays 0
+  for (int i = 0; i < 5; i++)
+    dqdh(i) = loadSensitivity.q0[i];
+  Vector dp0dh(loadSensitivity.p0, 5);
+  P = theCoordTransf->getGlobalResistingForce(dqdh, dp0dh);
+  return P;
+}
+
+int
 ElasticBeam3d::setParameter(const char **argv, int argc, Parameter &param)
 {
   if (argc < 1)

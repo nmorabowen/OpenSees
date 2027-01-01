@@ -160,7 +160,7 @@ solved with the particles, so there it is honoured: the elements around the mate
 ties nothing and does not count. Particles that fill a hole in the ground followed the free field to 1.2 %, with one tied
 node per grid cell. A database cannot take the pattern: remove it before `save`, not after a save that failed, which has
 already destroyed an older one of the same number, and give it again after the save or the restore. Use `LadrunoBrick` for
-ground that will be restarted: `stdBrick` can come back with another mass matrix (#1464). `pattern DRMLoadPattern` (classic
+ground that will be restarted if the build is older than the repair of #1464: there `stdBrick` can come back with another mass matrix. `pattern DRMLoadPattern` (classic
 Tcl) is refused, with a seam too: nobody has tried it there.
 
 **Checks on where the material is.** They warn once per epoch, except where the list says refused:
@@ -552,6 +552,7 @@ mpm rayleigh 5.0 0.0                     ;# only to settle
 mpm analyze 200 0.05                     ;# gravity, and settle
 loadConst -time 0.0                      ;# holds gravity, not the record
 mpm rayleigh [expr {4*3.14159*$xi*$f1}] 0.0      ;# the damping of the soil: the ratio xi at its first frequency f1
+# mpm solver matrixFree -coarseAfter 80  ;# here, if the weight was given with -coarseAfter 0 (above)
 mpm baseAcceleration x 2                 ;# one line per axis
 mpm output shake.ladruno -every 20       ;# after the row, so that the motion of the base is in it
 mpm analyze 8000 0.005

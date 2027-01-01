@@ -29,6 +29,7 @@
 #include <FEM_ObjectBroker.h>
 #include <Information.h>
 #include <Parameter.h>
+#include <LadrunoElementLoadSupport.h>   // Ladruno #1650
 
 thread_local Vector Beam2dPartialUniformLoad::data(6);   // Ladruno #1672: read by elements on worker threads
 
@@ -76,11 +77,22 @@ Beam2dPartialUniformLoad::getData(int &type, double loadFactor)
   data(1) = wTrans_b;
   data(2) = wAxial_a;
   data(3) = wAxial_b;
-  data(4) = aOverL;
-  data(5) = bOverL;
+  double a = aOverL, b = bOverL;   // Ladruno #1650: the elements drop a load that passes the end by round-off
+  ladrunoSpanOnMember(a, b);
+  data(4) = a;
+  data(5) = b;
   return data;
 }
 
+void
+Beam2dPartialUniformLoad::applyLoad(double loadFactor)   // Ladruno #1650
+{
+  const bool carries = theElement != 0 && loadFactor != 0.0 &&
+			(wTrans_a != 0.0 || wTrans_b != 0.0 || wAxial_a != 0.0 ||
+			 wAxial_b != 0.0);
+  if (ladrunoLoadSpanApplies(*this, aOverL, bOverL, carries))
+    this->ElementalLoad::applyLoad(loadFactor);
+}
 
 int 
 Beam2dPartialUniformLoad::sendSelf(int commitTag, Channel &theChannel)
@@ -196,11 +208,9 @@ Beam2dPartialUniformLoad::updateParameter(int parameterID, Information &info)
     wAxial_b = info.theDouble;    
     return 0;
   case 3:
-    aOverL = info.theDouble;
-    return 0;
+    return ladrunoMoveLoad(*this, "aOverL", aOverL, info.theDouble);   // Ladruno #1650
   case 4:
-    bOverL = info.theDouble;
-    return 0;
+    return ladrunoMoveLoad(*this, "bOverL", bOverL, info.theDouble);   // Ladruno #1650
   case 5:
     wTrans_a = info.theDouble;
     return 0;
@@ -223,7 +233,7 @@ Beam2dPartialUniformLoad::activateParameter(int paramID)
 {
   parameterID = paramID;
 
-  return 0;
+  return this->ladrunoActivate(paramID);   // Ladruno #1674
 }
 
 const Vector&
@@ -231,7 +241,8 @@ Beam2dPartialUniformLoad::getSensitivityData(int gradNumber)
 {
   data.Zero();
 
-  switch(parameterID) {
+  // Ladruno #1674: one parameter may hold several quantities of the load
+  for (int id = 1; id <= 8; id++) if (this->ladrunoIsActive(id)) switch(id) {
   case 1:
     data(0) = 1.0;
     data(1) = 1.0;    

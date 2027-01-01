@@ -115,3 +115,9 @@ Current list (this supersedes the WP-267 list above):
   `LadrunoIMKBeam` and `LadrunoEmbeddedRebar` have no sensitivity methods.
 - **Fork elements with DDM:** `LadrunoUP` (WP-271). Other fork elements still
   inherit the zero `Element` base. Check before trusting a DDM run.
+
+#### Follow-up (WP-1674)
+
+The parameters of an ELEMENT LOAD had the same silent zero, in vanilla beams. The beams that compute the derivative now
+have it, the others warn (quirk `WP-1674-ddm-leaves-element-loads-to-the-element`). `elasticBeamColumn` differentiates its
+loads only: a parameter `E`, `A`, `I` or `rho` of it is still a silent 0.

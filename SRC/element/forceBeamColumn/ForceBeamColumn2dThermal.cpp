@@ -68,6 +68,7 @@ Journal of Structural Engineering, Approved for publication, February 2007.
 #include <Information.h>
 #include <Parameter.h>
 #include <ForceBeamColumn2dThermal.h>
+#include <LadrunoBeamLoadSensitivity.h>   // Ladruno #1674
 #include <MatrixUtil.h>
 #include <Domain.h>
 #include <Channel.h>
@@ -691,15 +692,16 @@ ForceBeamColumn2dThermal::computeReactionSensitivity(double *dp0dh, int gradNumb
 
   for (int i = 0; i < numEleLoads; i++) {
     
-    const Vector &data = eleLoads[i]->getData(type, 1.0);
+    double loadFactor = eleLoadFactors[i];   // Ladruno #1674
+    const Vector &data = eleLoads[i]->getData(type, loadFactor);
 
     if (type == LOAD_TAG_Beam2dUniformLoad) {
-      double wy = data(0)*1.0;  // Transverse
-      double wa = data(1)*1.0;  // Axial
+      double wy = data(0)*loadFactor;  // Transverse
+      double wa = data(1)*loadFactor;  // Axial
 
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dwydh = sens(0);
-      double dwadh = sens(1);
+      double dwydh = sens(0)*loadFactor;
+      double dwadh = sens(1)*loadFactor;
       
       //p0[0] -= wa*L;
       dp0dh[0] -= wa*dLdh + dwadh*L;
@@ -712,16 +714,16 @@ ForceBeamColumn2dThermal::computeReactionSensitivity(double *dp0dh, int gradNumb
       dp0dh[2] -= dVdh;
     }
     else if (type == LOAD_TAG_Beam2dPointLoad) {
-      double P = data(0)*1.0;
-      double N = data(1)*1.0;
+      double P = data(0)*loadFactor;
+      double N = data(1)*loadFactor;
       double aOverL = data(2);
 
       if (aOverL < 0.0 || aOverL > 1.0)
 	continue;
       
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dPdh = sens(0);
-      double dNdh = sens(1);
+      double dPdh = sens(0)*loadFactor;
+      double dNdh = sens(1)*loadFactor;
       double daLdh = sens(2);
 
       //double a = aOverL*L;
@@ -1463,15 +1465,16 @@ ForceBeamColumn2dThermal::computeSectionForceSensitivity(Vector &dspdh, int isec
 
   for (int i = 0; i < numEleLoads; i++) {
 
-    const Vector &data = eleLoads[i]->getData(type, 1.0);
+    double loadFactor = eleLoadFactors[i];   // Ladruno #1674
+    const Vector &data = eleLoads[i]->getData(type, loadFactor);
     
     if (type == LOAD_TAG_Beam2dUniformLoad) {
-      double wy = data(0)*1.0;  // Transverse
-      double wa = data(1)*1.0;  // Axial
+      double wy = data(0)*loadFactor;  // Transverse
+      double wa = data(1)*loadFactor;  // Axial
 
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dwydh = sens(0);
-      double dwadh = sens(1);
+      double dwydh = sens(0)*loadFactor;
+      double dwadh = sens(1)*loadFactor;
       //opserr << wy << ' ' << dwydh << endln;
       for (int ii = 0; ii < order; ii++) {
 	
@@ -1495,16 +1498,16 @@ ForceBeamColumn2dThermal::computeSectionForceSensitivity(Vector &dspdh, int isec
       }
     }
     else if (type == LOAD_TAG_Beam2dPointLoad) {
-      double P = data(0)*1.0;
-      double N = data(1)*1.0;
+      double P = data(0)*loadFactor;
+      double N = data(1)*loadFactor;
       double aOverL = data(2);
 
       if (aOverL < 0.0 || aOverL > 1.0)
 	continue;
       
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dPdh = sens(0);
-      double dNdh = sens(1);
+      double dPdh = sens(0)*loadFactor;
+      double dNdh = sens(1)*loadFactor;
       double daLdh = sens(2);
 
       double a = aOverL*L;
@@ -3080,6 +3083,12 @@ ForceBeamColumn2dThermal::getMassSensitivity(int gradNumber)
 {
   theMatrix.Zero();
   return theMatrix;
+}
+
+int
+ForceBeamColumn2dThermal::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)   // Ladruno #1674
+{
+  return ladrunoForceBeamLoadSensitivity(theLoad, false);
 }
 
 const Vector&

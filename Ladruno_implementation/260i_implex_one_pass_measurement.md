@@ -342,7 +342,7 @@ So the difference with linear drilling, and its growth along the push, is that o
   The two were not separated by a run.
 - **It is not the hinges or the threads:** the difference is the same with `Hysteretic` and with `-implex` hinges, and at 1 and at 16 threads **[M]**.
 
-**Not measured here:** enhanced strains in the core give 1,297 mm in the ramp †; #1573 is still open for them.
+**Not measured here:** enhanced strains in the core give 1,297 mm in the ramp †; #1573 is still open for them. **Later:** WP-1573 (#1613) lets each shell balance its enhanced strains in every update; it also found that an elastic default shell pushed by `sp` has wrong stresses in its first step, which this note calls not affected.
 
 ## 3. What one pass would save
 

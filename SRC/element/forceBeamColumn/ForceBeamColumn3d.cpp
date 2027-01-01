@@ -67,6 +67,7 @@ Journal of Structural Engineering, Approved for publication, February 2007.
 #include <Information.h>
 #include <Parameter.h>
 #include <ForceBeamColumn3d.h>
+#include <LadrunoBeamLoadSensitivity.h>   // Ladruno #1674
 #include <MatrixUtil.h>
 #include <Domain.h>
 #include <Channel.h>
@@ -82,8 +83,18 @@ using std::ifstream;
 #include <CompositeResponse.h>
 #include <ElementalLoad.h>
 #include <ElementIter.h>
+#include "LadrunoSectionFlexibility.h"   // Ladruno #1697
 
 #define DefaultLoverGJ 1.0e-10
+
+// Ladruno #1697: unbalance energy of the sections over the energy of their forces; 1e-8 is about
+// 1e-4 of a section force. A higher value lets wrong states in, a lower one changes healthy runs.
+static const double ladrunoBalanceTol = 1.0e-8;
+
+// Ladruno #1697: what may be missing between the deformation of the sections and that of the element,
+// relative to the latter and as a rotation or strain. With -iter 1 1.0 the user asks for an element
+// that does not iterate, so a tol above 1e-6 raises it to sqrt(tol).
+static const double ladrunoFitTol = 1.0e-3;
 
 thread_local Matrix ForceBeamColumn3d::theMatrix(12,12);   // Ladruno WP-192
 thread_local Vector ForceBeamColumn3d::theVector(12);   // Ladruno WP-192
@@ -766,7 +777,7 @@ int ForceBeamColumn3d::revertToLastCommit()
     
     sections[i]->setTrialSectionDeformation(vs[i]);      
     Ssr[i] = sections[i]->getStressResultant();
-    fs[i]  = sections[i]->getSectionFlexibility();
+    ladrunoSectionFlexibility(*sections[i], fs[i]);   // Ladruno #1697
     
     i++;
   } while (err == 0 && i < numSections);
@@ -948,17 +959,18 @@ ForceBeamColumn3d::computeReactionSensitivity(double *dp0dh, int gradNumber)
 
   for (int i = 0; i < numEleLoads; i++) {
     
-    const Vector &data = eleLoads[i]->getData(type, 1.0);
+    double loadFactor = eleLoadFactors[i];   // Ladruno #1674
+    const Vector &data = eleLoads[i]->getData(type, loadFactor);
 
     if (type == LOAD_TAG_Beam3dUniformLoad) {
-      double wy = data(0)*1.0;  // Transverse
-      double wz = data(1)*1.0;  // Transverse
-      double wa = data(2)*1.0;  // Axial
+      double wy = data(0)*loadFactor;  // Transverse
+      double wz = data(1)*loadFactor;  // Transverse
+      double wa = data(2)*loadFactor;  // Axial
 
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dwydh = sens(0);
-      double dwzdh = sens(1);
-      double dwadh = sens(2);
+      double dwydh = sens(0)*loadFactor;
+      double dwzdh = sens(1)*loadFactor;
+      double dwadh = sens(2)*loadFactor;
       
       //p0[0] -= wa*L;
       dp0dh[0] -= wa*dLdh + dwadh*L;
@@ -969,23 +981,26 @@ ForceBeamColumn3d::computeReactionSensitivity(double *dp0dh, int gradNumber)
       double dVdh = 0.5*(wy*dLdh + dwydh*L);
       dp0dh[1] -= dVdh;
       dp0dh[2] -= dVdh;
-      dVdh = 0.5*(wz*L + dwzdh*L);
+      dVdh = 0.5*(wz*dLdh + dwzdh*L);   // Ladruno #1674: was wz*L
       dp0dh[3] -= dVdh;
       dp0dh[4] -= dVdh;
     }
+    else if (type == LOAD_TAG_Beam3dPartialUniformLoad) {   // Ladruno #1674
+      LadrunoPartialLoadSensitivity(*eleLoads[i], loadFactor, gradNumber, L, dLdh).addReactions(dp0dh);
+    }
     else if (type == LOAD_TAG_Beam3dPointLoad) {
-      double Py = data(0)*1.0;
-      double Pz = data(1)*1.0;
-      double N  = data(2)*1.0;
+      double Py = data(0)*loadFactor;
+      double Pz = data(1)*loadFactor;
+      double N  = data(2)*loadFactor;
       double aOverL = data(3);
 
       if (aOverL < 0.0 || aOverL > 1.0)
 	continue;
       
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dPydh = sens(0);
-      double dPzdh = sens(1);
-      double dNdh  = sens(2);
+      double dPydh = sens(0)*loadFactor;
+      double dPzdh = sens(1)*loadFactor;
+      double dNdh  = sens(2)*loadFactor;
       double daLdh = sens(3);
 
       //double a = aOverL*L;
@@ -1073,8 +1088,9 @@ void
     static thread_local Vector dv(NEBD);   // Ladruno WP-192
     dv = crdTransf->getBasicIncrDeltaDisp();    
 
-    if (initialFlag == 1 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0)
+    if (initialFlag == 1 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0 && !ladrunoSolveAgain)   // Ladruno #1697
       return 0;
+    ladrunoSolveAgain = true;   // Ladruno #1697: until this update ends well
 
     static thread_local Vector vin(NEBD);   // Ladruno WP-192
     vin = v;
@@ -1126,7 +1142,31 @@ void
     //   and deformations. if they work and we have subdivided we apply
     //   the remaining dV.
 
+    // Ladruno #1697: |dW| < tol alone does not see a section whose forces are not those of the
+    // element, so the energy of that unbalance has to vanish too. And a subdivision takes the same
+    // part of the change of the element loads as of dV: with dV = 0 there is nothing else to cut.
+    const int maxParts = 100;   // each part that succeeds tries the whole rest again
+    int numParts = 0;
+    double loadToDo = 1.0;
+    double loadTrial = 1.0;
+    bool haveLoadStep = false;
+    static thread_local Vector loadStep[maxNumSections];
+
     while (converged == false && numSubdivide <= maxSubdivisions) {
+      // Ladruno #1697: what the sections lack at the start; no part is done yet
+      if (numSubdivide > 1 && !haveLoadStep) {
+        for (i = 0; i < numSections; i++) {
+          const ID &code = sections[i]->getType();
+          Matrix b(sections[i]->getOrder(), NEBD);
+          this->getForceInterpolatMatrix(xi[i], b, code);
+          loadStep[i] = b*Se;
+          if (numEleLoads > 0)
+            this->computeSectionForces(loadStep[i], i);
+          loadStep[i] -= Ssr[i];
+        }
+        haveLoadStep = true;
+      }
+      const double loadRest = loadToDo - loadTrial;
 
       // try regular newton (if l==0), or
       // initial tangent iterations (if l==1), or
@@ -1159,6 +1199,9 @@ void
 	    // initialize f and vr for integration
 	    f.Zero();
 	    vr.Zero();
+	    double dWs = 0.0;     // Ladruno #1697: energy of the section unbalance Ss - Ssr
+	    double WsRef = 0.0;   //   and of the section forces themselves
+	    double misfit = 0.0;  //   and deformation the sections still lack
 
 	for (i=0; i<numSections; i++) {
 	  
@@ -1221,6 +1264,8 @@ void
           // s = b*q + sp
           if (numEleLoads > 0)
             this->computeSectionForces(Ss, i);
+          if (loadRest != 0.0)   // Ladruno #1697
+            Ss.addVector(1.0, loadStep[i], -loadRest);
 	  
 	  // dSs = Ss - Ssr[i];
 	  dSs = Ss;
@@ -1258,7 +1303,7 @@ void
 	  }
 	  
 	  // set section deformations
-	  if (initialFlag != 0)
+	  if (initialFlag != 0 || j > 0)   // Ladruno #1697: else they never move in the first update after a revert
 	    vsSubdivide[i] += dvs;
 	  
 	  if ( sections[i]->setTrialSectionDeformation(vsSubdivide[i]) < 0) {
@@ -1271,7 +1316,7 @@ void
 	  
 	  // get section flexibility matrix
 	  // FRANK 
-	  fsSubdivide[i] = sections[i]->getSectionFlexibility();
+	  ladrunoSectionFlexibility(*sections[i], fsSubdivide[i]);   // Ladruno #1697
 	  
 	  /*
 	    const Matrix &sectionStiff = sections[i]->getSectionTangent();
@@ -1288,6 +1333,13 @@ void
 	  dSs.addVector(1.0, SsrSubdivide[i], -1.0);  // dSs = Ss - Ssr[i];
 	  
 	  dvs.addMatrixVector(0.0, fsSubdivide[i], dSs, 1.0);
+	  for (ii = 0; ii < order; ii++) {   // Ladruno #1697
+	    dWs += fabs(dSs(ii)*dvs(ii)*wtL);
+	    const bool strain = code(ii) == SECTION_RESPONSE_P || code(ii) == SECTION_RESPONSE_VY || code(ii) == SECTION_RESPONSE_VZ;
+	    // no more than a strain of 1 or 10 rad over the element: on a plateau vs has no bound, and the energy neither
+	    WsRef += fabs(Ss(ii)*wtL)*fmin(fabs(vsSubdivide[i](ii)), strain ? 1.0 : 10.0*oneOverL);
+	    misfit += fabs(dvs(ii)*wtL)*(strain ? oneOverL : 1.0);
+	  }
 	  
 	  // integrate element flexibility matrix
 	  // f = f + (b^ fs * b) * wtL;
@@ -1437,6 +1489,17 @@ void
 	    dv += dvTrial;
 	    dv -= vr;
 
+	    // Ladruno #1697: a soft element gives dW = 0 for any dv, so look at dv itself
+	    double deformation = 0.0;
+	    for (i = 0; i < NEBD; i++) {
+	      const double scale = (i == 0) ? oneOverL : 1.0;
+	      misfit = fmax(misfit, scale*fabs(dv(i)));
+	      deformation = fmax(deformation, scale*fabs(vin(i) + dvTrial(i)));
+	    }
+	    const double fitTol = fmax(ladrunoFitTol, sqrt(tol));
+	    const bool fits = misfit < fitTol*fmax(deformation, 1.0e-5);
+	    const bool balanced = dWs < tol || dWs < ladrunoBalanceTol*WsRef;
+
 	    // dv.addVector(1.0, vr, -1.0);
 
 	    // dSe = kv * dv;
@@ -1449,14 +1512,15 @@ void
 	    SeTrial += dSe;
 
 	    // check for convergence of this interval
-	    if (fabs(dW) < tol) { 
+	    if (fabs(dW) < tol && balanced && fits) {   // Ladruno #1697: balanced, fits
 
 	      // set the target displacement
 	      dvToDo -= dvTrial;
 	      vin += dvTrial;
+	      loadToDo -= loadTrial;   // Ladruno #1697
 
 	      // check if we have got to where we wanted
-	      if (dvToDo.Norm() <= DBL_EPSILON) {
+	      if (dvToDo.Norm() <= DBL_EPSILON && loadToDo <= DBL_EPSILON) {   // Ladruno #1697: loadToDo
 		converged = true;
 
 	      } else {  // we convreged but we have more to do
@@ -1464,6 +1528,9 @@ void
 		// reset variables for start of next subdivision
 		dvTrial = dvToDo;
 		numSubdivide = 1;  // NOTE setting subdivide to 1 again maybe too much
+		loadTrial = loadToDo;   // Ladruno #1697
+		if (++numParts > maxParts)   // Ladruno #1697: give up
+		  numSubdivide = maxSubdivisions + 1;
 	      }
 
 	      // set kv, vs and Se values
@@ -1486,6 +1553,7 @@ void
 	      // - reduce step size by the factor specified
 	      if (j == (numIters-1) && (l == 2)) {
 		dvTrial /= factor;
+		loadTrial /= factor;   // Ladruno #1697
 		numSubdivide++;
 	      }
 	    }
@@ -1523,6 +1591,7 @@ void
     }
 
     initialFlag = 1;
+    ladrunoSolveAgain = numEleLoads > 0;   // Ladruno #1697: once more when the loads have gone
 
     return 0;
   }
@@ -1911,17 +1980,18 @@ ForceBeamColumn3d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 
   for (int i = 0; i < numEleLoads; i++) {
 
-    const Vector &data = eleLoads[i]->getData(type, 1.0);
+    double loadFactor = eleLoadFactors[i];   // Ladruno #1674
+    const Vector &data = eleLoads[i]->getData(type, loadFactor);
     
     if (type == LOAD_TAG_Beam3dUniformLoad) {
-      double wy = data(0)*1.0;  // Transverse
-      double wz = data(1)*1.0;  // Transverse
-      double wa = data(2)*1.0;  // Axial
+      double wy = data(0)*loadFactor;  // Transverse
+      double wz = data(1)*loadFactor;  // Transverse
+      double wa = data(2)*loadFactor;  // Axial
 
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dwydh = sens(0);
-      double dwzdh = sens(1);
-      double dwadh = sens(2);
+      double dwydh = sens(0)*loadFactor;
+      double dwzdh = sens(1)*loadFactor;
+      double dwadh = sens(2)*loadFactor;
 
       for (int ii = 0; ii < order; ii++) {
 	
@@ -1953,19 +2023,22 @@ ForceBeamColumn3d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 	}
       }
     }
+    else if (type == LOAD_TAG_Beam3dPartialUniformLoad) {   // Ladruno #1674
+      LadrunoPartialLoadSensitivity(*eleLoads[i], loadFactor, gradNumber, L, dLdh).addSectionForces(dspdh, code, x, dxdh);
+    }
     else if (type == LOAD_TAG_Beam3dPointLoad) {
-      double Py = data(0)*1.0;
-      double Pz = data(1)*1.0;
-      double N = data(2)*1.0;
+      double Py = data(0)*loadFactor;
+      double Pz = data(1)*loadFactor;
+      double N = data(2)*loadFactor;
       double aOverL = data(3);
       
       if (aOverL < 0.0 || aOverL > 1.0)
 	continue;
       
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dPydh = sens(0);
-      double dPzdh = sens(1);
-      double dNdh = sens(2);
+      double dPydh = sens(0)*loadFactor;
+      double dPzdh = sens(1)*loadFactor;
+      double dNdh = sens(2)*loadFactor;
       double daLdh = sens(3);
 
       double a = aOverL*L;
@@ -4207,7 +4280,7 @@ ForceBeamColumn3d::updateParameter (int parameterID, Information &info)
             current_section_lch = wt[i] * L;
           sections[i]->setTrialSectionDeformation(vs[i]);
           Ssr[i] = sections[i]->getStressResultant();
-          fs[i]  = sections[i]->getSectionFlexibility();
+          ladrunoSectionFlexibility(*sections[i], fs[i]);   // Ladruno #1697
         }
         current_section_lch = (lchMode == 2) ? userLch : L;
         initialFlag = 3;
@@ -4272,6 +4345,12 @@ ForceBeamColumn3d::getMassSensitivity(int gradNumber)
     }
 
     return theMatrix;
+}
+
+int
+ForceBeamColumn3d::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)   // Ladruno #1674
+{
+  return ladrunoForceBeamLoadSensitivity(theLoad, true);
 }
 
 const Vector&
@@ -4406,7 +4485,8 @@ ForceBeamColumn3d::commitSensitivity(int gradNumber, int numGrads)
     }
 
     Vector de(&workArea[order], order);
-    const Matrix &fs = sections[i]->getSectionFlexibility();
+    Matrix fs(order, order);
+    ladrunoSectionFlexibility(*sections[i], fs);   // Ladruno #1697
     de.addMatrixVector(0.0, fs, ds, 1.0);
 
     err += sections[i]->commitSensitivity(de, gradNumber, numGrads);
@@ -4492,7 +4572,8 @@ ForceBeamColumn3d::computedqdh(int gradNumber)
     }
 
     Vector dedh(workArea, order);
-    const Matrix &fs = sections[i]->getSectionFlexibility();
+    Matrix fs(order, order);
+    ladrunoSectionFlexibility(*sections[i], fs);   // Ladruno #1697
     dedh.addMatrixVector(0.0, fs, dsdh, 1.0);
 
     for (j = 0; j < order; j++) {

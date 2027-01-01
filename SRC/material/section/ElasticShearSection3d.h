@@ -86,7 +86,7 @@ class ElasticShearSection3d : public SectionForceDeformation
   static Matrix ks;
   static ID code;
 
-  int parameterID;
+  int parameterID = 0;   // Ladruno #1674: no constructor set it, and it chooses a term of every gradient
 };
 
 #endif

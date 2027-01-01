@@ -112,6 +112,7 @@ MPIDiagonalSolver::solve(void)
   *tmpnumShared = numShared;
 
   if (notSet) {
+    if (theSOE->sizeIsNew) theSOE->ladrunoAllAgree(false);   // Ladruno (WP-1528)
     for (int i=0; i<maxNeighbors; i++) {
        for (int j=0; j<maxShared; j++) {
 	maxDOFsSharedArray[j] = 0;
