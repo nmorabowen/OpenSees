@@ -91,7 +91,6 @@ const ElementClass noBeam2dPartial[] = {
   {ELE_TAG_ElasticForceBeamColumn2d, "ElasticForceBeamColumn2d"},
   {ELE_TAG_ElasticForceBeamColumnWarping2d, "ElasticForceBeamColumnWarping2d"},
   {ELE_TAG_ForceBeamColumn2dThermal, "ForceBeamColumn2dThermal"},
-  {ELE_TAG_ForceBeamColumnCBDI2d, "ForceBeamColumnCBDI2d"},
   {ELE_TAG_ForceBeamColumnWarping2d, "ForceBeamColumnWarping2d"},
   {ELE_TAG_LadrunoMembrane, "LadrunoMembrane"},
   {ELE_TAG_MixedBeamColumn2d, "MixedBeamColumn2d"},

@@ -58,6 +58,7 @@
 #include <ElasticForceBeamColumn3d.h>
 
 #include <ForceBeamColumnCBDI2d.h>
+#include <LadrunoCBDISupport.h>   // Ladruno #1698
 
 #include <LobattoBeamIntegration.h>
 #include <LegendreBeamIntegration.h>
@@ -485,6 +486,13 @@ TclModelBuilder_addForceBeamColumn(ClientData clientData, Tcl_Interp *interp,
     }
 
 
+    if (ndm == 2 && (strcmp(argv[1],"forceBeamColumnCBDI") == 0 || strcmp(argv[1],"forceBeamColumnCSBDI") == 0)
+        && !ladrunoCBDISectionsFit(eleTag, nIP, ForceBeamColumnCBDI2d::maxSections(), sections, false)) {   // Ladruno #1698
+      delete beamIntegr;
+      delete [] sections;
+      return TCL_ERROR;
+    }
+
     if (ndm == 2) {
       if (strcmp(argv[1],"elasticForceBeamColumn") == 0)
 	theElement = new ElasticForceBeamColumn2d(eleTag, iNode, jNode, nIP, sections, *beamIntegr, *theTransf2d, mass);
@@ -495,9 +503,9 @@ TclModelBuilder_addForceBeamColumn(ClientData clientData, Tcl_Interp *interp,
       else if (strcmp(argv[1],"dispBeamColumnNL") == 0)
 	theElement = new DispBeamColumnNL2d(eleTag, iNode, jNode, nIP, sections, *beamIntegr, *theTransf2d, mass);
       else if (strcmp(argv[1],"forceBeamColumnCBDI") == 0)
-	theElement = new ForceBeamColumnCBDI2d(eleTag, iNode, jNode, nIP, sections, *beamIntegr, *theTransf2d, mass);
+	theElement = new ForceBeamColumnCBDI2d(eleTag, iNode, jNode, nIP, sections, *beamIntegr, *theTransf2d, mass, false, numIter, tol);   // Ladruno #1698: -iter
       else if (strcmp(argv[1],"forceBeamColumnCSBDI") == 0)
-	theElement = new ForceBeamColumnCBDI2d(eleTag, iNode, jNode, nIP, sections, *beamIntegr, *theTransf2d, mass, true);
+	theElement = new ForceBeamColumnCBDI2d(eleTag, iNode, jNode, nIP, sections, *beamIntegr, *theTransf2d, mass, true, numIter, tol);   // Ladruno #1698: -iter
       else if (strcmp(argv[1],"forceBeamColumnWarping") == 0)
 	theElement = new ForceBeamColumnWarping2d(eleTag, iNode, jNode, nIP, sections, *beamIntegr, *theTransf2d, mass);
       else if (strcmp(argv[1],"elasticForceBeamColumnWarping") == 0)
@@ -1495,6 +1503,13 @@ TclModelBuilder_addForceBeamColumn(ClientData clientData, Tcl_Interp *interp,
     argi += 1;
   }
 
+  if (ndm == 2 && (strcmp(argv[1],"forceBeamColumnCBDI") == 0 || strcmp(argv[1],"forceBeamColumnCSBDI") == 0)
+      && !ladrunoCBDISectionsFit(eleTag, numSections, ForceBeamColumnCBDI2d::maxSections(), sections, false)) {   // Ladruno #1698
+    delete beamIntegr;
+    delete [] sections;
+    return TCL_ERROR;
+  }
+
   if (ndm == 2) {
     if (strcmp(argv[1],"elasticForceBeamColumn") == 0)
       theElement = new ElasticForceBeamColumn2d(eleTag, iNode, jNode, numSections, sections, *beamIntegr, *theTransf2d, mass);
@@ -1505,9 +1520,9 @@ TclModelBuilder_addForceBeamColumn(ClientData clientData, Tcl_Interp *interp,
     else if (strcmp(argv[1],"dispBeamColumnNL") == 0)
       theElement = new DispBeamColumnNL2d(eleTag, iNode, jNode, numSections, sections, *beamIntegr, *theTransf2d, mass);
     else if (strcmp(argv[1],"forceBeamColumnCBDI") == 0)
-      theElement = new ForceBeamColumnCBDI2d(eleTag, iNode, jNode, numSections, sections, *beamIntegr, *theTransf2d, mass);
+      theElement = new ForceBeamColumnCBDI2d(eleTag, iNode, jNode, numSections, sections, *beamIntegr, *theTransf2d, mass, false, numIter, tol);   // Ladruno #1698: -iter
     else if (strcmp(argv[1],"forceBeamColumnCSBDI") == 0)
-      theElement = new ForceBeamColumnCBDI2d(eleTag, iNode, jNode, numSections, sections, *beamIntegr, *theTransf2d, mass, true);
+      theElement = new ForceBeamColumnCBDI2d(eleTag, iNode, jNode, numSections, sections, *beamIntegr, *theTransf2d, mass, true, numIter, tol);   // Ladruno #1698: -iter
     else if (strcmp(argv[1],"forceBeamColumnWarping") == 0)
       theElement = new ForceBeamColumnWarping2d(eleTag, iNode, jNode, numSections, sections, *beamIntegr, *theTransf2d);
     else if (strcmp(argv[1],"elasticForceBeamColumnWarping") == 0)
