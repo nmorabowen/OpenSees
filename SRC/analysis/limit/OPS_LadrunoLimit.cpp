@@ -132,6 +132,8 @@ int cmdProblem()
   loaded->path = options[0].value;
   try {
     ladruno_limit::readProblem(loaded->path, loaded->problem);
+  } catch (const std::bad_alloc &) {
+    return fail("problem -- not enough memory for this problem");
   } catch (const std::exception &error) {
     return fail(std::string("problem -- ") + error.what());
   }

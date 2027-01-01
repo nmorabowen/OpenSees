@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <new>
 #include <set>
 #include <stdexcept>
 
@@ -321,7 +322,10 @@ void dataset(const Group &group, const char *name, const std::vector<hsize_t> &t
   require(rows < 0 || dims[0] == (hsize_t)rows, "h5_shape", path);
   require(dims[0] > 0, "h5_shape", path + ": a dataset without rows is left out");
   std::size_t n = 1;
-  for (hsize_t d : dims) n *= (std::size_t)d;
+  for (hsize_t d : dims) {
+    if (d > out.max_size() / n) throw std::bad_alloc();   // or n wraps, and H5Dread runs past a short buffer
+    n *= (std::size_t)d;
+  }
   out.resize(n);
   if (H5Dread(data, memoryType(tag), H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data()) < 0)
     throw std::runtime_error(path + " cannot be read");

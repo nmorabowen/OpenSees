@@ -79,6 +79,21 @@ def test_a_file_that_cannot_be_opened(tmp_path):
         assert code is None and name in message
 
 
+@pytest.mark.parametrize("rows", [2 ** 64 // 3 + 1, 2 ** 61, 2 ** 50])
+def test_a_shape_beyond_any_memory_is_refused(rows, tmp_path):
+    """A small file can state any number of rows. 3 * rows wraps around to 2 in the first one."""
+    path = tmp_path / "huge.la.h5"
+    files.write_problem(path, *plate())
+    with h5py.File(path, "r+") as file:
+        del file["MESH/NODES"]
+        layout = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+        layout.set_chunk((4, 3))
+        h5py.h5d.create(file["MESH"].id, b"NODES", h5py.h5t.IEEE_F64LE, h5py.h5s.create_simple((rows, 3)), dcpl=layout)
+    message, code = refusal("problem", "-file", str(path))
+    assert code is None and "not enough memory" in message
+    assert ops.limitAnalysis("info")["loaded"] == 0
+
+
 def test_a_path_outside_ascii(tmp_path):
     folder = tmp_path / "cálculo φ"
     folder.mkdir()
