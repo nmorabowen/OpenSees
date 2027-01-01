@@ -58,3 +58,9 @@ date: 2026-10-14
   (5 lines). Class-scope static members are still not scanned (e.g. the
   `ManzariDafaliasPlaneStrain` `mSigma_M`/`mTangent` returns, harmless only while that
   family refuses).
+
+#### Follow-up (WP-1672)
+
+- **Trap 7 — the static of a class the element only reads.** The force-based beams call
+  `ElementalLoad::getData` in `update()`, and its return vector was static in the load class. An audit
+  must follow the calls into other classes. See the WP-1672 quirk; lint rule `load-class-static`.
