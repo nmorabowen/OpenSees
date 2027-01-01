@@ -1766,6 +1766,11 @@ int  ASDShellQ4::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
         return res;
     }
 
+    // Ladruno WP-1571: what was held in the state before is over, and a new one may be said again
+    const ASDShellQ4* self = this;
+    held_shell.compare_exchange_strong(self, nullptr);
+    held_said = false;
+
     counter = 0;
     setTag(idData(counter++));
     for (int i = 0; i < 4; ++i)
@@ -2238,11 +2243,14 @@ int ASDShellQ4::setParameter(const char** argv, int argc, Parameter& param)
     // damping
     if (strstr(argv[0], "damp") != 0) {
 
-        if (argc < 2 || !m_damping[0])   // Ladruno WP-1571: not the array, which is always there
+        if (!m_damping[0])   // Ladruno WP-1571: not the array, which is always there
             return -1;
 
+        // Ladruno WP-1571: `damp dampingRatio`, as the frame elements have it, or the name alone. Only the name and
+        // some other word behind it was heard
+        int skip = (argc > 1 && strcmp(argv[0], "damp") == 0) ? 1 : 0;
         for (int i=0; i<4; i++) {
-            int dmpRes =  m_damping[i]->setParameter(argv, argc, param);
+            int dmpRes =  m_damping[i]->setParameter(&argv[skip], argc - skip, param);
             if (dmpRes != -1)
                 res = dmpRes;
         }

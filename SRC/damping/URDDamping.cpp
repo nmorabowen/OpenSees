@@ -734,6 +734,8 @@ URDDamping::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
       return res;
     }
   }
+  else
+    fac = 0;   // Ladruno WP-1571: a restore in place, and this one had a factor. Not deleted: copies share it (#1744)
     
   this->setTag((int)data(0));
   numfreq = data(1);

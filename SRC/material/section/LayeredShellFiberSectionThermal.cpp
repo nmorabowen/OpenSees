@@ -818,20 +818,25 @@ LayeredShellFiberSectionThermal::recvSelf(int commitTag, Channel &theChannel, FE
   int i;
   if (nLayers != iData(1))
   {
+    // Ladruno WP-1571: as in LayeredShellFiberSection. The old layers go by their old number, and wg was not freed
+    // but sg twice
+    const int oldLayers = nLayers;
     nLayers = iData(1);
-    if (sg != 0) delete sg;
+    if (sg != 0) delete [] sg;
     sg = new double[nLayers];
-    if (wg != 0) delete sg;
+    if (wg != 0) delete [] wg;
     wg = new double[nLayers];
     if (theFibers !=0)
     {
-      for ( i = 0; i < nLayers; i++ )
+      for ( i = 0; i < oldLayers; i++ )
       {
         if (theFibers[i] != 0) delete theFibers[i] ;
       }
       delete [] theFibers;
     }
     theFibers = new NDMaterial*[nLayers];
+    for (i = 0; i < nLayers; ++i)   // Ladruno WP-1571
+      theFibers[i] = nullptr;
   }
 
   if (nLayers > 0)
@@ -858,7 +863,7 @@ LayeredShellFiberSectionThermal::recvSelf(int commitTag, Channel &theChannel, FE
       int matClassTag = idData(i);
       // Check that material is of the right type; if not,
       // delete it and create a new one of the right type
-      if (theFibers[i]->getClassTag() != matClassTag) {
+      if (theFibers[i] == nullptr || theFibers[i]->getClassTag() != matClassTag) {   // Ladruno WP-1571
         if (theFibers[i] != 0) delete theFibers[i];
         theFibers[i] = theBroker.getNewNDMaterial(matClassTag);
         if (theFibers[i] == 0) {

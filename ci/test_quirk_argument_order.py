@@ -52,6 +52,10 @@ def test_flags_it_outside_a_plain_function_body(tmp_path, text):
     ("(*pos)", "set(v((*pos)++), v((*pos)++));"),
     ("n[0]", "set(v(n[0]++), v(n[0]++));"),
     ("data.pos", "set(v(data.pos++), v(data.pos++));"),
+    ("(*pos)", "set(v(++*pos), v(++*pos));"),
+    ("(*pos)", "set(v(++*pos), v((*pos)++));"),
+    ("pos", "set(v((pos)++), v((pos)++));"),
+    ("a[b[0]]", "set(a[b[0]]++, a[b[0]]++);"),
 ])
 def test_flags_counters_that_are_not_plain_names(tmp_path, name, statement):
     out = _run(tmp_path, statement)
@@ -68,6 +72,34 @@ def test_flags_counters_that_are_not_plain_names(tmp_path, name, statement):
     "for (int i = 0; i < 3; pos++, pos++) { }",
     "data(pos++) = x.w(); data(pos++) = x.x();",
     "// x = Vector3Type(v(pos++), v(pos++), v(pos++));",
+    "foo({v(pos++), v(pos++)});",                                            # a list in braces is in order
+    "set(Vector3Type{v(pos++), v(pos++), v(pos++)});",
+    "(void)(v(pos++), v(pos++));",                                           # the comma operator
+    "static_cast<void>(v(pos++), v(pos++));",
+    "if (more) (v(pos++), v(pos++));",
+    "while (more(1)) (v(pos++), v(pos++));",
+    "using T = decltype(pos++, pos++);",
+    "set(a(0).pos++, a(1).pos++);",                                          # two objects
+    "set(get(0)->pos++, get(1)->pos++);",
+    "loop(n, [&](int i) { int a[3] = {0, 0, 0}, b[3] = {0, 0, 0}; for (int d = 0; d < 3; d++) a[d] = i;"
+    " for (int d = 0; d < 3; d++) b[d] = i; });",
+    "both([&]() { n++; }, [&]() { n++; });",
 ])
 def test_passes_what_is_in_order(tmp_path, statement):
     assert _run(tmp_path, statement) == []
+
+
+@pytest.mark.parametrize("statement", [
+    'foo("{", v(pos++), "}", v(pos++));',
+    'foo("//", v(pos++), v(pos++));',
+    'say("/*"); x = Pair(v(pos++), v(pos++)); /* end */',
+])
+def test_text_in_quotes_hides_nothing(tmp_path, statement):
+    assert len(_run(tmp_path, statement)) == 1
+
+
+def test_a_file_is_not_judged_by_another_statement_in_it(tmp_path):
+    """The lambdas of three MPM headers were flagged as soon as any line of the file stepped a counter twice."""
+    text = ("int x = v(p++), y = v(p++);\nloop(n, [&](int i) { int a[3] = {0, 0}, b[2] = {0, 0}; for (int d = 0; d < 2; d++) a[d] = i;"
+            " for (int d = 0; d < 2; d++) b[d] = i; });")
+    assert _run(tmp_path, text) == []

@@ -22,6 +22,10 @@ status: "open"
 | recorders that stay alive over a `save` or a restore in place (`mpco`, `-T nsteps`, `-dT`) | lose rows (#1617); `-dT` after `loadConst -time 0` too | save numbers above the number of steps so far; after a restore new recorders with new file names; the same for `mpm output`, where the old name empties the file |
 | a Parameter that you kept over a restore in place | the model has the value of the save, `getParamValue` shows the last one given | `updateParameter` again |
 | the same on an object that is made anew in place: the materials of `LadrunoUP`, `Parallel3D`, `Series3D` and others that delete them in `recvSelf`, the loads of a pattern that got another load | the Parameter points to a deleted object: a wrong answer (0.00133 for 0.00183 in one deck) or the end of the process | `remove parameter`, then give it again |
+| a Parameter on the damping of an element, or on a section, when the restored model has another class there; and on a damping after `region -damp`, without any restore | points to a deleted object (#1749) | the same |
+| stresses and forces of `ASDConcrete3D -implex` layers, in place | those of an extrapolated step until the next one: 50 % off in one deck. The steps after it are exact | one step, then read |
+| `algorithm Linear -factorOnce` in a static analysis that is kept over a restore in place | solves with the stiffness of the state left behind, without a message: 0.0044 for 0.0006 (#1748) | `wipeAnalysis` and a new analysis |
+| the response `strains` of `ShellMITC4`, and its `stresses` with `LadrunoShellModifier` or bars of a `Parallel` material | 0 after a `wipe`, in place those of the run left behind, until the next step. The forces are right, and the steps after it | one step, then read |
 | `LadrunoUP` in place | every `analyze` returns -2 (#1628) | `wipe`, then `restore` |
 | `quadUP`, `SSPquadUP` after `wipe` or in a new process | wrong answers without a message (#1629): 4.24e-5 for 3.94e-5 | a restore in place |
 | `20NodeBrick`, `TenNodeTetrahedron` after `wipe` or in a new process | the first ends the process, the second is refused (#1629) | a restore in place |

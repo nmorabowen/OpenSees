@@ -23,6 +23,13 @@ pr: "#1743"
   first repair of #1581 turned a crash into this. `ShellMITC4` is the pattern: a new object only if
   the class tag differs. A test on Linux can pass by luck, because the freed memory is handed out
   again for the same object; `LD_PRELOAD=libasan.so` takes the luck away.
+- **Then a kept object gets a record that does not fit it,** and what only worked in an empty one
+  fails: five layers over three ended the process, because the new number was stored before the
+  old layers were deleted by it; `setDbTag()` only for a new inner object read at the place of
+  the last save; an optional part that the record does not have (`-factor`) stayed; `betaKc` came
+  back without its matrix. Test it with the save of **another process** (or of the model before
+  a `wipe`) into a model with the same elements and other sections. In one process a changed
+  model is made anew, and the test passes without looking. Others with the same fault: #1750.
 - **Two more ways to lose a record**, both silent. A helper that takes the position **by value**
   does not move it, and the next block lands on the one before (#1571). `f(v(pos++), v(pos++))`
   reads in an order that C++ does not define; GCC and MSVC went from right to left (#1572; the

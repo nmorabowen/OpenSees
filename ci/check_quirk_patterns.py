@@ -788,9 +788,9 @@ def _split_args(s):
     """Top-level comma split of an argument list (no surrounding parens)."""
     out, depth, cur = [], 0, []
     for ch in s:
-        if ch in "([":
+        if ch in "([{":
             depth += 1
-        elif ch in ")]":
+        elif ch in ")]}":
             depth -= 1
         if ch == "," and depth == 0:
             out.append("".join(cur).strip())
@@ -1004,19 +1004,38 @@ def check_sequence(root, rel, used_waivers=None):
 # --------------------------------------------------------------------------
 # argument-order
 # --------------------------------------------------------------------------
-_OPERAND = r"(?:\(\s*\*\s*\w+\s*\)|[A-Za-z_]\w*(?:(?:\.|->)\w+|\[[^][]*\])*)"
-STEPPED = re.compile(rf"(?:\+\+|--)\s*({_OPERAND})|({_OPERAND})\s*(?:\+\+|--|[-+]=(?!=))")
+_OPERAND = r"(?:\(\s*\*?\s*\w+\s*\)|[A-Za-z_]\w*(?:(?:\.|->)\w+|\[(?:[^][]|\[[^][]*\])*\])*)"
+STEPPED = re.compile(rf"(?:\+\+|--)\s*(\*\s*\w+|{_OPERAND})|({_OPERAND})\s*(?:\+\+|--|[-+]=(?!=))")
 CALL_OPEN = re.compile(r"(?:([A-Za-z_]\w*)\s*(?:<[^;(){}]*>\s*)?|[\])]\s*)\(")
-COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+NO_CALL = CONTROL | {"static_cast", "dynamic_cast", "const_cast", "reinterpret_cast", "decltype", "alignof", "typeid"}
+CAST = re.compile(r"\s*(?:const\s+)?[A-Za-z_][\w:]*\s*[*&]*\s*")
+COMMENT_OR_TEXT = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.S)
 
 
 def _stepped(text):
-    return [re.sub(r"\s+", "", s.group(1) or s.group(2)) for s in STEPPED.finditer(text)]
+    """The counters that `text` steps. Not `pos` of `a(0).pos++`: a(1).pos is another one."""
+    names = []
+    for s in STEPPED.finditer(text):
+        if not text[:s.start()].rstrip().endswith((".", "->")):
+            name = re.sub(r"\s+", "", s.group(1) or s.group(2))
+            names.append(re.sub(r"^\((\w+)\)$", r"\1", re.sub(r"^\(?(\*\w+)\)?$", r"(\1)", name)))
+    return names
+
+
+def _is_comma_operator(text, close):
+    """The `(` behind the `)` at `close` opens no call: `(void)(a, b)`, `if (c) (a, b);`"""
+    depth = 0
+    for k in range(close, -1, -1):
+        depth += (text[k] == ")") - (text[k] == "(")
+        if depth == 0:
+            before = re.search(r"(\w+)\s*$", text[:k])
+            return bool(CAST.fullmatch(text[k + 1:close]) or (before and before.group(1) in NO_CALL))
+    return False
 
 
 def _steps_one_twice(text):
     """Cheap prefilter: some piece between `;`, `{` and `}` steps one counter twice."""
-    for piece in re.split(r"[;{}]", COMMENT.sub(" ", text)):
+    for piece in re.split(r"[;{}]", COMMENT_OR_TEXT.sub(" ", text)):
         if piece.count("++") + piece.count("--") + piece.count("+=") + piece.count("-=") > 1:
             names = _stepped(piece)
             if len(names) > len(set(names)):
@@ -1027,16 +1046,19 @@ def _steps_one_twice(text):
 def check_argument_order(root, rel):
     """One call whose arguments step the same counter more than once: f(v(pos++), v(pos++)), in a function body,
     an initializer list or at file scope. `for (i++, j++)` and the declarators of `int a = v(p++), b = v(p++);`
-    are in order. Not found: macros, and one argument that steps what another one only reads."""
+    are in order, and so are the values of a list in braces. Not found: macros, `pos = pos + 1`, `v(pos++) + v(pos++)`,
+    and one argument that steps what another one only reads."""
     findings = []
     for path, _raw, cl in _sources(root, stamped_only=False, needles=_steps_one_twice):
         text = "\n".join(cl)
         for m in CALL_OPEN.finditer(text):
             end = _balanced_end(text, m.end() - 1)
-            if m.group(1) in CONTROL or end < 0:
+            if m.group(1) in NO_CALL or end < 0 or (text[m.start()] == ")" and _is_comma_operator(text, m.start())):
                 continue
             seen = {}
             for k, arg in enumerate(_split_args(text[m.end():end])):
+                if arg.startswith("["):          # a lambda steps nothing until it is called
+                    continue
                 for name in _stepped(arg):
                     seen.setdefault(name, set()).add(k)
             for name in sorted(n for n, ks in seen.items() if len(ks) > 1):

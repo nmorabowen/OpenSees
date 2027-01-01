@@ -276,7 +276,7 @@ Element::setDamping(Domain *theDomain, Damping *theDamping)
 const Matrix &
 Element::getDamp(void) 
 {
-  if (index  == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -301,7 +301,7 @@ Element::getDamp(void)
 const Matrix &
 Element::getMass(void)
 {
-  if (index  == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -314,7 +314,7 @@ Element::getMass(void)
 const Vector &
 Element::getResistingForceIncInertia(void) 
 {
-  if (index == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -390,7 +390,7 @@ Element::getRayleighDampingForces(void)
   // call lets the base allocate its own scratch slot unconditionally; the
   // stored factors are untouched, so an element that ignores Rayleigh simply
   // reports a zero damping force, which is what it means.
-  if (index == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -594,7 +594,7 @@ Element::getResponseSensitivity(int responseID, int gradIndex,
 const Vector &
 Element::getResistingForceSensitivity(int gradIndex)
 {
-  if (index == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -607,7 +607,7 @@ Element::getResistingForceSensitivity(int gradIndex)
 const Matrix &
 Element::getTangentStiffSensitivity(int gradIndex)
 {
-  if (index == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -627,7 +627,7 @@ const Matrix &
 
 Element::getInitialStiffSensitivity(int gradIndex)
 {
-  if (index == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -646,7 +646,7 @@ Element::getInitialStiffSensitivity(int gradIndex)
 const Matrix &
 Element::getCommittedStiffSensitivity(int gradIndex)
 {
-  if (index == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -665,7 +665,7 @@ Element::getCommittedStiffSensitivity(int gradIndex)
 const Matrix &
 Element::getMassSensitivity(int gradIndex)
 {
-  if (index == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -695,7 +695,7 @@ Element::addInertiaLoadSensitivityToUnbalance(const Vector &accel, bool tag)
 const Matrix &
 Element::getDampSensitivity(int gradIndex) 
 {
-  if (index  == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -887,7 +887,7 @@ Element::displaySelf(Renderer &, int mode, float fact, const char **displayModes
 const Matrix &
 Element::getGeometricTangentStiff()
 {
-    if (index == -1) {
+    if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
 	this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
     }
     
@@ -965,14 +965,15 @@ Vector Element::getRayleighDampingFactors() const
 bool
 Element::ladrunoPrepareThreadedForm(void)
 {
-  if (index != -1)
-    return true;
   // Allocating the slot is pure bookkeeping, EXCEPT that the base
   // setRayleighDampingFactors also captures Kc = getTangentStiff() when
   // betaKc != 0 -- an evaluation whose timing the serial loop decides. Leave
   // that element to the serial path rather than move the capture.
+  // Ladruno WP-1571: asked first, for a restore in place can leave a slot without Kc
   if (betaKc != 0.0 && Kc == 0)
     return false;
+  if (index != -1)
+    return true;
   this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);
   return index != -1;
 }
