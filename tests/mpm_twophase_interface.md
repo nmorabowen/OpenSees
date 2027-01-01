@@ -733,8 +733,8 @@ the particle-to-cell map changes" in the amendment after T7. s stays: 0.5, and a
   |---|---|
   | ElasticIsotropic, LadrunoJ2 | the numbers of the law |
   | DruckerPrager | the numbers of the law; after `mpm stage` 1, times √(1 + p/p_atm) at the stress of its first step there, which the law then keeps |
-  | LadrunoHS | stage 0: G_ur, and K with a Poisson ratio not below K0nc/(1 + K0nc). Stage 1: K and G of E_ur and ν_ur, or of G_0 and ν_ur with small strain, times ((σ_3 + c cot φ)/(p_ref + c cot φ))^m |
-  | LadrunoSANISAND | G_0 p_atm (2.97 − e)²/(1 + e) with the initial void ratio e, in stage 1 times √(p/p_atm); K from G and ν |
+  | LadrunoHS | stage 0: G_ur, and K with a Poisson ratio not below K0nc/(1 + K0nc). Stage 1: K and G of E_ur and ν_ur, or of G_0 and ν_ur with small strain, times ((σ_3 + c cot φ)/(p_ref + c cot φ))^m; with `-stiffStress p` p stands for σ_3, the sum above is not below `-pMinRatio` · p_ref, and with φ = 0 the factor is 1 |
+  | LadrunoSANISAND | G_0 p_atm (2.97 − e)²/(1 + e) with the initial void ratio e, in stage 1 times √(p/p_atm), where p is p + `-pRe` and not below `-Pmin`; K from G and ν |
 
   A law that is admitted later needs its line in `LadrunoMPMPattern::elasticNow`. Without one it is taken by
   `getInitialTangent()`, which is right only where that answers the stiffness of now.
@@ -743,9 +743,10 @@ the particle-to-cell map changes" in the amendment after T7. s stays: 0.5, and a
   K_d has grown by more than r, so the limit of now is not below Δt_d/√r. A step above s · Δt_d/√r gets a new limit (r up to
   1.1, which is 5 % of the limit, is let go), and so does a step that would be refused. So a stiffness that an update, a
   stage or a load raises is seen in the next step, and one that falls gives the longer step at once.
-- **The message.** Where the limit fell because the soil got stiffer, the refusal says so: `… (route S: the drained pencil,
-  interface §7c); the last step had <s Δt_d of that step>, and since then the soil got up to <r> times stiffer, by a load,
-  an update or a stage; step refused, nothing changed`.
+- **The message.** Where the limit is shorter than the one of the last step because the soil got stiffer, the refusal says so: `…
+  (route S: the drained pencil, interface §7c); the last step had the limit <s Δt_d>, made <n> steps ago, and since then the
+  soil got up to <r> times stiffer, by a load, an update or a stage; step refused, nothing changed`. n counts complete steps. It
+  can be 100, and r is the rise since that limit was made.
 - **Why not the current tangent.** It is the one of the last step, and the next step can have another. It is softer than the
   elastic one while the soil yields, and the elastic one is back as soon as the strain turns. After an update, a stage or a
   restore it is not known before a step is made. Measured on the build before this change, and on this one (the peak of a
@@ -761,19 +762,42 @@ the particle-to-cell map changes" in the amendment after T7. s stays: 0.5, and a
   | DruckerPrager at 200 kPa, from stage 0 to 1 | 10.4 m/s, stopped after 5 steps | 1.9 | 2.7 |
   | DruckerPrager opened at its tension cut-off and closed by its weight (#1459), 9e-4 s | 403 kPa for 71 kPa | refused | 71 kPa |
 
-- **What the limit does not promise.** It holds for the stress at the start of the step. Where a load raises the stress, the
-  limit falls from step to step, and a step close to it is refused soon: LadrunoHS with 1 kPa of cohesion that gets 200 kPa
-  in 0.1 s takes one step at 0.499 of its first limit. One step can also be up to 1.17 times too long in LadrunoHS
-  right after an update that lowers E50 to a tenth, because the law then moves the stress within that step. And particles that
-  move inside their cells change K_d and the grid mass without a new limit, as before: with s = 0.5 the largest step in our
-  decks was 0.56 of the limit of that moment (DruckerPrager that flies apart; an elastic block that flies had 0.54).
-- **The price** is more steps for soil that yields; old limit over new one at the same states, in the mean
-  over the steps, on columns of 1 m × 2 m:
-  elastic soil and LadrunoSANISAND 1.0; LadrunoJ2 and DruckerPrager 1.1 while a load comes, 1.0 at rest; LadrunoHS 1.3
-  (E_ur/E_50 3) to 1.6 (E_ur/E_oed 30) while a load comes and at most 2.0, and 1.0 to 1.1 at rest (1.6 with E_ur/E_oed
-  30); LadrunoHS with small strain 1.6 to 3.1 while a load comes, 1.2 to 1.9 at rest, and at most 3.4.
-  Two numbers per particle are compared in every step (0 to 4 % of the time of a step), and one new limit takes the time of
-  5 to 14 steps (640 particles). In our decks 1 to 9 % of the steps made one.
+- **What the limit does not promise.**
+  - It holds for the stress at the start of the step. Where a load raises the stress, the
+    limit falls from step to step, and a step close to it is refused soon: LadrunoHS with 1 kPa of cohesion that gets 200 kPa
+    in 0.1 s takes one step at 0.499 of its first limit. One step can also be up to 1.17 times too long in LadrunoHS
+    right after an update that lowers E50 to a tenth, because the law then moves the stress within that step.
+  - **LadrunoSANISAND that starts in stage 1 from zero stress** is not covered. Its first limit is the one at `-Pmin`, the soil
+    gets much stiffer within the next steps, and the settlements are wrong with return code 0: in 72 decks, with 0.4 of the pencil
+    asked every 5 steps, between 0.24 and 3.9 times those of a twentieth of the step (0.47 to 10.3 times before this change).
+    Start it in stage 0 under its weight and then walk to stage 1. A start in stage 1 needs steps far below the limit.
+  - **Particles that move inside their cells** change K_d and the grid mass without a new limit, as before, and in elastic
+    soil too. The jump comes when a row of nodes at a surface passes the mass cut, or when a particle reaches one more node:
+    the limit of now then fell by up to 1.35 times in one step. Largest accepted step over that limit, with s = 0.5, in two sets
+    of random models: `gimp` 0.58 (3000 models) and 0.62 (3358 models), `bspline2` 0.70, `linear` 0.96 in 3D and 1.17 in 2D
+    (both in the second set). With the basis `linear` a step can thus pass the stability limit itself. Take a
+    smaller `mpm safety` there, and ask often.
+- **The price** is more steps for soil that yields. The old limit over the new one is about the square root of the elastic
+  stiffness over the one of the path. So it grows with E_ur/E_oed and G_0/G_ur, and it does not fall at rest while the soil stays on
+  its loading path. Mean over the steps, and the largest one, at the same states on columns of 1 m × 2 m. These are examples and not
+  maxima:
+
+  | Soil | While the load comes | At rest |
+  |---|---|---|
+  | elastic soil; LadrunoSANISAND | 1.00 | 1.00 |
+  | LadrunoJ2, DruckerPrager (two decks each) | 1.00 to 1.13, largest 1.19 | 1.00 to 1.05, largest 1.11 |
+  | LadrunoHS, E_ur/E_50 and E_ur/E_oed 3 (three decks) | 1.24 to 1.29, largest 1.31 | 1.01 to 1.24, largest 1.30 |
+  | LadrunoHS, E_ur/E_oed 10 and 30 | 1.46 and 1.57, largest 1.63 and 1.99 | 1.07 and 1.61, largest 1.44 and 1.68 |
+  | LadrunoHS with small strain, G_0/G_ur 2, E_ur/E_oed 10 | 2.01, largest 2.20 | 1.15, largest 2.03 |
+  | LadrunoHS with small strain, G_0/G_ur 4, E_ur/E_oed 3 | 2.08, largest 2.48 | 2.48, largest 2.59 |
+  | LadrunoHS with small strain, G_0/G_ur 6.9, E_ur/E_oed 3, own weight and 100 kPa | 1.59 and 3.13, largest 1.78 and 3.42 | 1.41 and 1.91, largest 1.88 and 3.42 |
+  | LadrunoHS with small strain, G_0/G_ur 10, E_ur/E_oed 6 | 2.50, largest 4.25 | 4.20, largest 4.24 |
+
+  Steps to the same end, at 0.4 of the pencil asked every 5 steps, over those before: LadrunoJ2 1.03, DruckerPrager and
+  LadrunoSANISAND 1.00, LadrunoHS 1.15 (3D 1.17), with small strain 1.81 (G_0/G_ur 4) and 2.49 (G_0/G_ur 10).
+  Two numbers per particle are compared in every step: 0 to 1.4 % of the time of a step. One new limit takes the time of 3 to 5
+  steps, and with it the mean step takes 1 to 5 % longer (quiet node, 512 to 640 particles). In our decks 1 to 9 % of the
+  steps made a new limit.
 
 ### 7c (1), corrected after the ready-flip review (2026-11-19; wp-briefs "232l", "Ready-flip review of record on d77caf8fd")
 

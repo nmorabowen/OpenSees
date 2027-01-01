@@ -848,7 +848,7 @@ def test_a_base_acceleration_acts_on_the_limit_as_a_load(ops, capfd, tmp_path, r
     axes, log, seen = (0, nd - 1), [], []
 
     def start():
-        d = body(ops, make, nd=nd, cells=(4, 6) if nd == 2 else (2, 1, 3), q=20.)
+        d = body(ops, make, nd=nd, cells=(4, 6) if nd == 2 else (2, 1, 4), q=5.)
         assert step(ops, 20, .2 * hc(ops))
         walk(ops, d, 2 if d["law"] == "const" else 1)
         go(ops, 100, .3, pencil)
@@ -864,7 +864,7 @@ def test_a_base_acceleration_acts_on_the_limit_as_a_load(ops, capfd, tmp_path, r
         return log[-1][1] is None
     d = start()
     still = pencil(ops), refused(ops, capfd)[0]
-    for axis, a in zip(axes, (4., 5.)):
+    for axis, a in zip(axes, (5., 7.)):
         ops.timeSeries("Trig", 50 + axis, 0., 1e3, .15)
         ops.mpm("baseAcceleration", "xyz"[axis], 50 + axis, "-factor", a)
     assert (pencil(ops), refused(ops, capfd)[0]) == still, "the command alone moves the limit"
@@ -883,8 +883,6 @@ def test_a_base_acceleration_acts_on_the_limit_as_a_load(ops, capfd, tmp_path, r
             ops.save(1)
             saved = pencil(ops)
     end = state(ops)
-    print("pencil %.4g at rest, %.4g to %.4g in the record; %d of %d steps refused" % (
-        still[0], min(seen), max(seen), sum(q[1] is not None for q in log), len(log)))
     assert d["law"] == "const" or min(seen) < .95 * max(seen), "the record does not move the stiffness"
     ops.restore(1)
     assert pencil(ops) == pytest.approx(saved, rel=1e-9) and max(map(abs, ops.mpm("info", "baseAcceleration")[:nd])) > .1
@@ -895,6 +893,8 @@ def test_a_base_acceleration_acts_on_the_limit_as_a_load(ops, capfd, tmp_path, r
         ops.mpm("gravity", *[(-9.81 if k == nd - 1 else 0.) - a[k] for k in range(nd)])
         assert attempt(dt) == lim
     assert state(ops) == end
+    print("pencil %.4g at rest, %.4g to %.4g in the record; %d of %d steps refused" % (
+        still[0], min(seen), max(seen), sum(q[1] is not None for q in log), len(log)))
 
 
 # --------------------------------------------------------------------------- #
