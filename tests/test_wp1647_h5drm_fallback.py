@@ -64,16 +64,17 @@ def _wave(t):
     return (np.where(on, AMP / 2 * (1 - np.cos(w * t)), 0.0), np.where(on, AMP / 2 * w * w * np.cos(w * t), 0.0))
 
 
-def _write(path, a, h, unit=1.0, direction=(1.0, 0.0)):
-    """The wave moves along `direction` in the axes of the model: T turns the stations, not the motion (WP-186)."""
+def _write(path, a, h, unit=1.0, direction=(1.0, 0.0, 0.0)):
+    """The wave moves along `direction` in the axes of the model: T turns the stations, not the motion, and
+    the third row is positive downwards (WP-186)."""
     xyz, inner = _stations(a, h)
     n, t = len(xyz), np.arange(NT) * DT - T0
     dis, acc = np.zeros((3 * n, NT)), np.zeros((3 * n, NT))
     for i, z in enumerate(xyz[:, 2]):
         up, down = _wave(t - z / VS), _wave(t + z / VS)
-        for c in (0, 1):
-            dis[3 * i + c] = direction[c] * unit * (up[0] + down[0])
-            acc[3 * i + c] = direction[c] * unit * (up[1] + down[1])
+        for c, sign in enumerate((1, 1, -1)):
+            dis[3 * i + c] = sign * direction[c] * unit * (up[0] + down[0])
+            acc[3 * i + c] = sign * direction[c] * unit * (up[1] + down[1])
     with h5py.File(path, "w") as f:
         d, m = f.create_group("DRM_Data"), f.create_group("DRM_Metadata")
         d["xyz"], d["internal"] = xyz * unit, inner
@@ -268,11 +269,12 @@ def test_the_units_do_not_matter(tmp_path):
 
 @pytest.mark.parametrize("unit", [1.0, 1000.0], ids=["m", "mm"])
 def test_a_turned_and_shifted_box(tmp_path, unit):
+    """Turned about the vertical and tilted: what lies in the box is a question for the axes of the box."""
     c, s = math.cos(math.radians(35)), math.sin(math.radians(35))
-    turned = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
+    turned = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]]) @ np.array([[1.0, 0, 0], [0, c, -s], [0, s, c]])
     runs = []
     for R, x0 in ((np.eye(3), (0, 0, 0)), (turned, (100.0, -50.0, 7.0))):
-        path = _write(tmp_path / f"box{len(runs)}.h5drm", 4, 1, unit, R[:2, 0])
+        path = _write(tmp_path / f"box{len(runs)}.h5drm", 4, 1, unit, R[:, 0])
         model = _Model(unit=unit, R=R, x0=x0)
         model.soil(8, 2)
         loose = [t - 1 for t in model.solid((4.5, 4.5, 1.0), 1.0, body="loose")]

@@ -670,14 +670,29 @@ void H5DRMLoadPattern::do_intitialization()
     // node would not do: a mesh of 1.5 m on stations 1 m apart has no matched node in the whole layer,
     // and a footing on the layer has four.
     // SECONDARY (mid-edge) nodes never take a station: they follow their parents (above).
-    Matrix toBox(3, 3);   // model axes -> box axes
-    toBox(0, 0) = toBox(1, 1) = toBox(2, 2) = 1.0;
+    //
+    // toBox = T^-1 turns model axes into box axes. By cofactors, not with Matrix::Invert: that would be the
+    // first LAPACK call of an explicit run, MKL would load its kernels, and with glibc every later access
+    // to a thread_local would take the slow path (each step twice as long, measured).
+    double toBox[3][3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
     bool boxFrameOk = true;
     if (do_coordinate_transformation)
-        boxFrameOk = (T.Invert(toBox) == 0);
+    {
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+            {
+                const int r1 = (j + 1) % 3, r2 = (j + 2) % 3, c1 = (i + 1) % 3, c2 = (i + 2) % 3;
+                toBox[i][j] = T(r1, c1) * T(r2, c2) - T(r1, c2) * T(r2, c1);
+            }
+        const double det = T(0, 0) * toBox[0][0] + T(0, 1) * toBox[1][0] + T(0, 2) * toBox[2][0];
+        boxFrameOk = (det != 0.0);
+        for (int i = 0; i < 3 && boxFrameOk; ++i)
+            for (int j = 0; j < 3; ++j)
+                toBox[i][j] /= det;
+    }
     auto to_box = [&toBox](double x, double y, double z, double q[3]) {
         for (int c = 0; c < 3; ++c)
-            q[c] = toBox(c, 0) * x + toBox(c, 1) * y + toBox(c, 2) * z;
+            q[c] = toBox[c][0] * x + toBox[c][1] * y + toBox[c][2] * z;
     };
     const double inf = std::numeric_limits<double>::infinity();
     double box_lo[3] = {inf, inf, inf}, box_hi[3] = {-inf, -inf, -inf};   // all stations
