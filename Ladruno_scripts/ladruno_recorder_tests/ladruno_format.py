@@ -1402,6 +1402,7 @@ PARTICLE_FIELDS = {
     "GIMP_HALF_LENGTH": ("lx,ly", "lx,ly,lz"),
     "DEFORMATION_GRADIENT": ("F11,F12,F21,F22", "F11,F12,F13,F21,F22,F23,F31,F32,F33"),
     "PORE_PRESSURE": ("p", "p"),   # WP-232l (P12): additive, compression positive
+    "SIDE_CROSSINGS": ("nx,ny", "nx,ny,nz"),   # #1669 (`mpm tie`): additive, always with GRID/TIED_AXES
 }
 FIELD_ATTRS = ("DISPLAY_NAME", "COMPONENTS", "TYPE", "DATA_TYPE", "PARTITION_REDUCTION")
 #: MODE -> the stage KIND it runs under (232a §2.3)
@@ -1667,7 +1668,40 @@ def _validate_particle_stage(r, stage, ndim, err, alive, removed,
         if name in PARTICLE_INDEX:
             continue
         _validate_particle_field(op[name], name, f"{octx}/{name}", ndim, S, lo, hi, err)
+    _validate_tied_sides(r, stage, ndim, op, err)
     return alive, removed
+
+
+def _validate_tied_sides(r, stage, ndim, op, err) -> None:
+    """#1669 (`mpm tie`): the GRID attribute TIED_AXES and the field SIDE_CROSSINGS come together, and a file without a
+    tie has neither. TIED_AXES is int32 [ndim], 1 on a tied axis and else 0, with at least one 1 (C2-GRID).
+    SIDE_CROSSINGS holds whole numbers, and 0 on an axis that is not tied (C2-CAT): how many periods were taken off
+    each coordinate, so that POSITION lies in the box. The true position is
+    POSITION + SIDE_CROSSINGS * NUM_CELLS * CELL_SIZE."""
+    gctx, fctx = f"{stage}/MODEL/PARTICLES/GRID", f"{stage}/RESULTS/ON_PARTICLES/SIDE_CROSSINGS"
+    grid = r.f.get(gctx)
+    given, field = grid is not None and "TIED_AXES" in grid.attrs, "SIDE_CROSSINGS" in op
+    if given != field:
+        err(f"C2-GRID: {gctx}: the attribute TIED_AXES and the field SIDE_CROSSINGS come together, found only "
+            f"{'TIED_AXES' if given else 'SIDE_CROSSINGS'}")
+    tied = None
+    if given:
+        v = np.asarray(grid.attrs["TIED_AXES"])
+        if v.dtype != np.dtype("<i4") or v.shape != (ndim,) or not np.all((v == 0) | (v == 1)) or not np.any(v):
+            err(f"C2-GRID: {gctx}: TIED_AXES must be int32 [{ndim}] of 0 and 1, with at least one 1, got {v.dtype} "
+                f"{v.tolist()}")
+        else:
+            tied = v
+    if not field or not isinstance(op["SIDE_CROSSINGS"], h5py.Group):
+        return
+    data = op["SIDE_CROSSINGS"].get("DATA")
+    if not isinstance(data, h5py.Dataset) or data.ndim != 2 or data.shape[1] != ndim or data.dtype.kind != "f":
+        return                                              # _validate_particle_field has said what is wrong
+    k = np.asarray(data[...])
+    if np.any(k != np.rint(k)):
+        err(f"C2-CAT: {fctx}/DATA must hold whole numbers, the periods that were taken off each coordinate")
+    if tied is not None and np.any(k[:, tied == 0] != 0.0):
+        err(f"C2-CAT: {fctx}/DATA: a crossing on an axis that TIED_AXES does not tie")
 
 
 def _validate_particle_only_stage(r, stage, ndim, err, globals_ok=False) -> None:

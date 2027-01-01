@@ -86,7 +86,7 @@ std::string coord(double x)
   return b;
 }
 
-// #1669, `mpm tie`: how unequal the two sides may be (APE study of #1669: the error of the settlement follows the
+// #1669, `mpm tie`: how unequal the two sides may be (measured for #1669: the error of the settlement follows the
 // step in parts of the depth of the soil, not in cells)
 const double TIE_TOL = 1e-6;              // in h: round-off of a height or of a gap
 const double TIE_GAP = 0.25;              // in h: particles that are irregular by 20 % of their spacing leave 0.15
@@ -476,7 +476,7 @@ LadrunoMPMPattern::setTie(unsigned mask, std::string &err)
 {
   const ladruno_mpm::Grid &G = eng.grid;
   // The epoch: `mpm reset` leaves the output stage of the epoch before open until the next output. The stage: the
-  // matrix-free driver writes output 0 before it looks at its first step, and the file says which sides are tied
+  // implicit and static drivers write output 0 before they look at their first step, and the file names the tied sides
   if (stepped || (writer != 0 && writer->stageOpen() && writer->stageEpoch() == epoch)) {
     err = "-- the tie belongs to the model and cannot change after the first step (mpm reset first)";
     return -1;

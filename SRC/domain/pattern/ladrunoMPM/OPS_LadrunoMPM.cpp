@@ -1271,7 +1271,7 @@ int cmdDebug(LadrunoMPMPattern *h)
     int v;
     const bool haveV = readInt(v);
     if (haveV && leftover() < 0) return -1;
-    if (!haveV || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6|7|8|9|10|11|12");   // WP-301: + 6; WP-303: + 7; WP-232n: + 8; WP-320: + 9; WP-318: + 10; WP-319: + 11; #1639: + 12
+    if (!haveV || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6|7|8|9|10|11|12|13");   // WP-301: + 6; WP-303: + 7; WP-232n: + 8; WP-320: + 9; WP-318: + 10; WP-319: + 11; #1639: + 12; #1669: + 13
     return 0;
   }
   if (what == "affineCheck") {                                         // WP-232j (L1)
