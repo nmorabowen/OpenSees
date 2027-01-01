@@ -301,8 +301,10 @@ user's tie, there is nothing unique to ship. The surviving niche is exactly the
 co-located `m_p` that appears/disappears with the active set causes spurious impact energy
 (`½ m_p v²`, a discontinuous inertia change inconsistent with the half-step velocity
 history — *not* a clean `Δp=m_p·v` momentum kick, finding A2) and a stale inverted `M`
-(active set flips with no `domainChanged`; forcing one re-seeds the whole leap-frog
-starter). **There is a known route in, recorded for the successor ADR (Round-2 finding 3):
+(active set flips with no `domainChanged`; forcing one used to re-seed the whole
+leap-frog starter — since WP-1528 / #1591 a forced `domainChange()` keeps the
+leap-frog state when committed `(u, v)` is unchanged, though a mass jump still
+loses `dt/2` times the acceleration jump). **There is a known route in, recorded for the successor ADR (Round-2 finding 3):
 a PERMANENT, slave-surface-only mass floor** — present whether or not the pair is closed,
 so there is no activation event, `M⁻¹` never goes stale, and the `½m_p v²` discontinuity
 vanishes (this is standard LS-DYNA contact-added-mass practice, and is energy-accounted

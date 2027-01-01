@@ -55,6 +55,9 @@ class ModifiedNewton: public EquiSolnAlgo
     int solveCurrentStep(void);    
     void ladrunoDomainRestored(void) {if (factorOnce == 2) factorOnce = 1;}   // Ladruno #1540: that set-up empties the matrix
     int getNumIterations(void);
+    // Ladruno (WP-1528): re-arm -factorOnce (2 -> 1) when domainChanged()
+    // empties/resizes the LinearSOE, matching Linear.h.
+    int domainChanged(void) { if (factorOnce == 2) factorOnce = 1; return 0; }
 
     virtual int sendSelf(int commitTag, Channel &theChannel);
     virtual int recvSelf(int commitTag, Channel &theChannel, 

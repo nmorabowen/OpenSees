@@ -77,7 +77,8 @@ class DirectIntegrationAnalysis: public TransientAnalysis
     // command that stands in for eigen (ritzVectors) renumbers only when it moved
     int ladrunoDomainStamp(void) const { return domainStamp; }
     // Ladruno #1540: after a restore; what: Domain::ladrunoTakeRestored
-    void ladrunoDomainRestored(int what);
+    // Ladruno (WP-1528 R2): fromRestore == false for `reset` and `InitialStateAnalysis off`.
+    void ladrunoDomainRestored(int what, bool fromRestore = true);
     void ladrunoSetUpAgain(int what); // Ladruno #1540: at the next step, as after `domainChange`; what: the one of ladrunoDomainRestored
 
     int setNumberer(DOF_Numberer &theNumberer);

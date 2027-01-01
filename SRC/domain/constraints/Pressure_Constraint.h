@@ -92,6 +92,10 @@ public:
     
     virtual void Print(OPS_Stream &s, int flag =0);
 
+    // Ladruno (WP-1528 R4): monotonic Domain-assigned object identity (0 = never added)
+    unsigned long long getLadrunoSerial(void) const { return ladrunoSerial; }
+    void setLadrunoSerial(unsigned long long s) { ladrunoSerial = s; }
+
 private:
 
     int pTag;
@@ -99,6 +103,7 @@ private:
     ID otherEleTags;
     double* pval;
     bool freesurf;
+    unsigned long long ladrunoSerial = 0ULL;   // Ladruno (WP-1528 R4)
 };
 
 #endif

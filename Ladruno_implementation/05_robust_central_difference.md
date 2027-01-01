@@ -147,15 +147,57 @@ uₙ₊₁    = uₙ + Δt·v_{n+½}
   from the committed Rayleigh factors at the lagged half-step velocity.
 - Stability: `Δt_cr = (2/ω_max)(√(1+ξ²)−ξ)` — damping reduces the step (T3/T4).
 
-### Initialization (B1 fix)
+### Initialization (B1 fix) and model changes (WP-1528 R1 & R5)
 
-`domainChanged()` does **only**: allocate state, seed `uₙ, v₋½(=v₀), aₙ` from committed
-disp/vel/accel, and run `CriticalTimeStep::computeCriticalTimeStep(model, useTangent,
+`domainChanged()` allocates state, seeds `uₙ, v₋½(=v₀), aₙ` from committed
+disp/vel/accel, and runs `CriticalTimeStep::computeCriticalTimeStep(model, useTangent,
 lumping)` (cache `dt_cr` so `getCriticalTimeStep()` is valid before the first `analyze`).
 It does **not** solve for `a₀` — Δt is unset and the SOE is unfactored there.
 
-On the **first `newStep`/`update`** (Δt set, SOE formed/factored), behind a `firstStep`
-flag:
+- **Preserving leap-frog state over mid-run model changes (WP-1528 R1, `#1591`):** `domainChanged()`
+  builds a `(nodeTag, dof) -> (serial, oldEqn)` table once when equation numbers are made, so
+  runs without a model change pay zero cost in `commit()` (which records `dt_old = deltaT`
+  and `hasLastCommitted = true` only when `!firstStep`, so `initialize` does not arm it). A
+  fresh start is the default: `firstStep`, `dt_old`, and `hasLastCommitted` are cleared before
+  `seedFromCommitted()`/`enforceIC()`, and restored only when every current free direction
+  existed at the last commit and its committed `(u, v)` matches the integrator's committed
+  `(Ut, Vfull)` bit for bit (independent of equation numbering). On a kept change,
+  `(Vhalf, Aprev, dt_old, prevKE, cflStepCount)` survive and `LadrunoProjection` forms the mass
+  tangent and calls `buildMass()` before the first solve. Only when the critical step is
+  calculated (`-cfl`, `-cflAbort`, `-tangent` or `-recompute`), after any model
+  change (whether state was kept or not), the next `newStep()` compares `dt` against the new
+  limit and warns once when `dt` exceeds it and the limit is smaller than the one last reported
+  — or each time with `-verbose`, surviving `revertToLastStep()`, without touching `-recompute`'s
+  step counter; the first step that is compared uses the mark up, also when the solution then
+  refuses that step. `ladrunoDomainRestored()` (inherited by `CentralDifferenceSMS` and
+  `CentralDifferenceSMSConsistent`) clears `firstStep`, `dt_old`, `hasLastCommitted`, and
+  `eqnByNode` (and calls the base version) so `reset`, `InitialStateAnalysis off`, and
+  `restore` (when the restored state differs from the one the model is in; if nothing was
+  committed since that save or restore, nothing is told and the run goes on with its digits)
+  start anew via the starter — even when restored `(u, v)` match the prior commit or
+  `initialize` sits between `restore` and `analyze`. Any other mismatch (`setNodeVel`, new node,
+  removed `fix`, or a prior failed step) likewise starts anew via the starter.
+  **Limits:** (a) parallel systems of equations (`MumpsParallel`, `MPIDiagonal`, `Distributed*`,
+  `Petsc`) always start anew so ranks never diverge on the collective starter solve. So a run in
+  `OpenSeesMP` and the same run in one process differ a little after a change of the model: by
+  first order in the step when forces or masses jump there, and with damping at every change.
+  Before WP-1528 both started anew and agreed to rounding; (b)
+  `-projectICs` starts the model anew with `rigidLink beam` and with any tie added during the
+  run, and adding/removing a partial tie under `Transformation` also starts anew; (c) when
+  forces or masses jump at a kept change, the velocity misses `dt/2` times the jump of the
+  acceleration once per change and the motion keeps this error. The error is of first order in
+  the step; before WP-1528 every change was a new start, which is of second order without
+  damping. Whoever needs that at a jump builds the analysis again there: `wipeAnalysis` and
+  the analysis commands. The `integrator` command alone is not enough: after a removal it can
+  crash, and it can drop the ties of `LadrunoProjection` (#1663); (d) with `modalDamping`, a silent
+  element that reorders equations (e.g. under `RCM`) still changes digits because
+  `IncrementalIntegrator::setupModal()` caches modal vectors in the old equation order (`#1594`).
+- **Variable time step (WP-1528 R5, `#1528` for `CentralDifferenceLadruno` only; `#1593` tracks legacy explicit integrators):** when Δt changes between committed steps
+  (including across a preserved model change), `Vhalf` advances over `0.5 * (dt_old + Δt)`
+  using the last committed step `dt_old` (a failed step clears `dt_old` and re-arms the
+  starter).
+
+On a fresh start (first `newStep`/`update` with `firstStep == true`, Δt set, SOE formed/factored):
 ```
 a₀  = M⁻¹ ( P₀ − C·v₀ − Fᵢₙₜ(u₀) )       // the first ordinary explicit solve
 v₋½ = v₀ − ½Δt·a₀                         // back half-step starter (replaces v₀ seed)

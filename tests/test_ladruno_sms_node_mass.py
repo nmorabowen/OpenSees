@@ -13,9 +13,10 @@ also where the save has another bare mass. A database holds the bare masses.
 `mass` gives the same with 0 for 0.05. "The last digits" is 0.04999999999999982 for 0.05: 0.05 + 3.4 - 3.4.
 
 Every node mass here is compared with `==`, but where the test says 1e-12. Every run after a restore
-is compared with `==` too, with a run that has a set-up of the analysis at the same step: the save holds all the state of these
-runs (elastic). A run that went on over the save without a set-up differs in the last digits, because a set-up of
-`CentralDifferenceSMS` makes the velocity at half a step anew from the committed velocity and acceleration: `CLOSE` is for these.
+is compared with `==` too, with a run that has a new analysis at the same step: the save holds all the state of these
+runs (elastic). A run that went on over the save without a restore or new analysis differs in the last digits, because a restore
+or a new analysis of `CentralDifferenceSMS` makes the velocity at half a step anew from the committed velocity and acceleration
+(a change of the model alone keeps it since WP-1528): `CLOSE` is for these.
 
 The chain: 6 trusses of stiffness 1e4 and mass 0.6 each, step 0.018 s. Without added mass the limit is 0.0077 s.
 """
@@ -359,11 +360,11 @@ def deck_in_the_run(ops, tmp, name, own):
     out["saves, masses"] = m
     ops.wipeAnalysis()
     out["saves, end"] = _masses(ops)
-    for at in (10, 20):                                    # never saved, with a set-up at the same step
+    for at in (10, 20):                                    # never saved, with a new analysis at the same step (starts anew like restore)
         _model(ops, own)
         _analysis(ops, name)
         _go(ops, at)
-        ops.domainChange()
+        _analysis(ops, name)
         out["set up at %d" % at] = _go(ops, 40 - at)
     return out
 

@@ -408,15 +408,61 @@ int CentralDifferenceLadruno::formEleTangent(FE_Element *theEle) {
 }
 ```
 
-**`domainChanged()`** — allocates the five state vectors
-(`Ut, Vhalf, Aprev, Vfull, Azero`), seeds $\mathbf u_n,\mathbf v_{n-1/2}(=\mathbf v_0),
-\mathbf a_n$ from the committed DOF state, sets `firstStep = true`, and **runs the
+**`domainChanged()`** — allocates the state vectors
+(`Ut, Vhalf, Aprev, Vfull, Azero, Aproj`), seeds $\mathbf u_n,\mathbf v_{n-1/2}(=\mathbf v_0),
+\mathbf a_n$ from the committed DOF state, and **runs the
 `dt_cr` eigensolve unconditionally** so `criticalTimeStep()` is valid before any
 `analyze`. It does **not** solve for $\mathbf a_0$ (no `dt`, no factored SOE).
+If every current free direction existed at the last committed step and its
+committed $(\mathbf u_n, \mathbf v_n)$ matches bit for bit (keyed by node tag,
+serial, and DOF, independent of equation numbering — WP-1528 R1), `Vhalf`,
+`Aprev`, `dtOld`, `-divergence` `prevKE`, and `-recompute` `cflStepCount` are
+restored and `firstStep` stays `false` (so mid-run model changes do not restart
+the leap-frog scheme; `CentralDifferenceSMS` and
+`CentralDifferenceSMSConsistent` inherit this). A fresh start is the default
+(cleared before `seedFromCommitted()`/`enforceIC()` so any early error exit
+leaves a fresh start). `ladrunoDomainRestored()` (inherited by the two SMS
+subclasses) clears `firstStep`, `dtOld`, `hasLastCommitted`, and `eqnByNode`
+(and calls the base version) so `reset`, `InitialStateAnalysis off`, and
+`restore` (when the restored state differs from the one the model is in; if
+nothing was committed since that save or restore, nothing is told and the run
+goes on with its digits) start anew — including across
+`restore -> initialize -> analyze`. Otherwise (`setNodeVel`, new node,
+removed `fix`, or a prior failed step), `firstStep = true` starts the whole
+model anew. **Limits:** parallel systems of equations always start anew (to
+prevent collective-solve hangs). So a run in `OpenSeesMP` and the same run in
+one process differ a little after a change of the model: by first order in the
+step when forces or masses jump there, and with damping at every change. Before
+WP-1528 both started anew and agreed to rounding; `-projectICs` starts the model anew with
+`rigidLink beam` and with any tie added during the run, and adding/removing a
+partial tie under `Transformation` starts anew; when forces or masses jump at a
+kept change, the velocity misses `dt/2` times the jump of the acceleration once
+per change and the motion keeps this error. The error is of first order in the
+step; before WP-1528 every change was a new start, which is of second order
+without damping. Whoever needs that at a jump builds the analysis again there:
+`wipeAnalysis` and the analysis commands. The `integrator` command alone is not
+enough: after a removal it can crash, and it can drop the ties of
+`LadrunoProjection` (#1663); with `modalDamping`, a silent element that reorders equations
+(e.g. under `RCM`) still changes digits because
+`IncrementalIntegrator::setupModal()` caches modal vectors in the old equation
+order (`#1594`). (R1 addresses `#1591`; R5 addresses `#1528` for
+`CentralDifferenceLadruno` only — legacy CD integrators are tracked in `#1593`.)
 
-**`newStep(dt)`** — on the first call, runs the starter (§2.5); then does the
-leap-frog advance `Vhalf += dt·Aprev; Ut += dt·Vhalf`, sets the trial response
-with zero accel, advances the clock. Optionally refreshes/aborts on `dt_cr`.
+**`newStep(dt)`** — on a fresh start (`firstStep == true`), runs the starter
+(§2.5); only when the critical step is calculated (`-cfl`, `-cflAbort`,
+`-tangent` or `-recompute`), after any model change (whether state was kept or
+not), compares `dt` against the new limit and warns once when `dt` exceeds it
+and the limit is smaller than the one last reported (or each time under
+`-verbose`, surviving `revertToLastStep()`, without touching `-recompute`'s step
+counter; the first step that is compared uses the mark up, also when the
+solution then refuses that step). `reset` and a new analysis forget the limit
+last reported, so the line can come again; after `InitialStateAnalysis off` and
+`restore` it does not. Under `LadrunoProjection`, forms the mass tangent and calls
+`buildMass()` before the first solve. Then does the leap-frog advance
+`Vhalf += dtHalf·Aprev; Ut += dt·Vhalf`, where `dtHalf = 0.5·(dtOld + dt)`
+when `dt` changes from the last committed step `dtOld` (WP-1528 R5, `#1528`, or
+`dt` on a fresh start / constant step), sets the trial response with zero accel,
+and advances the clock. Optionally refreshes/aborts on `dt_cr`.
 
 **`update(U)`** — `U` is the solved $\mathbf a_{n+1}$. Runs the NaN/Inf abort,
 forms the clean full-step velocity `Vfull = Vhalf + 0.5·dt·U`, pushes
