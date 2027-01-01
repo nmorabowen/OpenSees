@@ -325,6 +325,9 @@ int OPS_ElementalLoad()
 		opserr<<"WARNING eleLoad - invalid value for beamUniform\n";
 		return -1;
 	    }
+	    // Ladruno #1619: elements silently drop a load whose end is not on the member
+	    if (ladrunoCheckLoadSpan(*theDomain, theEleTags, data[2], data[3]) < 0)
+		return -1;
 	    for (int i=0; i<theEleTags.Size(); i++) {
 		if (numdata == 3 || numdata == 4) {
 		  data[4] = data[0];
@@ -370,6 +373,9 @@ int OPS_ElementalLoad()
 			data[6] = data[1];
 			data[7] = data[2];
 		}
+		// Ladruno #1619: elements silently drop a load whose end is not on the member
+		if (ladrunoCheckLoadSpan(*theDomain, theEleTags, data[3], data[4]) < 0)
+			return -1;
 		// Ladruno: some elements would silently drop a partial load. A full-span
 		// uniform one is a plain uniform load for them; anything else is refused
 		// here, before any load is added.

@@ -29,11 +29,18 @@
 // it always did.
 //
 // To cover another load type, add one row to theDroppedLoads in the .cpp.
+//
+// The elements that do know a partial beam load drop it, without a message, when
+// an end lies outside the member (#1619). Whoever makes a Beam2d/3dPartialUniformLoad
+// passes its ends through ladrunoCheckLoadSpan (a command) or ladrunoSnapLoadSpan
+// (C++) first.
 
 #ifndef LadrunoElementLoadSupport_h
 #define LadrunoElementLoadSupport_h
 
 #include <classTags.h>   // the LOAD_TAG_* and ELE_TAG_* the callers pass
+
+#include <string>
 
 class Domain;
 class ID;
@@ -64,5 +71,22 @@ bool ladrunoElementDropsLoad(Domain &theDomain, int eleTag, int loadClassTag);
 // nothing. Prints one error per element that would drop the load (the first 10,
 // then how many more); returns 0 when there is none, -1 otherwise.
 int ladrunoCheckElementLoad(Domain &theDomain, const ID &eleTags, int loadClassTag);
+
+// The ends of a partial beam load, as fractions of the member's length. An end that
+// passes 0 or 1 by up to 1e-9 becomes 0 or 1: what lies off the member is cut off, even
+// when that is the whole load. An end on the member becomes 0 or 1 only when that makes
+// the load longer by no more than 1e-9 of its own length. aOverL == bOverL (or reversed
+// by no more than 1e-9, which becomes equal) is accepted: such a load carries nothing.
+// Returns -1, and changes nothing, when an end is farther outside [0, 1], the ends are
+// reversed or one is not finite.
+int ladrunoSnapLoadSpan(double &aOverL, double &bOverL);
+
+// "aOverL = 0.5, bOverL = 1.1", for messages (opserr would round 1.0000001 to 1)
+std::string ladrunoLoadSpanText(double aOverL, double bOverL);
+
+// ladrunoSnapLoadSpan for a command that loads these elements. Prints one error per element
+// (the first 10, then how many more) and returns -1 when the ends are refused: call
+// it before any load is created.
+int ladrunoCheckLoadSpan(Domain &theDomain, const ID &eleTags, double &aOverL, double &bOverL);
 
 #endif
