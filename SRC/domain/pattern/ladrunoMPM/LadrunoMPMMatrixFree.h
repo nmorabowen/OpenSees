@@ -812,7 +812,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   std::vector<double> pD0c(haveInitTan ? (size_t)N * nvv2 : 0, 0.0);
   std::vector<char>   pOkD0(N, 0);
   std::vector<double> pBf((size_t)N * nd, 0.0);
-  double gravL[3] = {lambda * par.gravity[0], lambda * par.gravity[1], lambda * par.gravity[2]};
+  double gravL[3] = {par.bodyAcc(lambda, 0), par.bodyAcc(lambda, 1), par.bodyAcc(lambda, 2)};
 
   auto prepP2GParticle = [&](int p) {
     const double mp = P.m[p];
