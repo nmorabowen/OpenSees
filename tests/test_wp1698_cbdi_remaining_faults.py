@@ -480,3 +480,87 @@ def test_no_forces_after_the_load_pattern_is_removed(name, ndm):
     assert ops.analyze(1) == 0
     assert np.abs(_sections()).max() < 1e-9 * loaded
     assert np.abs(ops.eleForce(1)).max() < 1e-9 * loaded
+
+
+# --------------------------------------------------------------------------
+# save and restore
+# --------------------------------------------------------------------------
+def _saved_column(name, ndm, path, codes=None, load=True):
+    """Two steps, saved after the first. Returns both states."""
+    _model(name, ndm, (CLAMP2, FREE2) if ndm == 2 else (CLAMP3, FREE3), lambda: _aggregate(codes or CODES[ndm]))
+    ops.load(1, *((-0.1 * EULER, 10.0, 2.0) if ndm == 2 else (-0.1 * EULER, 10.0, -6.0, 1.0, 1.5, 2.0)))
+    if load:
+        _load(("-beamUniform", -8.0, 3.0) if ndm == 2 else ("-beamUniform", -8.0, 5.0, 3.0))
+    _analysis(0.5, tol=1e-7)
+    assert ops.analyze(1) == 0
+    first = _state()
+    ops.database("File", str(path))
+    ops.save(1)
+    assert ops.analyze(1) == 0
+    return first, _state()
+
+
+def _state():
+    return np.concatenate([np.array(ops.nodeDisp(1)) * 1e4, _sections().ravel()])
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["in place", "empty domain"])
+@pytest.mark.parametrize("ndm", [2, 3])
+@pytest.mark.parametrize("name", BEAMS)
+def test_restore(name, ndm, empty, tmp_path):
+    first, second = _saved_column(name, ndm, tmp_path / "state")
+    assert np.abs(second - first).max() > 0.1 * np.abs(first).max()
+    if empty:
+        ops.wipe()
+        ops.database("File", str(tmp_path / "state"))
+    ops.restore(1)
+    _equal(_state(), first, rel=1e-9)
+    if empty:
+        ops.wipeAnalysis()
+        _analysis(0.5, tol=1e-7)
+    assert ops.analyze(1) == 0
+    _equal(_state(), second, rel=1e-7)
+
+
+def _as_an_older_build(path):
+    """Clears the flags in the data of the element: older builds wrote 0 there. The file has a header and the records of
+    11 integers, each after its database tag. That of the element begins with its tag, its nodes and its 5 sections."""
+    file = path.parent / (path.name + ".IDs.11.1")
+    data = np.frombuffer(file.read_bytes(), dtype=np.int32).copy()
+    records = data[1:].reshape(-1, 12)
+    mine = [r for r in records if tuple(r[1:5]) == (1, 0, 1, 5)]
+    assert len(mine) == 1 and mine[0][11] & 4
+    mine[0][11] = 0
+    file.write_bytes(data.tobytes())
+
+
+@pytest.mark.parametrize("ndm", [2, 3])
+@pytest.mark.parametrize("name", BEAMS)
+def test_a_database_of_an_older_build(name, ndm, tmp_path, capfd):
+    """It does not say if the element is CBDI or CSBDI. With shear in the section that matters: refused when the element
+    has to be made from the database, read when the element is there. Without shear the two are the same."""
+    path = tmp_path / "state"
+    first, second = _saved_column(name, ndm, path, load=False)
+    _as_an_older_build(path)
+    ops.restore(1)
+    _equal(_state(), first, rel=1e-9)
+    assert ops.analyze(1) == 0
+    _equal(_state(), second, rel=1e-7)
+    ops.wipe()
+    ops.database("File", str(path))
+    capfd.readouterr()
+    try:
+        ops.restore(1)
+    except Exception:
+        pass
+    assert "this database is of an older build" in capfd.readouterr().err
+    assert not ops.getEleTags()
+
+    codes = [c for c in CODES[ndm] if c[0] != "V"]
+    path = tmp_path / "bending"
+    first, second = _saved_column(name, ndm, path, codes, load=False)
+    _as_an_older_build(path)
+    ops.wipe()
+    ops.database("File", str(path))
+    ops.restore(1)
+    _equal(_state(), first, rel=1e-9)

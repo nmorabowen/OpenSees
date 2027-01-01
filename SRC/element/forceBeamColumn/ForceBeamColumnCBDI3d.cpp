@@ -804,6 +804,15 @@ ForceBeamColumnCBDI3d::update()
 
   // update the transformation
   crdTransf->update();
+
+  // Ladruno #1698: Domain::recvSelf() comes here before the pattern has applied the restored loads again
+  if (restoredWithLoad) {
+    restoredWithLoad = false;
+    if (crdTransf->getBasicIncrDeltaDisp().Norm() <= DBL_EPSILON) {
+      initialFlag = 1;
+      return 0;
+    }
+  }
        
   // get basic displacements and increments
   const Vector &v = crdTransf->getBasicTrialDisp();    
@@ -1959,6 +1968,7 @@ ForceBeamColumnCBDI3d::sendSelf(int commitTag, Channel &theChannel)
       beamIntegr->setDbTag(beamIntegrDbTag);
   }
   idData(9) = beamIntegrDbTag;
+  idData(10) = ladrunoFlagsKnown | (CSBDI ? ladrunoIsCSBDI : 0) | (numEleLoads > 0 ? ladrunoUnderLoad : 0);   // Ladruno #1698
 
   if (theChannel.sendID(dbTag, commitTag, idData) < 0) {
     opserr << "ForceBeamColumnCBDI3d::sendSelf() - failed to send ID data\n";
@@ -2087,6 +2097,14 @@ ForceBeamColumnCBDI3d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBr
 
   int beamIntegrClassTag = idData(8);
   int beamIntegrDbTag = idData(9);
+
+  // Ladruno #1695, #1698
+  const int flags = idData(10);
+  const bool blank = numSections == 0;   // made by the broker, not by the element command
+  if (flags & ladrunoFlagsKnown)
+    CSBDI = (flags & ladrunoIsCSBDI) != 0;
+  restoredWithLoad = (flags & ladrunoUnderLoad) != 0;
+  ladrunoSolveAgain = restoredWithLoad;
 
   // create a new crdTransf object if one needed
   if (crdTransf == 0 || crdTransf->getClassTag() != crdTransfClassTag) {
@@ -2278,6 +2296,19 @@ ForceBeamColumnCBDI3d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBr
     }
   }
   
+  // Ladruno #1698: with shear in the section the two elements differ, and an older build did not save which one it was
+  if (blank && !(flags & ladrunoFlagsKnown)) {
+    for (int ii = 0; ii < numSections; ii++) {
+      const ID &code = sections[ii]->getType();
+      for (int jj = 0; jj < code.Size(); jj++)
+	if (code(jj) == SECTION_RESPONSE_VY || code(jj) == SECTION_RESPONSE_VZ) {
+	  opserr << "ForceBeamColumnCBDI3d::recvSelf() - element " << this->getTag() << ": this database is of an older"
+	    " build and does not say if the element is forceBeamColumnCBDI or forceBeamColumnCSBDI\n";
+	  return -1;
+	}
+    }
+  }
+
   // into a vector place distrLoadCommit, rho, UeCommit, Secommit and kvcommit
   int secDefSize = 0;
   for (int ii = 0; ii < numSections; ii++) {

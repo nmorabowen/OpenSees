@@ -180,6 +180,9 @@ class ForceBeamColumnCBDI3d: public Element
   int    maxIters;               // maximum number of local iterations
   double tol;	                   // tolerance for relative energy norm for local iterations
   
+  // Ladruno #1698: what a database has to say about the state, in idData(10). Older builds wrote 0 there.
+  enum {ladrunoUnderLoad = 1, ladrunoIsCSBDI = 2, ladrunoFlagsKnown = 4};
+
   int    initialFlag;            // indicates if the element has been initialized
   bool   ladrunoSolveAgain = false; // Ladruno #1698: the last state had element loads, or was not found
   
@@ -208,6 +211,7 @@ class ForceBeamColumnCBDI3d: public Element
   int sizeEleLoads;
   ElementalLoad **eleLoads;
   double *eleLoadFactors;
+  bool restoredWithLoad = false;   // Ladruno #1698: recvSelf() got a state under element loads
 
   Matrix *Ki;
   
