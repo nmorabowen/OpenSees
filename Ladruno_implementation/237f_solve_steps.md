@@ -61,7 +61,6 @@ Each step carries one of three labels:
   them with `faer` on the coarsest contract meshes and on problems derived from them, 6 to 768 tetrahedra.
 - *Repeats*: the blind programs with the corrections that the reviews led to, on a part of the same problems (8.4). Checker 0.3.2 judged the results
   of the joined runs, the blind runs and the repeats too.
-
 - *Target runs*: both bounds on the two one-eighth pieces of the target footing, adaptive meshes of 4,463 tetrahedra (fixed walls) and 4,823
   (rollers), 20 degrees, with `faer` and with the corrections of this version. Checker 0.3.3 judged them (8.4).
 
