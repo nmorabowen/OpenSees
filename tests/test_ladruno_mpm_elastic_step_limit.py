@@ -329,13 +329,13 @@ def right(ops, ask=pencil, n=1):
 
 
 LIMIT = re.compile(r"exceeds s \* dt_\w+ = \S+ \* (\S+) =")
-STIFFER = re.compile(r"the last step had (\S+), and since then the soil got up to (\S+) times stiffer, by a load, an update or a"
-                     r" stage; step refused, nothing changed")
+STIFFER = re.compile(r"the last step had the limit (\S+), made (\d+) steps? ago, and since then the soil got up to (\S+) times stiffer,"
+                     r" by a load, an update or a stage; step refused, nothing changed")
 
 
-def refused(ops, capfd, dt=1.):
+def refused(ops, capfd, dt=1., whole=False):
     """The step is refused and changes nothing. -> the limit that the message names, and how many times stiffer the soil got
-    (None: it does not say that)"""
+    (None: it does not say that); whole: also the limit of the last step and its age in steps"""
     s = state(ops)
     capfd.readouterr()
     assert not step(ops, 1, dt), "a step of %g is taken" % dt
@@ -345,7 +345,7 @@ def refused(ops, capfd, dt=1.):
     assert m, err[-600:]
     w = STIFFER.search(err)
     assert bool(w) == ("stiffer" in err)
-    return float(m[1]), w and float(w[2])
+    return (float(m[1]), w and float(w[3])) + ((w and float(w[1]), w and int(w[2])) if whole else ())
 
 
 def edge(ops, capfd, limit):
@@ -600,7 +600,11 @@ LOADS = {"LadrunoHS": lambda o: hs(o, m=.8, c=1., OCR=1.), "LadrunoHS small": la
 def test_a_load_that_rises(ops, capfd, soil_, nd):
     """200 kPa in 0.1 s, no update. The stiffness rises with the stress, and v went to 1.5 for 0.18 at 0.499 of the limit at
     the start, without a message before step 98. Now the limit holds all along: the first step is the last one of that
-    size, and a run that asks again and takes 0.4 of the pencil ends where a fine run ends."""
+    size, and a run that asks again and takes 0.4 of the pencil ends where a fine run ends.
+
+    A wave runs through the soil at the end, so the stresses there carry the error of the step, which is of first order. In
+    LadrunoHS small in 3D it is 10.7, 5.5, 2.3 and 0.5 % for 1, 1/2, 1/4 and 1/10 of a step of 0.4 of the pencil. So at 0.4 this
+    row misses the band of 10 % by the size of the step and not by growth, and it compares its stresses at 0.2."""
     def start(ops):
         d = body(ops, LOADS[soil_], nd=nd, **(dict(q=200.) if "HS" in soil_ else dict(g=981.)), ramp=.1)
         assert step(ops, 5, 1e-4)
@@ -618,22 +622,23 @@ def test_a_load_that_rises(ops, capfd, soil_, nd):
     while ops.getTime() < end:
         edge(ops, capfd, by_hand(ops, d))
         go(ops, 20, .4, pencil)
-    out = []
-    for part in (1, 10):
+    share, out = .2 if (soil_, nd) == ("LadrunoHS small", 3) else .4, {}
+    for f in {.4, share, .04}:
         start(ops)
         v = 0.
         while ops.getTime() < end - 1e-12:
-            dt = .4 * pencil(ops) / part
-            for i in range(5 * part):
+            dt = f * pencil(ops)
+            for i in range(round(2 / f)):
                 if ops.getTime() > end - 1e-12 or not step(ops, 1, min(dt, end - ops.getTime())):
                     break
                 v = max(v, vmax(ops))
-            assert i or ops.getTime() > end - 1e-12, "0.4 of the limit of now is refused"
-        out.append((v, np.array(ops.mpm("particleData", "sig"))))
-    # A wave runs through the soil at `end`, and the error is that of the step: LadrunoHS small in 3D has stresses off by 10.7,
-    # 5.5, 2.3 and 0.5 % and v 0.157, 0.167, 0.172, 0.175 m/s for 1, 1/2, 1/4 and 1/10 of the step. (The first band was 10 %.)
-    assert out[0][0] < 1.6 * out[1][0]
-    assert abs(out[0][1] - out[1][1]).max() < .15 * abs(out[1][1]).max()
+            assert i or ops.getTime() > end - 1e-12, "%g of the limit of now is refused" % f
+        out[f] = v, np.array(ops.mpm("particleData", "sig"))
+    (v, _), (_, sig), (fine, right_) = out[.4], out[share], out[.04]
+    off = abs(sig - right_).max() / abs(right_).max()
+    print("largest v %.4g for %.4g; stresses at %g of the pencil: %.4f off (band 0.10)" % (v, fine, share, off))
+    assert v < 1.6 * fine
+    assert off < .10
 
 
 STAGES = {"LadrunoSANISAND 0 to 1, 100 g": (sand, dict(g=981.), None, 1),
@@ -667,18 +672,31 @@ def test_a_stage_in_the_run(ops, capfd, row, nd):
     assert n >= 5 and v < 1.2 * v10 and du < .15
 
 
-SHAKEN = {"LadrunoHS-2D": (2, LOADS["LadrunoHS"], 9.81), "LadrunoHS small-2D": (2, LOADS["LadrunoHS small"], 9.81),
-          "DruckerPrager-2D": (2, lambda o: dp(o, sy=1.), 9.81), "LadrunoSANISAND-2D": (2, sand, 98.1), "LadrunoHS-3D": (3, LOADS["LadrunoHS"], 9.81)}
+SHAKEN = {"LadrunoHS-2D": (2, LOADS["LadrunoHS"], 9.81, 60.), "LadrunoHS small-2D": (2, LOADS["LadrunoHS small"], 9.81, 60.),
+          "DruckerPrager-2D": (2, lambda o: dp(o, sy=1.), 9.81, 30.), "LadrunoSANISAND-2D": (2, sand, 98.1, 0.),
+          "LadrunoHS-3D": (3, LOADS["LadrunoHS"], 9.81, 60.)}
+
+
+def taken(ops, capfd, n, dt):
+    """n steps. False: the limit refused one. Any other end is a fault of the deck and not of the limit, for example a particle
+    that leaves the grid, and fails with the words of the program."""
+    capfd.readouterr()
+    if step(ops, n, dt):
+        return True
+    err = capfd.readouterr().err
+    assert LIMIT.search(err), "the run ended at t = %g, and not by the limit: %s" % (ops.getTime(), err[-500:])
+    return False
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("row", list(SHAKEN))
-def test_a_long_shaken_run(ops, row):
+def test_a_long_shaken_run(ops, capfd, row):
     """2200 steps at 0.499 of the pencil, which is asked every 5 steps and after a refusal: a layer of 3 x 1 m (3D: 1.5 x 0.5 x
     0.75 m) with 60 kPa on a third of it, and load and weight that swing 8 times in a second between 0.1 and 1.9 of their
     value, with 0.3 g sideways. A slow growth would show against the same steps in four parts. (LadrunoHS in 2D settles by 73 mm,
-    the finer run by 72; LadrunoSANISAND has no strip, its basis takes none.)"""
-    nd, make, g = SHAKEN[row]
+    the finer run by 72; LadrunoSANISAND has no strip, its basis takes none. DruckerPrager of 1 kPa has 30 kPa: beside 50 or
+    60 kPa it heaves until a particle leaves the grid, with the whole step and with a tenth of it; here 26 mm are left.)"""
+    nd, make, g, strip = SHAKEN[row]
     steps, out = [], []
     for part in (1, 4):
         d = body(ops, make, nd=nd, cells=(12, 4) if nd == 2 else (6, 2, 3), g=g)
@@ -686,9 +704,9 @@ def test_a_long_shaken_run(ops, row):
         ops.timeSeries("Path", 5, "-time", 0., *t, "-values", 0., *[1 + .9 * math.sin(16 * math.pi * (x - .05)) for x in t], "-useLast")
         ops.mpm("timeSeries", 5)
         ops.mpm("gravity", .3 * g, *[0.] * (nd - 2), -g)
-        if d["law"] != "SAN":
+        if strip:
             ops.mpm("traction", "strip", ("ymax", "zmax")[nd - 2], *((0., 1., 1., 1.) if nd == 2 else (0., 0., .75, .5, .5, .75)),
-                    *[0.] * (nd - 1), -60.)
+                    *[0.] * (nd - 1), -strip)
         if d["law"] != "const":
             go(ops, 60)
         walk(ops, d, 2 if d["law"] == "const" else 1)
@@ -697,15 +715,17 @@ def test_a_long_shaken_run(ops, row):
         for i in range(2200):
             if part == 1:
                 lim = .499 * pencil(ops) if i % 5 == 0 else lim
-                if not step(ops, 1, lim):
+                if not taken(ops, capfd, 1, lim):
                     lim = .499 * pencil(ops)
-                    assert step(ops, 1, lim), "0.499 of the pencil of now is refused"
+                    assert taken(ops, capfd, 1, lim), "0.499 of the pencil of now is refused by the limit"
                 steps.append(lim)
             else:
-                assert step(ops, part, steps[i] / part)
+                assert taken(ops, capfd, part, steps[i] / part), "a part of an accepted step is refused by the limit"
             v.append(vmax(ops))
         out.append((np.array(v), np.array(ops.mpm("particleData", "x")) - x))
     (v, u), (w, fine) = out
+    print("largest move %.2f mm for %.2f; largest v by quarters over the finer run: %s" % (1e3 * abs(u).max(), 1e3 * abs(fine).max(), " ".join(
+        "%.3f" % (v[a:a + 550].max() / w[a:a + 550].max()) for a in range(0, 2200, 550))))
     for a, b in ((0, 550), (550, 1100), (1100, 1650), (1650, 2200)):
         assert v[a:b].max() < 1.2 * w[a:b].max()
     assert abs(u - fine).max() < .1 * abs(fine).max() + 5e-5
@@ -812,6 +832,72 @@ def test_four_laws_in_one_model(ops, capfd, nd):
 
 
 # --------------------------------------------------------------------------- #
+#  A record at the base: `mpm baseAcceleration` (#1639)                         #
+# --------------------------------------------------------------------------- #
+QUAKES = {"LadrunoHS-2D": (2, LOADS["LadrunoHS"]), "LadrunoHS small-2D": (2, LOADS["LadrunoHS small"]), "LadrunoHS-3D": (3, LOADS["LadrunoHS"]),
+          "DruckerPrager-2D": (2, lambda o: dp(o, sy=5.))}
+
+
+@pytest.mark.parametrize("row", list(QUAKES))
+def test_a_base_acceleration_acts_on_the_limit_as_a_load(ops, capfd, tmp_path, row):
+    """The record is a body force in the frame of the base and no number of the pencil: the command alone moves no limit. Its steps
+    move the stresses, and the limit follows them as after any load, by hand all along. The same accelerations given with `mpm
+    gravity` before each step make the same run to the last bit, with the same limits at the same refusals. A restore in the record
+    has the limit of the run. (LadrunoSANISAND is not here: on its basis a record with water is refused.)"""
+    nd, make = QUAKES[row]
+    axes, log, seen = (0, nd - 1), [], []
+
+    def start():
+        d = body(ops, make, nd=nd, cells=(4, 6) if nd == 2 else (2, 1, 3), q=20.)
+        assert step(ops, 20, .2 * hc(ops))
+        walk(ops, d, 2 if d["law"] == "const" else 1)
+        go(ops, 100, .3, pencil)
+        return d
+
+    def attempt(dt):
+        """-> None, or the limit that refuses the step"""
+        capfd.readouterr()
+        return None if step(ops, 1, dt) else float(LIMIT.search(capfd.readouterr().err)[1])
+
+    def shaken(dt):
+        log.append((dt, attempt(dt), ops.mpm("info", "baseAcceleration")[:nd]))
+        return log[-1][1] is None
+    d = start()
+    still = pencil(ops), refused(ops, capfd)[0]
+    for axis, a in zip(axes, (4., 5.)):
+        ops.timeSeries("Trig", 50 + axis, 0., 1e3, .15)
+        ops.mpm("baseAcceleration", "xyz"[axis], 50 + axis, "-factor", a)
+    assert (pencil(ops), refused(ops, capfd)[0]) == still, "the command alone moves the limit"
+    for i in range(240):
+        if i % 8 == 0:
+            seen.append(pencil(ops))
+            lim = .49 * seen[-1]
+        if i % 20 == 19:
+            r = by_hand(ops, d)
+            assert not shaken(1.06 * .5 * r) and shaken(.98 * .5 * r)
+        elif not shaken(lim):
+            lim = .49 * pencil(ops)
+            assert shaken(lim)
+        if i == 110:
+            ops.database("File", str(tmp_path / "db"))
+            ops.save(1)
+            saved = pencil(ops)
+    end = state(ops)
+    print("pencil %.4g at rest, %.4g to %.4g in the record; %d of %d steps refused" % (
+        still[0], min(seen), max(seen), sum(q[1] is not None for q in log), len(log)))
+    assert d["law"] == "const" or min(seen) < .95 * max(seen), "the record does not move the stiffness"
+    ops.restore(1)
+    assert pencil(ops) == pytest.approx(saved, rel=1e-9) and max(map(abs, ops.mpm("info", "baseAcceleration")[:nd])) > .1
+    edge(ops, capfd, by_hand(ops, d))
+    start()
+    refused(ops, capfd)
+    for dt, lim, a in log:
+        ops.mpm("gravity", *[(-9.81 if k == nd - 1 else 0.) - a[k] for k in range(nd)])
+        assert attempt(dt) == lim
+    assert state(ops) == end
+
+
+# --------------------------------------------------------------------------- #
 #  The message                                                                  #
 # --------------------------------------------------------------------------- #
 def test_what_the_message_says(ops, capfd):
@@ -828,6 +914,38 @@ def test_what_the_message_says(ops, capfd):
     update(ops, "HS", d, 4.)
     ops.mpm("reset")
     assert refused(ops, capfd)[1] is None, "after a reset there is no last step"
+
+
+def test_the_message_names_the_limit_of_the_last_step_and_its_age(ops, capfd):
+    """Limit, age and rise against the pencil and the stiffness that this test kept of every step. The limit can be as old as 100
+    steps: after 95 small ones under a load that comes, the message gave the one of the start as the one of the last step."""
+    d = body(ops, LOADS["LadrunoHS"], q=200., ramp=.1)
+    walk(ops, d, 1)
+    first, past, ages = pencil(ops), [], []
+
+    def take(n, dt):
+        for _ in range(n):
+            past.append((.5 * pencil(ops), np.ravel(moduli(ops, d))))
+            assert step(ops, 1, dt)
+
+    def told(dt=1.):
+        new, r, old, n = refused(ops, capfd, dt, whole=True)
+        assert .5 * new == pytest.approx(.5 * pencil(ops), rel=1e-4)
+        then, KG = past[-n]
+        assert old == pytest.approx(then, rel=1e-3) and r == pytest.approx((np.ravel(moduli(ops, d)) / KG).max(), rel=.01)
+        ages.append(n)
+        return old, r, n
+    take(95, .02 * first)
+    old, r, n = told(.499 * first)
+    assert n > 50 and r > 2 and past[-1][0] < .7 * old, "the limit in use is not an old one"
+    assert told() == (old, r, n), "the second refusal says something else"
+    for n in (1, 2, 7, 1, 30):
+        take(n, .1 * pencil(ops))
+        assert told()[2] <= n
+    put(ops, 7, "c", 50., 1)
+    d["c"] = 50.
+    told()
+    assert ages[-2:] == [30, 30] and ages.count(1) == 2, ages
 
 
 def test_a_step_refused_for_a_load_or_a_stage(ops, capfd):
@@ -855,8 +973,10 @@ def test_a_step_refused_for_a_load_or_a_stage(ops, capfd):
 #  Mode A: no limit, but the same answer to `mpm criticalTimeStep`              #
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("kind,f", [("J2 plastic", 16.), ("HS stage 1", 1 / 16.)], ids=["J2-up", "HS-down"])
-@pytest.mark.parametrize("mf", [False, True], ids=["assembled", "matrixFree"])
+@pytest.mark.parametrize("mf", [None, "block", "twoLevel"], ids=["assembled", "matrixFree", "coarse cells"])
 def test_mode_A_answers_the_same_pencil(ops, mf, kind, f):
+    """The coarse cells of the matrix-free solver (#1625) are its preconditioner. Route S has none, and the pencil does not read
+    them."""
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
     names, stage, d = material(ops, kind)
@@ -869,7 +989,7 @@ def test_mode_A_answers_the_same_pencil(ops, mf, kind, f):
     d.update(names=names, nd=2, grid=OGrid([0., 0.], .25, (4, 5)), fix=WALLS[2])
     if mf:
         ops.mpm("mode", "implicit", "-matrixFree")
-        ops.mpm("solver", "matrixFree", "-tol", 1e-10, "-newmark", .6, .3025)
+        ops.mpm("solver", "matrixFree", "-tol", 1e-10, "-newmark", .6, .3025, "-precond", mf, *(["-coarseAfter", 0] if mf == "twoLevel" else []))
     else:
         ops.mpm("mode", "implicit")
         ops.system("UmfPack")
