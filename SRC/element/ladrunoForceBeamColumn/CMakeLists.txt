@@ -15,6 +15,7 @@ target_sources(OPS_Element
     PUBLIC
     LadrunoForceBeamColumn2d.h
     LadrunoForceBeamColumn3d.h
+    LadrunoFBCConvergence.h
 )
 
 target_include_directories(OPS_Element PUBLIC ${CMAKE_CURRENT_LIST_DIR})

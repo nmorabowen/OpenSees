@@ -60,6 +60,7 @@
 #include <ElementalLoad.h>
 #include <ElementIter.h>
 #include <LadrunoThreads.h>
+#include <LadrunoFBCConvergence.h>  // Ladruno WP-299
 #include <LadrunoResponseTokens.h>
 #include <LadrunoHingeStatus.h>
 #include <UniaxialMaterial.h>
@@ -510,6 +511,7 @@ OPS_LadrunoForceBeamColumn3d()
   }
 
   double mass = 0.0, tol = 1e-12, subFac = 10.0, userLch = 0.0;
+  double relTolIn = 0.0, relAbsFloorIn = 0.0;   // Ladruno WP-299 -relTol
   int maxIter = 10, numSub = 4;
   int cMass = 0, lchMode = 0;
   UniaxialMaterial *hingeMatZ = 0;
@@ -579,6 +581,29 @@ OPS_LadrunoForceBeamColumn3d()
         opserr << "WARNING invalid tol in LadrunoForceBeamColumn3d\n";
         delete legacyBi;
         return 0;
+      }
+    }
+    else if (strcmp(type, "-relTol") == 0) {
+      // Ladruno WP-299: -relTol relTol [absFloor], the unit-free energy test.
+      if (OPS_GetNumRemainingInputArgs() < 1) {
+        opserr << "WARNING insufficient args for -relTol in LadrunoForceBeamColumn3d\n";
+        delete legacyBi;
+        return 0;
+      }
+      numData = 1;
+      if (OPS_GetDoubleInput(&numData, &relTolIn) < 0 || !std::isfinite(relTolIn) || relTolIn <= 0.0) {
+        opserr << "WARNING invalid relTol in LadrunoForceBeamColumn3d (must be > 0)\n";
+        delete legacyBi;
+        return 0;
+      }
+      double optFloor = 0.0;
+      if (lfbc3dTryOptionalDouble(optFloor)) {
+        if (!std::isfinite(optFloor) || optFloor < 0.0) {
+          opserr << "WARNING invalid relTol absFloor in LadrunoForceBeamColumn3d (must be >= 0)\n";
+          delete legacyBi;
+          return 0;
+        }
+        relAbsFloorIn = optFloor;
       }
     }
     else if (strcmp(type, "-subdivide") == 0) {
@@ -1296,6 +1321,9 @@ OPS_LadrunoForceBeamColumn3d()
       elePmP0, elePmAlpha, eleImplex,
       gavy, gavz,
       elePmP0t, elePmPbal, elePmMuBal, eleAxialRelease, spanLoadMode);
+
+  if (relTolIn > 0.0 && theEle != 0)
+    ((LadrunoForceBeamColumn3d *)theEle)->setConvergence(relTolIn, relAbsFloorIn);
 
   if (monoOpt && theEle != 0) {
     if (((LadrunoForceBeamColumn3d *)theEle)->setMonolithic(monoIter, monoTolIn, monoHalve,
@@ -2320,6 +2348,10 @@ LadrunoForceBeamColumn3d::evalBulkState(const Vector &v_tilde,
   double dW = 0.0, dW0 = 0.0, compatErr = 0.0;
   int numSubdivide = 1;
   bool converged = false;
+  // Ladruno WP-299: what the last iterate showed, for the failure diagnostic.
+  lfbcConv::Report convRep;
+  static thread_local Vector vSecInt(NEBD);
+  static thread_local Vector vTgt(NEBD);
 
   while (converged == false && numSubdivide <= maxSubdivisions) {
     for (int l = 0; l < 3; l++) {
@@ -2425,7 +2457,11 @@ LadrunoForceBeamColumn3d::evalBulkState(const Vector &v_tilde,
               vsSubdivide[i] += dvs;
 
             if (sections[i]->setTrialSectionDeformation(vsSubdivide[i]) < 0) {
-              { LadrunoOutputGuard ladrunoOut; opserr << "LadrunoForceBeamColumn3d::evalBulkState() - section failed in setTrial\n"; }
+              convRep.cause = lfbcConv::CAUSE_SET_TRIAL;
+              convRep.ip = i;
+              convRep.dW = dW;
+              convRep.dW0 = dW0;
+              this->reportConvergenceFailure(convRep);
               return -1;
             }
 
@@ -2601,7 +2637,10 @@ LadrunoForceBeamColumn3d::evalBulkState(const Vector &v_tilde,
           }
 
           if (f.Solve(I, kvTrial) < 0) {
-            { LadrunoOutputGuard ladrunoOut; opserr << "LadrunoForceBeamColumn3d::evalBulkState() -- could not invert flexibility for element with tag: " << this->getTag() << endln; }
+            convRep.cause = lfbcConv::CAUSE_ELEMENT_FLEX;
+            convRep.dW = dW;
+            convRep.dW0 = dW0;
+            this->reportConvergenceFailure(convRep);
             return -1;
           }
 
@@ -2624,8 +2663,21 @@ LadrunoForceBeamColumn3d::evalBulkState(const Vector &v_tilde,
           // with v. Accept only if the section deformations actually set are
           // compatible with the target, e = v - (vr - vrRes) = dv + vrRes. On the
           // tangent branch (l = 0) e is round-off.
+          //
+          // Ladruno WP-299: the energy test is |dW| < tol (absolute, legacy) or, with
+          // -relTol, |dW| <= relTol * W_ref, W_ref = sum |q| (|v| + |v_s|) (unit-free).
+          vSecInt = vr;
+          vSecInt -= vrRes;
+          vTgt = vin;
+          vTgt += dvTrial;
+          double wRef = lfbcConv::charWork(SeTrial, vTgt, vSecInt);
+          bool energyOk = lfbcConv::energyConverged(dW, tol, relTol, relAbsFloor, wRef);
+          convRep.dW = dW;
+          convRep.dW0 = dW0;
+          convRep.wRef = wRef;
+          convRep.energyOk = energyOk;
           bool compatible = true;
-          if (fabs(dW) < tol) {
+          if (energyOk) {
             double eMax = 0.0, scale = 0.0;
             for (int k = 0; k < NEBD; k++) {
               double s = (k == 0) ? oneOverL : 1.0;
@@ -2636,9 +2688,10 @@ LadrunoForceBeamColumn3d::evalBulkState(const Vector &v_tilde,
             }
             compatErr = (scale > 0.0) ? eMax / scale : eMax;
             compatible = (eMax <= lfbcCompatTol * scale + 1.0e-14);
+            convRep.compatErr = compatErr;
           }
 
-          if (fabs(dW) < tol && compatible) {
+          if (energyOk && compatible) {
             dvToDo -= dvTrial;
             vin += dvTrial;
 
@@ -2676,10 +2729,8 @@ LadrunoForceBeamColumn3d::evalBulkState(const Vector &v_tilde,
   }
 
   if (!converged) {
-    { LadrunoOutputGuard ladrunoOut;
-      opserr << "WARNING - LadrunoForceBeamColumn3d::update - failed to get compatible element forces & deformations for element: "
-             << this->getTag() << " (dW: " << dW << ", dW0: " << dW0 << ", tol: " << tol
-             << ", compatibility error: " << compatErr << ")\n"; }
+    convRep.cause = lfbcConv::CAUSE_NONE;   // classified from the sections
+    this->reportConvergenceFailure(convRep);
     return -1;
   }
 
@@ -2720,6 +2771,17 @@ static inline bool
 lfbc3dMonoIsMoment(int code)
 {
   return code == SECTION_RESPONSE_MZ || code == SECTION_RESPONSE_MY || code == SECTION_RESPONSE_T;
+}
+
+// Ladruno WP-299: unit-free element convergence (see LadrunoFBCConvergence.h).
+int
+LadrunoForceBeamColumn3d::setConvergence(double rt, double absFloor)
+{
+  if (!std::isfinite(rt) || !std::isfinite(absFloor) || absFloor < 0.0)
+    return -1;
+  relTol = (rt > 0.0) ? rt : 0.0;
+  relAbsFloor = absFloor;
+  return 0;
 }
 
 int
@@ -4383,7 +4445,7 @@ LadrunoForceBeamColumn3d::sendSelf(int commitTag, Channel &theChannel)
   // hingeXiI, hingeXiJ, 4x jumpCommit, 4x mscaleCommit, 24x hingeDualKvCommit,
   // 24x hingeDualKavCommit, 16x hingeDualKaaInvCommit, pmP0, pmAlpha, pmP0t, pmPbal, pmMuBal,
   // eleImplexErrCommit, GAvy, GAvz -> 36+6+6+2+4+4+24+24+16+8 = 130
-  Vector dData(3 + NEBD + NEBD * NEBD + secDefSize + 5 + 130);
+  Vector dData(3 + NEBD + NEBD * NEBD + secDefSize + 5 + 132);
   loc = 0;
 
   dData(loc++) = rho;
@@ -4441,6 +4503,8 @@ LadrunoForceBeamColumn3d::sendSelf(int commitTag, Channel &theChannel)
   dData(loc++) = eleImplexErrCommit;
   dData(loc++) = GAvy;
   dData(loc++) = GAvz;
+  dData(loc++) = relTol;        // Ladruno WP-299
+  dData(loc++) = relAbsFloor;
 
   if (theChannel.sendVector(dbTag, commitTag, dData) < 0) {
     opserr << "LadrunoForceBeamColumn3d::sendSelf() - failed to send Vector data\n";
@@ -4596,7 +4660,7 @@ LadrunoForceBeamColumn3d::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
   for (int ii = 0; ii < numSections; ii++)
     secDefSize += sections[ii]->getOrder();
 
-  Vector dData(3 + NEBD + NEBD * NEBD + secDefSize + 5 + 130);
+  Vector dData(3 + NEBD + NEBD * NEBD + secDefSize + 5 + 132);
   if (theChannel.recvVector(dbTag, commitTag, dData) < 0) {
     opserr << "LadrunoForceBeamColumn3d::recvSelf() - failed to recv Vector data\n";
     return -1;
@@ -4675,6 +4739,8 @@ LadrunoForceBeamColumn3d::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
   eleImplexErr = eleImplexErrCommit = dData(loc++);
   GAvy = dData(loc++);
   GAvz = dData(loc++);
+  relTol = dData(loc++);        // Ladruno WP-299
+  relAbsFloor = dData(loc++);
 
   if (Ki != 0) {
     delete Ki;
@@ -5325,6 +5391,11 @@ LadrunoForceBeamColumn3d::setResponse(const char **argv, int argc, OPS_Stream &o
   else if (strcmp(argv[0], "integrationPoints") == 0) {
     theResponse = new ElementResponse(this, 10, Vector(numSections));
   }
+  else if (strcmp(argv[0], "convDiag") == 0) {
+    // Ladruno WP-299: [failures, cause code, IP (1-based, 0 = none),
+    //                  scaled lambda_min(K_s) at that IP, last |dW| / W_ref]
+    theResponse = new ElementResponse(this, 2991, Vector(5));
+  }
   else if (strcmp(argv[0], "integrationWeights") == 0) {
     theResponse = new ElementResponse(this, 11, Vector(numSections));
   }
@@ -5697,6 +5768,16 @@ LadrunoForceBeamColumn3d::getResponse(int responseID, Information &eleInfo)
 
   else if (responseID == 23)
     return eleInfo.setVector(theDamping->getDampingForce());
+
+  else if (responseID == 2991) {
+    static thread_local Vector cd(5);
+    cd(0) = convFailCount;
+    cd(1) = convDiagCause;
+    cd(2) = convDiagIp + 1;
+    cd(3) = convDiagLam;
+    cd(4) = convDiagRatio;
+    return eleInfo.setVector(cd);
+  }
 
   else if (responseID == 3) {
     vp = crdTransf->getBasicTrialDisp();
@@ -6702,4 +6783,24 @@ LadrunoForceBeamColumn3d::ladrunoThreadSafeForm(void) const
     if (theHingeCJ != 0 && !theHingeCJ->ladrunoThreadSafeForm()) return false;
   }
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Ladruno WP-299: element-state failure diagnostic. The sections hold the failed
+// iterate here: survey their tangents (scaled minimum eigenvalue), name the likely
+// cause, record it for eleResponse convDiag and print it, thinned per element
+// (failures 1, 2, 3, 10, 100, ...).
+void
+LadrunoForceBeamColumn3d::reportConvergenceFailure(lfbcConv::Report &r)
+{
+  lfbcConv::surveySections(sections, numSections, r);
+  convFailCount++;
+  convDiagCause = r.cause;
+  convDiagIp = r.ip;
+  convDiagLam = r.lamMin;
+  convDiagRatio = (r.wRef > 0.0) ? fabs(r.dW) / r.wRef : 0.0;
+  if (lfbcConv::shouldReport(convFailCount)) {
+    LadrunoOutputGuard ladrunoOut;
+    lfbcConv::printReport("LadrunoForceBeamColumn3d", this->getTag(), convFailCount, tol, relTol, r, sections);
+  }
 }
