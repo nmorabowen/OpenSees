@@ -18,7 +18,8 @@ updated: 2027-01-01
 
 > [!warning] Not released for design (2027-01-01)
 > "Shipped" below means that the code is there and tested as code. Against structural tests the material is good where cracking
-> governs, and **too strong, by 9 to 36 %, where concrete crushes or is confined**. That is the unsafe side. Read §1.1 first.
+> governs, and **too strong where concrete crushes or is confined**: by 9 to 25 % in most cases, and by up to 72 % in panels that crush
+> beside open cracks. That is the unsafe side. Read §1.1 first.
 
 > [!success] Build status (2026-06-19) — SHIPPED
 > `nDMaterial LadrunoConcrete3D` (classTag 33017) is **callable from Tcl and Python** on `ladruno`. The
@@ -67,17 +68,24 @@ force balance.
 | Beam C3 (Vecchio & Shim), at the deflection of the test's peak | bending with crushing | **1.10**, still rising |
 | Beam B1 (Vecchio & Shim), at the deflection of the test's peak | shear with crushing | **1.15**, still rising |
 | Panel PV27 | crushing of the concrete | **1.25**, the concrete never crushes |
-| Columns 4D6-24 and 2A1-1 (Sheikh & Uzumeri) | confinement | **1.13 and 1.36** |
+| Panels PV25 and PV23 (compressed as well as sheared) | crushing beside open cracks | **1.61 and 1.72**, one element |
+| Columns 2A1-1, 4B3-19 and 4D6-24 (Sheikh & Uzumeri) | confinement | **1.09 to 1.12**, small slices of the columns |
 
-Engines `4b82b4f8b` (notched beam and panels) and `fc7702e4f` (the others), coarse meshes; the law has not changed since. In the
-beams and columns the balance was checked at every step, so the excess does not come from the solver. Several inputs of column
-2A1-1 are assumed (bars, ties, cover), so its 1.36 says less than the other rows.
+Engines `4b82b4f8b` (notched beam, PV19, PV20, PV27), `fc7702e4f` (beams) and `3116cf9d8` (PV23, PV25, columns); the law is the same in
+all three. Coarse meshes. In the beams the balance was checked at every step, so the excess does not come from the solver; part of
+it may come from the model of the beams. The full columns have not been run yet with the inputs used in the slices.
 
 **Known errors**
 
+- **A strut beside an open crack does not crush.** While the crack stays open or keeps opening, the strut carried 1.3 to 6 times `fc`
+  in one-element checks. The elastic stress across the open crack keeps the compressive damage from starting. If the crack is
+  released, the strut crushes at `fc`.
 - **Cracking does not weaken a compression strut** with the default `-tcTemper proj`. With `none`, the literal CDPM2, it
   weakens it far too much: PV20 loses nearly all its load.
-- **Confined columns are too strong.** The cause is not known.
+- **Confined columns are too strong.** The excess is there before the cover spalls. Its cause is not known.
+- **A lower `ft` makes confined concrete stronger,** because the friction of the surface follows `fc/ft`. Against the triaxial tests of
+  Imran & Pantazopoulou (`fc` 47.4 MPa) at pressures of 2 to 9 MPa, the strength is 3 to 4 % high with `ft` = 0.10 `fc` and 9 to 15 %
+  high with `ft` = 0.074 `fc`. So a cautious `ft` is not on the safe side here.
 - **Cracks close too early on reversal:** after opening to a strain of 1.5e-4, 3e-4 and 1e-3, the stress at zero strain is
   already 1.3, 5.2 and 22.8 MPa of compression.
 - **An open crack carries no shear** once it is wide (50 times the cracking strain), unless it is compressed.
