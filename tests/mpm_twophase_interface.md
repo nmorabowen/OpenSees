@@ -121,7 +121,8 @@ D1.9) adds P5's update of p, ṗ, p̈.
   phase 6), = FE's q·h/2 per strip node on B4's one-cell strip.
   *Amended (2026-12-28, #1614): in mode A a traction alone no longer takes the general step path. `prepareStep` and
   `prepareStepUP` both call `assembleTractions` for these forces; only a two-phase body or a plate takes the general
-  path. The forces are the same. A force that does not fit its grid node (which would be a fault of the driver) is an
+  path. The forces are the same. With a traction too, a step now refuses a load, a support, a constraint or an element of
+  the user on a grid node (232n N-K4). A force that does not fit its grid node (which would be a fault of the driver) is an
   ERROR and the step fails; it used to be left out without a message.*
 - **Ramp for T6:** T_r ≥ 20 L/c_u, c_u = √((M_d + α²Q̄)/ρ). The Terzaghi deck
   (`test_ladruno_up_element_analytic.py:216-219`: E 1e4, ν 0.2, ρ 2, K_f 4444, n 0.4, k̄ 1e-4, L 10)
@@ -725,16 +726,25 @@ particles; ruling 9064acca3 (2) is amended accordingly).**
   It is recomputed only when the particle-to-cell map changes. That map gives, for every particle,
   the grid cell that holds its centre: floor((x − x₀)/h) per axis. The refusal text of 7c (3) stands.
 - *Amended (2026-12-28, #1615):* it is also recomputed after a stage walk, in the first step after a restore and in the
-  one that follows, when it is 100 steps old, and in the first step after an `updateParameter` that changed an elastic
+  one that follows, when it is 100 steps old, and in the first step after an `updateParameter` that changed the
   stiffness of a particle.
+  - The stiffness is the elastic tangent. For LadrunoHS it is the numbers of its law: E50, Eoed, Eur, m, c, phi, nu, Rf,
+    K0nc, pMinRatio, G0, gamma07 and the small-strain history (`resetSmallStrain`). Each of them alone left the old limit
+    1.3 to 4.3 times too high. psi, sigmat, OCR, pop and rho do not count, nor does Msf, which would cost a pencil in
+    every step of a strength reduction.
   - In that step a particle with a changed stiffness enters K_d with its elastic tangent and the new numbers: `getTangent()`
-    still answers the last step. So the limit is at most the right one, and lower where the particle yields. The step
-    after it computes Δt_d again from the current tangents.
+    still answers the last step. LadrunoHS takes it at the committed stress; after a lower E50 at p_ref at least, because
+    the stress relaxes then and the soil gets stiffer by it. The limit is lower than the right one where the particle
+    yields. Measured with LadrunoHS against the pencil two tiny steps later: at most 1.02 of it (without an update 1.05),
+    and 1.08 with E50 to a tenth far above p_ref. The step after it computes Δt_d again from the current tangents.
+  - `mpm stage` after such an update takes the note anew for the particles that the update did not change.
+  - After a restore or a reset LadrunoHS answers its stiffness at p_ref at least, until the next step: 0.16 to 0.7 of the
+    right limit in shallow soil.
   - When the 200 iterations do not end with λ > 0 (tangents with much softening), K_d is made once more from the elastic
     tangents of all particles. Only if that has no λ > 0 either, there is no limit, as before.
-  - The refusal text has a third part then: `(route S: the drained pencil, interface §7c; a Parameter changed the elastic
+  - The refusal text has a third part then: `(route S: the drained pencil, interface §7c; a Parameter changed the
     stiffness of <n> of <N> particles since the last step, and the limit is already the new one)`. Routes F and FC say the
-    same after their limit. A strength counts when it is a part of the stiffness (c and phi of LadrunoHS).
+    same after their limit.
   - A restored LadrunoSANISAND enters with the elastic tangent of its record when that differs from its current one by
     more than 1 % in D(0,0), either way.
 

@@ -133,7 +133,8 @@ A value equal to the default is not a setting.
 epoch only where a `fix` face takes the friction away.
 ³ On single-phase bodies with no plate. Before #1614 (December 2026) an `mpm traction` switched the F-bar off without a
 message, also one of 0 Pa: run such a deck again, its answer changes by a lot. A database that such a run wrote says so
-at the first step after `restore`, unless the traction came in the middle of the run.
+at the first step after `restore`, but not always: a run that had used the F-bar before the traction came (earlier steps,
+also before an `mpm reset`) cannot be recognised.
 ⁴ On single-phase bodies: a two-phase particle takes no initial stress, in route S or implicit.
 ⁵ With `start`, `track`, `translate` or `profile` the box is accepted, and warned about once.
 ⁶ Damping changes a dynamic run, so a dynamic driver that lacks it refuses. A static step has no rates
@@ -1027,10 +1028,15 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
     100 steps, and in the first step after an `updateParameter` that changed a stiffness (#1615, December 2026; before,
     the old limit stayed and a run could go far above the new one without a message). A refused step says how many
     particles the Parameter reached.
+  - With LadrunoHS these count as a stiffness: `E50`, `Eoed`, `Eur`, `m`, `c`, `phi`, `nu`, `Rf`, `K0nc`, `pMinRatio`,
+    `G0`, `gamma07`, `resetSmallStrain`. `Msf` does not: a strength reduction in small steps costs no time. After one
+    large jump of it near failure the old limit can be 1.2 times the right one.
   - That first step takes the elastic tangent with the new numbers. Where the soil yields, this limit is lower than the
-    one of the next step: 0.4 to 0.6 of it with LadrunoHS, 0.3 in the worst case measured (3D, small strain). So the step
-    after an update can be refused, also after a lower stiffness. Take one smaller step (ask
-    `mpm criticalTimeStep drainedPencil`), and go on with the old one.
+    one of the next step: 0.7 to 1.0 of it with LadrunoHS, 0.2 to 1.0 with small strain, and down to 0.1 after a lower
+    `E50`. So the step after an update can be refused, also after a lower stiffness. Take one smaller step (ask
+    `mpm criticalTimeStep drainedPencil`), and go on with the old step if the new limit allows it.
+  - The step after such an update computes a new pencil, which makes it 4 to 9 times slower. Change a stiffness every 10
+    to 50 steps, not in each one.
   - `mpm criticalTimeStep undrainedPencil` reports the undrained limit. Route S is not bound by it,
     but at the default cap it runs below it anyway: on the gated soil (T2's), Δt_d / Δt_u = 1.414,
     so s 0.5 admits 0.707 × the undrained pencil.
