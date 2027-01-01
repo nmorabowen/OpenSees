@@ -45,6 +45,7 @@
 //   - A stress across of exactly zero ends a search at once, also where the stress falls with the strain.
 //   - Part 1 of solve3() does not ask for a tangent that rises. With an exact tangent it can close where the stress falls
 //     along one of the strains. To ask for it there was tried: up to 4 times the evaluations, and more fibers left open.
+//   - solve() goes to the side to which the stress across pushes the strain. A zero on the other side is not looked for.
 //   - A law that refuses in the middle of an interval in part 2b of solve(), and not beyond it, refuses the trial. No law
 //     here is known to do that.
 //
@@ -85,14 +86,31 @@ inline auto elasticTangent(Material &law, int i) -> decltype(law.getInitialTange
 }
 
 // A layer that is still open in a finished step: the analysis goes on with it, as before, but not in silence. From
-// commitState(), since a trial that is left open may still be followed by one that is not. `told` is the wrapper's own
-inline void warnLeftOpen(std::atomic<bool> &told, const char *who, int tag, double stress, double strain)
+// commitState(), since a trial that is left open may still be followed by one that is not. Once for each kind of wrapper in
+// a model: OPS_clearAllNDMaterial() (`wipe`) calls forgetWarnings()
+enum Wrapper { PLATE_FIBER = 0, PLANE_STRESS = 1, BEAM_FIBER = 2 };
+
+inline std::atomic<bool> &told(int wrapper)
 {
-  if (told.exchange(true))
+  static std::atomic<bool> flags[3];
+  return flags[wrapper];
+}
+
+inline void forgetWarnings()
+{
+  for (int i = 0; i < 3; i++)
+    told(i) = false;
+}
+
+inline void warnLeftOpen(Wrapper wrapper, int tag, double stress, double strain)
+{
+  static const char *const who[3] = {"PlateFiberMaterial", "PlaneStressMaterial", "BeamFiberMaterial"};
+  if (told(wrapper).exchange(true))
     return;
   LadrunoOutputGuard guard;              // commitState() can run on a worker thread
-  opserr << "WARNING " << who << " " << tag << ": the stress across the layer is not zero in a finished step. " << stress
-         << " is left at a strain across of " << strain << ", and no strain was found at which it is zero. Printed once."
+  opserr << "WARNING " << who[wrapper] << " " << tag << ": the stress across the layer is not zero in a finished step. " << stress
+         << " is left at a strain across of " << strain << ", and no strain was found at which it is zero. Printed once"
+         << " for each model."
          << endln;
 }
 
@@ -108,9 +126,16 @@ inline bool refuses(int code, bool &missed)
   return code < 0 && !missed;
 }
 
-// A trial that strains the layer by more than this in one step comes from a global iteration that overshoots, and is thrown
-// away. Only the steps of before, no search: that one takes up to a hundred evaluations, in every layer
+// A trial that strains the layer by more than `wild` in one step comes from a global iteration that overshoots, and is thrown
+// away. It gets part 1 of solve() only, no search: that one takes up to a hundred evaluations, in every layer. An iteration
+// that ends there moves less than `settled` from one trial to the next, and then the search runs. A trial at exactly the same
+// strain as the one before says nothing: ShellMITC4 asks twice in an iteration, for the tangent and for the forces. Where
+// such a trial is the last one, because the strain is prescribed, the search runs in commitState()
 const double wild = 0.05;
+const double settled = 1.0e-04;
+
+// Nothing farther than this from the start counts as an answer
+const double reach = 1.0;
 
 // ---- one strain across
 
@@ -127,7 +152,7 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
   const int nNewton = 7;                // evaluations in part 1
   const int nStress = 20;               // from here on the width of the interval alone decides
   const int nMax = 107;
-  const double reach = 1.0;             // how far from the start an answer may be
+  const double steep = 1.0e+03;         // a law can be that much stiffer than the elastic one. More is a jump
 
   const double zStart = strain;
   double z = strain, s = 0.0, d = 0.0, c = 0.0;
@@ -265,7 +290,8 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
   }
   for (;;) {
     const double w = fabs(q - p);
-    if (w <= tolInterval && atEnd && (fabs(s) <= tolStep*E || n > nStress || w <= tolStep))
+    if (w <= tolInterval && atEnd && (fabs(s) <= tolStep*E || w <= tolStep
+                                      || (n > nStress && (fabs(s) <= tolOpen*E || fabs(sp) + fabs(sq) > steep*E*w))))
       break;
     if (n >= nMax)
       break;
@@ -341,7 +367,7 @@ inline bool rising3(const double A[3][3], double E)
 // tangent(D)     D[i][j] = d s[i]/d z[j] in that state
 // elastic(D)     the same for the elastic tangent
 // most           the longest step to take. Not too long for a strain in the layer of that size
-// strain, stress as in solve(); stress is the norm of the three
+// strain, stress as in solve(); stress is the norm of the three. `reach` ends a step as well
 //
 //   1. At most nPlain steps of before.
 //   2. Where the stress rose with every strain all the way, they go on, but extrapolated (Aitken): with shear and a secant
@@ -371,6 +397,9 @@ int solve3(Law law, Tangent tangent, Elastic elastic, double most, double strain
   };
   bool refused = false;
   auto step_to = [&](const double next[3], double sNext[3]) -> bool {
+    const double from[3] = {next[0] - strain[0], next[1] - strain[1], next[2] - strain[2]};
+    if (!(norm3(from) <= reach))
+      return false;
     if (law(next, sNext) >= 0 && norm3(sNext) < 1.0e+300)
       return true;
     refused = true;

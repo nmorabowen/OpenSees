@@ -507,7 +507,8 @@ def test_the_error_of_implex_counts_where_the_layer_is_closed(steps, wrapper):
 # --- a layer that cannot be closed ---------------------------------------------------------------
 
 def _open_layers():
-    """An initial strain across of -3 would need a strain across of 3. In its own process: the warning comes once."""
+    """An initial strain across of -3 would need a strain across of 3. In its own process: the warning comes once in a
+    model, and again in the next one."""
     _begin()
     ops.nDMaterial('ElasticIsotropic', 1, 1000.0, 0.2)
     ops.nDMaterial('InitStrain', 2, 1, 0.0, -3.0, -3.0, 0.0, 0.0, 0.0)
@@ -519,7 +520,7 @@ def _open_layers():
 
 
 def test_a_layer_left_open_is_told_once_and_only_when_it_is_committed():
-    done = subprocess.run([sys.executable, '-c', f'import {__name__.rsplit(".")[-1]} as t; t._open_layers()'],
+    done = subprocess.run([sys.executable, '-c', f'import {__name__.rsplit(".")[-1]} as t; t._open_layers(); t._open_layers()'],
                           env={**os.environ, 'PYTHONPATH': os.pathsep.join([os.path.dirname(__file__), *sys.path])},
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
     assert done.returncode == 0, done.stdout[-1500:]
@@ -529,7 +530,66 @@ def test_a_layer_left_open_is_told_once_and_only_when_it_is_committed():
             now = line
         elif 'the stress across the layer is not zero' in line:
             told.append((now, line.split()[1]))
-    assert told == [(f'COMMIT {w}', f'{w}Material') for w in ('PlateFiber', 'BeamFiber', 'PlaneStress')], done.stdout[-1500:]
+    assert told == [(f'COMMIT {w}', f'{w}Material') for w in 2 * ('PlateFiber', 'BeamFiber', 'PlaneStress')], done.stdout[-1500:]
+
+
+# --- a large step ----------------------------------------------------------------------------------
+@pytest.mark.parametrize('unit', UNITS)
+@pytest.mark.parametrize('end', ['a small move', 'the commit'])
+def test_a_large_strain_is_searched_where_the_iteration_ends(unit, end):
+    """A trial far from the last commit is thrown away as a rule, so it gets no search. It does if the iteration hardly moves
+    any more, and if it is committed."""
+    strain, unit = [-0.055, 0.0, 0.0, 0.0, -0.04], UNITS[unit]
+    _begin()
+    _concrete(1, unit, REST)
+    ops.nDMaterial('PlateFiber', 2, 1)
+    _concrete(3, unit, REST)
+    _ask(2, [strain[0] - 1e-6] + strain[1:], unit)
+    if end == 'the commit':
+        _ask(2, strain[:4] + [-0.02], unit)
+        _ask(2, strain, unit, commit=True)
+        found = [s / unit for s in ops.NDTest('GetStress', 2)[:5]]
+    else:
+        found = _ask(2, strain, unit)
+    low, high = 0.0, 0.1
+    for _ in range(80):
+        middle = 0.5 * (low + high)
+        low, high = (middle, high) if _ask(3, strain[:2] + [middle] + strain[2:], unit)[2] < 0.0 else (low, middle)
+    bare = _ask(3, strain[:2] + [low] + strain[2:], unit)
+    assert abs(bare[2]) < 1e-6
+    assert max(abs(a - b) for a, b in zip(found, bare[:2] + bare[3:])) < 1e-4
+
+
+@pytest.mark.parametrize('element', ['ShellMITC4', 'ASDShellQ4'])
+def test_a_large_step_of_a_shell_does_not_depend_on_a_step_without_load(element):
+    forces = []
+    for empty in (False, True):
+        _begin(False)
+        _concrete(1, 1.0, REST)
+        ops.nDMaterial('PlateFiber', 2, 1)
+        ops.section('LayeredShell', 10, 3, 2, 4.0, 2, 4.0, 2, 4.0)
+        for n, x, y in ((1, 0, 0), (2, 100, 0), (3, 100, 100), (4, 0, 100)):
+            ops.node(n, x, y, 0.0)
+            ops.fix(n, *((1,) * 6 if x == 0 else (0, 1, 0, 1, 1, 1)))
+        ops.element(element, 1, 1, 2, 3, 4, 10)
+        ops.constraints('Transformation')
+        ops.numberer('Plain')
+        ops.system('FullGeneral')
+        ops.test('NormDispIncr', 1e-8, 60)
+        ops.algorithm('Newton')
+        ops.integrator('LoadControl', 0.0)
+        ops.analysis('Static')
+        if empty:
+            assert ops.analyze(1) == 0
+        ops.timeSeries('Linear', 1)
+        ops.pattern('Plain', 1, 1)
+        for n in (2, 3):
+            ops.sp(n, 1, -5.5)
+            ops.sp(n, 3, -4.0)
+        ops.integrator('LoadControl', 1.0)
+        assert ops.analyze(1) == 0
+        forces.append(ops.eleForce(1))
+    assert max(abs(a - b) for a, b in zip(*forces)) < 1e-4 * max(abs(f) for f in forces[0]), forces
 
 
 # --- a crack that opens without end --------------------------------------------------------------

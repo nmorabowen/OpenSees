@@ -81,11 +81,14 @@ pr: "#1747"
 - **A law can have no initial tangent.** `Simplified3DJ2` answers zero before its first trial, and
   `Parallel3D` keeps that zero for good. A limit measured with it is never met. Take the current
   tangent then (`LadrunoStressFreeStrain::elasticTangent()`).
-- **Trials above a strain of 0.05 in one step get no search** in `PlateFiber`. They come from
-  iterations that overshoot and are thrown away, and a search in every layer made them the larger
-  part of the run time.
-- **A layer that stays open** is kept at its best point, and the wrapper warns once, when such a
-  layer is committed. Trials do not warn: most of them are followed by one that closes.
+- **Trials above a strain of 0.05 in one step get no search** in `PlateFiber`, only the first seven
+  steps. They come from iterations that overshoot and are thrown away, and a search in every layer
+  made them the larger part of the run time. An iteration that ends there moves less than 1e-4
+  between two trials, and then the search runs. Where the last trial still had none, it runs at the
+  commit. Two trials at exactly the same strain prove no end: `ShellMITC4` asks each layer twice in
+  an iteration. With that taken for an end, models that diverge took 1.8 times as long.
+- **A layer that stays open** is kept at its best point, and the wrapper warns once in each model,
+  when such a layer is committed. Trials do not warn: most of them are followed by one that closes.
 - **A wall can need shear strain across** (`InitStrain` with a shear strain across, for example). A
   search for the normal strain alone is then no answer, however small the rest of the loop was.
 - **Still open:** fibers of `BeamFiber` whose law ends at zero, with `-tangent` and shear. The

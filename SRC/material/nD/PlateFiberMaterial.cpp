@@ -160,15 +160,19 @@ PlateFiberMaterial::getType() const
 int 
 PlateFiberMaterial::commitState() 
 {
+  if (skipped && leftOpen != 0.0) {   // Ladruno WP-1741: not thrown away, so the search after all
+    skipped = false;
+    if (this->setTrialStrain(strain) < 0)
+      return -1;
+  }
   Cstrain22 = Tstrain22;
   if (leftOpen != 0.0) {   // Ladruno WP-1741
-    static std::atomic<bool> told(false);   // ladruno-lint: wipe-ok one warning per process, like the other "Printed once"
-    LadrunoStressFreeStrain::warnLeftOpen(told, "PlateFiberMaterial", this->getTag(), leftOpen, Tstrain22);
+    LadrunoStressFreeStrain::warnLeftOpen(LadrunoStressFreeStrain::PLATE_FIBER, this->getTag(), leftOpen, Tstrain22);
   }
   // Ladruno WP-1741: for the start of the next trials. Not along a tangent that falls or is nearly zero
   // The elastic one first: many laws give both in the same Matrix
   static const int inLayer[5] = {0, 1, 3, 4, 5};
-  const double little = 1.0e-03*fabs(theMaterial->getInitialTangent()(2,2));
+  const double little = 1.0e-03*fabs(LadrunoStressFreeStrain::elasticTangent(*theMaterial, 2)(2,2));
   const Matrix &threeDtangent = theMaterial->getTangent();
   const double across = threeDtangent(2,2);
   const bool rises = across > little;
@@ -222,6 +226,10 @@ PlateFiberMaterial::getRho()
 int 
 PlateFiberMaterial::setTrialStrain(const Vector &strainFromElement)
 {
+  double moved = 0.0;                     // Ladruno WP-1741: since the trial before
+  for (int i = 0; i < 5; i++)
+    moved = fmax(moved, fabs(strainFromElement(i) - strain(i)));
+
   strain(0) = strainFromElement(0); //11
   strain(1) = strainFromElement(1); //22
   strain(2) = strainFromElement(2); //12
@@ -257,9 +265,11 @@ PlateFiberMaterial::setTrialStrain(const Vector &strainFromElement)
     most = fmax(most, fabs(change));
   }
   const double little = LadrunoStressFreeStrain::tolOpen*fabs(elastic());
-  const bool along = strain33 != Cstrain22, search = most <= LadrunoStressFreeStrain::wild;
+  const bool along = strain33 != Cstrain22;
+  const bool search = most <= LadrunoStressFreeStrain::wild || (moved > 0.0 ? moved <= LadrunoStressFreeStrain::settled : !skipped);
+  skipped = !search;
   int result = LadrunoStressFreeStrain::solve(law, tangent33, elastic, strain33, left, search);
-  if ((result < 0 || left != left || (result == LadrunoStressFreeStrain::LEFT_OPEN && fabs(left) > little)) && along && search) {
+  if ((result < 0 || !(fabs(left) <= little)) && along && search) {      // refused, open, or not a number
     strain33 = Cstrain22;
     result = LadrunoStressFreeStrain::solve(law, tangent33, elastic, strain33, left);
   }
@@ -570,6 +580,7 @@ PlateFiberMaterial::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroke
     return res;
   }
 
+  leftOpen = 0.0;   // Ladruno WP-1741
   Cstrain22 = vecData(0);
   Tstrain22 = Cstrain22;
   for (int i = 0; i < 5; i++) {   // Ladruno WP-1741

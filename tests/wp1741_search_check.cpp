@@ -288,6 +288,65 @@ static void infinite(const char *what)
   check(result == L::LAW_FAILED, what);
 }
 
+// Smooth and rising, nearly flat up to the zero and much stiffer than the elastic tangent there. Found after more than 20
+// evaluations (a law of the Gemini review)
+static void steep(const char *what, double stiff)
+{
+  const double E = 3.0e4, zero = 0.25000000037;
+  double at = 0.0, strain = 0.0, left = 0.0;
+  int n = 0;
+  auto root = [&](double z) { return sqrt((z - zero)*(z - zero) + 1.0e-22); };
+  const int result = L::solve([&](double z, double &s) {
+                                n++;
+                                at = z;
+                                s = E*(-1.5e-8 + 1.0e-8*tanh(1.0e7*z) + 1.0e-9*z + 0.5*stiff*(z - zero + root(z)));
+                                return 0;
+                              },
+                              [&] {
+                                const double t = tanh(1.0e7*at);
+                                return E*(0.1*(1.0 - t*t) + 1.0e-9 + 0.5*stiff*(1.0 + (at - zero)/root(at)));
+                              },
+                              [&] { return E; }, strain, left);
+  printf("     result %d strain %.12g stress %.3g\n", result, strain, left);
+  check(result == L::CLOSED && fabs(strain - zero) < 1.1e-9 && fabs(left) <= 1.0e-9*E && n > 20, what, n);
+}
+
+// Without the search: the first seven evaluations, and the best of them
+static void no_search()
+{
+  const double E = 3.0e4;
+  int n = 0;
+  double at = 0.0, strain = 0.0, left = 0.0, stress = 0.0;
+  int result = L::solve([&](double z, double &s) { n++; at = z; stress = s = E*(z - 2.0e-3); return 0; },
+                        [&] { return 1.01*E; }, [&] { return E; }, strain, left, false);
+  check(result == L::CLOSED && fabs(strain - 2.0e-3) < 1.0e-11 && strain == at && left == stress && n > 2 && n <= 8,
+        "without the search: a tangent 1.01 times too stiff closes", n);
+  n = 0;
+  strain = 0.0;
+  result = L::solve([&](double z, double &s) { n++; at = z; stress = s = E*(z - 2.0e-3); return 0; },
+                    [&] { return 1.0e3*E; }, [&] { return E; }, strain, left, false);
+  check(result == L::LEFT_OPEN && strain > 0.0 && strain == at && left == stress && n <= 8, "  and one 1000 times too stiff is left open", n);
+}
+
+// Three strains: no answer, or one that is too far away. The strains returned are those of the state
+static void open3(const char *what, double far, double jump)
+{
+  const double E = 3.0e4, zero[3] = {far, 1.0e-4, -2.0e-4};
+  double at[3] = {0.0, 0.0, 0.0}, strain[3] = {0.0, 0.0, 0.0}, left = 0.0;
+  int n = 0;
+  auto law = [&](const double z[3], double s[3]) {
+    n++;
+    for (int i = 0; i < 3; i++) { at[i] = z[i]; s[i] = E*(z[i] - zero[i]); }
+    s[0] += z[0] < far ? -jump : jump;
+    return 0;
+  };
+  auto D = [&](double d[3][3]) { for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) d[i][j] = i == j ? E : 0.0; };
+  const int result = L::solve3(law, D, D, 1.0e-2, strain, left);
+  const double size = sqrt(strain[0]*strain[0] + strain[1]*strain[1] + strain[2]*strain[2]);
+  printf("     result %d strain %.6g stress %.3g\n", result, size, left);
+  check(result == L::LEFT_OPEN && size <= 1.0 && left > 0.0 && strain[0] == at[0] && strain[1] == at[1] && strain[2] == at[2], what, n);
+}
+
 int main()
 {
   const double none = std::numeric_limits<double>::quiet_NaN();
@@ -302,6 +361,11 @@ int main()
   one("a stress that jumps over zero is left open", {-1.5, 1e-4, 1e-4, 1.5}, {-48.003, -3.0, 2.0, 46.997}, 0, 0.0, none);
   falling_zero("a zero at which the stress falls is no answer", -1.0e-3, 1.3e-4, 1.1e-3, 1.0e-4);
   infinite("a law that is infinite where its stress turns round is refused");
+  steep("a smooth law 15 times stiffer than the elastic tangent closes", 15.0);
+  steep("  and one 500 times stiffer", 500.0);
+  no_search();
+  open3("three strains, a stress that jumps over zero is left open", 3.0e-3, 1.0);
+  open3("three strains, no zero within a strain of 1", 1.5, 0.0);
   rising(20000);
   without_end("a crack that opens without end is left where next to nothing is left", 9.0);
   without_end("the same, and the law refuses wider cracks", 0.7);

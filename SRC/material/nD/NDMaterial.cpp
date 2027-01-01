@@ -36,6 +36,7 @@
 
 #include <NDMaterial.h>
 #include <LadrunoMaterialStatus.h>   // Ladruno WP-99: ladrunoClearCommitRefusals()
+#include <LadrunoStressFreeStrain.h>   // Ladruno WP-1741: forgetWarnings()
 #include <Information.h>
 #include <OPS_Globals.h>
 #include <Matrix.h>
@@ -116,6 +117,7 @@ void OPS_clearAllNDMaterial(void)
                                               // commit (or a model that died mid-commit) must not fail the NEXT model's first commit
     ladrunoAsdConcrete3DResetStorage();       // Ladruno #2044
     ladrunoManzariDafaliasResetStage();       // Ladruno #2444
+    LadrunoStressFreeStrain::forgetWarnings();  // Ladruno WP-1741
 }
 
 void OPS_printNDMaterial(OPS_Stream &s, int flag) {

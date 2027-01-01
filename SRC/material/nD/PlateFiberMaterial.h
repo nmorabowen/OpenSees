@@ -117,6 +117,7 @@ class PlateFiberMaterial: public NDMaterial{
     double Cstrain[5] = {0.0, 0.0, 0.0, 0.0, 0.0};   // Ladruno WP-1741: the strain in the layer at the last commit
     double Cratio[5] = {0.0, 0.0, 0.0, 0.0, 0.0};    // ... and d(strain across)/d(that strain) then: where a trial starts
     double leftOpen = 0.0;   // Ladruno WP-1741: the stress across that the last trial could not bring to zero. 0: it could
+    bool skipped = false;    // Ladruno WP-1741: the last trial got no search, see LadrunoStressFreeStrain::wild
 
     NDMaterial *theMaterial ;  //pointer to three dimensional material
 

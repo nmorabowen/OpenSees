@@ -152,8 +152,7 @@ BeamFiberMaterial::commitState(void)
   Cstrain33 = Tstrain33;
   Cgamma23 = Tgamma23;
   if (leftOpen != 0.0) {   // Ladruno WP-1741
-    static std::atomic<bool> told(false);   // ladruno-lint: wipe-ok one warning per process, like the other "Printed once"
-    LadrunoStressFreeStrain::warnLeftOpen(told, "BeamFiberMaterial", this->getTag(), leftOpen, Tstrain22);
+    LadrunoStressFreeStrain::warnLeftOpen(LadrunoStressFreeStrain::BEAM_FIBER, this->getTag(), leftOpen, Tstrain22);
   }
 
   return theMaterial->commitState();
@@ -550,6 +549,7 @@ BeamFiberMaterial::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker
     return res;
   }
 
+  leftOpen = 0.0;   // Ladruno WP-1741
   Cstrain22 = vecData(0);
   Cstrain33 = vecData(1);
   Cgamma23  = vecData(2);

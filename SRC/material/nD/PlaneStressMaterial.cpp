@@ -165,8 +165,7 @@ PlaneStressMaterial::commitState( )
   Cgamma02 = Tgamma02;
   Cgamma12 = Tgamma12;
   if (leftOpen != 0.0) {   // Ladruno WP-1741
-    static std::atomic<bool> told(false);   // ladruno-lint: wipe-ok one warning per process, like the other "Printed once"
-    LadrunoStressFreeStrain::warnLeftOpen(told, "PlaneStressMaterial", this->getTag(), leftOpen, Tstrain22);
+    LadrunoStressFreeStrain::warnLeftOpen(LadrunoStressFreeStrain::PLANE_STRESS, this->getTag(), leftOpen, Tstrain22);
   }
 
   return theMaterial->commitState( ) ;
@@ -272,7 +271,7 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
       return false;
     const Vector &found = theMaterial->getStress();
     const double little = LadrunoStressFreeStrain::tolOpen*fabs(elastic());
-    if ((result == LadrunoStressFreeStrain::LEFT_OPEN && fabs(left) > little) || !(fabs(found(4)) + fabs(found(5)) <= little))
+    if (!(fabs(left) <= little && fabs(found(4)) + fabs(found(5)) <= little))      // open, or not a number
       return false;
     this->Tstrain22 = strain22;
     this->Tgamma12 = this->Cgamma12;
@@ -354,9 +353,11 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
 
   } while (count++ < maxCount && norm > tolerance);
 
-  // Ladruno WP-1741: still open, or it ran away, to a NaN or to a strain at which round-off makes the stress across zero.
+  // Ladruno WP-1741: still open, or it ran away, to a NaN or to strains at which round-off makes the stress across zero.
   // Then from the last commit again, with the search for all three strains across
-  if (norm > tolerance || !(fabs(this->Tstrain22 - this->Cstrain22) <= 1.0)) {
+  const double reach = LadrunoStressFreeStrain::reach;
+  if (!(norm <= tolerance && fabs(this->Tstrain22 - this->Cstrain22) <= reach && fabs(this->Tgamma12 - this->Cgamma12) <= reach
+        && fabs(this->Tgamma02 - this->Cgamma02) <= reach)) {
     if (!searched && search())
       return missed ? refuse() : 0;
     static const int across[3] = {2, 4, 5};
@@ -717,6 +718,7 @@ PlaneStressMaterial::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBrok
     opserr << "PlaneStressMaterial::recvSelf() - failed to recv vector data\n";
     return res;
   }
+  leftOpen = 0.0;   // Ladruno WP-1741
   Tstrain22 = vecData(0);
   Tgamma02 = vecData(1);
   Tgamma12 = vecData(2);
