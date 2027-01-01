@@ -12,8 +12,8 @@ that has none, without a message. Now a traction adds nodal forces and nothing e
 * a traction beside `mpm baseAcceleration` (#1639, T13): the momentum and the stress against closed forms, the same record
   as a particle body force, the explicit mode, both of them 0, a restart, `loadConst`, and what is refused.
 
-Most rows run in both drivers, in 2D and 3D, on the GIMP and the linear basis. The file took
-3 minutes beside running builds.
+Most rows run in both drivers, in 2D and 3D, on the GIMP and the linear basis. The file takes
+about 70 seconds (69 and 82 s measured).
 """
 from __future__ import annotations
 
@@ -647,7 +647,9 @@ def test_t13_a_load_has_no_inertia_and_stays_at_its_place_in_the_grid(ops, capfd
     """A block on a smooth floor under 1.2 times its weight as a traction. The base runs away below it at a: the block falls
     behind by all of a, and the load stays above the same point of the floor. The run ends with an error when less than
     99 % of the load is over material, which is after 0.19 m and before 0.25 m, one cell. With the F-bar the floor's force
-    swings by 5 % and its centre by 0.05 m when particles change their cell, at constant speed without a record too."""
+    swings when particles change their cell, at constant speed without a record too: here by up to 8 % on GIMP and 1.7 % on
+    the linear basis, and its centre by up to 0.03 m and 0.06 m. The bound of 6 % holds at the two steps that the row reads,
+    1 and 20, and not at every step."""
     a, dt = 4.0, 1.0 / 64
     near = .06 if fbar else .01
     build(ops, "implicit", 2, basis, fbar=fbar, nu=.3, fix=False, gravity=False, cells=[12, 4], box=[1., 0., 2., 1.],

@@ -387,7 +387,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   contact normal (A4.5 has the line); without rows it says nothing. If it brings a DruckerPrager particle
   with (1 - theta) H not 0, one WARNING says that its back stress has the wrong sign (#1457) and that the run
   must be done again from the start: at the restore in mode F and matrix-free; in assembled mode A at the first
-  step after it, at `mpm debug assemble`, and at a save before that step, whose new pack has version 11 and
+  step after it, at `mpm debug assemble`, and at a save before that step, whose new pack has the current version and
   would hide it (WP-1505).
 - **Pack version 12** (both modes; #1639) = version 11 + the rows of `mpm baseAcceleration` (their number; per row the axis,
   the factor, the start, whether a step was accepted with it, the classTag and dbTag of its series), then the three
