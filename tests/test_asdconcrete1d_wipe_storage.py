@@ -11,7 +11,8 @@ compression P = 7200 -- stress = -P/A, u = -P L/(E A), reaction = P. Model 1 (sa
 tag, E = 3e6) is defined and wiped first. `-autoRegularization` with lch_ref != lch
 is required: it is what makes regularize() reach the registry.
 
-Since WP-1575 a law carries its own original, so the registry decides nothing any more; this deck stays as the gate.
+Since WP-1575 a law carries its own original, so the registry decides nothing any more: this deck is the gate of the
+result, not of the reset.
 
 The same deck runs through the classic Tcl engine (tests/tcl/
 asdconcrete1d_wipe_storage.tcl), whose `wipe` is a separate code path.

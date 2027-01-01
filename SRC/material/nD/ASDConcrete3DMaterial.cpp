@@ -1246,17 +1246,21 @@ void ASDConcrete3DMaterial::HardeningLaw::deserialize(Vector& data, int& pos, bo
 	// recover the original
 	HardeningLaw original;
 	lam(original);
-	// Ladruno WP-1575 (#1575): a database of an older build can have the law of another concrete here. Regularization
-	// does not move the points up to the first peak, so they tell. This law is then the nearest to the original.
-	std::size_t last = std::max(std::min(m_softening_begin, original.m_softening_begin), static_cast<std::size_t>(1));
-	bool ours = m_points.size() == original.m_points.size();
-	for (std::size_t i = 0; ours && i <= last && i < m_points.size(); ++i) {
+	// Ladruno WP-1575 (#1575): a database of an older build can have the law of another concrete here, and fc/ft comes from
+	// this one. Regularization does not move the points up to the first peak, nor any of a law that does not soften, so
+	// they tell. The law of the point itself is then the nearest to its original. A later change of its size scales it twice.
+	bool ours = m_fracture_energy_is_bounded == original.m_fracture_energy_is_bounded &&
+		m_softening_begin == original.m_softening_begin && m_points.size() == original.m_points.size();
+	std::size_t fixed = m_fracture_energy_is_bounded ? m_softening_begin + 1 : m_points.size();
+	for (std::size_t i = 0; ours && i < fixed && i < m_points.size(); ++i) {
 		const auto& p = m_points[i];
 		const auto& p0 = original.m_points[i];
 		ours = std::abs(p.x - p0.x) <= 1.0e-6 * p0.x && std::abs(p.y - p0.y) <= 1.0e-6 * p0.y;
 	}
-	if (!ours)
-		original = *this;
+	if (!ours) {
+		m_original = std::make_shared<const HardeningLaw>(*this);
+		return;
+	}
 	// store if necessary
 	m_original = HardeningLawStorage::instance().store(original);   // Ladruno WP-1575 (#1575)
 }
@@ -1424,10 +1428,10 @@ void ASDConcrete3DMaterial::CrackPlanesStorage::clear()
 }
 
 // Ladruno #2044: `wipe` forgets the process-wide ASDConcrete3D registries.
-// HardeningLawStorage keeps the ORIGINAL (un-regularized) law per material tag,
-// stores only into an empty slot, and HardeningLaw::regularize() copies it back
-// over the instance (deRegularize). Without this reset the FIRST ASDConcrete3D
-// ever defined with tag N owned tag N for the life of the process: a later
+// HardeningLawStorage kept ONE original (un-regularized) law per material tag,
+// the first, and HardeningLaw::regularize() copied it back over the instance
+// (deRegularize). Without this reset the FIRST ASDConcrete3D ever defined
+// with tag N owned tag N for the life of the process: a later
 // model's material with the same tag silently took the earlier backbones,
 // elastic modulus included (apeGmsh #2044: E=3e6 then E=30e6 gave
 // sigma_zz = -720 for -7200, and Newton diverged in the elastic first step).

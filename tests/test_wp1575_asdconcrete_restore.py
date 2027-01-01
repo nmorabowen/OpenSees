@@ -10,7 +10,8 @@
 #1414  The ratio fc/ft of ASDConcrete3D, which weighs its tensile strain measure, is not in
        the record. A restored point had 10.
 
-Everything is compared with a run that is not saved, or with a model of that concrete alone.
+Everything is compared with a run that is not saved, or with a model of that concrete alone. What is compared is the path
+after the restore: a cracked point that is asked before the next step answers another stress than it had (#1603).
 """
 import json
 import struct
@@ -263,18 +264,38 @@ def test_save_after_a_restore_over_another_concrete(name, other, tmp_path):
     _same(out['alone'], out['restored twice'])
 
 
-@pytest.mark.parametrize('other', ['fewer points', 'as many points'])
-@both
-def test_a_database_with_the_law_of_another_concrete(kind, other, tmp_path):
-    """As the build before WP-1575 wrote it. The state and the law of each point are right, and
-    fc/ft was: 10."""
-    law = _law(3.0, 30.0)
-    _build(kind, {1: OTHER[other]})
+def _given(te, ts, ce, cs):
+    """A law from its points; the damage grows from the third."""
+    return ('-Te', *te, '-Ts', *ts, '-Td', 0.0, 0.0, 0.3, 0.8, '-Ce', *ce, '-Cs', *cs, '-Cd', 0.0, 0.0, 0.1, 0.7)
+
+
+T4, C4 = (0.0, 1e-4, 4e-4, 2e-3), (0.0, 5e-4, 2e-3, 1e-2)
+SOFT_T, SOFT_C = (0.0, 3.0, 1.5, 0.3), (0.0, 15.0, 30.0, 6.0)
+# the concrete that was saved, with fc/ft = 10, and the one that had its tag: what tells them apart is ...
+FOREIGN = {
+    'the strength': (_law(3.0, 30.0), OTHER['as many points']),
+    'the number of points': (_law(3.0, 30.0), OTHER['fewer points']),
+    'half a percent': (_law(3.0, 30.0), _law(3.015, 30.0)),
+    'the place of the peak': (_given(T4, (0.0, 3.0, 4.5, 0.3), C4, (0.0, 15.0, 45.0, 6.0)), _given(T4, SOFT_T, C4, SOFT_C)),
+    'the other one does not soften': (_given(T4, SOFT_T, C4, SOFT_C), _given(T4, SOFT_T, C4, (0.0, 15.0, 60.0, 60.0))),
+    'this one does not soften': (_given(T4, SOFT_T, C4, (0.0, 15.0, 30.0, 30.0)), _given(T4, SOFT_T, C4, (0.0, 15.0, 60.0, 12.0))),
+    'neither softens': (_given(T4, SOFT_T, C4, (0.0, 15.0, 30.0, 30.0)), _given(T4, SOFT_T, C4, (0.0, 15.0, 60.0, 60.0))),
+}
+
+
+@pytest.mark.parametrize('what', FOREIGN)
+def test_a_database_with_the_law_of_another_concrete(what, tmp_path):
+    """As the build before WP-1575 wrote it. The state and the law of each point are right, and fc/ft was: 10. Now it comes from
+    the original in the record, so the law of the other concrete must be recognized. ASDConcrete1D has no such ratio, and keeps
+    what is in the record."""
+    kind, (law, other) = Brick, FOREIGN[what]
+    _build(kind, {1: other})
     _save(tmp_path / 'other')
     _, t0, _, c0 = _records(kind, tmp_path / 'other')[0]
     _build(kind, {1: law})
     _run(kind, STEPS)
     _save(tmp_path / 'db')
+    own = [x for r in _records(kind, tmp_path / 'db') for x in r]
     for f, at, v in list(_vectors(kind, tmp_path / 'db')):
         (t, _, c, _), rest = _laws(kind, v)
         new = (*v[:kind.head], *t, *t0, *c, *c0, *rest)
@@ -287,6 +308,9 @@ def test_a_database_with_the_law_of_another_concrete(kind, other, tmp_path):
     _same(alone, _run(kind, MORE))
     _restore(kind, tmp_path / 'again')
     _same(alone, _run(kind, MORE))
+    kept = [x for r in _records(kind, tmp_path / 'again') for x in r]
+    assert [x for x in (t0, c0) if x not in own], 'the two concretes are the same'
+    assert not [x for x in (t0, c0) if x not in own and x in kept]
 
 
 @pytest.mark.parametrize('present', [None, 'fewer points'], ids=lambda x: x or 'nothing there')
@@ -308,16 +332,22 @@ def test_an_element_added_to_a_restored_model(kind, present, tmp_path):
     assert law == kind.law(1)
 
 
+ONE_STRAIN = [('-Te', 0.0, 1e-4, x, 4e-4, 2e-3, '-Ts', 0.0, 3.0, 3.3, 3.5, 0.5, '-Ce', 0.0, 1e-3, 1e-2, '-Cs', 0.0, 30.0, 6.0)
+              for x in (2e-4, 3e-4)]
+
+
+@pytest.mark.parametrize('refused, law', [(OTHER['fewer points'], CONCRETE), ONE_STRAIN], ids=['another law', 'one strain'])
 @both
-def test_a_refused_definition_leaves_nothing_behind(kind):
+def test_a_refused_definition_leaves_nothing_behind(kind, refused, law):
+    """The second pair has the same energy, number of points and peak: only a strain before the peak differs."""
     _build(kind, {})
     with pytest.raises(Exception):
-        kind.concrete(1, OTHER['fewer points'], *LCH, '-implexClock', 'step')      # needs -implex
-    kind.concrete(1, CONCRETE, *IMPLEX)
+        kind.concrete(1, refused, *LCH, '-implexClock', 'step')      # needs -implex
+    kind.concrete(1, law, *IMPLEX)
     kind.element(1, 1)
-    law = kind.law(1)
-    _build(kind, {1: CONCRETE})
-    assert law == kind.law(1)
+    after = kind.law(1)
+    _build(kind, {1: law})
+    assert after == kind.law(1)
 
 
 @pytest.mark.parametrize('present', [None, *OTHER], ids=lambda x: x or 'nothing there')

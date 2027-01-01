@@ -5,7 +5,7 @@ What a restored J2 material did not get back, each one with the test that shows 
 * the tangent. It is not in the record, and nothing set it: memory nobody had written (J2ThreeDimensional) or zeros (the other
   views). A shell that asks its section for a tangent before the first strain -- ShellMITC4 and ShellMITC9 take their drilling
   stiffness from it in setDomain(), and a `PlateFiber` section has no initial tangent of its own -- was another shell then.
-  Now it is the elastic tangent until the first strain comes in, which is what the shell got in the first run too.
+  Now it is the elastic tangent until the first strain comes in, as in a new material.
 * the class tag. J2PlaneStrain, J2PlaneStress, J2AxiSymm and J2PlateFiber came back with class tag 0, so the next `save` wrote a
   database that no restore could read.
 * the trial hardening of J2BeamFiber2d. An elastic step commits it as it is, so the first one after a restore set it to zero.
@@ -226,6 +226,7 @@ def _yields(rows):
 
 # --- shells on the J2 layers ---------------------------------------------------------------------------------------------------
 
+# ASDShellQ4 with its enhanced strains, its default, needs the repair of #1573 to come back to these limits
 SHELLS = {
     'ShellMITC4': (), 'ShellMITC9': (), 'ShellDKGQ': (), 'ASDShellQ4': ('-noeas',), 'ASDShellT3': (),
 }

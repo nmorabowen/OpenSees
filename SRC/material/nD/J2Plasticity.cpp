@@ -664,8 +664,8 @@ void J2Plasticity :: doInitialTangent( )
 
 
 
-// Ladruno WP-1575 (#1497): the tangent is not in a database. After recvSelf it is the elastic one, until the first strain comes in:
-// what an element asks for before that (a drilling stiffness, say) it got from the elastic material in the first run too.
+// Ladruno WP-1575 (#1497): the tangent is not in a database. After recvSelf it is the elastic one until the first strain comes in:
+// an element can ask for it before that (for its drilling stiffness, say), as it asks a new material.
 void J2Plasticity :: setElasticTangent( )
 {
   this->doInitialTangent( ) ;

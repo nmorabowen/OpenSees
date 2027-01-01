@@ -865,17 +865,6 @@ void ASDConcrete1DMaterial::HardeningLaw::deserialize(Vector& data, int& pos)
 	// recover the original
 	HardeningLaw original;
 	lam(original);
-	// Ladruno WP-1575 (#1575): a database of an older build can have the law of another concrete here. Regularization
-	// does not move the points up to the first peak, so they tell. This law is then the nearest to the original.
-	std::size_t last = std::max(std::min(m_softening_begin, original.m_softening_begin), static_cast<std::size_t>(1));
-	bool ours = m_points.size() == original.m_points.size();
-	for (std::size_t i = 0; ours && i <= last && i < m_points.size(); ++i) {
-		const auto& p = m_points[i];
-		const auto& p0 = original.m_points[i];
-		ours = std::abs(p.x - p0.x) <= 1.0e-6 * p0.x && std::abs(p.y - p0.y) <= 1.0e-6 * p0.y;
-	}
-	if (!ours)
-		original = *this;
 	// store if necessary
 	m_original = HardeningLawStorage::instance().store(original);   // Ladruno WP-1575 (#1575)
 }
@@ -1030,7 +1019,7 @@ void ASDConcrete1DMaterial::HardeningLawStorage::clear()
 
 // Ladruno #2044: `wipe` forgets the process-wide per-tag hardening-law registry,
 // the same defect and fix as ASDConcrete3D (ladrunoAsdConcrete3DResetStorage).
-// store() writes only into an empty slot and HardeningLaw::regularize() copies
+// store() wrote only into an empty slot and HardeningLaw::regularize() copied
 // the stored law back over the instance (deRegularize), so without this reset a
 // later model's same-tag ASDConcrete1D silently ran on the FIRST model's laws,
 // elastic modulus included (E=3e6 then E=30e6 under tag 1: a singular truss,
