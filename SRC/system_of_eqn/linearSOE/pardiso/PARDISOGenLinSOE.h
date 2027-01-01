@@ -91,7 +91,7 @@ class PARDISOGenLinSOE : public LinearSOE
     }
     bool needsSymmetryCheck(void) const override {
       return (matType != 0 && symGuard.latched == 0 &&
-              (asymBudget > 0 || symGuard.strict));
+              (asymBudget > 0 || symGuard.strict || Ladruno::unsymmetricTangentSeen()));   // Ladruno #1652
     }
     void scatterCheckSymmetry(const double *mColMajor, int nr) override;
     void scatterReportMissing(void) override { this->reportMissingEntry(); }

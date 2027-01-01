@@ -142,3 +142,4 @@ ASDConcrete3D/1D, ASDSteel1D — -implexClock step, fixed IMPL-EX ratio (WP-260r
 LadrunoRCConcrete/FiniteStrain — -implexClock step, fixed IMPL-EX ratio (WP-260r2)
 ASDConcrete3D — -implex -nativePlaneStress, plane stress without iterations (WP-260s)
 LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)
+geomTransf PDelta -fullTangent — exact P-Delta tangent, unsymmetric (#1652)
