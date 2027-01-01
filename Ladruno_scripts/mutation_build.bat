@@ -23,13 +23,14 @@ REM    Ladruno_scripts\mutation_build.bat CONTINUUM SCALE
 REM
 REM  Output: a self-contained module dir  dist\mut_<FAMILY>_<MODE>\  holding the
 REM  mutant opensees.pyd beside a copy of dist\bin's runtime DLLs, so it can be
-REM  handed straight to mutation_gate.py --module-dir without disturbing the
+REM  handed straight to mutation_gate.py on PYTHONPATH without disturbing the
 REM  normal dist\bin.
 REM
 REM  Then:
+REM    set PYTHONPATH=%CD%\dist\mut_<FAMILY>_<MODE>
 REM    python Ladruno_scripts\mutation_gate.py run --family <FAMILY> ^
-REM        --expect <FAMILY>=<MODE> --module-dir dist\mut_<FAMILY>_<MODE> ^
-REM        --out artifacts\<mode>.json
+REM        --expect <FAMILY>=<MODE> --out artifacts\<mode>.json
+REM  (--module-dir runs pytest in that folder, where it finds no test: #1300)
 REM ==========================================================================
 
 if "%~1"=="" (echo ERROR: usage: mutation_build.bat ^<FAMILY^> ^<MODE^>  e.g. SHELLMOD ZERO & exit /b 1)
