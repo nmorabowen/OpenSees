@@ -7,7 +7,8 @@ so this file is what keeps the WP-265 registry from rotting between runs. It pin
   * the IDENT suite of CONTINUUM and SHELLMOD is the ordinary suite PLUS its
     tangent-vs-FD gate file, the gate file stays OUT of ZERO/SCALE, and the gate
     file holds real FD legs (not a stub that passes trivially);
-  * every gated family names must-kill tests for IDENT, and `score` FAILS when one
+  * every gated family names must-kill tests for IDENT (a family without a tangent, for
+    each of its own modes), and `score` FAILS when one
     of them survives or matches nothing, and warns about mutant-only tests (checked
     on synthetic result files);
   * the CPML suite still holds the K-vs-FD tests behind its must-kill patterns.
@@ -28,6 +29,8 @@ _GATE = os.path.normpath(os.path.join(_HERE, "..", "Ladruno_scripts", "mutation_
 
 # measured score -> floor (orchestrator, 2026-11-29; mutation_gate.py comment)
 MEASURED_FLOORS = {"CONTINUUM": 0.40, "SHELLMOD": 0.55, "CPML": 0.65, "MPM": 0.90}
+# WP-237f: LIMIT writes a matrix and has no tangent, so no IDENT mutant (CMake refuses the pair); these are all its modes
+OWN_MODES = {"LIMIT": {"NOTRACTION", "NOGRAVITY", "RESULTANTFLIP", "WEAKCONE"}}
 GATE_FILES = {"CONTINUUM": ("test_continuum_tangent_gate.py", 14),   # min. passing legs
               "SHELLMOD": ("test_shellmod_tangent_gate.py", 1)}
 CPML_FD_TESTS = {"test_ladruno_cpml_waveguide_mms.py": "def test_group1_opensees_finite_difference_tangent",
@@ -43,14 +46,18 @@ def mg():
 
 
 def test_ident_floors_hold_the_measured_values(mg):
-    assert set(MEASURED_FLOORS) == set(mg.GATED_FAMILIES)
+    assert set(MEASURED_FLOORS) | set(OWN_MODES) == set(mg.GATED_FAMILIES)
+    assert not set(MEASURED_FLOORS) & set(OWN_MODES)
     for fam, floor in MEASURED_FLOORS.items():
         got = mg.FAMILIES[fam]["min_score"].get("IDENT", 0.0)
         assert got >= floor, f"{fam}: IDENT floor {got} is below the measured {floor} (ratchet)"
 
 
 def test_every_gated_family_names_must_kill_tests(mg):
-    for fam in sorted(mg.GATED_FAMILIES):
+    for fam, modes in OWN_MODES.items():
+        named = mg.FAMILIES[fam]["must_kill"]
+        assert set(named) == modes and all(named.values()), f"{fam}: a mode without a must-kill test"
+    for fam in sorted(MEASURED_FLOORS):
         pats = mg.FAMILIES[fam].get("must_kill", {}).get("IDENT", [])
         assert pats, f"{fam}: no IDENT must-kill tests; the floor alone can be met indirectly"
     for fam, (gate, _) in GATE_FILES.items():
