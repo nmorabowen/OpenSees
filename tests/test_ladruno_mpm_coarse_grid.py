@@ -194,57 +194,40 @@ def test_small_steps_after_sliding():
     assert all(two <= off for two, off in zip(per_newton["twoLevel"], per_newton["node blocks"])), per_newton
 
 
-def test_the_mode_decides_when_nothing_is_given():
-    """#1625: at once in `quasiStatic`, after 80 iterations in `implicit`, bit for bit the run with that number. A given
-    number holds in both modes, also when it is set again between two steps."""
-    after = lambda: ops.mpm("debug", "matrixFreeConfig")[18]
-    for model, dt, default, other in ((_slope, 50.0, 0, 80), (_slope3d, 0.5, 80, 0)):
-        got = {}
-        for name, opts in (("default", TWO), ("same", (*TWO, "-coarseAfter", default)), ("other", (*TWO, "-coarseAfter", other))):
-            model(*opts)
-            if model is _slope3d:
-                ops.mpm("gravity", 0.0, 0.0, -30.0)
-            assert after() == (other if name == "other" else default)
-            assert ops.mpm("analyze", 1, dt) == 0
-            got[name] = (_state(), _info())
-        assert got["default"] == got["same"] and got["default"][1] != got["other"][1], (model.__name__, got["default"][1], got["other"][1])
-    # still the 3D slope, dynamic, at 0: one build a step at least; at 80 again, short steps make none
-    c0 = _info()["mfCoarseBuilds"]
-    ops.mpm("solver", "matrixFree", "-coarseAfter", 80)
-    assert after() == 80
-    assert ops.mpm("analyze", 2, 0.005) == 0
-    c1 = _info()["mfCoarseBuilds"]
-    ops.mpm("solver", "matrixFree", "-coarseAfter", 0)
-    assert ops.mpm("analyze", 2, 0.005) == 0
-    assert c0 > 0 and c1 == c0 and _info()["mfCoarseBuilds"] >= c1 + 2
+def test_coarse_after_can_change_between_two_steps():
+    """#1625: 0 for the weight, 80 for the shaking, in one run of `mode implicit`: the new number holds from the next
+    step on, and so does going back."""
+    _slope3d(*TWO, "-coarseAfter", 0)
+    ops.mpm("gravity", 0.0, 0.0, -30.0)
+    assert ops.mpm("analyze", 1, 0.5) == 0
+    c = [_info()["mfCoarseBuilds"]]
+    for n in (80, 0):
+        ops.mpm("solver", "matrixFree", "-coarseAfter", n)
+        assert ops.mpm("analyze", 2, 0.005) == 0
+        c.append(_info()["mfCoarseBuilds"])
+    assert c[0] > 0 and c[1] == c[0] and c[2] >= c[1] + 2, c
 
 
-@pytest.mark.parametrize("given", [None, 80, 7])
-def test_a_restored_run_keeps_what_was_given(tmp_path, given):
-    """#1625: a pack carries the number that was given, or that none was. A build from before the split by mode always
-    wrote a number, 80 for its default, so its pack is the one of `-coarseAfter 80` here and goes on with 80."""
-    _slope(*TWO, *(() if given is None else ("-coarseAfter", given)))
+def test_a_restored_run_keeps_coarse_after(tmp_path):
+    """#1625: the pack carries the number, so the restored run does the same work bit for bit."""
+    _slope(*TWO, "-coarseAfter", 7)
     assert ops.mpm("analyze", 2, 50.0) == 0
     ops.database("File", str(tmp_path / "after"))
     assert ops.save(1) in (0, None)
     assert ops.mpm("analyze", 1, 25.0) == 0
-    ref = (_state(), _info(), tuple(ops.mpm("debug", "matrixFreeConfig")))
+    ref = (_state(), _info())
+    assert ref[1]["mfCoarseBuilds"] > 0
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
     ops.database("File", str(tmp_path / "after"))
     assert ops.restore(1) in (0, None)
-    assert ops.mpm("debug", "matrixFreeConfig")[18] == (0 if given is None else given)
     assert ops.mpm("analyze", 1, 25.0) == 0
-    assert (_state(), _info(), tuple(ops.mpm("debug", "matrixFreeConfig"))) == ref
-    # not the number in force: `mpm reset` frees the mode, and then the default is the one of the new mode
-    ops.mpm("reset")
-    ops.mpm("mode", "implicit")
-    assert ops.mpm("debug", "matrixFreeConfig")[18] == (80 if given is None else given)
+    assert (_state(), _info()) == ref
     ops.wipe()
 
 
 def test_an_easy_step_never_builds_it():
-    """In `implicit` the default leaves a step alone until one solve has spent 80 iterations: bit for bit the same run."""
+    """The default leaves a step alone until one solve has spent -coarseAfter iterations: bit for bit the same run."""
     _footing3d()
     assert ops.mpm("analyze", 2, 0.02) == 0
     ref, c0 = _state(), _info()

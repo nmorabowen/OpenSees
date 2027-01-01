@@ -221,9 +221,6 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err);
   bool   matrixFreeSolver(void) const { return useMatrixFree; }
   const ladruno_mpm::MFConfig &matrixFreeConfig(void) const { return mfCfg; }
-  // #1625: the `-coarseAfter` a step uses, given or by the mode
-  int    coarseAfterInForce(void) const
-  { return ladruno_mpm::MFConfig::coarseAfterFor(mfCfg.coarseAfter, theMode == MODE_QUASISTATIC); }
   double coarseCheck(void) const { return mfCoarseCheck; }              // Ladruno WP-1483
   void   setCoarseCheck(bool on) { mfCfg.checkCoarse = on; mfCoarseCheck = -1.0; }
   // Ladruno WP-303 (#1299): who holds the particle materials across a save. Mode F and a

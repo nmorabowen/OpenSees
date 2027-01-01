@@ -415,7 +415,7 @@ single-phase: no two-phase body, plate or traction. `mpm solver direct` goes bac
 | `-newmark <γ> <β>` | your Newmark's, else 0.5 0.25 | implicit only |
 | `-jvp tangent\|fd` | the tangent, checked | the derivative of the force, or finite differences. Without the option the solver checks the tangent after two slow Newton iterations and, if it is wrong, uses finite differences for the rest of the step (with `twoLevel` it returns to the tangent when they are just as slow). Writing `-jvp tangent` switches that check off: do not write it for a material with an approximate tangent (`LadrunoSANISAND`; 298 §3, item 5) |
 | `-precond block\|diag\|twoLevel` | `block` | nodal block or scalar Jacobi, or nodal blocks around a coarse grid (below) |
-| `-coarseAfter <n>` | 80 | with `twoLevel`: the iterations that one linear solve may spend on nodal blocks before the step turns to the coarse grid; 0 = from the start. It must be less than `-krylov` × `-restarts`, or the coarse grid is never built and no message says so (#1496) |
+| `-coarseAfter <n>` | 80 | with `twoLevel`: the iterations that one linear solve may spend on nodal blocks before the step turns to the coarse grid; 0 = from the start, which is faster on large models that yield and slower on easy steps (below). It can be set again between two `mpm analyze` calls. It must be less than `-krylov` × `-restarts`, or the coarse grid is never built and no message says so (#1496) |
 | `-coarseIncrements 0\|1` | 1 | with `twoLevel`: the displacements of the last three accepted steps join the coarse grid |
 
 An option that is not named keeps the value of the earlier call, also over `mpm reset`, and the options may change
@@ -458,14 +458,24 @@ shaking. Consolidation and pore pressure need the assembled `mode implicit` or t
 ladrunoThreads 12                        ;# the default is 1
 mpm mode quasiStatic -matrixFree         ;# implicit for shaking
 mpm solver matrixFree -tol 1e-5 -maxIter 60 -krylov 200 -precond twoLevel -coarseAfter 0
+#   shaking: keep this line for the weight, and before the record give
+# mpm solver matrixFree -coarseAfter 80
 ```
 
 - **Coarse grid.** At its default `-coarseAfter 80`, `-precond twoLevel` made uniform `LadrunoJ2` slopes of 65,000 to
   520,000 particles 3 to 8 times faster than nodal blocks, a shaken `DruckerPrager` slope 1.4 times (11 strengths) and
-  shaking steps 1.0 to 1.4 times, and changed little for a `DruckerPrager` settlement. `-coarseAfter 0`, as above, saved
-  another quarter on the large slopes and cost 3 to 5 % in two shaken cases (298 §3.1, #1625). The option was timed with
+  shaking steps 1.0 to 1.4 times, and changed little for a `DruckerPrager` settlement. The option was timed with
   `LadrunoJ2` and `DruckerPrager` only. Finite-difference solves always run on nodal blocks, so expect less from it with
   `LadrunoSANISAND`, whose tangent is approximate; time that model and `LadrunoHS` yourself.
+- **When `-coarseAfter 0` pays** (#1625, tables in 298 §3.1). It took 9 to 41 % less time in every static model of 65,000
+  particles and more, and up to half less on small slopes. It is not for every model:
+  - *Small settlements:* leave the default. 0 took 11 % longer at 16,000 particles and 47 % longer at 2,000.
+  - *Shaking:* compare the step with the time a P-wave needs to cross one cell, `h/cp` with `cp = sqrt((K + 4G/3)/rho)`.
+    With steps of 4 `h/cp`, 0 took 18 to 24 % longer; at 8 it made no difference; at 12 to 20 it ranged from 15 % less to
+    6 % more. Use 80 below about 8.
+  - *Weight before shaking,* in `mode implicit` with large damped steps: 0 took 9 to 19 % less. Then set 80 for the record.
+  - *If in doubt,* run one step with the default and read `mfCoarseBuilds` and `mfKrylovIters` / `mfNewtonIters`. If it
+    built no coarse matrix and needed fewer than about 20 iterations per Newton iteration, keep 80; from about 30 on, try 0.
 - **Threads.** `DruckerPrager`, `LadrunoHS` and `LadrunoSANISAND` (IntScheme 1, 2 and 129) run their material calls on all
   threads, `LadrunoJ2` on one. One particle of a serial material makes the material calls of the whole model serial.
 - **Memory.** GMRES keeps two vectors per iteration: 300,000 unknowns with `-krylov 200` need about 1 GB.

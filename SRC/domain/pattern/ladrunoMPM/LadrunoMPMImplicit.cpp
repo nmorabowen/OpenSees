@@ -2280,8 +2280,6 @@ LadrunoMPMPattern::packState(Vector &out)
   }
   // WP-1483: written only with `-precond twoLevel`, and always the LAST record, after those of any later
   // version: a reader that does not know it (an older build) stops before it and runs on node blocks.
-  // `-coarseAfter` as it was given, -1 if it was not (#1625). Older builds always wrote a number, 80 if none was
-  // given: such a pack goes on with it, in both modes.
   if (ver >= 7 && mfCfg.twoLevel) {
     k.put(mfCfg.coarseIncrements ? 1 : 0); k.put(mfCfg.coarseAfter);
     k.put((double)eng.mfPrev.size());

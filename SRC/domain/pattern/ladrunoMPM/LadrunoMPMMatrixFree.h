@@ -92,11 +92,9 @@ struct MFConfig {
   bool   twoLevel        = false;
   bool   coarseIncrements = true;  // the displacement increments of the last accepted steps join the coarse space
   // Krylov iterations one linear solve may spend on node blocks before the step turns to the coarse grid (0 = at
-  // once). Negative = not given, and then the mode decides (#1625): without inertia the solves are long, and to start
-  // at once was faster in every case. In a short dynamic step the mass ties the long modes, a solve ends after about
-  // 20 iterations, and a build, which costs 18 to 34, does not pay. The value of the user holds in both modes.
-  int    coarseAfter     = -1;
-  static int coarseAfterFor(int given, bool isQuasiStatic) { return given >= 0 ? given : (isQuasiStatic ? 0 : 80); }
+  // once). From the timings of #1625: 0 is faster where node blocks need many iterations, and up to half slower
+  // where they need few (short dynamic steps, small settlements). No other value, and no split by mode, was safe.
+  int    coarseAfter     = 80;
   double coarseDamping   = 1.5;   // over rho(D^-1 K); a sweep amplifies from 2 on, which only the tests want
   bool   checkCoarse     = false; // diagnostic: compare the coarse matrix with P^T (K (P x)), column by column
   bool   tangentPinned   = false; // WP-1478: `-jvp tangent` was given: slow contraction never leaves it (a failed line search still does)
