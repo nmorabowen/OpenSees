@@ -200,6 +200,10 @@ class Node : public DomainComponent
     void setTemp(double t) { temperature = t; }
     double getTemp() const { return temperature; }
 
+    // Ladruno (WP-1528 R4): monotonic Domain-assigned object identity (0 = never added)
+    unsigned long long getLadrunoSerial(void) const { return ladrunoSerial; }
+    void setLadrunoSerial(unsigned long long s) { ladrunoSerial = s; }
+
    protected:
    private:
     // priavte methods used to create the Vector objects 
@@ -263,6 +267,7 @@ class Node : public DomainComponent
     // (node-based) LadrunoRecorder can record it. In-class init = safe across all ctors
     // without touching their init lists; freed in ~Node().
     Vector *projTieForce = 0;
+    unsigned long long ladrunoSerial = 0ULL;   // Ladruno (WP-1528 R4)
 };
 
 #endif

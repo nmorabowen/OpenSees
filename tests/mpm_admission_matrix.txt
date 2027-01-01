@@ -55,12 +55,15 @@ set opening                 honours  honours  honours  honours  honours     hono
 # ---- loads --------------------------------------------------------------------------------------
 set gravity                 honours  honours  honours  honours  honours     honours    honours
 set timeSeries              honours  honours  honours  honours  honours     honours    honours
+set baseAcceleration        honours  honours  honours  honours  refuses     honours    refuses
 set particleBodyForce       honours  honours  honours  honours  honours     honours    honours
 set pforce                  refuses  refuses  refuses  honours  honours     honours    honours
 set traction                honours  refuses  honours  honours  honours     refuses    refuses
 set plate                   honours  refuses  honours  honours  honours     refuses    refuses
 set UniformExcitation       refuses  refuses  refuses  refuses  refuses     refuses    refuses
 set MultipleSupport         refuses  refuses  refuses  refuses  refuses     refuses    refuses
+# Without a seam. With `mpm seam` the implicit driver honours it: tests/test_ladruno_mpm_h5drm.py
+set H5DRM                   refuses  refuses  refuses  refuses  refuses     refuses    refuses
 
 # ---- grid conditions ----------------------------------------------------------------------------
 set fix                     honours  honours  honours  honours  honours     honours    honours

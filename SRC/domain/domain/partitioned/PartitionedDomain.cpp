@@ -232,6 +232,7 @@ PartitionedDomain::addElement(Element *elePtr)
 
   bool result = elements->addComponent(elePtr);
   if (result == true) {
+    this->ladrunoStamp(elePtr);   // Ladruno (WP-1528 R4): monotonic identity
     elePtr->setDomain(this);
     elePtr->update();
     this->domainChange();
@@ -1582,6 +1583,7 @@ PartitionedDomain::addSubdomain(Subdomain *theSubdomain)
 
   bool result = theSubdomains->addComponent(theSubdomain);
   if (result == true) {
+    this->ladrunoStamp(theSubdomain);   // Ladruno (WP-1528 R4): monotonic identity
     theSubdomain->setDomain(this);
     this->domainChange();
   }

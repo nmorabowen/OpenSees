@@ -189,6 +189,13 @@
 #define LADRUNO_MUT_OLDNORMAL   26
 #define LADRUNO_MUT_NOFALLBACK  27
 #define LADRUNO_MUT_HELDNOISE   28
+// #1639: family MPM only -- the base acceleration of `mpm baseAcceleration`. BASESIGN flips its sign, BASELAMBDA
+// multiplies it by the load factor of `mpm timeSeries`, BASESTART takes the record at the start of the step (or of the
+// part of a cut step), BASENOFLUID leaves it out of the drive of the pore fluid.
+#define LADRUNO_MUT_BASESIGN    29
+#define LADRUNO_MUT_BASELAMBDA  30
+#define LADRUNO_MUT_BASESTART   31
+#define LADRUNO_MUT_BASENOFLUID 32
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not

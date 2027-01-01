@@ -9,10 +9,11 @@ related:
   - "[[213_ladruno_modal_basis_completeness_adr]] (mode sets, LadrunoModeKinds, D3b Sa-period override)"
   - "WP-207 (`responseSpectrumAnalysis -increment`), WP-212 (mass guard)"
   - "WP-223: D10 `-linear` (one element pass per mode, self-check)"
+  - "#1621: D11 (a mode's force is the odd part of the response; amends D2 and D10)"
   - "Program issue #1024 (dynamic analysis), chain M link P1"
   - "apeWorkbench opensees-dynamic-analysis, branch work/claude/rsa-gap-study: studies/rsa-gaps/apegmsh-adoption-guide.md §1.1, §5"
-tags: [adr, response-spectrum, performance, reactions, wp-216, wp-223]
-updated: 2026-11-02
+tags: [adr, response-spectrum, performance, reactions, wp-216, wp-223, wp-1621]
+updated: 2026-12-27
 ---
 
 # ADR 214 — Native per-mode RSA output
@@ -48,6 +49,7 @@ responseSpectrumPerMode (-ts $tag | -Tn $T.. -Sa $Sa.. | -fn $f.. -Sa $Sa..)
     <-reactionSet $name $node.. <-about ..>> ...
     <-eleGroup $name -ele $ele.. <-cut $node..> <-about ..>> ...
     <-inertia $name $node.. <-about ..>> ...
+    <-linear <-linearTol $tol> <-linearCheck ($m1 .. | all)>> <-oneSided>   ;# D10, D11
 ```
 
 - `responseSpectrumAnalysis` has one positional direction and leaves state
@@ -76,6 +78,10 @@ responseSpectrumPerMode (-ts $tag | -Tn $T.. -Sa $Sa.. | -fn $f.. -Sa $Sa..)
   classic Tcl bridge).
 
 ### D2 — the quantity is the increment over the committed state
+
+> **Amended by D11 (#1621).** The default is the odd part of this increment.
+> The text below is the quantity of `-oneSided`. The two agree for linear
+> members. The domain is still left at its committed state.
 
 Every output is the value at trial = committed + u_k,d minus the value at
 the committed state. With an unloaded, undeformed committed state (the usual
@@ -184,6 +190,13 @@ motivated P1.
 responseSpectrumPerMode ... <-linear <-linearTol $tol> <-linearCheck ($m1 $m2 .. | all)>>
 ```
 
+> **Amended by D11 (#1621).** The response that is scaled and checked is now the
+> odd part, two element passes instead of one. A `geomTransf PDelta` frame
+> passes. Corotational members are still refused, and so are members that yield
+> under the mode or were committed past yield: a second check, on the even part,
+> covers the latter. "One pass", the single check and the P-Delta refusal below
+> hold with `-oneSided`.
+
 Revisits the rejected "linearity shortcut" below. The readback had become
 the second-largest cost of a project tower run (68 s for 60 modes × 2
 directions on a 46-storey shell tower), and the guard missing in 2026-10 is
@@ -242,8 +255,86 @@ agreement on the synthetic tower: §4.1.
   element types; nothing in the code branches on an element, a material or
   a project.
 
+### D11 — a mode's force is the odd part of the response (#1621)
+
+```tcl
+responseSpectrumPerMode ... <-oneSided>
+```
+
+A reaction or element force of mode k in direction d is
+
+    dF = ( F(c + u_k,d) − F(c − u_k,d) ) / 2        c = the committed state
+
+and no longer F(c + u) − F(c), which `-oneSided` still returns.
+
+- **Why.** A mode has no sign and no amplitude of its own, and CQC, SRSS and the
+  rigid term take signed forces that are proportional to it. D2's increment
+  holds even terms: `geomTransf PDelta` puts dP·dΔ/L in the column shear, the
+  mode's axial force times its own lean. That part grows with the square of the
+  spectrum and keeps its sign when the mode turns. On the portal of #1621
+  (600 kN on each column, 1.2 % drift) the two equal columns read 592.43 and
+  584.77 kN; statics gives 588.60 to both. On the test's 4-storey frame at 4.6 %
+  storey drift the error reaches 3.7 % of the largest column force.
+- **What stays.** Every even term cancels exactly. The P-Δ shear
+  (P₀ + dP)(Δ₀ + dΔ)/L leaves P₀·dΔ + dP·Δ₀, its complete first-order part, so
+  for elastic members with Linear or PDelta transformations the result is
+  linear in the mode at any amplitude (2e-13 on that frame).
+- **What the tangent has.** `PDeltaCrdTransf{2d,3d}` puts P₀·dΔ in the element
+  tangent and leaves out dP·Δ₀. Without a committed lean, dF = K_t u, and the
+  balance K_t u = λ M u holds at every joint. With one, dF has dP·Δ₀/L more than
+  K_t u, and `eigen` did not see that term: at 0.12 % committed drift the joints
+  of the test frame are out of balance by 0.12 % of the largest column shear.
+- **What it does not remove.** Cubic and higher odd terms. A Corotational column
+  has them (its axial force from the lean goes with u², times the lean u):
+  0.7 % of the shear on the portal at 1.2 % drift, 4 % on the frame at 4.6 %, a
+  quarter of that at half the amplitude. A member that yields under the mode has
+  them at any order. `-linear` refuses both in the modes it checks. For smooth
+  members the first-order force is a call with `-scale 1e-3`, times 1e3.
+- **A kink at the committed state.** A member committed past yield loads at its
+  hardening stiffness and unloads at its elastic one; a no-tension spring at zero
+  force has a stiffness on one side only. The odd part is the mean of the two,
+  whatever the amplitude: no response of the member, and not the tangent `eigen`
+  used. A Steel01 spring (1000 elastic, 50 hardening) held past yield gives 525.
+  The one-sided increment gave 50 or 1000 by the sign of the eigenvector. No
+  per-mode force is right there. The default returns the mean without a word;
+  `-linear` refuses.
+- **The trial states.** Each of the two passes is D4's sequence, unchanged:
+  revert, update, set, update. The first is the old trial, bit for bit. Loads on
+  the elements cancel as before.
+- **Cost.** Two element passes per (direction, mode) instead of one. `-linear`
+  takes two per mode, so with two directions it costs what the old default did
+  (§4.2), and P-Δ frames can use it now.
+- **`-linear` keeps its promise**, that it returns the default's numbers or
+  refuses. Two checks, in the modes `-linearCheck` names, by default the first:
+  - the odd part, as in D10: −2 × the response at −½ against the reference. It
+    sees every odd nonlinearity, but not a kink at c, whose odd part does scale;
+  - the even part E(u) = (F(c + u) + F(c − u)) / 2 − F(c): 4 E(u/2) against E(u).
+    The quadratic P-Δ term gives zero and passes; a kink, whose E goes with u,
+    is off by all of E. The four passes are there already, so it costs one reading
+    of F(c). It is summed over the elements in absolute value, so two members
+    yielded in opposite senses do not cancel. The scale is that of D10, with the
+    terms of E added (the shortening of a leaning Corotational column has no
+    first-order part to be measured against) and a round-off floor of 1e-5 of the
+    total force instead of 1e-6.
+- **`-oneSided`** is byte-identical to the default before this decision, and
+  `-linear -oneSided` to the old `-linear` (golden test, §3.2). It is the
+  quantity that `responseSpectrumAnalysis -mode k -increment` leaves in the
+  domain. That command is not changed: its trial state holds one sign, so what is
+  recorded after it has the quadratic part. The loop gets the odd part from two
+  calls, `-scale 1` and `-scale -1`.
+- **Key order.** The output map orders its keys by address, and the group names
+  were allocated one by one, so the Tcl dict could list them in another order at
+  each call. They sit in one buffer now.
+
 ### Rejected
 
+- **K_t u from `getTangentStiff`** (for D11): one tangent per element serves
+  every mode, but it is the element's tangent, not its force. It leaves out
+  dP·Δ₀ (above) and whatever else an element drops.
+- **The odd part at a small fraction of the amplitude** (for D11): it removes the
+  cubic terms too, but it needs a step size, it multiplies the round-off over a
+  preload by the inverse of that step, and it hides from the caller that a
+  member yields. `-scale` gives it to who wants it.
 - **Linearity shortcut** (one update per mode, scale by Γ_d Sa_d for the
   other directions): halves the element work but is exact only for linear
   elements; a `-pDelta` preload or corotational element would make the
@@ -326,6 +417,29 @@ too noisy an estimate of its size, and Linux Zone-A failed it.)
 | inertia-only request | no element pass, no check, inertia bit-identical |
 | classic Tcl = Python | 1e-12; `-linearTol` without `-linear` refused |
 
+### 3.2 The odd part (#1621, `tests/test_wp1621_rsa_odd_part.py`)
+
+The WP-216 gate above compares the new default with the one-sided loop, on
+linear members, at the same tolerances.
+
+| check | result |
+|---|---|
+| portal over gravity, spectrum × 1, 0.5, 0.01, 20; `elasticBeamColumn`, `dispBeamColumn`, `forceBeamColumn`, `ElasticTimoshenkoBeam` (`-geomNonlinear`); Linear and PDelta: each column carries M·Sa | 1e-9 (before: 592.43 against 588.60) |
+| the same portal against a static solve under 1e-3 × the mode's inertia forces | 2e-5 (the size of the push's own second order) |
+| 3 × 2 column, 4-storey frame, 6 modes × 2 directions, with and without a committed lean: every column end force against K du + P₀·dΔ/L + dP·Δ₀/L from beam theory | 1e-8 at every scale; one-sided off by 3.7e-2; without dP·Δ₀ the hand answer itself is off by > 1e-3 |
+| the same frame: first-order free body of every column, balance of every joint with λ M u, column at the support = reaction | 1e-8, 1e-7, 1e-12 |
+| `-oneSided` = the stock `-increment` state; its excess over the default = dP·dΔ/L by hand, × 4 at twice the amplitude | 1e-12; 1e-6 |
+| `-oneSided` = the default of the build before, byte for byte: the golden of §3.1, recorded again on `ladruno` 99097b91f with #1658, #1687 and #1688 | identical. The tower rows recorded on 0997e3845 had moved by at most 5e-10 with the shear strains of #1620 (one mode changed sign) |
+| Linear frames, towers with Linear frames and frozen `-pDelta` shells: default = `-oneSided` | 1e-12 (measured 4e-15) |
+| `-linear` on PDelta frames, and on the portal with a committed lean for the four elements | accepted, 1e-12; with `-oneSided` refused |
+| `-linear` on Steel01 springs held past yield (either sense, and an opposite pair whose sum is the same for both signs), on a no-tension spring at zero force | refused, `linearCheckError` = (difference of the stiffnesses)/2 over their mean; the default is the mean, by hand; held below yield: accepted |
+| `-linear` on a steel fiber column held below / past yield | accepted / refused |
+| `-linear` on the Corotational portal at 1e-2 of the amplitude | accepted (at the full one refused) |
+| `-linearCheck all` on elastic shell towers of 2 to 20 storeys, spectrum × 1 and 0.01 | error ≤ 2e-7, as before the second check |
+| Corotational portal: error against the small-amplitude limit × 4 at twice the amplitude | ± 10 % |
+| an element that fails in the second pass (a brick turned inside out) | refused, domain committed, next call bit-identical |
+| classic Tcl | the portal; key order the same in 14 calls |
+
 ## 4. Profile and gain
 
 `tests/bench_wp216_rsa_per_mode.py` on the synthetic tower
@@ -388,6 +502,17 @@ so absolute times carry some noise; the ratio is the number to read.
 - The P-Δ variant passes the check (2.7e-7 on mode 1) and differs from the
   exact path by 5.3e-10: the dP·dΔ term of the PDelta frames, small here
   because the walls carry the overturning.
+
+### 4.2 The odd part (#1621)
+
+10 storeys, h = 0.5 m (11 305 nodes, 10 790 elements, 908 updated), 25 modes ×
+2 directions, reactions + the piers of all storeys, Linear, `system Pardiso`;
+the best of three runs of the best of three calls, on a PC that was also building:
+
+| build | default | `-oneSided` | `-linear` | `-linear -oneSided` |
+|---|---|---|---|---|
+| before | 0.91 s | | 0.47 s | |
+| D11 | 1.70 s | 0.87 s | 0.78 s | 0.43 s |
 
 ## 5. Consequences
 

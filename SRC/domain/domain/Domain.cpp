@@ -525,6 +525,7 @@ Domain::addElement(Element *element)
   // add the element to the container object for the elements
   bool result = theElements->addComponent(element);
   if (result == true) {
+    this->ladrunoStamp(element);   // Ladruno (WP-1528 R4): monotonic identity
     element->setDomain(this);
     element->update();
     // finally check the ele has correct number of dof
@@ -563,6 +564,7 @@ Domain::addNode(Node * node)
   
   bool result = theNodes->addComponent(node);
   if (result == true) {
+      this->ladrunoStamp(node);   // Ladruno (WP-1528 R4): monotonic identity
       node->setDomain(this);
       this->domainChange();
 
@@ -718,6 +720,7 @@ Domain::addPressure_Constraint(Pressure_Constraint *pConstraint)
         return false;
     } 
 
+    this->ladrunoStamp(pConstraint);   // Ladruno (WP-1528 R4): monotonic identity
     pConstraint->setDomain(this);
     this->domainChange();  
 
@@ -3136,6 +3139,28 @@ void
 Domain::setDomainChangeStamp(int newStamp)
 {
     currentGeoTag = newStamp;
+}
+
+
+void
+Domain::ladrunoStamp(Element *e)
+{
+    if (e != 0)
+        e->setLadrunoSerial(ladrunoNextSerial++);
+}
+
+void
+Domain::ladrunoStamp(Node *n)
+{
+    if (n != 0)
+        n->setLadrunoSerial(ladrunoNextSerial++);
+}
+
+void
+Domain::ladrunoStamp(Pressure_Constraint *p)
+{
+    if (p != 0)
+        p->setLadrunoSerial(ladrunoNextSerial++);
 }
 
 

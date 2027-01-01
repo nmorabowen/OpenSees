@@ -301,10 +301,9 @@ IncrementalIntegrator::revertToLastStep(void)
 int
 IncrementalIntegrator::revertToStart()
 {
-  opserr << "ERROR: revertToStart() method not yet implemented " << endln
-	 << " for the chosen type of integrator. " << endln;
-  
-  return 0;
+  // Ladruno (WP-1528 R2): return -1 without printing; OPS_resetModel and Tcl
+  // resetModel print the message only when no active transient analysis got the signal.
+  return -1;
 }    
 
 LinearSOE *

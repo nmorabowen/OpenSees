@@ -265,6 +265,10 @@ class Element : public DomainComponent
 
     bool isActive();
 
+    // Ladruno (WP-1528 R4): monotonic Domain-assigned object identity (0 = never added)
+    unsigned long long getLadrunoSerial(void) const { return ladrunoSerial; }
+    void setLadrunoSerial(unsigned long long s) { ladrunoSerial = s; }
+
 
 
 protected:
@@ -286,6 +290,7 @@ protected:
     bool is_this_element_active;
 
   private:
+    unsigned long long ladrunoSerial = 0ULL;   // Ladruno (WP-1528 R4)
 };
 
 

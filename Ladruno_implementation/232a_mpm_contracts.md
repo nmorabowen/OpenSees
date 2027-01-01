@@ -645,8 +645,16 @@ NaN where a particle is absent, is a reader convenience, not the stored layout.
   | `contactWork` | `W,WCum` | `F*L` | 0 | with `contactCounts` | `mpm debug contact` [9, 13] |
   | `contactDissipation` | `Ed,EdCum` | `F*L` | 0 | with `contactCounts`, builds with WP-319 | `mpm debug contact` [16, 17] |
   | `contactFallback` | `nFbGradient,nFbCentroid,nFallbackCum` | absent | 0 | with `contactDissipation` | `mpm debug contact` [18–20] |
+  | `baseAcceleration` | `ax,ay[,az]` | `L/t^2` | 1 | a row of `mpm baseAcceleration`, or a velocity of the base that is not 0, when the stage opens, builds with #1639 | `mpm info baseAcceleration` [0…ndm−1] |
+  | `baseVelocity` | `vbx,vby[,vbz]` | `L/t` | 1 | with `baseAcceleration` | `mpm info baseAcceleration` [ndm…2·ndm−1] |
 
   Value 21 of `mpm debug contact` (`nHeldFlat`) is in no series.
+
+  With `mpm baseAcceleration` the model is solved in the frame of its base, so `VELOCITY`, `momentum`, `maxSpeed` and
+  `kineticEnergy` are relative to it: add `baseVelocity` for absolute velocities. It is the integral of the base acceleration
+  by the trapezoidal rule over every accepted step, written or not. Read `baseVelocity`; do not integrate `baseAcceleration`,
+  which jumps when a row changes or the clock is set back. There is no displacement of the base: a raw record that is
+  integrated twice drifts.
 
   A gridvel name that is empty, repeated, or holds a comma or a space is labelled
   `gridvel<i>` (in `mpm gridvel` order).
@@ -657,10 +665,12 @@ NaN where a particle is absent, is a reader convenience, not the stored layout.
   lower in a file the fork wrote; reference `tests/mpm_contracts.py::committed_outputs`, step 4b,
   and the kill tests in `tests/test_ladruno_mpm_contracts_io.py`).
 - **Fixed per stage.** The series are chosen when the stage opens. A contact row or gridvel
-  added later is not recorded until the next stage, and `mpm output` warns once.
+  added later is not recorded until the next stage, and `mpm output` warns once. The same holds for a row of
+  `mpm baseAcceleration`. When its last row is removed, the two series go on with 0 and a constant velocity.
 - **C2-GLOB** (`ladruno_format._validate_particle_globals`): the three summary series are
   required; the contact series come together, and WP-319's two come together and only with them (a
-  minor-5 file written before WP-319 lacks both; no version bump); in a particle-only stage every `ON_DOMAIN` member
+  minor-5 file written before WP-319 lacks both; no version bump); the two series of the base motion come together
+  (#1639, no version bump either); in a particle-only stage every `ON_DOMAIN` member
   is in the catalogue; attrs, dtypes, shapes, `ID = [[0]]`, finite `DATA`, and `STEP` / `TIME`
   equal to `ON_PARTICLES`'s.
 - **Older readers** key on minor `>= 2`, read `ON_PARTICLES`, and skip `ON_DOMAIN` (the stage is

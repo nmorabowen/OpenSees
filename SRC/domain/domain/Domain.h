@@ -282,6 +282,8 @@ class Domain
     virtual bool getDomainChangeFlag(void);    
     virtual void domainChange(void);    
     virtual void setDomainChangeStamp(int newStamp);
+    // Ladruno (WP-1528 R4): monotonic object-addition serial counter (survives wipe/restore)
+    unsigned long long getLadrunoNextSerial(void) const { return ladrunoNextSerial; }
 
     // Ladruno #1540: what the last restore did to the things an analysis holds. 0: nothing. 1: the components are the same objects and have
     // another state. 2: components were deleted and made anew. Asked once by the `restore` command, which tells the analyses; 0 after that.
@@ -345,6 +347,11 @@ class Domain
     virtual int buildEleGraph(Graph *theEleGraph);
     virtual int buildNodeGraph(Graph *theNodeGraph);
 
+    // Ladruno (WP-1528 R4): stamp added objects from Domain, PartitionedDomain, Subdomain
+    void ladrunoStamp(Element *e);
+    void ladrunoStamp(Node *n);
+    void ladrunoStamp(Pressure_Constraint *p);
+
     Recorder **theRecorders;
     int numRecorders;    
 
@@ -373,6 +380,7 @@ class Domain
     double committedTime;             // the committed pseudo time
     double dT;                        // difference between committed and current time
     int	   currentGeoTag;             // an integer used to mark if domain has changed
+    unsigned long long ladrunoNextSerial = 1ULL; // Ladruno (WP-1528 R4): monotonic serial across wipe/restore (0 = never added)
     bool   hasDomainChangedFlag;      // a bool flag used to indicate if GeoTag needs to be ++
     int    theDbTag;                   // the Domains unique database tag == 0
     int    lastGeoSendTag;            // the value of currentGeoTag when sendSelf was last invoked

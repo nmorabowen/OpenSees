@@ -1,5 +1,9 @@
 # ADR-68 P0.5 — LysmerTriangle / EnergyBalanceRecorder sign-pinning (2026-07-06)
 
+> **Superseded in part by WP-1646 (2026-12-31).** The numbers below come from a `LysmerTriangle` that
+> mixed the directions and had no `C v` in its residual. F2 ("explicit integrators are consistent") is
+> wrong: they absorbed nothing. The sign convention of the recorder still holds.
+
 Diagnostic-only experiment against the **installed baseline** build (no source
 changes, nothing compiled). Driver: `p05_lysmer_sign_pin.py` (this dir); full
 console capture in `p05_run_output.txt`; per-run Tcl decks, console logs, and
