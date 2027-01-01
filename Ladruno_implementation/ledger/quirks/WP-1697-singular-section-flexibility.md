@@ -20,9 +20,9 @@ date: 2027-01-01
 - **Components without any stiffness** (an `Elastic` of E = 0 for `T`, `My` or `Vz`) have a zero row in `ks0` too.
   The helper sets them apart and gives them 1e14, as `SectionAggregator` does; the others get the value they have
   without them.
-- **Open:** in 3-D the element itself uses `Vz` and `T`. With E = 0 a right run can stop openly or search for long,
-  because 1e14 times the round-off of the force is a visible strain. Give the component a stiffness of 1e-12: of
-  150 plateau models 91 finished with it, 53 with 0.
+- **Open:** in 3-D the element itself uses `Vz` and `T`. With E = 0 for `Vz` the flexibility of that plane is
+  singular within round-off, and a right run can stop openly at any step, by chance. With E = 0 for `T` one of 360
+  models needed 526 iterations instead of 16. Give the component about 1e-6 of a real stiffness instead of 0.
 - **Bound on the reference:** the energy of the section forces grows without limit with the curvature. At
   rotations of 1e14, which `KrylovNewton` reaches beyond the plastic moment, 1e-8 of it hides any unbalance. So
   it counts no more than a strain of 1 or a curvature of 10 rad over the element.
