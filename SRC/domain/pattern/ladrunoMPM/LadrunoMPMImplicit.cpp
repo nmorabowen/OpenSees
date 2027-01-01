@@ -38,6 +38,7 @@
 // with nothing to undo; one that fails after a commit began aborts (W17).
 
 #include "LadrunoMPMPattern.h"
+#include "LadrunoMPMFaceLoad.h"   // #1669: tiedBoxNodes
 
 #include <Domain.h>
 #include <Node.h>

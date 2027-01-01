@@ -25,6 +25,7 @@
 // LadrunoMPMPattern — see the header for the design (WP-232, ADR 232 §5.2).
 
 #include "LadrunoMPMPattern.h"
+#include "LadrunoMPMFaceLoad.h"   // #1669: tiedBoxNodes
 
 #include <Domain.h>
 #include <Node.h>
