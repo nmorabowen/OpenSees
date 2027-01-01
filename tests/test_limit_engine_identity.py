@@ -158,7 +158,9 @@ def test_the_tolerance_leaves_room_for_another_order_of_operations(name):
 
 @pytest.fixture(scope="session")
 def ops():
-    return pytest.importorskip("opensees", reason="opensees.pyd not built")
+    module = pytest.importorskip("opensees", reason="opensees.pyd not built")
+    assert hasattr(module, "limitAnalysis"), f"{module.__file__} has no limitAnalysis: another build is on the path"
+    return module
 
 
 @pytest.mark.parametrize("name, mesh, formulation", RUNS, ids=lambda item: str(item))
