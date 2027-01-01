@@ -30,6 +30,7 @@
 // See LadrunoMassScalingEnergy.h.
 
 #include <LadrunoMassScalingEnergy.h>
+#include <LadrunoAddedNodeMass.h>
 
 namespace Ladruno {
 
@@ -63,12 +64,13 @@ MassScalingEnergyRegistry::clear(const void *o)
 // ---- ADR-69 P3: lumped (DT2MS-style) SMS nodal injection ----
 
 void
-MassScalingEnergyRegistry::publishNodal(const void *o, const std::map<int, Vector> &diag)
+MassScalingEnergyRegistry::publishNodal(const void *o, const std::map<int, Vector> &diag, AddedNodeMass *mass)
 {
-    // Wholesale replace, mirroring publish(): every domainChanged re-baselines and
-    // rebuilds `injected` from scratch, so the newest publish is authoritative.
+    // Wholesale replace, mirroring publish(): every domainChanged starts from the bare
+    // masses and rebuilds `injected` from scratch, so the newest publish is authoritative.
     nodalOwner = o;
     theNodalDiag = diag;
+    theNodalMass = mass;
 }
 
 void
@@ -77,7 +79,23 @@ MassScalingEnergyRegistry::clearNodal(const void *o)
     if (o == nodalOwner) {
         theNodalDiag.clear();
         nodalOwner = 0;
+        theNodalMass = 0;
     }
+}
+
+void
+MassScalingEnergyRegistry::endMassScaling()
+{
+    if (theNodalMass != 0)
+        theNodalMass->takeOff();
+    this->clearNodal(nodalOwner);
+    this->clear(owner);
+}
+
+AddedNodeMass *
+MassScalingEnergyRegistry::nodalMass(const Domain *theDomain) const
+{
+    return (theNodalMass != 0 && theNodalMass->getDomain() == theDomain) ? theNodalMass : 0;
 }
 
 double
