@@ -25,11 +25,15 @@
 
 #include <Domain.h>
 #include <Element.h>
+#include <ElementalLoad.h>
 #include <ID.h>
 #include <OPS_Globals.h>
+#include <Parameter.h>
 
 #include <algorithm>
 #include <cstdio>
+#include <set>
+#include <utility>
 
 // upstream defines these two in DispBeamColumn[23]dWithSensitivity.cpp only
 #ifndef ELE_TAG_DispBeamColumn2dWithSensitivity
@@ -87,7 +91,6 @@ const ElementClass noBeam2dPartial[] = {
   {ELE_TAG_ElasticForceBeamColumn2d, "ElasticForceBeamColumn2d"},
   {ELE_TAG_ElasticForceBeamColumnWarping2d, "ElasticForceBeamColumnWarping2d"},
   {ELE_TAG_ForceBeamColumn2dThermal, "ForceBeamColumn2dThermal"},
-  {ELE_TAG_ForceBeamColumnCBDI2d, "ForceBeamColumnCBDI2d"},
   {ELE_TAG_ForceBeamColumnWarping2d, "ForceBeamColumnWarping2d"},
   {ELE_TAG_LadrunoMembrane, "LadrunoMembrane"},
   {ELE_TAG_MixedBeamColumn2d, "MixedBeamColumn2d"},
@@ -381,4 +384,80 @@ ladrunoCheckLoadSpan(Domain &theDomain, const ID &eleTags, double &aOverL, doubl
   opserr << "ERROR eleLoad - no load was added by this command. -beamUniform wants "
          << "0 <= aOverL <= bOverL <= 1, got " << span.c_str() << endln;
   return -1;
+}
+
+int
+ladrunoMoveLoad(ElementalLoad &theLoad, const char *name, double &position, double value)
+{
+  if (onMember(value)) {
+    position = value;
+    return 0;
+  }
+  char text[40];
+  std::snprintf(text, sizeof(text), "%.12g", value);
+  opserr << "ERROR updateParameter - load on element " << theLoad.getElementTag() << " in load pattern "
+         << theLoad.getLoadPatternTag() << ": " << name << " = " << text
+         << " is not on the member (0 to 1)" << endln;
+  return LADRUNO_PARAMETER_REFUSED;
+}
+
+bool
+ladrunoLoadSpanApplies(ElementalLoad &theLoad, double aOverL, double bOverL, bool carries)
+{
+  double a = aOverL, b = bOverL;
+  if (ladrunoSnapLoadSpan(a, b) == 0)
+    return true;
+  Domain *theDomain = theLoad.getDomain();
+  if (carries && theDomain != 0 && theDomain->ladrunoLoadNotApplied())
+    opserr << "ERROR load pattern " << theLoad.getLoadPatternTag() << " - the -beamUniform load on element "
+           << theLoad.getElementTag() << " cannot be applied, it wants 0 <= aOverL <= bOverL <= 1 and has "
+           << ladrunoLoadSpanText(aOverL, bOverL).c_str() << ". The analysis step fails." << endln;
+  return false;
+}
+
+namespace {
+
+std::set<std::pair<int, int> > &warnedLoadSensitivity()   // element and load class tags
+{
+  // never destroyed: the destructor of the global Domain comes here when the program ends
+  static std::set<std::pair<int, int> > &warned = *new std::set<std::pair<int, int> >;
+  return warned;
+}
+
+const char *loadCommand(int loadClassTag)
+{
+  switch (loadClassTag) {
+  case LOAD_TAG_Beam2dUniformLoad:
+  case LOAD_TAG_Beam3dUniformLoad:
+    return "-beamUniform";
+  case LOAD_TAG_Beam2dPartialUniformLoad:
+  case LOAD_TAG_Beam3dPartialUniformLoad:
+    return "partial or trapezoidal -beamUniform";
+  case LOAD_TAG_Beam2dPointLoad:
+  case LOAD_TAG_Beam3dPointLoad:
+    return "-beamPoint";
+  default:
+    return "element";
+  }
+}
+
+} // namespace
+
+void
+ladrunoWarnLoadSensitivity(Element &theElement, ElementalLoad &theLoad)
+{
+  if (!warnedLoadSensitivity().insert(std::make_pair(theElement.getClassTag(), theLoad.getClassTag())).second)
+    return;
+  opserr << "WARNING sensitivity - a parameter belongs to the " << loadCommand(theLoad.getClassTag())
+         << " load on element " << theElement.getTag() << " (" << theElement.getClassType() << ") in load pattern "
+         << theLoad.getLoadPatternTag() << ", and this element does not compute the derivative of that load. "
+         << "The sensitivities to this parameter are wrong, in most elements 0. Elements that compute it: "
+         << "elasticBeamColumn, dispBeamColumn, forceBeamColumn, LadrunoForceBeamColumn. Printed once per element "
+         << "class and load type." << endln;
+}
+
+void
+ladrunoForgetLoadSensitivityWarnings()
+{
+  warnedLoadSensitivity().clear();
 }

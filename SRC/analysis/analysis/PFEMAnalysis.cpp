@@ -112,8 +112,10 @@ PFEMAnalysis::analyze(bool flush)
 
         // if failed
         if(converged < 0) {
+            // Ladruno #1673: a ratio of 1 or more, or dtmin 0 once dt is 0, repeated the step without end
+            const double failedDt = dt;
             dt *= ratio;
-            if(dt < dtmin) {
+            if(dt < dtmin || !(dt < failedDt)) {
                 return -1;
             }
             instep = true;

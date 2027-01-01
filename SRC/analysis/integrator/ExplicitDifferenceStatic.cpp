@@ -284,6 +284,16 @@ int ExplicitDifferenceStatic::domainChanged()
     return 0;
 }
 
+// Ladruno (WP-1528 R2): clear local non-viscous damping memory across reset/restore
+void ExplicitDifferenceStatic::ladrunoDomainRestored(void)
+{
+    this->TransientIntegrator::ladrunoDomainRestored();
+    if (velSignMem != 0)
+        velSignMem->Zero();
+    if (prevUnbal != 0)
+        prevUnbal->Zero();
+}
+
 // Form nodal unbalance with local non-viscous damping
 // 
 // This method implements FLAC-style adaptive local non-viscous damping:

@@ -112,6 +112,9 @@ LadrunoMPMPattern::mpmBodyForce(int p)
     bfBuf[a] = lambda * f;
     // WP-232i B11: the particle body force per unit mass, NOT scaled by the load factor
     if ((int)eng.bodyForce.size() >= nd * (p + 1)) bfBuf[a] += mp * eng.bodyForce[nd * p + a];
+    // #1639: the base acceleration, last and not through Params::bodyAcc: lambda (m g + pforce) in another order
+    // changes the last bits of every model
+    if (!baseRows.empty()) bfBuf[a] -= mp * eng.par.baseAcc[a];
   }
   return bfBuf.data();
 }
@@ -1927,6 +1930,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
     }
     if (rc != 0) break;
     stepped = true;
+    advanceBase(stepT0, dom->getCurrentTime());                // #1639
     noStepSinceRestore = false;               // #1578
     if (eng.par.antiLocking) eng.countAntiLocking(alPend);     // WP-232j (F1)
     done++;
@@ -2038,9 +2042,12 @@ void getParticles(Unpacker &u, ladruno_mpm::Particles &P)
 // 11, + the contact tallies 16 to 21, in index order. A pack below 11 restores them as zeros and, if it
 // brings a contact row, says once that the run goes on with another contact normal than the one that
 // wrote it; a DruckerPrager with kinematic hardening brings back stresses of the wrong sign (#1457,
-// warnOldBackStress). Each block is read in the order of its version: 7, the seam rows, the opening, the
-// tangent, the tallies.
-const int MPM_PACK_VERSION = 11;
+// warnOldBackStress). #1639: 12, + the rows of `mpm baseAcceleration` (axis, factor, start, whether a step was
+// accepted with the row, class and db tag of its series) and the velocity of the base; the series send
+// themselves after the host's own (LadrunoMPMPattern::sendSelf). An older pack restores with no rows and the
+// base at rest; rows need 12. Each block is read in the order of its version: 7, the seam rows, the opening,
+// the tangent, the tallies, the base.
+const int MPM_PACK_VERSION = 12;
 
 namespace {
 bool packVersionKnown(int v) { return v >= 1 && v <= MPM_PACK_VERSION; }
@@ -2075,6 +2082,11 @@ LadrunoMPMPattern::setPackVersion(int v)
   if (v < 8 && !seamRows.empty()) {                 // WP-232n (§5.3)
     opserr << "WARNING mpm debug packVersion " << v << " -- refused with seam rows: the restart pack"
               " needs version 8 (the seam rows)\n";
+    return -1;
+  }
+  if (v < 12 && baseMoves()) {                      // #1639
+    opserr << "WARNING mpm debug packVersion " << v << " -- refused with `mpm baseAcceleration`: the restart pack"
+              " needs version 12 (its rows and the velocity of the base)\n";
     return -1;
   }
   packVersionOut = (v == MPM_PACK_VERSION) ? 0 : v;
@@ -2131,6 +2143,11 @@ LadrunoMPMPattern::packState(Vector &out)
     opserr << "WARNING mpm restart pack -- version " << ver << " was requested, but seam rows need"
               " version 8: writing version " << MPM_PACK_VERSION << "\n";
     ver = MPM_PACK_VERSION;               // not 8, which would drop `mpm tangent` (WP-318)
+  }
+  if (ver < 12 && baseMoves()) {          // #1639: a model that no longer shakes looks right
+    opserr << "WARNING mpm restart pack -- version " << ver << " was requested, but `mpm baseAcceleration` needs"
+              " version 12 (its rows and the velocity of the base): writing version " << MPM_PACK_VERSION << "\n";
+    ver = MPM_PACK_VERSION;
   }
   k.put(ver);
   k.put(G.ndm);
@@ -2272,11 +2289,19 @@ LadrunoMPMPattern::packState(Vector &out)
       for (int p = 0; p < eng.P.size(); p++) k.put(this->particleOpening(p));
   }
   if (ver >= 10) k.put(tangentFull ? 1 : 0);        // WP-318 (section 6)
-  if (ver >= 11) {                                  // WP-319 (A3.9, A4.5): 16-21 of `mpm debug contact`, the last versioned block
+  if (ver >= 11) {                                  // WP-319 (A3.9, A4.5): 16-21 of `mpm debug contact`
     const ladruno_mpm::Engine::ContactTally &c = eng.ctLast;
     k.put(c.Ed); k.put(eng.ctEdCum);
     k.put((double)c.nFbGradient); k.put((double)c.nFbCentroid); k.put((double)eng.ctFallbackCum);
     k.put((double)c.nHeldFlat);
+  }
+  if (ver >= 12) {                                  // #1639: `mpm baseAcceleration`, the last versioned block
+    k.put((double)baseRows.size());
+    for (const BaseRow &r : baseRows) {
+      k.put(r.axis); k.put(r.factor); k.put(r.t0); k.put(r.entered ? 1 : 0);
+      k.put(r.ts->getClassTag()); k.put(r.ts->getDbTag());
+    }
+    for (double q : baseVel) k.put(q);
   }
   // WP-1483: written only with `-precond twoLevel`, and always the LAST record, after those of any later
   // version: a reader that does not know it (an older build) stops before it and runs on node blocks.
@@ -2363,6 +2388,12 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     liveTag[x] = (int)u.get();
     liveTags.insert(liveTag[x]);
   }
+  // #1639: a restore can reach a live host that has rows. They go for every version, and those of the pack come with
+  // the block of version 12
+  const std::string baseHad = baseAxes();
+  clearBaseAcceleration();
+  baseRowsIn.clear();
+  for (double &q : baseVel) q = 0.0;
   gridVels.clear();
   const int ng = (int)u.get();
   for (int i = 0; i < ng && !u.bad; i++) {
@@ -2641,6 +2672,23 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     c.nHeldFlat = (long)u.get();                   // A4.5
     if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_R_NOTALLY) eng.contactResetTallies();   // G1m (ii)
   }
+  if (ver >= 12) {                                  // #1639: the series follow the pack (recvSelfBody)
+    const int nr = u.count();
+    std::set<int> axes;
+    for (int i = 0; i < nr && !u.bad; i++) {
+      BaseRowIn q;
+      q.row.axis = (int)u.get(); q.row.factor = u.get(); q.row.t0 = u.get(); q.row.entered = u.get() != 0.0;
+      q.seriesClass = (int)u.get(); q.seriesDb = (int)u.get();
+      if (q.row.axis < 0 || q.row.axis >= ndm || !axes.insert(q.row.axis).second || !std::isfinite(q.row.factor) ||
+          !std::isfinite(q.row.t0)) {
+        opserr << "ERROR mpm restart pack -- row " << i << " of `mpm baseAcceleration` (axis " << q.row.axis
+               << ", factor " << q.row.factor << ", start " << q.row.t0 << ") is not a valid row: refused as corrupt\n";
+        return -1;
+      }
+      baseRowsIn.push_back(std::move(q));
+    }
+    for (double &q : baseVel) q = u.get();
+  }
   if (mfCfg.twoLevel) {                             // WP-1483: the last record of the pack (packState)
     mfCfg.coarseIncrements = u.get() != 0.0;
     mfCfg.coarseAfter = (int)u.get();
@@ -2665,6 +2713,9 @@ LadrunoMPMPattern::unpackState(const Vector &in)
            << " contact row(s): the run goes on with the closest-point contact normal (WP-319), not"
               " with the normal of the run that wrote the pack; the contact tallies 16 to 21 start"
               " at 0\n";
+  if (!baseHad.empty() && baseRowsIn.empty())      // #1639: a model that no longer shakes looks right
+    opserr << "WARNING mpm restart pack -- the saved model has no `mpm baseAcceleration`: the rows on "
+           << baseHad.c_str() << " are removed; give them again\n";
   for (int f = 0; f < 6; f++) if (plateTag[f] != 0) liveTags.insert(plateTag[f]);
   // review item 3: a pack older than 4 has no stage record; relinkElements refuses it if the
   // restored particle materials are soil (they are reachable only after the relink)

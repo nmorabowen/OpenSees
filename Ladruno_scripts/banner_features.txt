@@ -115,6 +115,7 @@ mpm — tangent full: exact mode-A matrix, the default (WP-318)
 mpm — contact: normal between closest points, 2D and 3D (WP-319)
 mpm — opening closed: DruckerPrager soil that opens closes its gap before it builds pressure (WP-320)
 mpm — matrix-free implicit solver, -precond twoLevel coarse grid (WP-298, WP-1483)
+mpm — baseAcceleration: an earthquake record in the frame of the base (#1639)
 testNDMaterial — nD material tester: views, mixed strain/stress control, explicit commit (WP-248)
 
 LadrunoDual — dual tangents & DDM: J2, C3D, UP, hinges (WP-262..267)

@@ -51,14 +51,16 @@ RVParameter::update(int newValue)
 int
 RVParameter::update(double newValue)
 {
+  // Ladruno #1650: first the parameter, which can refuse the value; the random variable then keeps its own too
+  if (myParam != 0) {
+    if (myParam->update(newValue) == LADRUNO_PARAMETER_REFUSED)
+      return LADRUNO_PARAMETER_REFUSED;
+    myParam->setValue(newValue);
+  }
+
   currentValue = newValue;
 
   myRV->setCurrentValue(newValue);
-
-  if (myParam != 0) {
-    myParam->setValue(newValue);
-    myParam->update(newValue);
-  }
 
   return 0;
 }
@@ -82,14 +84,7 @@ RVParameter::getValue(void)
 void
 RVParameter::setValue(double newValue)
 {
-  currentValue = newValue;
-
-  myRV->setCurrentValue(newValue);
-
-  if (myParam != 0) {
-    myParam->setValue(newValue);
-    myParam->update(newValue);
-  }
+  this->update(newValue);   // Ladruno #1650: the same steps
 }
 
 bool

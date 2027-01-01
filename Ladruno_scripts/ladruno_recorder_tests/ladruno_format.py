@@ -1377,10 +1377,14 @@ PARTICLE_GLOBAL_SERIES = {
     # WP-319: optional at minor 5 (files written before it lack them), always both
     "contactDissipation": (lambda nd: ["Ed", "EdCum"], "F*L", 0),
     "contactFallback": (lambda nd: ["nFbGradient", "nFbCentroid", "nFallbackCum"], "", 0),
+    # #1639: optional at minor 5 (`mpm baseAcceleration`), always both
+    "baseAcceleration": (lambda nd: [f"a{a}" for a in _XYZ[:nd]], "L/t^2", 1),
+    "baseVelocity": (lambda nd: [f"vb{a}" for a in _XYZ[:nd]], "L/t", 1),
 }
 PARTICLE_GLOBALS_ALWAYS = ("kineticEnergy", "momentum", "maxSpeed")
 PARTICLE_GLOBALS_CONTACT = ("contactCounts", "contactImpulse", "contactWork")
 PARTICLE_GLOBALS_CONTACT_WP319 = ("contactDissipation", "contactFallback")
+PARTICLE_GLOBALS_BASE = ("baseAcceleration", "baseVelocity")
 PARTICLE_FIELD_NAME = re.compile(r"^(?:[A-Z][A-Z0-9_]*|STATE_[A-Za-z0-9_]+)$")
 UUID4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 MAX_SAFE_ID = 2**53 - 1
@@ -1710,8 +1714,8 @@ def _validate_particle_globals(r, stage, ndim, steps, times, err) -> None:
     """C2-GLOB (WP-309, minor >= 5): RESULTS/ON_DOMAIN/<series> of a particle stage, the
     recorder's ON_DOMAIN layout (schema §7.0 / §7.1): result-group attrs, ID int32 [[0]],
     DATA float64 [T x 1 x nComp] finite, STEP int32 / TIME float64 equal to ON_PARTICLES's.
-    The three summary series are required; the contact series come together. In a
-    particle-only stage every ON_DOMAIN member is a series of the catalogue."""
+    The three summary series are required; the contact series come together, and so do the two
+    of the base motion. In a particle-only stage every ON_DOMAIN member is a series of the catalogue."""
     path = f"{stage}/RESULTS/ON_DOMAIN"
     od = r.f.get(path)
     if od is None:
@@ -1729,6 +1733,9 @@ def _validate_particle_globals(r, stage, ndim, steps, times, err) -> None:
     have_319 = [n for n in PARTICLE_GLOBALS_CONTACT_WP319 if n in od]
     if have_319 and (len(have_319) != len(PARTICLE_GLOBALS_CONTACT_WP319) or not have_contact):
         err(f"C2-GLOB: {path}: the WP-319 contact series come together and with the contact series, found {have_319}")
+    have_base = [n for n in PARTICLE_GLOBALS_BASE if n in od]
+    if len(have_base) == 1:
+        err(f"C2-GLOB: {path}: the two series of the base motion come together, found only {have_base}")
     for name in od:
         ctx = f"{path}/{name}"
         if name not in PARTICLE_GLOBAL_SERIES:

@@ -467,7 +467,7 @@ def _killed_run(tmp_path, wait):
             time.sleep(wait)
         finally:
             _killrun.kill_and_reap(p, stderr_path=err)
-    _killrun.probe_read(_PROBE_OPEN, out, paths=[HERE_RT])
+    _killrun.probe_read(_PROBE_OPEN, out, paths=[REPO / "tests", HERE_RT])   # mpm_contracts, ladruno_format
     return out
 
 

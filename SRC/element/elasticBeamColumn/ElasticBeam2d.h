@@ -36,6 +36,7 @@
 #include <Node.h>
 #include <Matrix.h>
 #include <Vector.h>
+#include <LadrunoBeamLoadSensitivity.h>   // Ladruno #1674
 
 class Channel;
 class Information;
@@ -100,6 +101,8 @@ class ElasticBeam2d : public Element
  
     int setParameter (const char **argv, int argc, Parameter &param);
     int updateParameter (int parameterID, Information &info);
+    const Vector &getResistingForceSensitivity(int gradNumber);   // Ladruno #1674
+    int ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor);   // Ladruno #1674
 
   private:
     double A,E,I;     // area, elastic modulus, moment of inertia
@@ -117,6 +120,7 @@ class ElasticBeam2d : public Element
     Vector q;
     double q0[3];  // Fixed end forces in basic system
     double p0[3];  // Reactions in basic system
+    LadrunoFixedEndSensitivity loadSensitivity;   // Ladruno #1674: derivative of q0 and p0
     
     Node *theNodes[2];
     

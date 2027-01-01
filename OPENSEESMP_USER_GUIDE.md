@@ -227,7 +227,9 @@ for f in sorted(glob.glob("result_case*_rank*.txt")):
 (Advanced users can exchange data between ranks live with
 `ops.barrier()`, `ops.send(...)`, `ops.recv(...)`, `ops.Bcast(...)` —
 but the write-files-then-collect approach above is simplest and is the
-recommended starting point.)
+recommended starting point. When running a coupled parallel model — or
+`constraints Auto` — in `OpenSeesMP`, every rank must give `reset`,
+`InitialStateAnalysis off`, and `restore` together.)
 
 ---
 

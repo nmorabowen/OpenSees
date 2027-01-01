@@ -68,6 +68,7 @@ Journal of Structural Engineering, Approved for publication, February 2007.
 #include <Information.h>
 #include <Parameter.h>
 #include <ForceBeamColumn2d.h>
+#include <LadrunoBeamLoadSensitivity.h>   // Ladruno #1674
 #include <MatrixUtil.h>
 #include <Domain.h>
 #include <Channel.h>
@@ -80,7 +81,17 @@ Journal of Structural Engineering, Approved for publication, February 2007.
 #include <CompositeResponse.h>
 #include <ElementalLoad.h>
 #include <ElementIter.h>
+#include "LadrunoSectionFlexibility.h"   // Ladruno #1697
 #include <map>
+
+// Ladruno #1697: unbalance energy of the sections over the energy of their forces; 1e-8 is about
+// 1e-4 of a section force. A higher value lets wrong states in, a lower one changes healthy runs.
+static const double ladrunoBalanceTol = 1.0e-8;
+
+// Ladruno #1697: what may be missing between the deformation of the sections and that of the element,
+// relative to the latter and as a rotation or strain. With -iter 1 1.0 the user asks for an element
+// that does not iterate, so a tol above 1e-6 raises it to sqrt(tol).
+static const double ladrunoFitTol = 1.0e-3;
 
 thread_local Matrix ForceBeamColumn2d::theMatrix(6,6); // Ladruno
 thread_local Vector ForceBeamColumn2d::theVector(6); // Ladruno
@@ -1078,7 +1089,7 @@ int ForceBeamColumn2d::revertToLastCommit()
     
     sections[i]->setTrialSectionDeformation(vs[i]);      
     Ssr[i] = sections[i]->getStressResultant();
-    fs[i]  = sections[i]->getSectionFlexibility();
+    ladrunoSectionFlexibility(*sections[i], fs[i]);   // Ladruno #1697
     
     i++;
   } while (err == 0 && i < numSections);
@@ -1259,15 +1270,16 @@ ForceBeamColumn2d::computeReactionSensitivity(double *dp0dh, int gradNumber)
 
   for (int i = 0; i < numEleLoads; i++) {
     
-    const Vector &data = eleLoads[i]->getData(type, 1.0);
+    double loadFactor = eleLoadFactors[i];   // Ladruno #1674
+    const Vector &data = eleLoads[i]->getData(type, loadFactor);
 
     if (type == LOAD_TAG_Beam2dUniformLoad) {
-      double wy = data(0)*1.0;  // Transverse
-      double wa = data(1)*1.0;  // Axial
+      double wy = data(0)*loadFactor;  // Transverse
+      double wa = data(1)*loadFactor;  // Axial
 
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dwydh = sens(0);
-      double dwadh = sens(1);
+      double dwydh = sens(0)*loadFactor;
+      double dwadh = sens(1)*loadFactor;
 
       //p0[0] -= wa*L;
       dp0dh[0] -= wa*dLdh + dwadh*L;
@@ -1279,17 +1291,20 @@ ForceBeamColumn2d::computeReactionSensitivity(double *dp0dh, int gradNumber)
       dp0dh[1] -= dVdh;
       dp0dh[2] -= dVdh;
     }
+    else if (type == LOAD_TAG_Beam2dPartialUniformLoad) {   // Ladruno #1674
+      LadrunoPartialLoadSensitivity(*eleLoads[i], loadFactor, gradNumber, L, dLdh).addReactions(dp0dh);
+    }
     else if (type == LOAD_TAG_Beam2dPointLoad) {
-      double P = data(0)*1.0;
-      double N = data(1)*1.0;
+      double P = data(0)*loadFactor;
+      double N = data(1)*loadFactor;
       double aOverL = data(2);
 
       if (aOverL < 0.0 || aOverL > 1.0)
 	continue;
       
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dPdh = sens(0);
-      double dNdh = sens(1);
+      double dPdh = sens(0)*loadFactor;
+      double dNdh = sens(1)*loadFactor;
       double daLdh = sens(2);
 
       //double a = aOverL*L;
@@ -1373,8 +1388,9 @@ ForceBeamColumn2d::update()
 
   dv = crdTransf->getBasicIncrDeltaDisp();    
 
-  if (initialFlag == 1 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0)
+  if (initialFlag == 1 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0 && !ladrunoSolveAgain)   // Ladruno #1697
     return 0;
+  ladrunoSolveAgain = true;   // Ladruno #1697: until this update ends well
 
   static thread_local Vector vin(NEBD);
   vin = v;
@@ -1425,7 +1441,31 @@ ForceBeamColumn2d::update()
   //   and deformations. if they work and we have subdivided we apply
   //   the remaining dV.
 
+  // Ladruno #1697: |dW| < tol alone does not see a section whose forces are not those of the
+  // element, so the energy of that unbalance has to vanish too. And a subdivision takes the same
+  // part of the change of the element loads as of dV: with dV = 0 there is nothing else to cut.
+  const int maxParts = 100;   // each part that succeeds tries the whole rest again
+  int numParts = 0;
+  double loadToDo = 1.0;
+  double loadTrial = 1.0;
+  bool haveLoadStep = false;
+  static thread_local Vector loadStep[maxNumSections];
+
   while (converged == false && numSubdivide <= maxSubdivisions) {
+    // Ladruno #1697: what the sections lack at the start; no part is done yet
+    if (numSubdivide > 1 && !haveLoadStep) {
+      for (i = 0; i < numSections; i++) {
+        const ID &code = sections[i]->getType();
+        Matrix b(sections[i]->getOrder(), NEBD);
+        this->getForceInterpolatMatrix(xi[i], b, code);
+        loadStep[i] = b*Se;
+        if (numEleLoads > 0)
+          this->computeSectionForces(loadStep[i], i);
+        loadStep[i] -= Ssr[i];
+      }
+      haveLoadStep = true;
+    }
+    const double loadRest = loadToDo - loadTrial;
    
     // try regular newton (if l==0), or
     // initial tangent on first iteration then regular newton (if l==1), or 
@@ -1457,6 +1497,9 @@ ForceBeamColumn2d::update()
 	  // initialize f and vr for integration
 	  f.Zero();
 	  vr.Zero();
+	  double dWs = 0.0;     // Ladruno #1697: energy of the section unbalance Ss - Ssr
+	  double WsRef = 0.0;   //   and of the section forces themselves
+	  double misfit = 0.0;  //   and deformation the sections still lack
 
 	  for (i=0; i<numSections; i++) {
 
@@ -1510,6 +1553,8 @@ ForceBeamColumn2d::update()
 	    // s = b*q + sp
 	    if (numEleLoads > 0) 
 	      this->computeSectionForces(Ss, i);
+	    if (loadRest != 0.0)   // Ladruno #1697
+	      Ss.addVector(1.0, loadStep[i], -loadRest);
 
 	    // dSs = Ss - Ssr[i];
 	    dSs = Ss;
@@ -1546,7 +1591,7 @@ ForceBeamColumn2d::update()
 	    }
 	    
 	    // set section deformations
-	    if (initialFlag != 0)
+	    if (initialFlag != 0 || j > 0)   // Ladruno #1697: else they never move in the first update after a revert
 	      vsSubdivide[i] += dvs;
 
 	    if (sections[i]->setTrialSectionDeformation(vsSubdivide[i]) < 0) {
@@ -1558,7 +1603,7 @@ ForceBeamColumn2d::update()
 	    SsrSubdivide[i] = sections[i]->getStressResultant();
 
 	    // get section flexibility matrix
-	    fsSubdivide[i] = sections[i]->getSectionFlexibility();
+	    ladrunoSectionFlexibility(*sections[i], fsSubdivide[i]);   // Ladruno #1697
 
 	    // calculate section residual deformations
 	    // dvs = fs * (Ss - Ssr);
@@ -1566,6 +1611,13 @@ ForceBeamColumn2d::update()
 	    dSs.addVector(1.0, SsrSubdivide[i], -1.0);  // dSs = Ss - Ssr[i];
 	    
 	    dvs.addMatrixVector(0.0, fsSubdivide[i], dSs, 1.0);
+	    for (ii = 0; ii < order; ii++) {   // Ladruno #1697
+	      dWs += fabs(dSs(ii)*dvs(ii)*wtL);
+	      const bool strain = code(ii) == SECTION_RESPONSE_P || code(ii) == SECTION_RESPONSE_VY || code(ii) == SECTION_RESPONSE_VZ;
+	      // no more than a strain of 1 or 10 rad over the element: on a plateau vs has no bound, and the energy neither
+	      WsRef += fabs(Ss(ii)*wtL)*fmin(fabs(vsSubdivide[i](ii)), strain ? 1.0 : 10.0*oneOverL);
+	      misfit += fabs(dvs(ii)*wtL)*(strain ? oneOverL : 1.0);
+	    }
 	    
 	    // integrate element flexibility matrix
 	    // f = f + (b^ fs * b) * wtL;
@@ -1661,6 +1713,17 @@ ForceBeamColumn2d::update()
 	  dv = vin;
 	  dv += dvTrial;
 	  dv -= vr;
+
+	  // Ladruno #1697: a soft element gives dW = 0 for any dv, so look at dv itself
+	  double deformation = 0.0;
+	  for (i = 0; i < NEBD; i++) {
+	    const double scale = (i == 0) ? oneOverL : 1.0;
+	    misfit = fmax(misfit, scale*fabs(dv(i)));
+	    deformation = fmax(deformation, scale*fabs(vin(i) + dvTrial(i)));
+	  }
+	  const double fitTol = fmax(ladrunoFitTol, sqrt(tol));
+	  const bool fits = misfit < fitTol*fmax(deformation, 1.0e-5);
+	  const bool balanced = dWs < tol || dWs < ladrunoBalanceTol*WsRef;
 	  
 	  // dv.addVector(1.0, vr, -1.0);
 	  
@@ -1672,14 +1735,15 @@ ForceBeamColumn2d::update()
 	  SeTrial += dSe;
 	  
 	  // check for convergence of this interval
-	  if (fabs(dW) < tol) { 
+	  if (fabs(dW) < tol && balanced && fits) {   // Ladruno #1697: balanced, fits
 	    
 	    // set the target displacement
 	    dvToDo -= dvTrial;
 	    vin += dvTrial;
+	    loadToDo -= loadTrial;   // Ladruno #1697
 	    
 	    // check if we have got to where we wanted
-	    if (dvToDo.Norm() <= DBL_EPSILON) {
+	    if (dvToDo.Norm() <= DBL_EPSILON && loadToDo <= DBL_EPSILON) {   // Ladruno #1697: loadToDo
 	      converged = true;
 	      
 	    } else {  // we convreged but we have more to do
@@ -1687,6 +1751,9 @@ ForceBeamColumn2d::update()
 	      // reset variables for start of next subdivision
 	      dvTrial = dvToDo;
 	      numSubdivide = 1;  // NOTE setting subdivide to 1 again maybe too much
+	      loadTrial = loadToDo;   // Ladruno #1697
+	      if (++numParts > maxParts)   // Ladruno #1697: give up
+	        numSubdivide = maxSubdivisions + 1;
 	    }
 	    
 	    // set kv, vs and Se values
@@ -1710,6 +1777,7 @@ ForceBeamColumn2d::update()
 
 	    if (j == (numIters-1) && (l == 2)) {
 	      dvTrial /= factor;
+	      loadTrial /= factor;   // Ladruno #1697
 	      numSubdivide++;
 	    }
 	  }
@@ -1734,6 +1802,7 @@ ForceBeamColumn2d::update()
   }
 
   initialFlag = 1;
+  ladrunoSolveAgain = numEleLoads > 0;   // Ladruno #1697: once more when the loads have gone
 
   return 0;
 }
@@ -2063,15 +2132,16 @@ ForceBeamColumn2d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 
   for (int i = 0; i < numEleLoads; i++) {
 
-    const Vector &data = eleLoads[i]->getData(type, 1.0);
+    double loadFactor = eleLoadFactors[i];   // Ladruno #1674
+    const Vector &data = eleLoads[i]->getData(type, loadFactor);
     
     if (type == LOAD_TAG_Beam2dUniformLoad) {
-      double wy = data(0)*1.0;  // Transverse
-      double wa = data(1)*1.0;  // Axial
+      double wy = data(0)*loadFactor;  // Transverse
+      double wa = data(1)*loadFactor;  // Axial
 
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dwydh = sens(0);
-      double dwadh = sens(1);
+      double dwydh = sens(0)*loadFactor;
+      double dwadh = sens(1)*loadFactor;
       //opserr << wy << ' ' << dwydh << endln;
       for (int ii = 0; ii < order; ii++) {
 	
@@ -2094,21 +2164,23 @@ ForceBeamColumn2d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 	}
       }
     }
-    else if (type == LOAD_TAG_Beam2dPartialUniformLoad) {
-      // Needs to be done
-      // Do nothing for now
+    else if (type == LOAD_TAG_Beam2dPartialUniformLoad) {   // Ladruno #1674
+      LadrunoPartialLoadSensitivity(*eleLoads[i], loadFactor, gradNumber, L, dLdh).addSectionForces(dspdh, code, x, dxdh);
+    }
+    else if (type == LOAD_TAG_BeamUniformMoment) {   // Ladruno #1674
+      // no parameter, and mz in the section shear does not depend on L
     }
     else if (type == LOAD_TAG_Beam2dPointLoad) {
-      double P = data(0)*1.0;
-      double N = data(1)*1.0;
+      double P = data(0)*loadFactor;
+      double N = data(1)*loadFactor;
       double aOverL = data(2);
 
       if (aOverL < 0.0 || aOverL > 1.0)
 	continue;
       
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dPdh = sens(0);
-      double dNdh = sens(1);
+      double dPdh = sens(0)*loadFactor;
+      double dNdh = sens(1)*loadFactor;
       double daLdh = sens(2);
 
       double a = aOverL*L;
@@ -3972,7 +4044,7 @@ ForceBeamColumn2d::updateParameter (int parameterID, Information &info)
             current_section_lch = wt[i] * L;
           sections[i]->setTrialSectionDeformation(vs[i]);
           Ssr[i] = sections[i]->getStressResultant();
-          fs[i]  = sections[i]->getSectionFlexibility();
+          ladrunoSectionFlexibility(*sections[i], fs[i]);   // Ladruno #1697
         }
         current_section_lch = (lchMode == 2) ? userLch : L;
         initialFlag = 3;
@@ -4031,6 +4103,12 @@ ForceBeamColumn2d::getMassSensitivity(int gradNumber)
   }
   
   return theMatrix;
+}
+
+int
+ForceBeamColumn2d::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)   // Ladruno #1674
+{
+  return ladrunoForceBeamLoadSensitivity(theLoad, true);
 }
 
 const Vector&
@@ -4148,7 +4226,8 @@ ForceBeamColumn2d::commitSensitivity(int gradNumber, int numGrads)
     }
 
     Vector de(&workArea[order], order);
-    const Matrix &fs = sections[i]->getSectionFlexibility();
+    Matrix fs(order, order);
+    ladrunoSectionFlexibility(*sections[i], fs);   // Ladruno #1697
     de.addMatrixVector(0.0, fs, ds, 1.0);
 
     err += sections[i]->commitSensitivity(de, gradNumber, numGrads);
@@ -4228,7 +4307,8 @@ ForceBeamColumn2d::computedqdh(int gradNumber)
     }
 
     Vector dedh(workArea, order);
-    const Matrix &fs = sections[i]->getSectionFlexibility();
+    Matrix fs(order, order);
+    ladrunoSectionFlexibility(*sections[i], fs);   // Ladruno #1697
     dedh.addMatrixVector(0.0, fs, dsdh, 1.0);
 
     for (j = 0; j < order; j++) {
