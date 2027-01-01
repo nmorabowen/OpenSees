@@ -749,11 +749,15 @@ def tilted_roller(root):
     group("/BOUNDARY_SETS/1", NAME="roller", KIND="symmetry")(root)
 
 
-def load_nowhere(root):
-    for name in ("/LOADS/T1", "/QUERIES/0/F1"):
-        data(name, np.zeros_like)(root)
+def idle_load(root):
+    """A second region with a body force and without elements."""
     root.copy("/REGIONS/0", "/REGIONS/1")
     root["/REGIONS/1"].attrs["B1"] = np.array([0.0, -1.0, 0.0])
+
+
+def no_rows_in_chunks(root):
+    del root["/MESH/NODES"]
+    root.create_dataset("/MESH/NODES", shape=(0, 3), maxshape=(None, 3), dtype="<f8", chunks=(4, 3))
 
 
 def dangling(where, target="/nowhere"):
@@ -844,13 +848,25 @@ ODD = [  # accepted or not understood by the first version of limit_problem_file
     ("odd_shared_mid_node", "mesh_nonconforming", "two", replace_arrays(shared_mid_node),
      "two elements that meet in one point, the middle of an edge of each"),
     ("odd_roller_last_vertex", "symmetry_not_planar", "two", tilted_roller, "only the last vertex of the second facet leaves the plane"),
-    ("odd_load_in_unused_region", "query_no_reference_load", "plate", load_nowhere, "b1 of a region without elements is no load"),
+    ("odd_load_in_unused_region", "query_no_reference_load", "plate",
+     both(data("/LOADS/T1", np.zeros_like), data("/QUERIES/0/F1", np.zeros_like), idle_load), "b1 of a region without elements is no load"),
+    ("odd_fixed_load_in_unused_region", "query_no_reference_load", "fixed",
+     both(data("/LOADS/T1", np.zeros_like), data("/QUERIES/0/DIRECTION", np.zeros_like), idle_load), "the same for fixed_components"),
+    # Two faults: the order where the new rules enter.
+    ("odd_two_rows_storage", "h5_shape", "plate", no_rows_in_chunks, "a dataset without rows before its storage"),
+    ("odd_two_attribute_storage", "h5_unknown", "plate", both(chunked("/MESH/NODES"), attr("/MESH/NODES", "UNITS", "m")), ""),
+    ("odd_two_zero_format", "h5_dtype", "plate", raw_text("/", "FORMAT", files.FILE_FORMAT.encode() + b"\0x", pad=h5t.STR_NULLPAD),
+     "the text rule before the value"),
+    ("odd_two_zero_form", "h5_dtype", "plate", raw_text("/QUERIES/0", "FORM", b"ray\0x", pad=h5t.STR_NULLPAD), ""),
+    ("odd_two_zero_sign", "h5_dtype", "plate", raw_text("/CONVENTIONS", "SIGN", b"x\0x", pad=h5t.STR_NULLPAD), ""),
+    ("odd_two_mesh_facets", "mesh_nonconforming", "two", both(replace_arrays(t_junction), reverse_facets), "the nodes before the facets"),
 ]
 
 ODD_ACCEPTED = [
     ("odd_zero_fixed_restrained", "fixed",
      both(data("/QUERIES/0/FIXED_COMPONENTS", lambda a: np.vstack([a, [[0, 5]]]).astype("<i8")), data("/QUERIES/0/FIXED_VALUES", lambda a: np.r_[a, 0.0])),
      "contract 7, amendment 7: zero is what F0 must be there"),
+    ("odd_support_load_in_unused_region", "support", idle_load, "it is no reference load either, so support allows it"),
     ("odd_compact", "plate", compact_nodes, "values kept in the header of the dataset are stored too"),
     ("odd_zero_direction", "fixed", data("/QUERIES/0/DIRECTION", np.zeros_like),
      "contract 7, amendment 7: zero is allowed when t1 or b1 is not"),

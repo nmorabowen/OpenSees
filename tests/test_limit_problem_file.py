@@ -14,6 +14,8 @@ import limit_problem_file as files
 import test_limit_contract as contract
 from test_limit_contract import ContractError
 
+pytestmark = pytest.mark.zone_a
+
 LAYOUT = Path(__file__).resolve().parents[1] / "Ladruno_implementation" / "237f_limit_files.md"
 CASES = [case for case in contract.parse_cases().values() if case["status"] == "active" and case["boundaries"]]
 STORED = sorted(contract.DATA.glob("*.problem.json"))
@@ -159,7 +161,9 @@ def test_a_malformed_file_is_refused_by_its_code(code, edit, tmp_path):
 
 
 @pytest.mark.parametrize("change", [lambda d: d["queries"][0].update(id="q\0x"), lambda d: d["regions"][0].update(name=3),
-                                    lambda d: d["units"].update(length=None)], ids=["zero byte", "number", "null"])
+                                    lambda d: d["units"].update(length=None), lambda d: d.update(arrays="a\0.npz"),
+                                    lambda d: d["boundary_sets"][0].update(name="s\0x"), lambda d: d.update(name="\0")],
+                         ids=["zero byte", "number", "null", "zero byte in arrays", "zero byte in a set", "zero byte in the name"])
 def test_a_text_the_file_cannot_hold_is_refused_before_it_is_written(change, tmp_path):
     doc, arrays = contract.case_problem_cached(CASES[0], 0)
     doc = json.loads(json.dumps(doc))
@@ -170,7 +174,42 @@ def test_a_text_the_file_cannot_hold_is_refused_before_it_is_written(change, tmp
     assert error.value.code == "h5_dtype" and not any(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("name", ["../victim.npz", "a/b.npz", "C:/victim.npz", "a\\b.npz", "victim.json"])
+def test_half_a_surrogate_pair_is_refused(tmp_path):
+    doc, arrays = contract.case_problem_cached(CASES[0], 0)
+    with pytest.raises(ContractError) as error:
+        files.write_problem(tmp_path / "p.la.h5", {**doc, "name": "x\ud800"}, arrays)
+    assert error.value.code == "h5_dtype" and not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("change, code", [
+    (lambda d: d.update(format_version=False), "format_version"), (lambda d: d.update(units=["length", "force"]), "units"),
+    (lambda d: d["domain"].update(truncation_sets=""), "domain_truncation"), (lambda d: d["domain"].update(symmetry_sets={}), "domain_symmetry")],
+    ids=["version", "units", "truncation", "symmetry"])
+def test_a_record_of_another_json_type_is_refused(change, code):
+    """The file would give it back with the right type, and then the hash would differ."""
+    doc, arrays = contract.case_problem_cached(CASES[0], 0)
+    doc = json.loads(json.dumps(doc))
+    change(doc)
+    doc["problem_sha256"] = contract.document_hash(doc, arrays, "problem_sha256")
+    with pytest.raises(ContractError) as error:
+        contract.validate_problem(doc, arrays)
+    assert error.value.code == code
+
+
+@pytest.mark.parametrize("where, name", [("/MESH/NODES", "ODD"), ("/", "LENGTH_SCALE"), ("/REGIONS/0", "B0")])
+def test_what_hdf5_cannot_list_is_refused(where, name, tmp_path):
+    """8 * 2^61 is 0 in 64 bits, so HDF5 creates this attribute and then cannot read it back. The page leaves the code open."""
+    path = tmp_path / "p.la.h5"
+    files.write_problem(path, *contract.case_problem_cached(CASES[0], 0))
+    with h5py.File(path, "r+") as root:
+        if name in root[where].attrs:
+            del root[where].attrs[name]
+        h5py.h5a.create(root[where].id, name.encode(), h5py.h5t.IEEE_F64LE, h5py.h5s.create_simple((2**61,)))
+    with pytest.raises(ContractError):
+        files.read_problem(path)
+
+
+@pytest.mark.parametrize("name", ["../victim.npz", "a/b.npz", "C:/victim.npz", "D:victim.npz", "a\\b.npz", "victim.json", "a*.npz", "a\n.npz"])
 def test_the_converter_writes_only_in_its_folder(name, tmp_path):
     doc, arrays = contract.case_problem_cached(CASES[0], 0)
     (tmp_path / "out").mkdir()

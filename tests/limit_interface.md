@@ -133,8 +133,13 @@ grad N_ab = 4 grad L_b  if a = m;   4 grad L_a  if b = m;   0 otherwise
 - The mesh must be conforming: shared edges share their mid-edge node and no facet has three owners.
 - *Amendment 6.* The two owners of an interior facet lie on opposite sides of it: read in the order of 3.2, its vertices
   in `e+` are an odd permutation of those in `e-`. A fold is `mesh_nonconforming` (19.6.4).
-- *Amendment 7.* Every node is either a vertex or the mid-edge node of exactly one edge; anything else is
-  `mesh_nonconforming` (19.7). A row of `facets` is compared as a pair, not as the number `4 element + local_facet`.
+- *Amendment 7.* Every node is either a vertex or the mid-edge node of exactly one edge. A node that two elements use in two
+  roles or on two edges is `mesh_nonconforming` (19.7); a node repeated inside one element is `tet_index`, and a node of no
+  element is `orphan_node`. A row of `facets` is compared as a pair, not as the number `4 element + local_facet`.
+- *Amendment 7.* These rules compare node numbers, never positions. Elements that touch without sharing nodes are separate
+  there: a doubled node, or a vertex that lies on an edge or a facet of its neighbour, also at the midpoint, because 3.5 gives
+  the long edge a mid-edge node of its own. Their facets have one owner, count as exterior and must be listed. No rule can tell
+  this from a real gap, so who writes the mesh answers for it, and a certificate is true for the stated problem only.
 
 ### 3.5 Structured Kuhn mesh
 
@@ -3275,7 +3280,8 @@ engine (WP-237f) implemented section 15.4 from this text alone and reported ever
 different from its executable form. This amendment settles them. No value, mesh, hash, tolerance, limit, gate line, problem
 definition or document format moves, and it needs no owner decision. Items E to I came after the first version of this text,
 from a review of #1696 by another model family and a comparison of the validator, the checker, the engine and the reference on
-12,398 altered problems. Three of them (E, F, G) refuse more than before; no stored problem is affected.
+12,398 altered problems. Three of them (E, F, G) refuse more than before, and F also accepts a `support` query whose only
+`b1` lies in a region without elements. No stored problem is affected.
 
 | Item | Change | Sections | Executable form |
 |---|---|---|---|
@@ -3284,10 +3290,10 @@ from a review of #1696 by another model family and a comparison of the validator
 | C | The order of vertices in the facet rows, of the two symmetry rows and of the `support` rows is written out | 15.4 | the same |
 | D | The text follows the validators: `direction` may be zero when `t1` or `b1` is not; `formulation_unknown`; the jump cone at `alpha = 1/sqrt(12)` | 7, 8, 12.2 | `_validate_query`, `validate_formulation`, `jump_constants` |
 | E | A node that is both a vertex and a mid-edge node, or the mid-edge node of two edges, is refused. The stated problem has a slit where its author sees continuous soil | 3.4 | `_validate_problem_arrays`; `odd_t_junction`, `odd_shared_mid_node` in `ladruno_limit_bad_files.py` |
-| F | `b1` of a region without elements is no load. Such a problem passed, and its program read `0 = 1` | 7 | `_validate_query`; `odd_load_in_unused_region` |
+| F | `b1` of a region without elements is no load. Such a problem passed, and its program read `0 = 1` | 7 | `_validate_query`; `odd_load_in_unused_region`, `odd_fixed_load_in_unused_region`, `odd_support_load_in_unused_region` |
 | G | Every vertex of a roller is tested against its plane. The validator tested one per facet, the checker all three | 5 | `odd_roller_last_vertex` |
 | H | A fixed 0 on a restrained component is allowed. The reference alone refused it | 7 | `test_a_zero_fixed_on_a_restrained_component_adds_no_row` |
-| I | A row of `facets` is compared as a pair | 3.4 | `Geometry._boundary`; `facets_mismatch_alias`, `facets_mismatch_alias_below` |
+| I | A row of `facets` is compared as a pair | 3.4 | `facets_mismatch_alias`, `facets_mismatch_alias_below`; `Geometry._boundary` in `test_geometry_refuses_curved_inverted_and_reserved_input` |
 
 **Notes.**
 
@@ -3299,6 +3305,7 @@ from a review of #1696 by another model family and a comparison of the validator
 
 **What stays open: the checker.** Version 0.3.2 is not changed by this amendment. It measures the final field with the arms of
 item A already (19.6.2), and it has the rule of item G and the second half of item E. It lacks the first half of E, F and I.
+Without F it refuses a valid `support` problem with `query_support_reference_load`, which costs a certificate and no truth.
 **Because of I it can certify a false bound**: it accepts the facet row `(e + 1, f - 4)` for `(e, f)` and then reads another
 facet (#1719). Until the next version, a certificate counts only for a problem that `validate_problem` accepts. All 4,140
 stored problem files were searched on 2027-01-01: none has such a row, such a node or a shared mid-edge node.

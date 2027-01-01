@@ -42,14 +42,17 @@ below. Where this page and that code disagree, the code is the bug. Fix both in 
   zeros. That number is the index the other fields use, so the order is numeric, not the alphabetical order in which HDF5 lists names.
 - **An unknown name is refused**, attribute or item, as the contract refuses an unknown key. This holds for attributes of datasets too. A link that
   leads nowhere, or to itself, is a missing item.
-- **No text holds a zero byte.** A fixed-length string may end in zeros, which are padding. Both interpreters cut a text at its first zero, so
-  two ids could look the same.
+- **No text holds a zero byte.** A fixed-length string may end in zeros, which are padding, and a null-terminated one ends at its first zero: what
+  follows is not part of it. Both interpreters cut a text at its first zero, so two ids could look the same.
 - **Every value is stored.** A dataset is contiguous (what `create_dataset(name, data=values)` writes) or compact, without external files, and
-  HDF5 stores exactly as many bytes for it as its shape needs. That excludes chunks, filters, virtual datasets and a dataset that was never
-  written. A reader checks this after type and shape and before it reads, so the memory for a dataset is never more than the bytes stored for it.
-  The writer writes all of it, zeros included: HDF5 reserves a contiguous dataset at the first write, so a reader cannot see rows that were left
-  out. Only the hash shows them.
-- **Links are followed**, soft, hard and into other HDF5 files. A dataset that several links lead to is read once for each of them.
+  HDF5 stores exactly as many bytes for it as its shape needs. That excludes chunks, filters, virtual datasets and a dataset without storage.
+  A reader checks this after type and shape and before it reads, so the array it reads is never larger than the bytes stored for it. (HDF5's own
+  description of a dataset, and lists that a reader makes from an array, can take more.) The rows of the arrays of `MESH` and `LOADS` are compared
+  with each other after all seven were read.
+- **The writer writes every value, zeros included.** HDF5 reserves a contiguous dataset at the first write, or at creation if it is asked to, and a
+  compact one at creation. So a reader cannot see values that nobody wrote. Only the hash shows them.
+- **Links are followed**, soft, hard and into other HDF5 files. An object that several links lead to is read once for each of them, so the memory of
+  a reader is bounded by the size of the file only when nothing is linked twice.
 
 ## 2. The problem, `<stem>.la.h5`
 
@@ -61,7 +64,7 @@ below. Where this page and that code disagree, the code is the bug. Fix both in 
 | `FORMAT_VERSION` | int32 | none: the version of this page, 1 |
 | `RECORD_VERSION` | int32 | `format_version`, 0 |
 | `NAME` | string | `name` |
-| `RECORD_ARRAYS` | string | `arrays`, the NPZ name of the record. It is part of the hash, so it is kept. The converter refuses a name that leads to another folder |
+| `RECORD_ARRAYS` | string | `arrays`, the NPZ name of the record. It is part of the hash, so it is kept. The converter refuses, with `array_names`, a name that does not end in `.npz` or that holds a control character or one of `/ \ : * ? " < >` and the vertical bar |
 | `UNITS_LENGTH` | string | `units.length` |
 | `UNITS_FORCE` | string | `units.force` |
 | `LENGTH_SCALE` | float64 | `length_scale` |
@@ -163,8 +166,9 @@ tolerance, below about 1e-6 of it for `TOL_GEOM_VOLUME`. The codes of the file i
 | `h5_index` | the children of an indexed group are not `0` to `n-1`, or a set index is out of range |
 | `hash_mismatch` | the rebuilt hash is not `PROBLEM_SHA256` |
 
-These codes are for a sound HDF5 file with wrong contents. A file with damaged bytes can end the whole process inside the HDF5 library (1.14.0), before a
-reader sees anything wrong.
+These codes are for a sound HDF5 file with wrong contents. A file with damaged bytes, a type nested thousands deep or a filter on a group can end the
+whole process inside the HDF5 library, before a reader sees anything wrong. An object that HDF5 itself cannot list or open, for instance an
+attribute of 2^61 numbers, is refused, but the two readers may name another code for it.
 
 ## 3. The program, `<stem>.<query>.<formulation-id>.program.h5`
 
@@ -201,5 +205,5 @@ max_j |c_j - c'_j|    <=  2^-40 max_j |c_j|
 
 with an entry that is not stored counted as zero. `2^-40` is about `9e-13`. It was set on 2027-01-01, before the engine exported anything, and it
 leaves room only for the rounding of the same formulas in another order. A row that misses it is a finding to explain, not a reason to
-widen it. One explanation is known beforehand: rounding grows with the shape number of an element (contract §17.1), and by the engine author's
+widen it. One explanation is known beforehand: rounding grows with the shape number of an element (contract §19.6, common notation), and by the engine author's
 estimate two correct writers can miss the limit above a shape number of about 130. The elements of the P0 meshes stay below 60.

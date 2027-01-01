@@ -225,6 +225,12 @@ def test_geometry_refuses_curved_inverted_and_reserved_input():
     with pytest.raises(contract.ContractError) as error:
         lr.Geometry(problem, flipped)
     assert error.value.code == "element_orientation"
+    alias = {key: value.copy() for key, value in arrays.items()}
+    row = int(np.nonzero(alias["facets"][:, 0] < len(alias["tets"]) - 1)[0][-1])
+    alias["facets"][row] += (1, -4)  # the same number 4 e + f
+    with pytest.raises(contract.ContractError) as error:
+        lr.Geometry(problem, alias)
+    assert error.value.code == "facets_mismatch"
     for path, value, code in (
         (("regions", 0, "criterion"), "tresca", "criterion_reserved"),
         (("footings", 0, "interface_law"), "coulomb", "interface_law_reserved"),

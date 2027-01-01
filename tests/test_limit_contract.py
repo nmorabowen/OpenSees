@@ -878,13 +878,14 @@ def _validate_query(query, doc, arrays):
 
 def validate_problem(doc, arrays):
     require(doc.get("format") == FORMAT_PROBLEM, "format", repr(doc.get("format")))
-    require(doc.get("format_version") == FORMAT_VERSION, "format_version")
+    version = doc.get("format_version")
+    require(version == FORMAT_VERSION and not isinstance(version, bool), "format_version")
     _keys(doc, {
         "format", "format_version", "arrays", "name", "units", "conventions", "domain", "length_scale",
         "regions", "boundary_sets", "footings", "queries", "problem_sha256",
     })
     require(doc["conventions"] == CONVENTIONS, "conventions")
-    require(set(doc["units"]) == {"length", "force"}, "units")
+    require(isinstance(doc["units"], dict) and set(doc["units"]) == {"length", "force"}, "units")
     _finite_number(doc["length_scale"], "length_scale")
     require(doc["length_scale"] > 0.0, "length_scale")
 
@@ -941,8 +942,9 @@ def validate_problem(doc, arrays):
     _keys(domain, {"target", "truncation_sets", "symmetry_sets", "ground", "exterior_load_free"})
     require(domain["target"] in ("box", "halfspace"), "domain_target", repr(domain["target"]))
     require(isinstance(domain["exterior_load_free"], bool), "domain_target")
-    require(set(domain["truncation_sets"]) <= set(names), "domain_truncation", "unknown set")
-    require(set(domain["symmetry_sets"]) <= set(names), "domain_symmetry", "unknown set")
+    for key, code in (("truncation_sets", "domain_truncation"), ("symmetry_sets", "domain_symmetry")):
+        require(isinstance(domain[key], list), code, "not a list")
+        require(set(domain[key]) <= set(names), code, "unknown set")
     kind_of = {item["name"]: item["kind"] for item in sets}
     require(all(kind_of[name] == "symmetry" for name in domain["symmetry_sets"]), "domain_symmetry", "not a symmetry set")
     if domain["target"] == "box":

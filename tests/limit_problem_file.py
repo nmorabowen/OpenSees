@@ -8,6 +8,7 @@ converts both ways between these files and the version-0 records of ``tests/limi
     python tests/limit_problem_file.py program   <stem>.program.h5   [<out folder>]
 """
 
+import contextlib
 import json
 import math
 import sys
@@ -34,6 +35,16 @@ PROGRAM_ARRAYS = {"A_INDPTR": "A_indptr", "A_INDICES": "A_indices", "A_DATA": "A
 
 
 # --- small readers: exact dtypes, no silent cast ---------------------------------------------------------------------
+
+@contextlib.contextmanager
+def _open(path):
+    """The file, for reading. What HDF5 itself cannot list or open inside it is refused; a missing file stays an OSError."""
+    with h5py.File(path, "r") as root:
+        try:
+            yield root
+        except (KeyError, OSError, RuntimeError) as error:
+            fail("h5_unknown", f"HDF5: {error}")
+
 
 def _names(node, allowed_attrs, allowed_items):
     for name in node.attrs:
@@ -136,7 +147,10 @@ def _check_texts(doc):
 
 def write_problem(path, doc, arrays):
     """Write a valid version-0 problem record as ``.la.h5``."""
-    contract.validate_problem(doc, arrays)
+    try:
+        contract.validate_problem(doc, arrays)
+    except UnicodeEncodeError as error:  # half of a surrogate pair, which JSON can hold and UTF-8 cannot
+        fail("h5_dtype", str(error))
     _check_texts(doc)
     n_f = len(doc["footings"])
     set_index = {item["name"]: i for i, item in enumerate(doc["boundary_sets"])}
@@ -229,7 +243,7 @@ def _read_query(group, n_f):
 
 def read_problem(path, validate=True):
     """Read ``.la.h5`` back into the record it stands for: ``(doc, arrays)``, with the record's own hash."""
-    with h5py.File(path, "r") as root:
+    with _open(path) as root:
         require(_text(root, "FORMAT") == FILE_FORMAT, "h5_format", _text(root, "FORMAT"))
         require(_numbers(root, "FORMAT_VERSION", "<i4") == FILE_VERSION, "h5_version")
         require(_numbers(root, "RECORD_VERSION", "<i4") == contract.FORMAT_VERSION, "format_version")
@@ -323,7 +337,7 @@ def write_program(path, doc, arrays):
 
 def read_program(path):
     """Read ``.program.h5`` into the version-0 program record of interface 15.4: ``(doc, arrays)``, not yet validated."""
-    with h5py.File(path, "r") as root:
+    with _open(path) as root:
         require(_text(root, "FORMAT") == PROGRAM_FILE_FORMAT, "h5_format", _text(root, "FORMAT"))
         require(_numbers(root, "FORMAT_VERSION", "<i4") == FILE_VERSION, "h5_version")
         require(_numbers(root, "RECORD_VERSION", "<i4") == contract.FORMAT_VERSION, "format_version")
@@ -345,7 +359,7 @@ def read_program(path):
 def write_record(folder, stem, doc, arrays):
     """Write ``<stem>.json`` and the NPZ it names in ``folder``. The name comes from the file, so it may not lead elsewhere."""
     folder, name = Path(folder), doc["arrays"]
-    require(name.endswith(".npz") and not set(name) & set('/\\:*?"<>|'), "array_names", repr(name))
+    require(name.endswith(".npz") and not set(name) & set('/\\:*?"<>|') and min(name) >= " ", "array_names", repr(name))
     np.savez(folder / doc["arrays"], **arrays)
     target = folder / f"{stem}.json"
     target.write_text(json.dumps(doc, indent=1, allow_nan=False) + "\n", encoding="utf-8")
