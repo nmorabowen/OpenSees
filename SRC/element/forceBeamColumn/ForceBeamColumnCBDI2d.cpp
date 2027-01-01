@@ -76,6 +76,7 @@ Journal of Structural Engineering, Approved for publication, February 2007.
 #include <ElementResponse.h>
 #include <CompositeResponse.h>
 #include <ElementalLoad.h>
+#include <LadrunoBeamLoadSensitivity.h>   // Ladruno #1695
 
 #include <elementAPI.h>
 
@@ -613,6 +614,26 @@ ForceBeamColumnCBDI2d::computeReactions(double *p0)
       p0[1] -= V;
       p0[2] -= V;
     }
+    else if (type == LOAD_TAG_Beam2dPartialUniformLoad) {   // Ladruno #1695: as in ForceBeamColumn2d
+      double waa = data(2)*loadFactor;  // Axial
+      double wab = data(3)*loadFactor;  // Axial
+      double wya = data(0)*loadFactor;  // Transverse
+      double wyb = data(1)*loadFactor;  // Transverse
+      double a = data(4)*L;
+      double b = data(5)*L;
+      if (b <= a || a < 0.0 || b > L)
+	continue;
+
+      p0[0] -= 0.5*(waa+wab)*(b-a);
+      double Fy = wya*(b-a);
+      double c = a + 0.5*(b-a);
+      p0[1] -= Fy*(1-c/L);
+      p0[2] -= Fy*c/L;
+      Fy = 0.5*(wyb-wya)*(b-a);
+      c = a + 2.0/3.0*(b-a);
+      p0[1] -= Fy*(1-c/L);
+      p0[2] -= Fy*c/L;
+    }
     else if (type == LOAD_TAG_Beam2dPointLoad) {
       double P = data(0)*loadFactor;
       double N = data(1)*loadFactor;
@@ -661,6 +682,9 @@ ForceBeamColumnCBDI2d::computeReactionSensitivity(double *dp0dh, int gradNumber)
       double dVdh = 0.5*(wy*dLdh + dwydh*L);
       dp0dh[1] -= dVdh;
       dp0dh[2] -= dVdh;
+    }
+    else if (type == LOAD_TAG_Beam2dPartialUniformLoad) {   // Ladruno #1695
+      LadrunoPartialLoadSensitivity(*eleLoads[i], loadFactor, gradNumber, L, dLdh).addReactions(dp0dh);
     }
     else if (type == LOAD_TAG_Beam2dPointLoad) {
       double P = data(0)*loadFactor;
@@ -740,6 +764,15 @@ ForceBeamColumnCBDI2d::update()
 
   // update the transformation
   crdTransf->update();
+
+  // Ladruno #1695: Domain::recvSelf() comes here before the pattern has applied the restored loads again
+  if (restoredWithLoad) {
+    restoredWithLoad = false;
+    if (crdTransf->getBasicIncrDeltaDisp().Norm() <= DBL_EPSILON) {
+      initialFlag = 1;
+      return 0;
+    }
+  }
        
   // get basic displacements and increments
   const Vector &v = crdTransf->getBasicTrialDisp();    
@@ -818,6 +851,15 @@ ForceBeamColumnCBDI2d::update()
     const Vector &s = sections[i]->getStressResultant();
     for (int j = 0; j < order; j++)
       stilde(orderi+j) = s(j);
+  }
+
+  // Ladruno #1695: section forces of the member loads, in the order of stilde
+  Vector sLoad(order*numSections);
+  if (numEleLoads > 0) {
+    for (int i = 0; i < numSections; i++) {
+      Vector sp(&sLoad(order*i), order);
+      this->computeSectionForces(sp, i);
+    }
   }
 
   // get CBDI influence matrix
@@ -917,6 +959,8 @@ ForceBeamColumnCBDI2d::update()
         index++;
       }
     }
+    if (numEleLoads > 0)
+      dstilde += sLoad;   // Ladruno #1695
     
     kEtilde.Zero();
     for (int i = 0; i < numSections; i++) {
@@ -990,6 +1034,8 @@ ForceBeamColumnCBDI2d::update()
 	  dstilde(index) = -wp(i)*SeTrial(0) - oneOverL*(SeTrial(1)+SeTrial(2));
 
 	dstilde(index) -= SsrSubdivide[i](j);
+	if (numEleLoads > 0)
+	  dstilde(index) += sLoad(index);   // Ladruno #1695
 
         index++;
       }
@@ -1060,6 +1106,8 @@ ForceBeamColumnCBDI2d::update()
         index++;
       }
     }
+    if (numEleLoads > 0)
+      stilde += sLoad;   // Ladruno #1695
 
     Matrix dwidq(2*numSections,NEBD);
     this->computedwdq(dwidq, SeTrial, w, wp, ls, lsg, lskp, lsgp);
@@ -1300,7 +1348,7 @@ ForceBeamColumnCBDI2d::addLoad(ElementalLoad *theLoad, double loadFactor)
 }
 
 void
-ForceBeamColumnCBDI2d::computeSectionForces(Vector &sp, int isec)
+ForceBeamColumnCBDI2d::computeSectionForces(Vector &sp, int isec)   // sp comes in as 0
 {
   int type;
 
@@ -1333,6 +1381,61 @@ ForceBeamColumnCBDI2d::computeSectionForces(Vector &sp, int isec)
 	  break;
 	case SECTION_RESPONSE_VY:
 	  sp(ii) += wy*(x-0.5*L);
+	  break;
+	default:
+	  break;
+	}
+      }
+    }
+    else if (type == LOAD_TAG_Beam2dPartialUniformLoad) {   // Ladruno #1695: as in ForceBeamColumn2d
+      double waa = data(2)*loadFactor;  // Axial
+      double wab = data(3)*loadFactor;  // Axial
+      double wya = data(0)*loadFactor;  // Transverse
+      double wyb = data(1)*loadFactor;  // Transverse
+      double a = data(4)*L;
+      double b = data(5)*L;
+      if (b <= a || a < 0.0 || b > L)
+	continue;
+
+      double Fa = 0.5*(waa+wab)*(b-a);
+      double Fy = wya*(b-a);
+      double c = a + 0.5*(b-a);
+      double VI = Fy*(1-c/L);
+      double VJ = Fy*c/L;
+      Fy = 0.5*(wyb-wya)*(b-a);
+      c = a + 2.0/3.0*(b-a);
+      VI += Fy*(1-c/L);
+      VJ += Fy*c/L;
+
+      double N, M, V;
+      if (x <= a) {
+	N = Fa;
+	M = -VI*x;
+	V = -VI;
+      }
+      else if (x >= b) {
+	N = 0.0;
+	M = VJ*(x-L);
+	V = VJ;
+      }
+      else {
+	double s = x-a;
+	double dwy = (wyb-wya)/(b-a);
+	N = Fa - waa*s - 0.5*(wab-waa)/(b-a)*s*s;
+	M = -VI*x + 0.5*wya*s*s + dwy*s*s*s/6.0;
+	V = -VI + wya*s + 0.5*dwy*s*s;
+      }
+
+      for (int ii = 0; ii < order; ii++) {
+	switch(code(ii)) {
+	case SECTION_RESPONSE_P:
+	  sp(ii) += N;
+	  break;
+	case SECTION_RESPONSE_MZ:
+	  sp(ii) += M;
+	  break;
+	case SECTION_RESPONSE_VY:
+	  sp(ii) += V;
 	  break;
 	default:
 	  break;
@@ -1389,6 +1492,11 @@ ForceBeamColumnCBDI2d::computeSectionForces(Vector &sp, int isec)
     }
   }
   
+  // Ladruno #1695: the terms above have V = dM/dx. In this element V = -dM/dx, see b in update().
+  for (int ii = 0; ii < order; ii++)
+    if (code(ii) == SECTION_RESPONSE_VY)
+      sp(ii) = -sp(ii);
+
   // Don't think we need to do this anymore -- MHS
   //this->update(); // quick fix -- MHS
 }
@@ -1447,6 +1555,9 @@ ForceBeamColumnCBDI2d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 	  break;
 	}
       }
+    }
+    else if (type == LOAD_TAG_Beam2dPartialUniformLoad) {   // Ladruno #1695
+      LadrunoPartialLoadSensitivity(*eleLoads[i], loadFactor, gradNumber, L, dLdh).addSectionForces(dspdh, code, x, dxdh);
     }
     else if (type == LOAD_TAG_Beam2dPointLoad) {
       double P = data(0)*loadFactor;
@@ -1509,6 +1620,11 @@ ForceBeamColumnCBDI2d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 	this->getTag() << endln;
     }
   }
+
+  // Ladruno #1695: the terms above have V = dM/dx. In this element V = -dM/dx, see b in update().
+  for (int ii = 0; ii < order; ii++)
+    if (code(ii) == SECTION_RESPONSE_VY)
+      dspdh(ii) = -dspdh(ii);
 }
 
 int 
@@ -1600,6 +1716,7 @@ ForceBeamColumnCBDI2d::sendSelf(int commitTag, Channel &theChannel)
       beamIntegr->setDbTag(beamIntegrDbTag);
   }
   idData(9) = beamIntegrDbTag;
+  idData(10) = numEleLoads > 0 ? 1 : 0;   // Ladruno #1695
 
   if (theChannel.sendID(dbTag, commitTag, idData) < 0) {
     opserr << "ForceBeamColumnCBDI2d::sendSelf() - failed to send ID data\n";
@@ -1728,6 +1845,7 @@ ForceBeamColumnCBDI2d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBr
 
   int beamIntegrClassTag = idData(8);
   int beamIntegrDbTag = idData(9);
+  restoredWithLoad = idData(10) != 0;   // Ladruno #1695
 
   // create a new crdTransf object if one needed
   if (crdTransf == 0 || crdTransf->getClassTag() != crdTransfClassTag) {
@@ -2106,7 +2224,7 @@ ForceBeamColumnCBDI2d::getInitialDeformations(Vector &v0)
 	v0(1) += xL1*dei; v0(2) += xL*dei;
 	break;
       case SECTION_RESPONSE_VY:
-	tmp = oneOverL*dei;
+	tmp = -oneOverL*dei;   // Ladruno #1695: V = -dM/dx
 	v0(1) += tmp; v0(2) += tmp; 
 	break;
       default:
@@ -2250,7 +2368,12 @@ ForceBeamColumnCBDI2d::computedwdh(double dwidh[], int gradNumber,
   for (int i = 0; i < numSections; i++) {
 
     const Matrix &fs = sections[i]->getSectionFlexibility();
-    const Vector &dsdh = sections[i]->getStressResultantSensitivity(gradNumber,true);
+    Vector dsdh(sections[i]->getStressResultantSensitivity(gradNumber,true));
+    if (numEleLoads > 0) {   // Ladruno #1695: the load bends the member too
+      Vector dspdh(dsdh.Size());
+      this->computeSectionForceSensitivity(dspdh, i, gradNumber);
+      dsdh -= dspdh;
+    }
     Fksdsdh(i) = 0.0;
     Fgsdsdh(i) = 0.0;
 
@@ -3637,6 +3760,20 @@ ForceBeamColumnCBDI2d::getMassSensitivity(int gradNumber)
 {
   theMatrix.Zero();
   return theMatrix;
+}
+
+int
+ForceBeamColumnCBDI2d::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)   // Ladruno #1695
+{
+  // not with shear in w(x): computedqdh() divides the shear term of the axial force by L once too often, with and
+  // without a member load
+  if (theLoad != 0 && CSBDI && numSections > 0) {
+    const ID &code = sections[0]->getType();
+    for (int i = 0; i < code.Size(); i++)
+      if (code(i) == SECTION_RESPONSE_VY)
+	return -1;
+  }
+  return ladrunoForceBeamLoadSensitivity(theLoad, true);
 }
 
 const Vector&
