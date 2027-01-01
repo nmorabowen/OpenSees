@@ -292,9 +292,17 @@ struct Grid {
   // engine index of a node, -ghost <= i <= n + ghost per axis; any i on a tied axis (#1669)
   long extId(const int ijk[3]) const
   {
-    const long a = wrap(0, ijk[0]) + ghost, b = wrap(1, ijk[1]) + ghost;
+    if (tied != 0u) {                       // one test for a grid without a tie: the explicit loops call this per node
+      const int w[3] = {wrap(0, ijk[0]), wrap(1, ijk[1]), ndm == 2 ? 0 : wrap(2, ijk[2])};
+      return boxId(w);
+    }
+    return boxId(ijk);
+  }
+  long boxId(const int ijk[3]) const
+  {
+    const long a = ijk[0] + ghost, b = ijk[1] + ghost;
     if (ndm == 2) return a + (long)extCount(0) * b;
-    const long c = wrap(2, ijk[2]) + ghost;
+    const long c = ijk[2] + ghost;
     return a + (long)extCount(0) * (b + (long)extCount(1) * c);
   }
   void extIJK(long id, int ijk[3]) const
