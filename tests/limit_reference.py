@@ -374,6 +374,15 @@ class Geometry:
         out[self.tets.reshape(-1)] = self.xn.reshape(-1, 3)
         return out
 
+    def arms(self, x_ref):
+        """``x_a - x_ref`` at the ten nodes of every element, shape (E, 10, 3). Interface 6, amendment 7: at a mid-edge node
+        the mean of its two vertex arms. ``midpoint - x_ref`` loses digits when the body lies far from the origin."""
+        out = np.empty((self.E, 10, 3))
+        out[:, :4] = self.xv - np.asarray(x_ref, dtype=float)
+        for q, (a, b) in enumerate(EDGES):
+            out[:, 4 + q] = 0.5 * (out[:, a] + out[:, b])
+        return out
+
 
 # ---------------------------------------------------------------------------------------------------
 # Operators shared by the bounds
@@ -728,12 +737,6 @@ def _assemble_upper(geo, query, broken):
             return vel(node[0], node[1])
         return 3 * node + np.arange(3)
 
-    def coords_of(node):
-        if broken:
-            return geo.xn[node[0], node[1]]
-        return xg[node]
-
-    xg = None if broken else geo.global_node_coordinates()
     for node in fixed:
         t.add(row + np.arange(3), cols_of(node), 1.0)
         rhs.append(np.zeros(3))
@@ -753,9 +756,12 @@ def _assemble_upper(geo, query, broken):
         for index, item in enumerate(geo.sets):
             if item["kind"] == "footing" and int(item["footing"]) == fi:
                 members |= set(nodes_of(index))
-        x_ref = np.asarray(problem["footings"][fi]["x_ref"], dtype=float)
+        arms = geo.arms(problem["footings"][fi]["x_ref"])
+        if not broken:  # one arm per global node; its elements agree, because each one reads the same two vertices
+            by_element, arms = arms, np.zeros((geo.N, 3))
+            arms[geo.tets.reshape(-1)] = by_element.reshape(-1, 3)
         for node in sorted(members):
-            r = coords_of(node) - x_ref
+            r = arms[node]
             rr = row + np.arange(3)
             t.add(rr, cols_of(node), 1.0)
             t.add(rr, V_off + 6 * fi + np.arange(3), -1.0)

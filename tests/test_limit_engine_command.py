@@ -1,7 +1,7 @@
 """The `limitAnalysis` command (WP-237f part 1): what it refuses, what it keeps, and the same file from both interpreters.
 
-The malformed files are those of ladruno_limit_bad_files.py. Each one is refused with the code the contract gives it, which
-tests/limit_problem_file.py must agree on, except where that reader and the layout page are known to differ.
+The malformed files are those of ladruno_limit_bad_files.py. The engine and tests/limit_problem_file.py refuse each one with the
+same code, the one that the contract or the layout page gives it.
 """
 
 import os
@@ -42,10 +42,9 @@ def no_problem_left():
 @pytest.mark.parametrize("item", bad_files.refused(), ids=lambda item: item.name)
 def test_a_malformed_file_is_refused_by_its_code(item, tmp_path):
     path = item.write(tmp_path)
-    if item.python == item.code:
-        with pytest.raises(contract.ContractError) as error:
-            files.read_problem(path)
-        assert error.value.code == item.code
+    with pytest.raises(contract.ContractError) as error:
+        files.read_problem(path)
+    assert error.value.code == item.code
     message, code = refusal("problem", "-file", str(path))
     assert code == item.code, message
 

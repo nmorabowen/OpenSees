@@ -8,6 +8,7 @@ import h5py
 import numpy as np
 import pytest
 
+import ladruno_limit_bad_files as bad_files
 import limit_problem_file as files
 import test_limit_contract as contract
 from test_limit_contract import ContractError
@@ -151,6 +152,17 @@ def test_a_malformed_file_is_refused_by_its_code(code, edit, tmp_path):
     with pytest.raises(ContractError) as error:
         files.read_problem(path)
     assert error.value.code == code
+
+
+@pytest.mark.parametrize("item", bad_files.refused() + bad_files.accepted(), ids=lambda item: item.name)
+def test_the_reader_answers_the_engines_odd_files_as_the_page_says(item, tmp_path):
+    path = item.write(tmp_path)
+    if item.code is None:
+        files.read_problem(path)
+        return
+    with pytest.raises(ContractError) as error:
+        files.read_problem(path)
+    assert error.value.code == item.code, str(error.value)
 
 
 def test_every_code_of_the_layout_has_a_case():

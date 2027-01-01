@@ -689,8 +689,8 @@ can carry with dead loads fixed. `K_F` is convex, since it is the linear image o
 
 **Rotation scaling.** With a declared length `ell > 0`, reported coordinates are `F_hat = (Fxyz, Mxyz / ell)` and
 `q_hat = (u, ell w)`, where `u` is footing velocity and `w` angular velocity. Then `F_hat . q_hat = F . u + M . w`, so power is
-preserved. A support direction is given in these coordinates, and changing `ell` changes what "direction" means but not the
-set `K_F`.
+preserved. A support direction is reported in these coordinates, and changing `ell` changes what "direction" means but not the
+set `K_F`. The `direction` that a problem file stores is `(u, w)` itself, without `ell` (contract §7).
 
 | Query | Lower | Upper |
 |---|---|---|
@@ -1260,6 +1260,8 @@ This records the method of the table in §10.1. It is not a reference implementa
 - **2026-12-28, checker 0.3.2 instead of a compiled checker**, then 237f; 0.4.0 waits until a problem needs it (§19.2).
 
 - **2027-01-01, the engine starts.** Two pull requests, the first without a solver; O3, O4, O8 and O9 decided (§19.2). The layout of `.la.h5` is fixed (§5.1).
+- **2027-01-01, contract amendment 7.** The engine's author reported where the contract was open or loose. The text is settled, the reference forms
+  the arm of a mid-edge footing node from its vertices, and no value, limit or record changes.
 
 ## Implementation log
 
