@@ -2595,6 +2595,7 @@ features:
     pytest: tests/test_ladrunoAEM_2d.py
     tests:
       - tests/test_ladrunoAEM_2d.py
+      - tests/test_ladruno_aem_crushed_branch.py
       - tests/test_ladruno_aem_minor4.py
       - tests/test_ladruno_aem_stage1_s1.py
     tcl: WAIVED(Python-first Domain-native AEM interface; Tcl dispatch wired via OpenSeesElementCommands)
@@ -2628,6 +2629,7 @@ features:
     pytest: tests/test_ladrunoAEM_3d.py
     tests:
       - tests/test_ladrunoAEM_3d.py
+      - tests/test_ladruno_aem_crushed_branch.py
       - tests/test_ladruno_aem_minor4.py
       - tests/test_ladruno_aem_stage1_s1.py
     tcl: WAIVED(Python-first Domain-native AEM interface; Tcl dispatch wired via OpenSeesElementCommands)

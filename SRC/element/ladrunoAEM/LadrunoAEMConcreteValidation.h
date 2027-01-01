@@ -339,36 +339,45 @@ inline bool checkCompaction(
         }
         return false;
     };
+    auto failOss = [&](auto&& writeMsg) -> bool {
+        if (reasonOut != nullptr) {
+            std::ostringstream oss;
+            oss.precision(12);
+            writeMsg(oss);
+            *reasonOut = oss.str();
+        }
+        return false;
+    };
     if (!isConcrete) {
         return fail("-compactEps and -compactRatio require -concrete");
     }
     if (!std::isfinite(eps_cu) || !(eps_cu > 0.0)) {
-        std::ostringstream oss;
-        oss << "invalid concrete epsCu=" << eps_cu << " for compaction options";
-        return fail(oss.str());
+        return failOss([&](std::ostringstream& oss) {
+            oss << "invalid concrete epsCu=" << eps_cu << " for compaction options";
+        });
     }
     if (!std::isfinite(compact_ratio) || !(compact_ratio > 0.0) || !(compact_ratio <= 1.0)) {
-        std::ostringstream oss;
-        oss << "invalid -compactRatio=" << compact_ratio << " (must be finite and in (0, 1])";
-        return fail(oss.str());
+        return failOss([&](std::ostringstream& oss) {
+            oss << "invalid -compactRatio=" << compact_ratio << " (must be finite and in (0, 1])";
+        });
     }
     if (!std::isfinite(compact_eps) || compact_eps < 0.0) {
-        std::ostringstream oss;
-        oss << "invalid -compactEps=" << compact_eps << " (must be finite and in [2.5*epsCu, 1))";
-        return fail(oss.str());
+        return failOss([&](std::ostringstream& oss) {
+            oss << "invalid -compactEps=" << compact_eps << " (must be finite and in [2.5*epsCu, 1))";
+        });
     }
     if (compact_eps > 0.0) {
         const double eL = 2.5 * eps_cu;
         if (compact_eps < eL * (1.0 - 1.0e-12)) {
-            std::ostringstream oss;
-            oss << "invalid -compactEps=" << compact_eps
-                << " (must be >= 2.5*epsCu=" << eL << ")";
-            return fail(oss.str());
+            return failOss([&](std::ostringstream& oss) {
+                oss << "invalid -compactEps=" << compact_eps
+                    << " (must be >= 2.5*epsCu=" << eL << ")";
+            });
         }
         if (compact_eps >= 1.0) {
-            std::ostringstream oss;
-            oss << "invalid -compactEps=" << compact_eps << " (must be < 1)";
-            return fail(oss.str());
+            return failOss([&](std::ostringstream& oss) {
+                oss << "invalid -compactEps=" << compact_eps << " (must be < 1)";
+            });
         }
         if (std::fabs(compact_eps - eL) <= 1.0e-12 * eL) {
             compact_eps = 0.0;
