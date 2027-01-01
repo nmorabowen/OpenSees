@@ -2,6 +2,7 @@
 wp: WP-1672
 title: "With ladrunoThreads a loaded force-based member could take the load of another member"
 date: 2026-12-31
+pr: "#1686"
 status: "fixed"
 ---
 ### With `ladrunoThreads` above 1 a loaded `forceBeamColumn` takes the load of another member (#1672)
