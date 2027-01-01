@@ -43,7 +43,8 @@
 #include <set>
 #include <cstring>  // Ladruno WP-187: strcmp (flag parse)
 #include <cctype>   // Ladruno WP-187: isalpha (flag parse)
-#include <cmath>    // Ladruno #1647: std::isfinite
+#include <unordered_map>   // Ladruno #1647
+#include <unordered_set>   // Ladruno #1647
 #include <algorithm>
 #include <vector>
 #include <Message.h>
@@ -60,6 +61,9 @@
 
 #include <Element.h>
 #include <ElementIter.h>
+#include <MP_Constraint.h>        // Ladruno #1647
+#include <MP_ConstraintIter.h>    // Ladruno #1647
+#include <LadrunoThreads.h>       // Ladruno #1647: ladruno_parallelRanks
 #include <DRMHigherOrderNode.h>   // Ladruno (ADR-88)
 
 
@@ -657,22 +661,62 @@ void H5DRMLoadPattern::do_intitialization()
     // node of a layer element may have no station within `distance_tolerance`. Such a node takes the
     // motion and the side (boundary or exterior) of its nearest station.
     //
-    // The first rule gave this to every node within 10 length units of a station, so elements that are
-    // no part of the box were loaded: a footing above its edge, for example. The rule now looks at the
-    // element, in the frame of the box. An element with unmatched corner nodes takes part only if
-    //   (1) it reaches into the box of the stations. What stands on the free surface, hangs above it or
-    //       lies beside the box only touches it or stays outside;
-    //   (2) its nodes are on both sides of the layer. Other elements get no force anyway;
-    //   (3) no node is farther from its station than the diagonal of the element plus that of one cell
-    //       of the layer. No element that meets the layer is, so this only stops strays.
-    // All lengths come from the element and from the stations, so the units do not matter, and the
-    // result does not depend on the order of the elements. A demand that the element shares a matched
-    // node would not do: a mesh of 1.5 m on stations 1 m apart has no matched node in the whole layer,
-    // and a footing on the layer has four.
-    // SECONDARY (mid-edge) nodes never take a station: they follow their parents (above).
+    // Which elements need a load? A boundary node carries the total motion, an exterior node only the
+    // scattered motion. An element with nodes of both sides acts on a jump of the whole free field unless it
+    // gets -K_be u_e0 and K_eb u_b0. That holds for EVERY element with nodes of both sides that is joined to
+    // the soil: a footing, a row of fill or a wall that stands across the layer as well, however high.
+    // With all of them loaded, a uniform translation of the free field comes out exactly for any mesh and
+    // for any choice of stations; with one left out it does not. So there is no limit on the distance.
     //
-    // toBox = T^-1 turns model axes into box axes. By cofactors, not with Matrix::Invert: that would be the
-    // first LAPACK call of an explicit run, and on Linux each later step then takes twice as long (#1684).
+    // Only a body that is not joined to the soil stays without load: nothing makes it follow the ground.
+    // A body is a set of elements that hang together by shared nodes or by MP constraints. It takes part if
+    // one of its nodes is matched to a station, or if a station lies inside one of its elements (a mesh of
+    // 1.5 m on stations 1 m apart may have no matched node in the whole layer, but soil always holds the
+    // stations). The bodies are found before any element is taken, so the order does not matter.
+    // SECONDARY (mid-edge) nodes never take a station: they follow their parents (above).
+    const double inf = std::numeric_limits<double>::infinity();
+    auto is_matched = [&](int node_tag) -> bool {
+        std::map<int, int>::iterator it = nodetag2local_pos.find(node_tag);
+        return it != nodetag2local_pos.end() && it->second < n_nodes_found;
+    };
+    // The nearest station of a node, searched once: O(number of stations)
+    struct NearestStation { int id; double dist; };
+    std::unordered_map<int, NearestStation> nearestStation;
+    auto nearest_station = [&](int node_tag) -> NearestStation {
+        std::unordered_map<int, NearestStation>::iterator it = nearestStation.find(node_tag);
+        if (it != nearestStation.end())
+            return it->second;
+        NearestStation best = {-1, inf};
+        Node* nodePtr = theDomain->getNode(node_tag);
+        if (nodePtr != 0 && nodePtr->getCrds().Size() == 3)
+        {
+            const Vector& p = nodePtr->getCrds();
+            for (int ii = 0; ii < xyz.noRows(); ++ii)
+            {
+                const double dx = p(0) - xyz(ii, 0), dy = p(1) - xyz(ii, 1), dz = p(2) - xyz(ii, 2);
+                const double d = dx * dx + dy * dy + dz * dz;
+                if (d < best.dist) { best.dist = d; best.id = ii; }
+            }
+            best.dist = sqrt(best.dist);
+        }
+        nearestStation[node_tag] = best;
+        return best;
+    };
+    auto has_both_sides = [&](const ID& nodes) -> bool {
+        bool boundary = false, exterior = false;
+        for (int i = 0; i < nodes.Size() && !(boundary && exterior); ++i)
+        {
+            if (!is_matched(nodes(i)) && nearest_station(nodes(i)).id < 0)
+                return false;   // no node with 3 coordinates
+            const int flag = is_matched(nodes(i)) ? DRM_Boundary_Flag(nodetag2local_pos[nodes(i)])
+                                                  : internal(nearest_station(nodes(i)).id);
+            (flag ? boundary : exterior) = true;
+        }
+        return boundary && exterior;
+    };
+
+    // The box of the stations in its own axes: toBox = T^-1. By cofactors, not with Matrix::Invert: that would
+    // be the first LAPACK call of an explicit run, and on Linux each later step then takes twice as long (#1684).
     double toBox[3][3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
     bool boxFrameOk = true;
     if (do_coordinate_transformation)
@@ -689,107 +733,111 @@ void H5DRMLoadPattern::do_intitialization()
             for (int j = 0; j < 3; ++j)
                 toBox[i][j] /= det;
     }
-    auto to_box = [&toBox](double x, double y, double z, double q[3]) {
+    auto extend = [&toBox](double x, double y, double z, double lo[3], double hi[3]) {
         for (int c = 0; c < 3; ++c)
-            q[c] = toBox[c][0] * x + toBox[c][1] * y + toBox[c][2] * z;
+        {
+            const double q = toBox[c][0] * x + toBox[c][1] * y + toBox[c][2] * z;
+            lo[c] = std::min(lo[c], q);
+            hi[c] = std::max(hi[c], q);
+        }
     };
-    const double inf = std::numeric_limits<double>::infinity();
     double box_lo[3] = {inf, inf, inf}, box_hi[3] = {-inf, -inf, -inf};   // all stations
     double in_lo[3] = {inf, inf, inf}, in_hi[3] = {-inf, -inf, -inf};     // stations of the inner shell
     for (int ii = 0; ii < xyz.noRows(); ++ii)
     {
-        double q[3];
-        to_box(xyz(ii, 0), xyz(ii, 1), xyz(ii, 2), q);
-        for (int c = 0; c < 3; ++c)
-        {
-            box_lo[c] = std::min(box_lo[c], q[c]);
-            box_hi[c] = std::max(box_hi[c], q[c]);
-            if (internal(ii))
-            {
-                in_lo[c] = std::min(in_lo[c], q[c]);
-                in_hi[c] = std::max(in_hi[c], q[c]);
-            }
-        }
+        extend(xyz(ii, 0), xyz(ii, 1), xyz(ii, 2), box_lo, box_hi);
+        if (internal(ii))
+            extend(xyz(ii, 0), xyz(ii, 1), xyz(ii, 2), in_lo, in_hi);
     }
-    double layerCell = 0.0;   // diagonal of one cell of the layer
+    double layerCell = 0.0;   // diagonal of one cell of the layer; infinite without an inner shell
     for (int c = 0; c < 3; ++c)
     {
         const double t = std::max(in_lo[c] - box_lo[c], box_hi[c] - in_hi[c]);
         layerCell += t * t;
     }
     layerCell = sqrt(layerCell);
-    boxFrameOk = boxFrameOk && std::isfinite(layerCell);   // false without an inner shell
-
-    // The nearest station of a node, searched once: O(number of stations)
-    struct NearestStation { int id; double dist; };
-    std::map<int, NearestStation> nearestStation;
-    auto nearest_station = [&](int node_tag) -> NearestStation {
-        std::map<int, NearestStation>::iterator it = nearestStation.find(node_tag);
-        if (it != nearestStation.end())
-            return it->second;
-        NearestStation best = {-1, inf};
-        const Vector& p = theDomain->getNode(node_tag)->getCrds();
-        for (int ii = 0; ii < xyz.noRows(); ++ii)
-        {
-            const double dx = p(0) - xyz(ii, 0), dy = p(1) - xyz(ii, 1), dz = p(2) - xyz(ii, 2);
-            const double d = dx * dx + dy * dy + dz * dz;
-            if (d < best.dist) { best.dist = d; best.id = ii; }
-        }
-        best.dist = sqrt(best.dist);
-        nearestStation[node_tag] = best;
-        return best;
-    };
-    auto is_matched = [&](int node_tag) -> bool {
-        std::map<int, int>::iterator it = nodetag2local_pos.find(node_tag);
-        return it != nodetag2local_pos.end() && it->second < n_nodes_found;
-    };
-    // Does an element with unmatched corner nodes take part? `dmax` returns its largest distance.
-    auto fallback_serves = [&](const ID& nodes, double& dmax) -> bool {
-        if (!boxFrameOk)
-            return false;
-        double lo[3] = {inf, inf, inf}, hi[3] = {-inf, -inf, -inf};
+    auto holds_a_station = [&](const ID& nodes) -> bool {
+        double lo[3] = {inf, inf, inf}, hi[3] = {-inf, -inf, -inf};       // in the axes of the box
+        double xlo[3] = {inf, inf, inf}, xhi[3] = {-inf, -inf, -inf};     // in the axes of the model
         for (int i = 0; i < nodes.Size(); ++i)
         {
             Node* nodePtr = theDomain->getNode(nodes(i));
-            if (nodePtr == 0 || nodePtr->getCrds().Size() != 3 || nodePtr->getNumberDOF() > 6)
-                return false;   // node_matching_BruteForce leaves nodes of more than 6 dof out as well
+            if (nodePtr == 0 || nodePtr->getCrds().Size() != 3)
+                return false;
             const Vector& p = nodePtr->getCrds();
-            double q[3];
-            to_box(p(0), p(1), p(2), q);
+            extend(p(0), p(1), p(2), lo, hi);
             for (int c = 0; c < 3; ++c)
             {
-                lo[c] = std::min(lo[c], q[c]);
-                hi[c] = std::max(hi[c], q[c]);
+                xlo[c] = std::min(xlo[c], p(c));
+                xhi[c] = std::max(xhi[c], p(c));
             }
         }
-        const double diagonal = sqrt((hi[0]-lo[0])*(hi[0]-lo[0]) + (hi[1]-lo[1])*(hi[1]-lo[1])
-                                     + (hi[2]-lo[2])*(hi[2]-lo[2]));
-        bool insideInnerShell = true;
+        const double size = std::min(layerCell, sqrt((hi[0]-lo[0])*(hi[0]-lo[0]) + (hi[1]-lo[1])*(hi[1]-lo[1])
+                                                     + (hi[2]-lo[2])*(hi[2]-lo[2])));
         for (int c = 0; c < 3; ++c)
         {
-            // (1) 1 % of the size of the element allows for a surface that is not quite level. An
-            // element without thickness in this direction (a shell) has to lie in the box.
-            const double extent = hi[c] - lo[c];
+            // 1 % allows for a surface that is not quite level: what lies on the box only touches it. Where the
+            // element or the box has no extent (a shell; stations in one plane or on one line), touching is enough.
             const double common = std::min(hi[c], box_hi[c]) - std::max(lo[c], box_lo[c]);
-            if (extent > 0.01 * diagonal ? common <= 0.01 * extent : common < -0.01 * diagonal)
+            const double extent = std::min(hi[c] - lo[c], box_hi[c] - box_lo[c]);
+            if (extent > 0.01 * size ? common <= 0.01 * std::min(extent, size) : common < -0.01 * size)
                 return false;
-            insideInnerShell = insideInnerShell && lo[c] >= in_lo[c] && hi[c] <= in_hi[c];
         }
-        if (insideInnerShell)
-            return false;   // the nearest stations are all of the inner shell: no search needed
-        // (2) and (3)
-        bool boundary = false, exterior = false;
-        dmax = 0.0;
-        for (int i = 0; i < nodes.Size(); ++i)
+        // A brick in the air above the low side of a slope reaches into the box, but holds no station
+        const double tol = 0.01 * sqrt((xhi[0]-xlo[0])*(xhi[0]-xlo[0]) + (xhi[1]-xlo[1])*(xhi[1]-xlo[1])
+                                       + (xhi[2]-xlo[2])*(xhi[2]-xlo[2]));
+        for (int ii = 0; ii < xyz.noRows(); ++ii)
         {
-            const NearestStation near_i = nearest_station(nodes(i));
-            if (near_i.id < 0 || near_i.dist > diagonal + layerCell)
-                return false;
-            dmax = std::max(dmax, near_i.dist);
-            if (internal(near_i.id)) boundary = true; else exterior = true;
+            bool inside = true;
+            for (int c = 0; c < 3 && inside; ++c)
+                inside = xyz(ii, c) > xlo[c] - tol && xyz(ii, c) < xhi[c] + tol;
+            if (inside)
+                return true;
         }
-        return boundary && exterior;
+        return false;
     };
+
+    // The bodies: each node points to another node of its body, the root to itself
+    std::unordered_map<int, int> bodyOf;
+    auto body = [&bodyOf](int n) -> int {
+        bodyOf.insert(std::make_pair(n, n));
+        while (bodyOf[n] != n)
+        {
+            bodyOf[n] = bodyOf[bodyOf[n]];
+            n = bodyOf[n];
+        }
+        return n;
+    };
+    Element* joinPtr = 0;
+    ElementIter& joinIter = theDomain->getElements();
+    while ((joinPtr = joinIter()) != 0)
+    {
+        const ID& nodes = joinPtr->getExternalNodes();
+        for (int i = 1; i < nodes.Size(); ++i)
+            bodyOf[body(nodes(i))] = body(nodes(0));
+    }
+    MP_Constraint* mpPtr = 0;
+    MP_ConstraintIter& mpIter = theDomain->getMPs();
+    while ((mpPtr = mpIter()) != 0)
+        bodyOf[body(mpPtr->getNodeConstrained())] = body(mpPtr->getNodeRetained());
+
+    std::unordered_set<int> bodiesOfTheLayer;
+    for (int i = 0; i < n_nodes_found; ++i)
+        bodiesOfTheLayer.insert(body(DRM_Nodes(i)));
+    ElementIter& holdIter = theDomain->getElements();
+    while (boxFrameOk && (joinPtr = holdIter()) != 0)
+    {
+        const ID& nodes = joinPtr->getExternalNodes();
+        if (nodes.Size() > 0 && bodiesOfTheLayer.count(body(nodes(0))) == 0 && holds_a_station(nodes))
+            bodiesOfTheLayer.insert(body(nodes(0)));
+    }
+
+    // In a partitioned model the element that joins a body to the layer may be in another process, and this
+    // process cannot know. A load too few spoils the motion of the whole model, a load too many only that of
+    // a loose body, so there the body gets its load; the message is the same. The number of processes comes from
+    // ladruno_parallelRanks(): this file is compiled once for all programs, without the MPI defines.
+    const int n_processes = std::max(1, ladruno_parallelRanks());
+    int n_both_sides = 0, n_not_joined = 0, tag_not_joined = 0, n_wrong_dof = 0, tag_wrong_dof = 0;
     int n_fallback_elements = 0;
     double fallback_dmax = 0.0;
     int next_local_pos = n_nodes_found;
@@ -803,23 +851,44 @@ void H5DRMLoadPattern::do_intitialization()
         const ID& element_nodelist = element_ptr->getExternalNodes();
         int nnodes = element_nodelist.Size();
         DRMHigherOrderNode* higherOrder = dynamic_cast<DRMHigherOrderNode*>(element_ptr);
-        // Ladruno #1647: corner nodes without a station: the element takes part as a whole or not at all
-        bool usesFallback = false;
-        for (int nodenum = 0; nodenum < nnodes && !usesFallback; ++nodenum)
+        // Ladruno #1647: an element takes part as a whole or not at all
+        bool usesFallback = false, only3dof = true;
+        for (int nodenum = 0; nodenum < nnodes; ++nodenum)
         {
             std::vector<int> primaryLocal;
             std::vector<double> weights;
             if (!is_matched(element_nodelist(nodenum)) &&
                 !(higherOrder != 0 && higherOrder->getDRMInterpolation(nodenum, primaryLocal, weights)))
                 usesFallback = true;
+            Node* nodePtr = theDomain->getNode(element_nodelist(nodenum));
+            only3dof = only3dof && nodePtr != 0 && nodePtr->getNumberDOF() == 3;
         }
+        const bool bothSides = has_both_sides(element_nodelist);
+        if ((usesFallback || !only3dof) && !bothSides)
+            continue;   // no force
+        if (bothSides && bodiesOfTheLayer.count(body(element_nodelist(0))) == 0)
+        {
+            if (n_not_joined++ == 0)
+                tag_not_joined = element_tag;
+            if (n_processes == 1)
+                continue;
+        }
+        if (!only3dof)
+        {
+            // CalculateBoundaryForces() reads 3 DOF per node from the matrices, and a node with 4 or 6 DOF
+            // refuses a load of size 3
+            if (n_wrong_dof++ == 0)
+                tag_wrong_dof = element_tag;
+            continue;
+        }
+        if (bothSides)
+            ++n_both_sides;
         if (usesFallback)
         {
-            double dmax = 0.0;
-            if (!fallback_serves(element_nodelist, dmax))
-                continue;
             ++n_fallback_elements;
-            fallback_dmax = std::max(fallback_dmax, dmax);
+            for (int nodenum = 0; nodenum < nnodes; ++nodenum)
+                if (!is_matched(element_nodelist(nodenum)))
+                    fallback_dmax = std::max(fallback_dmax, nearest_station(element_nodelist(nodenum)).dist);
         }
         int count = 0;
         for (int nodenum = 0; nodenum < nnodes; ++nodenum)
@@ -939,7 +1008,7 @@ void H5DRMLoadPattern::do_intitialization()
                      << " additional node(s) -- " << n_interpolated_secondary
                      << " SECONDARY via element-provided interpolation (DRMHigherOrderNode), "
                      << n_fallback_primary << " PRIMARY via nearest-station fallback in "
-                     << n_fallback_elements << " element(s) of the layer (farthest station at "
+                     << n_fallback_elements << " element(s) across the layer (farthest station at "
                      << fallback_dmax << ") -- " << n_nodes_found
                      << " matched a real H5DRM station directly, "
                      << next_local_pos << " DRM nodes total.\n";
@@ -948,6 +1017,27 @@ void H5DRMLoadPattern::do_intitialization()
 
     N_local_elements = DRM_Elements.Size();
     H5DRMout << "Found  " << DRM_Elements.Size() << " elements on DRM boundary. \n";
+
+    // Ladruno #1647: input that gets lost says so
+    if (n_both_sides == 0 && n_processes == 1)
+        opserr << "WARNING H5DRM pattern " << this->getTag() << ": no element joins the two sides of the DRM layer, so the "
+               << "pattern gives NO load (" << n_nodes_found << " of " << NDRM_points << " stations have a node). Check crd_scale, "
+               << "T and x0 against the mesh" << endln;
+    if (n_wrong_dof > 0)
+        opserr << "WARNING H5DRM pattern " << this->getTag() << ": " << n_wrong_dof << " element(s) across the DRM layer have nodes "
+               << "with a number of DOF other than 3 and get NO load, e.g. element " << tag_wrong_dof << ". The motion near them "
+               << "is wrong on both sides of the layer. Keep such elements inside the box" << endln;
+    if (n_not_joined > 0)
+    {
+        opserr << "WARNING H5DRM pattern " << this->getTag() << ": " << n_not_joined << " element(s) with nodes on both sides of the "
+               << "DRM layer, e.g. element " << tag_not_joined << ", share no node and no constraint with the layer";
+        if (n_processes == 1)
+            opserr << " and get NO load. That is right for a loose body. A body that stands on the soil by contact "
+                   << "needs its load: keep it inside the box, or tie it to the soil" << endln;
+        else
+            opserr << " in this process. They are loaded, because the joint may be in another one; a loose body "
+                   << "then moves with the soil" << endln;
+    }
 
 
     if (DEBUG_WITH_GMSH)
