@@ -105,6 +105,28 @@ def test_cpml_suite_keeps_its_fd_tangent_tests(mg):
             assert marker in fh.read(), f"{fname}: '{marker}' is gone (CPML IDENT warrant)"
 
 
+@pytest.mark.parametrize("tests", [1, 0])
+def test_the_suite_runs_on_the_binary_that_was_probed(mg, tmp_path, monkeypatch, tests):
+    """_engine.py takes dist/bin first, so the run names the folder of the probed binary. A run without tests is refused."""
+    probed, seen = tmp_path / "mutant" / "opensees.pyd", {}
+
+    def pytest_run(cmd, cwd, env):
+        seen.update(env)
+        out = next(a for a in cmd if a.startswith("--junit-xml=")).split("=", 1)[1]
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write("<testsuite>" + '<testcase classname="a" name="b"/>' * tests + "</testsuite>")
+
+    monkeypatch.setattr(mg, "probe_binary", lambda *a: {"mutation": "LIMIT=WEAKCONE", "file": str(probed)})
+    monkeypatch.setattr(mg.subprocess, "run", pytest_run)
+    monkeypatch.setattr(sys, "argv", ["gate", "run", "--family", "LIMIT", "--expect", "LIMIT=WEAKCONE", "--out", str(tmp_path / "o.json")])
+    if tests:
+        assert mg.main() == 0
+    else:
+        with pytest.raises(SystemExit, match="found no test"):
+            mg.main()
+    assert seen["LADRUNO_DIST_BIN"] == str(probed.parent)
+
+
 def _score(tmp_path, base_results, mut_results):
     b = tmp_path / "b.json"
     m = tmp_path / "m.json"

@@ -88,6 +88,7 @@ executable form of the contract. A problem with two faults gets the code of the 
   If it cannot be deleted, the message says that it is still there; on Windows this happens while another program has it open. A command with
   a missing or misspelled option changes no file.
 - **Another kind of file is never replaced.** If `<path>` exists and is not an exported program, the export is refused and the file stays as it was.
+  The same holds for a file that appears under that name while the export runs, and for an older program that another program has open for writing.
 - **OpenSeesSP, OpenSeesMP and `openseesmp` refuse the command.** One problem is one sequential assembly.
 - **A build without HDF5** refuses `problem` and `export` with `no_hdf5`. HDF5 1.12 or later is needed.
 

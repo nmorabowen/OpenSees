@@ -42,10 +42,11 @@ bool hdf5Available();
 // Reads and validates. Throws Refusal with a code of the layout or of the contract.
 void readProblem(const std::string &path, Problem &problem);
 
-// Writes the program under exactly this name. The file appears only when it is complete.
+// Writes the program under exactly this name, which must be free. The file appears only when it is complete.
 void writeProgram(const std::string &path, const ConicProgram &program);
 
-// What is at `path`: nothing, a program file (which an export may replace), or something else (which it may not).
+// What is at `path`: nothing, a program file (which an export may replace), or something else or a file
+// that cannot be read (which it may not).
 enum class Occupant { Nothing, Program, Other };
 Occupant occupantOf(const std::string &path);
 

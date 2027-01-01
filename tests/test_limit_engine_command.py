@@ -95,6 +95,21 @@ def test_a_shape_beyond_any_memory_is_refused(rows, tmp_path):
     assert ops.limitAnalysis("info")["loaded"] == 0
 
 
+@pytest.mark.parametrize("name, trailing", [("MESH/ELEMENT_REGION", ()), ("MESH/FACET_SET", ()), ("LOADS/T0", (3, 3)), ("LOADS/T1", (3, 3))])
+def test_rows_that_do_not_match_are_refused_before_memory_is_taken(name, trailing, tmp_path):
+    """The engine alone: limit_problem_file.py reads each array before it compares them."""
+    path = tmp_path / "long.la.h5"
+    files.write_problem(path, *plate())
+    with h5py.File(path, "r+") as file:
+        kind = file[name].id.get_type()
+        del file[name]
+        layout = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+        layout.set_chunk((4, *trailing))
+        h5py.h5d.create(file.id, name.encode(), kind, h5py.h5s.create_simple((2**50, *trailing)), dcpl=layout)
+    message, code = refusal("problem", "-file", str(path))
+    assert code == "h5_shape" and name in message
+
+
 def test_a_path_outside_ascii(tmp_path):
     folder = tmp_path / "cálculo φ"
     folder.mkdir()
@@ -184,6 +199,86 @@ def test_export_keeps_a_file_under_its_temporary_name(tmp_path):
     ops.limitAnalysis(*export_args(path))
     assert files.read_program(path)[0]["formulation"] == LOWER
     assert notes.read_text() == "my notes" and sorted(tmp_path.glob("x.*")) == [path, notes]
+
+
+WATCHER = """
+import glob, sys, time
+path = sys.argv[1]
+print("ready", flush=True)
+end = time.time() + 60
+while time.time() < end and not glob.glob(path + ".partial*"):
+    pass
+try:
+    with open(path, "x") as file:
+        file.write("notes")
+    print("written")
+except FileExistsError:
+    print("late")
+"""
+
+
+def test_a_file_that_appears_during_the_export_is_kept(tmp_path):
+    """Another process saves a file under the name as soon as the export has begun to write."""
+    load(tmp_path, *plate())
+    for i in range(40):
+        path = tmp_path / f"x{i}.program.h5"
+        watcher = subprocess.Popen([sys.executable, "-c", WATCHER, str(path)], stdout=subprocess.PIPE, text=True)
+        assert watcher.stdout.readline().strip() == "ready"
+        try:
+            ops.limitAnalysis(*export_args(path))
+            exported = True
+        except ops.OpenSeesError:
+            exported = False
+        written = watcher.communicate(timeout=90)[0].strip() == "written"
+        assert exported != written and not list(tmp_path.glob("*.partial*"))
+        if written:
+            assert path.read_text() == "notes"
+            return
+    pytest.skip("the other process was late 40 times")
+
+
+FULL_DISK = """
+import resource, sys
+from ladruno_limit_engine_harness import LOWER, ops
+source, out, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
+ops.limitAnalysis("problem", "-file", source)
+resource.setrlimit(resource.RLIMIT_FSIZE, (limit, resource.RLIM_INFINITY))
+try:
+    ops.limitAnalysis("export", "-query", "q", "-formulation", LOWER, "-file", out)
+    print("RESULT exported")
+except ops.OpenSeesError:
+    print("RESULT refused")
+"""
+
+
+# ci-coverage: partial -- this test needs RLIMIT_FSIZE, so it runs in the Ubuntu CI and not on Windows; the one on deleting an
+# open older program is for Windows, which keeps such a file, and runs locally. All other tests run on both.
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no limit on the size of a file")
+def test_an_export_that_cannot_write_all_of_it_leaves_nothing(tmp_path):
+    """A full disk, imitated: no file may grow beyond the limit, from nothing at all to one byte too few."""
+    source = load(tmp_path, *plate())
+    export(tmp_path, "q", LOWER)
+    size = (tmp_path / f"p.q.{LOWER}.program.h5").stat().st_size
+    before = sorted(tmp_path.iterdir())
+    for limit in [0, 1, 512, *range(1024, size - 1, max(1, size // 12)), size - 1, size]:
+        done = subprocess.run([sys.executable, "-c", FULL_DISK, str(source), str(tmp_path / "x.h5"), str(limit)], cwd=REPO / "tests",
+                              capture_output=True, text=True, timeout=120)
+        result = [line for line in done.stdout.splitlines() if line.startswith("RESULT")]
+        if limit == size:
+            assert result == ["RESULT exported"], done.stderr
+            files.read_program(tmp_path / "x.h5")
+        else:
+            assert result == ["RESULT refused"] and sorted(tmp_path.iterdir()) == before, (limit, done.stderr)
+
+
+def test_an_older_program_open_for_writing_is_left(tmp_path):
+    load(tmp_path, *plate())
+    path = tmp_path / "x.program.h5"
+    ops.limitAnalysis(*export_args(path))
+    with h5py.File(path, "r+"):
+        message = refusal(*export_args(path))[0]
+    assert "another program has it open" in message or "cannot be deleted" in message
+    assert files.read_program(path)[0]["formulation"] == LOWER
 
 
 @pytest.mark.skipif(os.name != "nt", reason="only Windows keeps an open file from being deleted")

@@ -39,7 +39,9 @@
 #  endif
 #  include <windows.h>
 #else
+#  include <fcntl.h>
 #  include <sys/stat.h>
+#  include <unistd.h>
 #endif
 
 #ifdef _HDF5
@@ -64,9 +66,19 @@ std::wstring wide(const std::string &s)
 
 bool exists(const std::string &path) { return GetFileAttributesW(wide(path).c_str()) != INVALID_FILE_ATTRIBUTES; }
 
-bool replaceFile(const std::string &from, const std::string &to)
+// Creates an empty file under a free name. False when the name is taken or the file cannot be created.
+bool createNew(const std::string &path)
 {
-  return MoveFileExW(wide(from).c_str(), wide(to).c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+  const HANDLE file = CreateFileW(wide(path).c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  CloseHandle(file);
+  return true;
+}
+
+// Renames only onto a free name.
+bool renameToFree(const std::string &from, const std::string &to)
+{
+  return MoveFileExW(wide(from).c_str(), wide(to).c_str(), 0) != 0;
 }
 #else
 // True also for a file that cannot be read and for a link to nothing.
@@ -76,7 +88,24 @@ bool exists(const std::string &path)
   return lstat(path.c_str(), &s) == 0;
 }
 
-bool replaceFile(const std::string &from, const std::string &to) { return std::rename(from.c_str(), to.c_str()) == 0; }
+// Creates an empty file under a free name. False when the name is taken or the file cannot be created.
+bool createNew(const std::string &path)
+{
+  const int file = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+  if (file < 0) return false;
+  close(file);
+  return true;
+}
+
+// Renames only onto a free name. A file system without hard links leaves a moment between the look and the rename.
+bool renameToFree(const std::string &from, const std::string &to)
+{
+  if (link(from.c_str(), to.c_str()) == 0) {
+    unlink(from.c_str());
+    return true;
+  }
+  return !exists(to) && std::rename(from.c_str(), to.c_str()) == 0;
+}
 #endif
 
 }  // namespace
@@ -306,9 +335,31 @@ hid_t fileType(const i64 *) { return H5T_STD_I64LE; }
 hid_t memoryType(const double *) { return H5T_NATIVE_DOUBLE; }
 hid_t memoryType(const i64 *) { return H5T_NATIVE_INT64; }
 
-// A dataset of shape (rows,) + trailing and exactly the type of T. rows < 0 takes any number; no dataset is empty.
+// A dataset whose type and shape are accepted and whose values are not read yet. A file can state any number of rows, so
+// the rows of arrays that belong together are compared before memory is taken for them.
+template <class T> struct Dataset {
+  Handle id;
+  std::string path;
+  std::vector<hsize_t> dims;
+
+  hsize_t rows() const { return dims[0]; }
+  void read(std::vector<T> &out) const
+  {
+    const T *tag = NULL;
+    std::size_t n = 1;
+    for (hsize_t d : dims) {
+      if (d > out.max_size() / n) throw std::bad_alloc();   // or n wraps, and H5Dread runs past a short buffer
+      n *= (std::size_t)d;
+    }
+    out.resize(n);
+    if (H5Dread(id, memoryType(tag), H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data()) < 0)
+      throw std::runtime_error(path + " cannot be read");
+  }
+};
+
+// Opens a dataset of shape (rows,) + trailing and exactly the type of T. rows < 0 takes any number; no dataset is empty.
 template <class T>
-void dataset(const Group &group, const char *name, const std::vector<hsize_t> &trailing, i64 rows, std::vector<T> &out)
+Dataset<T> openDataset(const Group &group, const char *name, const std::vector<hsize_t> &trailing, i64 rows = -1)
 {
   const std::string path = group.item(name);
   const T *tag = NULL;
@@ -324,14 +375,7 @@ void dataset(const Group &group, const char *name, const std::vector<hsize_t> &t
           "h5_shape", path);
   require(rows < 0 || dims[0] == (hsize_t)rows, "h5_shape", path);
   require(dims[0] > 0, "h5_shape", path + ": a dataset without rows is left out");
-  std::size_t n = 1;
-  for (hsize_t d : dims) {
-    if (d > out.max_size() / n) throw std::bad_alloc();   // or n wraps, and H5Dread runs past a short buffer
-    n *= (std::size_t)d;
-  }
-  out.resize(n);
-  if (H5Dread(data, memoryType(tag), H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data()) < 0)
-    throw std::runtime_error(path + " cannot be read");
+  return Dataset<T>{std::move(data), path, dims};
 }
 
 Group child(const Group &parent, const std::string &name)
@@ -360,7 +404,7 @@ void sixTable(const Group &group, const char *name, std::size_t rows, std::vecto
   out.assign(rows, Six());
   if (rows == 0) return;
   std::vector<double> values;
-  dataset(group, name, {6}, (i64)rows, values);
+  openDataset<double>(group, name, {6}, (i64)rows).read(values);
   for (std::size_t i = 0; i < rows; i++) std::copy(values.begin() + 6 * i, values.begin() + 6 * (i + 1), out[i].begin());
 }
 
@@ -380,7 +424,7 @@ Query readQuery(const Group &group, std::size_t nF)
   query.id = text(group, "ID");
   std::vector<i64> pairs;
   if (hasLink(group, "RESTRAINED")) {
-    dataset(group, "RESTRAINED", {2}, -1, pairs);
+    openDataset<i64>(group, "RESTRAINED", {2}).read(pairs);
     for (std::size_t i = 0; i < pairs.size(); i += 2) query.restrained.push_back({pairs[i], pairs[i + 1]});
   }
   if (ray) {
@@ -391,8 +435,9 @@ Query readQuery(const Group &group, std::size_t nF)
   }
   if (fixed && (hasLink(group, "FIXED_COMPONENTS") || hasLink(group, "FIXED_VALUES"))) {
     std::vector<double> values;
-    dataset(group, "FIXED_COMPONENTS", {2}, -1, pairs);
-    dataset(group, "FIXED_VALUES", {}, (i64)pairs.size() / 2, values);
+    const Dataset<i64> components = openDataset<i64>(group, "FIXED_COMPONENTS", {2});
+    openDataset<double>(group, "FIXED_VALUES", {}, (i64)components.rows()).read(values);
+    components.read(pairs);
     for (std::size_t i = 0; i < values.size(); i++) query.fixed.push_back({pairs[2 * i], pairs[2 * i + 1], values[i]});
   }
   return query;
@@ -412,20 +457,26 @@ void readDocument(const Group &root, Problem &P)
   {
     const Group mesh = child(root, "MESH");
     onlyNames(mesh, {}, {"NODES", "TETS", "ELEMENT_REGION", "FACETS", "FACET_SET"});
-    dataset(mesh, "NODES", {3}, -1, P.nodes);
-    dataset(mesh, "TETS", {10}, -1, P.tets);
-    dataset(mesh, "ELEMENT_REGION", {}, -1, P.elementRegion);
-    dataset(mesh, "FACETS", {2}, -1, P.facets);
-    dataset(mesh, "FACET_SET", {}, -1, P.facetSet);
+    const Dataset<double> nodes = openDataset<double>(mesh, "NODES", {3});
+    const Dataset<i64> tets = openDataset<i64>(mesh, "TETS", {10});
+    const Dataset<i64> elementRegion = openDataset<i64>(mesh, "ELEMENT_REGION", {});
+    const Dataset<i64> facets = openDataset<i64>(mesh, "FACETS", {2});
+    const Dataset<i64> facetSet = openDataset<i64>(mesh, "FACET_SET", {});
     const Group tractions = child(root, "LOADS");
     onlyNames(tractions, {}, {"T0", "T1"});
-    dataset(tractions, "T0", {3, 3}, -1, P.t0);
-    dataset(tractions, "T1", {3, 3}, -1, P.t1);
+    const Dataset<double> t0 = openDataset<double>(tractions, "T0", {3, 3}), t1 = openDataset<double>(tractions, "T1", {3, 3});
+    require(elementRegion.rows() == tets.rows(), "h5_shape", elementRegion.path);
+    require(facetSet.rows() == facets.rows(), "h5_shape", facetSet.path);
+    require(t0.rows() == facets.rows(), "h5_shape", t0.path);
+    require(t1.rows() == facets.rows(), "h5_shape", t1.path);
+    nodes.read(P.nodes);
+    tets.read(P.tets);
+    elementRegion.read(P.elementRegion);
+    facets.read(P.facets);
+    facetSet.read(P.facetSet);
+    t0.read(P.t0);
+    t1.read(P.t1);
   }
-  require((i64)P.elementRegion.size() == P.numTets(), "h5_shape", "/MESH/ELEMENT_REGION");
-  require((i64)P.facetSet.size() == P.numFacets(), "h5_shape", "/MESH/FACET_SET");
-  require((i64)P.t0.size() == 9 * P.numFacets(), "h5_shape", "/LOADS/T0");
-  require((i64)P.t1.size() == 9 * P.numFacets(), "h5_shape", "/LOADS/T1");
 
   {
     static const char *const CONVENTIONS[][2] = {
@@ -484,7 +535,7 @@ void readDocument(const Group &root, Problem &P)
     }
     const auto setIndices = [&](const char *name, std::vector<i64> &out) {
       if (!hasLink(group, name)) return;
-      dataset(group, name, {}, -1, out);
+      openDataset<i64>(group, name, {}).read(out);
       for (i64 i : out) require(i >= 0 && i < (i64)P.sets.size(), "h5_index", group.item(name));
     };
     setIndices("TRUNCATION_SETS", P.domain.truncationSets);
@@ -578,13 +629,18 @@ void writeProgram(const std::string &path, const ConicProgram &program)
 {
   const Quiet quiet;
   std::string partial = path + ".partial";
-  for (int i = 2; exists(partial); i++) partial = path + ".partial" + std::to_string(i);   // another file keeps its name
-  Handle file(H5Fcreate(partial.c_str(), H5F_ACC_EXCL, H5P_DEFAULT, H5P_DEFAULT), H5Fclose);
-  if (file < 0) throw std::runtime_error("cannot create '" + partial + "'");
+  for (int i = 2; !createNew(partial); i++) {   // another file keeps its name, and from here on this one is ours to delete
+    if (!exists(partial)) throw std::runtime_error("cannot create '" + partial + "'");
+    partial = path + ".partial" + std::to_string(i);
+  }
+  Handle file(H5Fcreate(partial.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT), H5Fclose);
   try {
+    if (file < 0) throw std::runtime_error("cannot create '" + partial + "'");
     writeContents(file, program);
     mustWork(file.closeNow(), "'" + partial + "'");
-    if (!replaceFile(partial, path)) throw std::runtime_error("cannot name the finished file '" + path + "'");
+    if (!renameToFree(partial, path))
+      throw std::runtime_error(exists(path) ? "a file '" + path + "' appeared during the export; it is left as it is"
+                                            : "cannot name the finished file '" + path + "'");
   } catch (...) {
     file.closeNow();   // Windows does not delete an open file
     removeFile(partial);

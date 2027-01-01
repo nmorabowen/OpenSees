@@ -153,6 +153,9 @@ A reader refuses every problem that the contract's `validate_problem` refuses, w
 | `h5_index` | the children of an indexed group are not `0` to `n-1`, or a set index is out of range |
 | `hash_mismatch` | the rebuilt hash is not `PROBLEM_SHA256` |
 
+These codes are for a sound HDF5 file with wrong contents. A file with damaged bytes can end the whole process inside the HDF5 library (1.14.0), before a
+reader sees anything wrong.
+
 ## 3. The program, `<stem>.<query>.<formulation-id>.program.h5`
 
 The record of contract §15.4, with the same rows, columns and signs, no scaling and no presolve. `FORMAT` is `ladruno-limit-program-h5`, and

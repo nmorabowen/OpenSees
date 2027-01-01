@@ -580,7 +580,7 @@ FAMILIES = {
 GATED_FAMILIES = {"CONTINUUM", "SHELLMOD", "CPML", "MPM", "LIMIT"}
 
 PROBE = (
-    "import json,sys\n"
+    "import json,os,sys\n"
     "try:\n"
     "    import opensees as ops\n"
     "except ImportError:\n"
@@ -594,6 +594,7 @@ PROBE = (
     "    out['build']=ops.ladrunoBuild()\n"
     "except Exception:\n"
     "    out['build']='<unknown>'\n"
+    "out['file']=os.path.abspath(ops.__file__) if getattr(ops,'__file__',None) else ''\n"
     "print('LADRUNO_PROBE '+json.dumps(out))\n"
 )
 
@@ -677,11 +678,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         if args.marker:
             cmd.extend(["-m", args.marker])
         print("running:", " ".join(cmd[:6]), f"... ({len(paths)} files)", flush=True)
-        subprocess.run(cmd, cwd=str(module_dir))   # exit code ignored: red is expected under mutation
+        # WP-237f: tests/_engine.py prefers dist/bin to PYTHONPATH and tests/, so it is told which binary was probed
+        env, probed = dict(os.environ), Path(info.get("file", ""))
+        if probed.name in ("opensees.pyd", "opensees.so"):
+            env["LADRUNO_DIST_BIN"] = str(probed.parent)
+        subprocess.run(cmd, cwd=str(module_dir), env=env)   # exit code ignored: red is expected under mutation
 
         if not xml_path.exists():
             raise SystemExit("FATAL: pytest produced no JUnit XML -- the run did not start.")
         results = parse_junit(xml_path)
+    if not results:
+        raise SystemExit(f"FATAL: pytest found no test in {module_dir}; a score of nothing means nothing.")
 
     payload = {
         "family": family,
