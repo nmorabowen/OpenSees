@@ -1,6 +1,7 @@
 ---
 wp: WP-1646
 date: 2026-12-31
+pr: "#1678"
 title: "An element whose getDamp() is right and whose residual lacks C v damps only under algorithm Linear; a converged or an explicit run has no damping at all"
 ---
 ### An element with a right `getDamp()` still does not damp: `C v` must be in `getResistingForceIncInertia()`
