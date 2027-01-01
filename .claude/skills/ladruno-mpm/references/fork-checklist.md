@@ -19,9 +19,9 @@ when a WP adds an element (mode A's particle element) or changes a material.
       `OpenSeesPatternCommands.cpp` (Python) and the Tcl pattern command.
 - [ ] **CMake:** a `CMakeLists.txt` in the new directory and its `add_subdirectory` line, the
       way `SRC/domain/pattern/ladrunoPorousOverlay` is wired.
-- [ ] **Object broker** (`FEM_ObjectBrokerAllClasses.cpp`): needed for database restart and for
-      OpenSeesSP / MP. v1 refuses both, so the entry waits for phase 1's restart test; say so in
-      the PR.
+- [ ] **Object broker** (`FEM_ObjectBrokerAllClasses.cpp`): needed for database restart, which works
+      since WP-232f (assembled mode A), WP-301 (mode F) and WP-303 (matrix-free). Add the entry together
+      with the class, and a restart test. OpenSeesSP / MP stay refused.
 - [ ] **Upstream files** you edit carry a `// Ladruno …` marker at the edit, and each gets a row
       in your WP's `ledger/vanilla/` fragment.
 - [ ] **Header stamps:** add the new files to `GLOBS` in `Ladruno_scripts/stamp_headers.py`, run it.
@@ -110,6 +110,9 @@ print the worker's head on both `dist\bin\OpenSees.exe` and `dist\bin\opensees.p
       that ARE deterministic live in Zone-A (`tests/test_ladruno_mpm_wp253_threads.py`:
       bit-identity at 2 and 4 threads and `mpm debug threads`); keep them green, and add a
       case there for any new transfer-loop term.
+      No row of `regress.py` runs the matrix-free solver. A WP that touches it reports its own times
+      before and after, on a slope and on a shaken model, with `mpm info retries` of each run: near
+      collapse one lost step outweighs any gain (quirk WP-1500).
 - [ ] Zone-A green on a dispatched run (`gh workflow run ladruno.yml --ref <branch>`; a ready-flip
       starts none).
 

@@ -92,7 +92,8 @@
 //   mpm info dtHistory | gridNodeTags     -> lists
 //   mpm info matrixFree                   -> 1 when `mpm solver matrixFree` is set
 //   mpm info mfNewtonIters|mfKrylovIters|mfResEvals|mfMatVecs|mfFdFallbacks|mfNonMonotone
-//                                         counters of the matrix-free steps of this epoch (WP-298)
+//                                         work of the matrix-free solver in this epoch (WP-298), the
+//                                         attempts that failed included (#1590)
 //   mpm info mfCoarseBuilds|mfCoarseFallbacks|mfCoarseDofs   those of `-precond twoLevel` (WP-1483)
 //   mpm info mfWallP2GUs|mfWallResUs|mfWallMatVecUs|mfWallCoarseUs   wall times, microseconds
 //   mpm info failDump                     -> 1 while `mpm debug failDump` is on, for every host (WP-249)
@@ -2022,7 +2023,8 @@ int OPS_LadrunoMPM(void)
       return outDoubles(out);
     }
     bool ok = false;
-    const long c = h->infoCounter(what, ok);
+    const long long c = h->infoCounter(what, ok);
+    if (ok && what.compare(0, 6, "mfWall") == 0) return outDouble((double)c);   // #1590: an int ends after 36 minutes
     if (ok) return outInt((int)c);
     return fail("info -- numParticles, epoch, basis, antiLocking, antiLockingCounts, opening, volume, time, summary, materials,"
                 " g2p, acceptedSteps, retries, dtHistory, domainChanges, connectivityChanges,"
