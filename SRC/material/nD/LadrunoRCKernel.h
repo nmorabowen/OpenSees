@@ -718,7 +718,7 @@ struct Params {
     double implexAlpha;            // extrapolation factor multiplier (default 1.0)
     bool   implexClockStep = false;   // WP-260r2 -implexClock step: the ratio is implexAlpha, not dt / dt_commit (read by the hosts, not here)
     bool   implexControl;          // adaptive time-step error control (advisory)
-    bool   nativePS = false;       // WP-1776 -nativePlaneStress: the PlaneStress view on LadrunoRCPlaneStressKernel.h (read by LadrunoRCConcrete)
+    bool   nativePS = false;       // WP-1776 -nativePlaneStress: the PlaneStress view on LadrunoRCPlaneStressKernel.h, and a shorter search in the other views
     double implexErrTol;           // error tolerance for -implexControl (default 0.05)
     double implexTimeRedLim;       // min dt fraction for -implexControl (default 0.01)
     // --- Phase 3: tension stiffening (default off => baseline-identical) ---
@@ -1611,7 +1611,8 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             for (int a = 0; a < 6; ++a) {
                 for (int c = 0; c < 6; ++c) {
                     double acc = 0.0;
-                    for (int k = 0; k < 6; ++k) acc += WB[a][k] * C0[k][c];
+                    if (!P.nativePS) { for (int k = 0; k < 6; ++k) acc += WB[a][k] * C0[k][c]; }
+                    else acc = c < 3 ? C0[0][1] * (WB[a][0] + WB[a][1] + WB[a][2]) + (C0[0][0] - C0[0][1]) * WB[a][c] : C0[3][3] * WB[a][c];   // WP-1776: C0 is isotropic
                     Dtan6[a][c] = acc;
                 }
             }
@@ -1845,6 +1846,11 @@ inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, d
     double prevAbs = 1.0e300;
     bool converged = false;
     int it = 0;
+    if (P.nativePS) {   // Ladruno WP-1776: start where the effective stress across is zero, which without shear across is the answer. Made from the
+                        // committed state only, so the answer does not depend on the trials before it, as the start above does.
+        const double nu = (P.crackedNu >= 0.0 && in.nuCracked >= 0.5) ? P.crackedNu : P.nu, lam = nu * P.E / ((1.0 + nu) * (1.0 - 2.0 * nu));
+        eps6[2] = in.strain[2] - (in.stress_eff[2] + lam * (eps6[0] - in.strain[0] + eps6[1] - in.strain[1])) / (lam + P.E / (1.0 + nu));
+    }
     for (; it < maxIt; it++) {
         returnMap3DMode(P, itMode, eps6, in, sig6, Dtan6, out, true, 0, do_implex, time_factor);
         double smag = 0.0; for (int i = 0; i < 6; i++) smag += sig6[i]*sig6[i];
