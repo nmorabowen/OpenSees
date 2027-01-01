@@ -500,7 +500,18 @@ LadrunoMPMPattern::applyLoad(double pseudoTime)
       }
       for (const auto &tl : tractionLoads) {
         Node *n = dom->getNode(tl.first);
-        if (n == 0 || n->getNumberDOF() != (int)tl.second.size()) continue;
+        if (n == 0 || n->getNumberDOF() != (int)tl.second.size()) {
+          // #1614: a driver fault, never a user's. The elements read failNow in the update that follows, so the
+          // step fails before its commit instead of going on without the load
+          if (!loadLost)
+            opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- internal: the traction has "
+                   << (int)tl.second.size() << " force components for grid node " << tl.first << ", but that node "
+                   << (n == 0 ? "is not in the Domain" : "has another number of DOFs")
+                   << ": the step fails, and the particles keep the last accepted step\n";
+          loadLost = true;
+          failNow = 1;
+          continue;
+        }
         Vector F(n->getNumberDOF());
         for (int a = 0; a < F.Size(); a++) F(a) = tl.second[a];
         n->addUnbalancedLoad(F, lambda);

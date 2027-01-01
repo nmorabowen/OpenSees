@@ -168,9 +168,10 @@ support; memory `project_absorbing_pml_guide` / `lysmer_asd_absorbing_boundaries
 **Stabilized model (agent):** inner DRM region (the .h5drm grid) + 2 exterior
 buffer layers (50 m) on 4 sides + bottom (NOT top free surface) + **FIXED far
 boundary** on the outermost faces (non-dataset nodes, so H5DRM's all-nodes-DRM
-rule at L580 excludes them). 486 nodes, 320 stdBricks. Bare LysmerTriangle did
-NOT stabilize (pure dashpots can't restrain the rigid null-space the DRM residual
-excites; needs a pin, and even then tracking is poor) — **fixed far boundary is
+rule at L580 excludes them). 486 nodes, 320 stdBricks. Bare LysmerTriangle (the
+one of before #1678, which absorbed nothing) did NOT stabilize (pure dashpots can't
+restrain the rigid null-space the DRM residual excites; needs a pin, and even then
+tracking is poor) — **fixed far boundary is
 the clean winner**. Scripts: `build_drm_buffered.py`, `drm_run_buffered.tcl`,
 `bc_fixed.tcl`, `post_drm_buffered.py`.
 

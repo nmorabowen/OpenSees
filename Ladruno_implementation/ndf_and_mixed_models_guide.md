@@ -379,6 +379,27 @@ none enforce model-wide ndf uniformity (`PlainHandler.cpp:101-141`;
 `TransformationConstraintHandler.cpp:180-249`). Out-of-range dof indices that slip
 past the earlier checks become fatal in `LagrangeMP_FE`/`PenaltyMP_FE::getResidual`.
 
+> [!warning] `Transformation` in builds before WP-1690 (2027-01)
+> If one element has two or more constrained nodes of MP constraints (a retained node does not count),
+> and these nodes have different ndf (3 and 6, 3 and 2, 4 and 3), its tangent, mass and damping were
+> wrong, often with other numbers in each run, and the return code was 0 unless Newton gave up. Use a build
+> with WP-1690. In an older build:
+>
+> - **Porous elements** (`9_4_QuadUP`, `20_8_BrickUP`, `LadrunoUP` with the pressure at the corners) and **ties
+>   between solid nodes (3 DOFs) and beam or shell nodes (6 DOFs)** (`LadrunoEmbeddedNode`,
+>   `ASDEmbeddedNodeElement`, `LadrunoKinematicCoupling`, `LadrunoDistributingCoupling`, `zeroLength`):
+>   `constraints Lagrange` with a general solver (`UmfPack`, `FullGeneral`). `Penalty` and `Auto` are only as
+>   exact as their penalty; for `Auto` on Linux see also #1729. With a support that moves (an `sp` or
+>   `imposedMotion` other than zero), `Lagrange` and `Penalty` are wrong with return code 0 in two cases (#1737):
+>   in an explicit run the support does not follow (take `Auto` there), and `imposedMotion` with
+>   `algorithm Linear` and a consistent mass is off (take `algorithm Newton`).
+> - **`LadrunoRigidBody`**: no workaround with this element (#1726, #1730).
+> - **`system Diagonal`**: no workaround.
+> - **Sensitivities (DDM)**: take the difference of two runs (#1200).
+>
+> Never give the nodes of a solid element 6 DOFs for this (§3.2): wrong numbers or nan, return code 0.
+> Measured numbers: quirk `WP-1690-transformation-with-different-numbers-of-dofs`.
+
 ---
 
 ## 6. Loads

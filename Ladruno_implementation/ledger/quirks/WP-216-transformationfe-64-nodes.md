@@ -22,3 +22,10 @@ pr: "#1032"
   an unfixed build. The gate tower crashed on every run before the fix.
   When a crash shows up only at `wipe`, suspect a static buffer sized by a
   different count than the one that indexes it. Learned 2026-10-27 (WP-216).
+
+#### Follow-up (WP-1690): #913 is this fault
+
+- The random crash of a pile with a rigid skin under `constraints Transformation` (#913, 2026-10-02): its tip coupling has 98 nodes.
+  A small pile with a `LadrunoKinematicCoupling` of 98 nodes crashed in 14 of 50 processes on a build of 2026-10-25 without WP-216.
+  With a coupling of 50 nodes, or with `constraints Plain`, all 50 were right. With WP-216 all 150 were right.
+  The pile of #913 itself was not run again.

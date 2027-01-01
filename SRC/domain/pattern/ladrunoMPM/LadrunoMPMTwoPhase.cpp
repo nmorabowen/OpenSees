@@ -388,7 +388,7 @@ LadrunoMPMPattern::twoPhaseAdmission(const LadrunoMPMAnalysisRefs &A) const
 }
 
 // ---------------------------------------------------------------------------
-//  One mode-A step's preparation in a two-phase epoch or with a plate / traction
+//  One mode-A step's preparation in a two-phase epoch or with a plate
 //  (interface §1 "Step order, mode A", §2, §3, §7a Q3, Q5). The single-phase path
 //  without them is prepareStep, unchanged.
 // ---------------------------------------------------------------------------
@@ -579,6 +579,32 @@ LadrunoMPMPattern::buildPSup(PSup &s, std::string &err)
     }
   }
   return 0;
+}
+
+// P10b: the tractions' consistent nodal forces on this step's face-row nodes (x lambda in
+// applyLoad): f_a = t prod_{e != d} int_seg hat_a (thickness 1 in 2D). prepareStep and
+// prepareStepUP call it; ndfN is the number of DOFs of their grid nodes (#1614)
+void
+LadrunoMPMPattern::assembleTractions(const std::set<long> &want, int ndfN)
+{
+  const ladruno_mpm::Grid &G = eng.grid;
+  const int nd = eng.ndm();
+  tractionLoads.clear();
+  for (const Traction &tr : tractions) {
+    const int d = tr.face / 2, row = (tr.face % 2) ? G.n[d] : 0;
+    for (long x : want) {
+      int ijk[3];
+      G.extIJK(x, ijk);
+      if (ijk[d] != row) continue;
+      double w = 1.0;
+      for (int e = 0; e < nd; e++)
+        if (e != d) w *= hatIntegral(G.x0[e] + ijk[e] * G.h, G.h, tr.lo[e], tr.hi[e]);
+      if (w == 0.0) continue;
+      std::vector<double> fv(ndfN, 0.0);
+      for (int a = 0; a < nd; a++) fv[a] = w * tr.t[a];
+      tractionLoads.push_back(std::make_pair(liveTag[x], fv));
+    }
+  }
 }
 
 int
@@ -1055,24 +1081,7 @@ LadrunoMPMPattern::prepareStepUP(double hStep, std::string &err)
     gridVels[gi].nodes.clear();
     for (long x : gvExt[gi]) gridVels[gi].nodes.push_back(liveTag[x]);
   }
-  // P10b: the tractions' consistent nodal forces on this step's face-row nodes (x lambda in
-  // applyLoad): f_a = t prod_{e != d} int_seg hat_a (thickness 1 in 2D)
-  tractionLoads.clear();
-  for (const Traction &tr : tractions) {
-    const int d = tr.face / 2, row = (tr.face % 2) ? G.n[d] : 0;
-    for (long x : want) {
-      int ijk[3];
-      G.extIJK(x, ijk);
-      if (ijk[d] != row) continue;
-      double w = 1.0;
-      for (int e = 0; e < nd; e++)
-        if (e != d) w *= hatIntegral(G.x0[e] + ijk[e] * G.h, G.h, tr.lo[e], tr.hi[e]);
-      if (w == 0.0) continue;
-      std::vector<double> fv(ndfN, 0.0);
-      for (int a = 0; a < nd; a++) fv[a] = w * tr.t[a];
-      tractionLoads.push_back(std::make_pair(liveTag[x], fv));
-    }
-  }
+  assembleTractions(want, ndfN);             // P10b
 
   // ---- Domain::domainChange() from C++, unconditionally (W1, W4) -------------------------
   if (!(reseedMode == 2 && !nodeSetChanged && !connChanged && !specChanged)) {
@@ -1491,7 +1500,10 @@ LadrunoMPMPattern::debugAssemble(const std::string &path, double dt, const Ladru
     if (prc == -2 && !visit.lent()) aborted = true;
     return -1;
   }
-  if (restoredSinceStep && !hostSendsMaterials()) warnOldBackStress();   // the next line clears the first
+  if (restoredSinceStep && !hostSendsMaterials()) {        // the next line clears the first
+    warnOldBackStress();
+    warnFbarWasOff();                                      // #1614
+  }
   freshDomainStamp(A.ta->ladrunoDomainStamp());            // #1512
   stepT0 = dom->getCurrentTime();
   inStep = true;
