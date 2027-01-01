@@ -196,6 +196,14 @@
 #define LADRUNO_MUT_BASELAMBDA  30
 #define LADRUNO_MUT_BASESTART   31
 #define LADRUNO_MUT_BASENOFLUID 32
+// #1669: family MPM only -- the tied sides of `mpm tie` (33 to 39 are kept for #1326). TIEDROP drops the nodes that a
+// particle reaches beyond a tied side, TIEPERIOD takes the remainder of a node number modulo n + 1, TIECORNER leaves the
+// F-bar corner at node n, which carries no mass, TIEONE counts one of the two corners that are one node on a tied axis
+// of one cell.
+#define LADRUNO_MUT_TIEDROP     40
+#define LADRUNO_MUT_TIEPERIOD   41
+#define LADRUNO_MUT_TIECORNER   42
+#define LADRUNO_MUT_TIEONE      43
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not

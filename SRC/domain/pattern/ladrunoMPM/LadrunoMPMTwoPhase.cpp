@@ -109,6 +109,8 @@ int
 LadrunoMPMPattern::setPfix(int face, double p0, std::string &err)
 {
   if (face < 0 || face >= 2 * eng.ndm()) { err = "the face must be xmin, xmax, ymin, ymax[, zmin, zmax]"; return -1; }
+  err = tiedFace(face);                            // #1669
+  if (!err.empty()) return -1;
   if (!std::isfinite(p0)) { err = "p0 must be finite"; return -1; }
   if (ladruno_mpm::isBSpline(eng.par.basis) && p0 != 0.0) {
     err = "a prescribed p0 != 0 on a B-spline face is refused in phase 6 (its image is odd about 0;"
@@ -125,6 +127,8 @@ int
 LadrunoMPMPattern::setPlate(int face, double F, std::string &err)
 {
   if (face < 0 || face >= 2 * eng.ndm()) { err = "the face must be xmin, xmax, ymin, ymax[, zmin, zmax]"; return -1; }
+  err = tiedFace(face);                            // #1669
+  if (!err.empty()) return -1;
   if (!std::isfinite(F)) { err = "F must be finite"; return -1; }
   if (stepped || !eles.empty()) {
     // the force may change between calls; the plate itself is fixed at the first step
@@ -147,6 +151,8 @@ LadrunoMPMPattern::addTraction(const std::string &name, int face, const double *
 {
   const int nd = eng.ndm();
   if (face < 0 || face >= 2 * nd) { err = "the face must be xmin, xmax, ymin, ymax[, zmin, zmax]"; return -1; }
+  err = tiedFace(face);                            // #1669
+  if (!err.empty()) return -1;
   if (ladruno_mpm::isBSpline(eng.par.basis)) {
     err = "`mpm traction` is GIMP / linear only in phase 6 (interface P10b); use `mpm plate`";
     return -1;
@@ -770,11 +776,18 @@ LadrunoMPMPattern::prepareStepUP(double hStep, std::string &err)
     double lo[3], hi[3];
     gv.boxAt(t, lo, hi);
     const double fac = gv.stepFactor(t, hStep);
+    int r0[3] = {0, 0, 0}, r1[3] = {0, 0, 0};       // #1669: the nodes of the box on a tied axis
+    for (int d = 0; d < nd; d++)
+      if (G.isTied(d)) ladruno_mpm::tiedBoxNodes(G, d, lo[d], hi[d], tol, r0[d], r1[d]);
     for (long x : want) {
       int ijk[3];
       G.extIJK(x, ijk);
       bool in = true;
       for (int d = 0; d < nd; d++) {
+        if (G.isTied(d)) {
+          in = in && G.inRing(d, ijk[d], r0[d], r1[d]);
+          continue;
+        }
         const double c = G.x0[d] + ijk[d] * G.h;
         in = in && c >= lo[d] - tol && c <= hi[d] + tol;
       }

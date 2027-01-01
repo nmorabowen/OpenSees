@@ -12086,7 +12086,9 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
                               "GAPFORGET", "OPENDILATE",                              // Ladruno WP-320: 19 and 20
                               "MATGEO", "MCUTGLOBAL", "MATMID", "MATFBAR", "MCUTLOCAL",    // Ladruno WP-318: 21 to 25
                               "OLDNORMAL", "NOFALLBACK", "HELDNOISE",               // Ladruno WP-319: 26, 27, 28
-                              "BASESIGN", "BASELAMBDA", "BASESTART", "BASENOFLUID"};   // Ladruno #1639: 29 to 32
+                              "BASESIGN", "BASELAMBDA", "BASESTART", "BASENOFLUID",    // Ladruno #1639: 29 to 32
+                              "?", "?", "?", "?", "?", "?", "?",                       // Ladruno: 33 to 39 are kept for #1326
+                              "TIEDROP", "TIEPERIOD", "TIECORNER", "TIEONE"};          // Ladruno #1669: 40 to 43
 
   // Ladruno: count derived from the table -- see the twin in
   // OpenSeesOutputCommands.cpp for why the hardcoded bound was a live hazard.

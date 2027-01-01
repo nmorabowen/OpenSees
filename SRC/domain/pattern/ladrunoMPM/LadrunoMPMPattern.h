@@ -166,6 +166,11 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   void clearBaseAcceleration(void);
   // `mpm info baseAcceleration`: a per axis, then the base velocity per axis, both at the committed time
   void baseInfo(std::vector<double> &out) const;
+  // #1669 `mpm tie <axes> | off`: the two sides across each axis of `mask` become one (Grid::tied); calls add up, and
+  // mask 0 removes all. Before the first step of an epoch. 0, or -1 with the text after `tie ` in err
+  int setTie(unsigned mask, std::string &err);
+  // "" or why the face takes no condition: its axis is tied
+  std::string tiedFace(int face) const;
   // WP-232i: a B-spline grid face with both `fix` and `wall` is refused (B5); a
   // gridvel box reaching the ghost layer behind a `fix` face too (B10). "" = fine.
   std::string bsplineFaceConflict() const;
@@ -424,6 +429,13 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   void                    baseAccelerationAt(double t, double a[3]) const;
   void                    advanceBase(double t0, double t1);
   void                    baseMessages(double t, double h);   // LadrunoMPMAdmission.cpp: lines and warnings
+  // #1669 (LadrunoMPMAdmission.cpp): "x", "xy" ..; are the two sides of each tied axis one and the same soil? and the
+  // step that carried a particle more than a cell along a tied axis, which has no end that could stop it
+  static std::string      tieAxes(unsigned mask);
+  int                     tieMessages(std::string &err);
+  void                    tieStepCheck(void);
+  std::vector<double>     tieX;                     // implicit modes: the tied coordinates at the start of the step
+  unsigned                outTied = 0;              // the tied axes of the open output stage
   bool                    inStep;
   bool                    stepped;
   int64_t                 nextLatticeId;

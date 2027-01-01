@@ -35,6 +35,8 @@
 //  - stepAdmission: what depends on where the material is, before each step: a gridvel box, a
 //    traction, a plate or a pfix away from the particles (R4, R7, R8). Warnings once per epoch;
 //    one refusal, a load that does not reach the material.
+//  - setTie, tiedFace, tieMessages, tieStepCheck: `mpm tie` (#1669), what it refuses, and whether the two
+//    sides that it makes one carry one and the same soil.
 //  - warnSettings: the table's warnings, after every refusal has passed. (R9, a warning about every
 //    contact row, went with WP-319's contact normal.)
 //  - the seeding report of `mpm body` (R6).
@@ -55,6 +57,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -74,6 +77,22 @@ std::string num(double x)
   snprintf(b, sizeof(b), "%.4g", x);
   return b;
 }
+
+// A coordinate that the user must be able to type again
+std::string coord(double x)
+{
+  char b[40];
+  snprintf(b, sizeof(b), "%.9g", x);
+  return b;
+}
+
+// #1669, `mpm tie`: how unequal the two sides may be (APE study of #1669: the error of the settlement follows the
+// step in parts of the depth of the soil, not in cells)
+const double TIE_TOL = 1e-6;              // in h: round-off of a height or of a gap
+const double TIE_GAP = 0.25;              // in h: particles that are irregular by 20 % of their spacing leave 0.15
+const double TIE_STEP_SILENT = 0.001;     // in depths of the soil
+const double TIE_STEP_MAX = 0.05;         // in depths of the soil, and never more than one cell
+const double TIE_LAYER = 0.10;            // of the mass of a row of cells
 
 // The surface may sit a little off the face (settlement, a coarse lattice) before it matters
 const double FAR_GAP = 0.25;              // in h (R7, R8)
@@ -190,6 +209,29 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
         : noContact);
   bool wall = false;
   for (int f = 0; f < 6; f++) wall = wall || eng.fc.wallMu[f] >= 0.0;
+  // #1669. Single-phase soil with any solver is built; the rest is refused, and not solved wrongly
+  const bool tie = eng.grid.tied != 0u;
+  bool anyPfix = false;
+  for (int f = 0; f < 6; f++) anyPfix = anyPfix || eng.fc.pfixOn[f];
+  const std::string tieNeeds = "every driver honours `mpm tie` on single-phase bodies without contact, plates and"
+                               " tractions";
+  row("`mpm tie`", tie && !eng.contact.empty(), 0u, 0u, " is not built for `mpm contact` yet", tieNeeds);
+  row("`mpm tie`", tie && (tp || plate || !tractions.empty() || anyPfix), 0u, 0u,
+      " is not built for two-phase bodies, plates and tractions yet", tieNeeds);
+  row("`mpm tie`", tie && !seamRows.empty(), 0u, 0u,
+      " is refused with `mpm seam`: the seam does not look for particles across a tied side", tieNeeds);
+  row("`mpm tie`", tie && (drv & FREE) != 0u && mfCfg.twoLevel, 0u, 0u,
+      " is not built for `-precond twoLevel`; use `-precond block`, with `-krylov 150` for the weight", tieNeeds);
+  if (tie && out.empty())
+    for (const GridVel &g : gridVels)
+      for (int d = 0; d < eng.ndm(); d++) {
+        bool grad = false;
+        for (int a = 0; a < eng.ndm(); a++) grad = grad || g.L[eng.ndm() * a + d] != 0.0;
+        row(("`mpm tie " + tieAxes(1u << d) + "`").c_str(), eng.grid.isTied(d) && g.affine && grad, 0u, 0u,
+            ": gridvel '" + g.name + "' has another velocity at " + faceName(2 * d) + " than at " +
+                faceName(2 * d + 1) + ", and they are one side",
+            "give it a velocity that does not change along " + tieAxes(1u << d));
+      }
   row("`mpm wall`", wall, DRV_F | DRV_FC, 0u,
       S ? " is refused with a two-phase body, a plate or a traction in route S (interface §7a Q4: a"
           " conditional wall has no fixed M^-1)"
@@ -389,7 +431,8 @@ LadrunoMPMPattern::baseMessages(double t, double h)
         warnOnce(baseKey(faceName(f), a),
                  std::string(faceName(f)) + " holds the shaking direction " + x + ", so it moves with the base: right for"
                  " a rigid box. If the soil goes on beyond it, the motion near it is wrong, and for motion near the"
-                 " frequency of the site also at the centre of a model 10 heights long");
+                 " frequency of the site also at the centre of a model 10 heights long. For a level site use mpm tie " +
+                 x);
     }
     for (const GridVel &g : gridVels) {
       if (!g.affine && (g.freeMask & bit)) continue;
@@ -407,6 +450,263 @@ LadrunoMPMPattern::baseMessages(double t, double h)
   }
 }
 
+// ---------------------------------------------------------------------------
+//  #1669: `mpm tie`, two sides that are one
+// ---------------------------------------------------------------------------
+std::string
+LadrunoMPMPattern::tieAxes(unsigned mask)
+{
+  std::string s;
+  for (int d = 0; d < 3; d++)
+    if (mask & (1u << d)) s += "xyz"[d];
+  return s;
+}
+
+std::string
+LadrunoMPMPattern::tiedFace(int f) const
+{
+  const int d = f / 2;
+  if (f < 0 || f >= 2 * eng.ndm() || !eng.grid.isTied(d)) return "";
+  return std::string(faceName(f)) + " is tied to " + faceName(f ^ 1) + " (mpm tie " + tieAxes(1u << d) +
+         "): it is no longer a face. Refused, nothing changed";
+}
+
+int
+LadrunoMPMPattern::setTie(unsigned mask, std::string &err)
+{
+  const ladruno_mpm::Grid &G = eng.grid;
+  // The epoch: `mpm reset` leaves the output stage of the epoch before open until the next output. The stage: the
+  // matrix-free driver writes output 0 before it looks at its first step, and the file says which sides are tied
+  if (stepped || (writer != 0 && writer->stageOpen() && writer->stageEpoch() == epoch)) {
+    err = "-- the tie belongs to the model and cannot change after the first step (mpm reset first)";
+    return -1;
+  }
+  if (mask != 0u && ladruno_mpm::isBSpline(eng.par.basis)) {
+    err = "-- needs -basis gimp or linear";
+    return -1;
+  }
+  for (int d = 0; d < G.ndm; d++) {
+    if (!(mask & (1u << d))) continue;
+    const std::string x = tieAxes(1u << d);
+    if (G.n[d] == 2 || G.n[d] == 3) {
+      err = x + " -- the grid has " + std::to_string(G.n[d]) + " cells along " + x +
+            "; a tied axis takes 1 cell, for a level site, or at least 4";
+      return -1;
+    }
+    for (int f = 2 * d; f <= 2 * d + 1; f++) {
+      const char *what = eng.fc.fixMask[f] != 0u ? "fix" : eng.fc.wallMu[f] >= 0.0 ? "wall"
+                         : eng.fc.pfixOn[f] ? "pfix" : eng.fc.plateOn[f] ? "plate" : 0;
+      for (const Traction &t : tractions)
+        if (what == 0 && t.face == f) what = "traction";
+      if (what == 0) continue;
+      err = x + " -- mpm " + what + " acts on " + faceName(f) + ", and a tied side has no face";
+      return -1;
+    }
+  }
+  eng.grid.tied = (mask == 0u) ? 0u : (eng.grid.tied | mask);
+  eng.mfPrev.clear();                                      // they name grid nodes
+  return 0;
+}
+
+// Before the first step of an epoch: is the soil at one side the neighbour of the soil at the other? Lines and
+// warnings once per epoch; 0, or -1 with the refusal in err. A refusal is not marked as said: it comes again.
+//
+// The vertical is the untied axis with the largest component of gravity, and the base the face that gravity points to.
+// Heights are measured from the base. In 3D every test is made for each column of cells along the other horizontal
+// axis, and the worst is reported.
+int
+LadrunoMPMPattern::tieMessages(std::string &err)
+{
+  const ladruno_mpm::Grid &G = eng.grid;
+  const ladruno_mpm::Particles &P = eng.P;
+  const int nd = G.ndm, N = P.size();
+  const double h = G.h, inf = std::numeric_limits<double>::infinity();
+  auto axis = [](int d) { return tieAxes(1u << d); };
+  auto say = [&](const char *key, int d, const std::string &text) {
+    warnOnce(std::string("tie ") + key + " " + axis(d), "mpm tie " + axis(d) + ": " + text);
+  };
+
+  for (int a = 0; a < nd; a++)
+    if (G.isTied(a) && warnedOnce.insert("tie line " + axis(a)).second)
+      opserr << "mpm tie " << axis(a).c_str() << ": " << faceName(2 * a) << " and " << faceName(2 * a + 1)
+             << " are one side; period " << coord(G.n[a] * h).c_str() << " (" << G.n[a]
+             << (G.n[a] == 1 ? " cell" : " cells") << ")\n";
+  for (int a = 0; a < nd; a++) {
+    if (!G.isTied(a)) continue;
+    const double L = G.n[a] * h, lo = G.x0[a], hi = lo + L;
+    int worst = -1;
+    for (int p = 0; p < N; p++) {
+      const double x = P.x[nd * p + a];
+      if (!(lo <= x && x <= hi) && (worst < 0 || P.id[p] < P.id[worst])) worst = p;
+    }
+    if (worst < 0) continue;
+    const double x = P.x[nd * worst + a];
+    err = "mpm tie " + axis(a) + ": particle " + std::to_string((long long)P.id[worst]) + " starts at " + axis(a) +
+          " = " + coord(x) + ", outside the grid (" + coord(lo) + " to " + coord(hi) + "). Place it at " +
+          coord(x - L * std::floor((x - lo) / L));
+    return -1;
+  }
+
+  int up = -1;
+  double gTied = 0.0;
+  for (int d = nd - 1; d >= 0; d--) {
+    const double g = std::fabs(eng.par.gravity[d]);
+    if (G.isTied(d)) gTied = std::max(gTied, g);
+    else if (up < 0 || g > std::fabs(eng.par.gravity[up])) up = d;
+  }
+  const double gUp = up < 0 ? 0.0 : eng.par.gravity[up];
+  if (gTied > std::fabs(gUp))
+    for (int a = 0; a < nd; a++)
+      if (G.isTied(a) && std::fabs(eng.par.gravity[a]) == gTied)
+        say("gravity", a, "gravity points along a tied axis, so nothing stops the soil");
+  if (gUp == 0.0 || N == 0) return 0;
+
+  const bool down = gUp < 0.0;                             // the base is the lower face of the axis
+  const int base = 2 * up + (down ? 0 : 1);
+  const double face = down ? G.x0[up] : G.x0[up] + G.n[up] * h;
+  auto height = [&](double x) { return down ? x - face : face - x; };
+  auto half = [&](int p, int d) {                          // `linear` does not read the user's lp
+    if (eng.par.basis != ladruno_mpm::BASIS_LINEAR) return P.lp[nd * p + d];
+    return 0.5 * std::pow(P.V0[p] / (nd == 2 ? thickness : 1.0), 1.0 / nd);
+  };
+  const double tol = TIE_TOL * h;
+
+  for (int a = 0; a < nd; a++) {
+    if (!G.isTied(a)) continue;
+    const int b = (nd == 3) ? 3 - a - up : -1;             // the other horizontal axis
+    const int nb = (b >= 0) ? G.n[b] : 1, nu = G.n[up];
+    const double L = G.n[a] * h;
+
+    // ---- the soil, per column of cells along b ----
+    std::vector<double> ground[2], bottom[2];              // at the sides: highest and lowest surface, as heights
+    for (int s = 0; s < 2; s++) { ground[s].assign(nb, -inf); bottom[s].assign(nb, inf); }
+    std::vector<double> first((size_t)nb * nu, inf), last((size_t)nb * nu, -inf);      // extent along a, per row
+    std::vector<std::map<int, double>> mass[2];            // at the sides: mass per material, per row
+    for (int s = 0; s < 2; s++) mass[s].resize((size_t)nb * nu);
+    for (int p = 0; p < N; p++) {
+      const double *x = &P.x[nd * p];
+      const int cb = (b >= 0) ? G.cellOf(b, x[b]) : 0, cu = G.cellOf(up, x[up]);
+      const size_t k = (size_t)cb * nu + (down ? cu : nu - 1 - cu);
+      const double la = half(p, a), lu = half(p, up), z = height(x[up]);
+      first[k] = std::min(first[k], x[a] - la);
+      last[k] = std::max(last[k], x[a] + la);
+      int ca = (int)std::floor((x[a] - G.x0[a]) / h);      // not cellOf: a particle at xmax is in the last cell
+      ca = std::max(0, std::min(G.n[a] - 1, ca));
+      for (int s = 0; s < 2; s++) {
+        if (ca != (s == 0 ? 0 : G.n[a] - 1)) continue;
+        ground[s][cb] = std::max(ground[s][cb], z + lu);
+        bottom[s][cb] = std::min(bottom[s][cb], z - lu);
+        mass[s][k][P.mat[p]] += P.m[p];
+      }
+    }
+
+    // ---- the ground: one step between the two sides ----
+    double step = 0.0, depth = 1.0, most = 0.0;            // most: the step in parts of the largest one allowed
+    int highSide = 1;
+    for (int c = 0; c < nb; c++) {
+      if (!std::isfinite(ground[0][c]) || !std::isfinite(ground[1][c])) continue;
+      const double d = std::fabs(ground[1][c] - ground[0][c]);
+      const double H = std::max(ground[0][c] - bottom[0][c], ground[1][c] - bottom[1][c]);
+      const double part = d / std::min(h, TIE_STEP_MAX * H);
+      if (part > most) { most = part; step = d; depth = H; highSide = ground[1][c] > ground[0][c] ? 1 : 0; }
+    }
+    if (step > TIE_STEP_SILENT * depth + tol) {
+      const std::string who = std::string("the ground at ") + faceName(2 * a + highSide) + " is " + num(step) +
+                              " higher than at " + faceName(2 * a + 1 - highSide) + " (" + num(100.0 * step / depth) +
+                              " % of its thickness";
+      if (step > std::min(h, TIE_STEP_MAX * depth) + tol) {
+        err = "mpm tie " + axis(a) + ": " + who + ", " + num(step / h) + " cells), and they are one side: the step"
+              " would collapse. For an endless slope keep the surface level and incline mpm gravity";
+        return -1;
+      }
+      say("ground", a, who + "). They are one side, so this is a step in the ground, and it spoils the settlement (a"
+                       " step of 5 % more than doubles it beside the step). Let the ground come back to the same height");
+    }
+
+    // ---- the gap between the soil at one side and its copy at the other, in the lowest row of cells that holds soil
+    //      and in every row below both grounds; and the layers in these rows ----
+    double gap = 0.0, odd = 0.0;
+    int oddRow = -1;
+    for (int c = 0; c < nb; c++) {
+      const double low = std::min(ground[0][c], ground[1][c]);       // -inf where a side is empty
+      bool lowest = true;
+      for (int r = 0; r < nu; r++) {
+        const size_t k = (size_t)c * nu + r;
+        if (first[k] > last[k]) continue;
+        const bool below = (r + 1) * h <= low + tol;
+        if (lowest || below) gap = std::max(gap, first[k] + L - last[k]);
+        lowest = false;
+        if (!below) continue;
+        double m[2] = {0.0, 0.0}, other = 0.0;
+        for (int s = 0; s < 2; s++)
+          for (const auto &q : mass[s][k]) m[s] += q.second;
+        const double heavy = std::max(m[0], m[1]);
+        if (heavy == 0.0) continue;
+        for (int s = 0; s < 2; s++)                          // the part of a material that one side has over the other
+          for (const auto &q : mass[s][k]) {
+            const auto it = mass[1 - s][k].find(q.first);
+            other = std::max(other, q.second - (it == mass[1 - s][k].end() ? 0.0 : it->second));
+          }
+        const double part = std::max(std::fabs(m[1] - m[0]), other) / heavy;
+        if (part > odd + 1e-9) { odd = part; oddRow = r; }
+      }
+    }
+    if (gap > TIE_GAP * h + tol)
+      say("gap", a, "a gap of " + num(gap) + " (" + num(gap / h) + " h) stays between the soil at " +
+                        faceName(2 * a + 1) + " and its copy at " + faceName(2 * a) + ", so the sides are free there and"
+                        " a level site settles wrongly. Give the grid the length of the soil");
+    if (odd > TIE_LAYER * (1.0 + 1e-9)) {
+      const double z0 = face + (down ? oddRow * h : -(oddRow + 1) * h);
+      say("layers", a, "between heights " + num(z0) + " and " + num(z0 + h) + " the soil at " + faceName(2 * a) +
+                           " and " + faceName(2 * a + 1) + " is not the same. A layer that jumps by one cell makes the"
+                           " settlement wrong by half or more, and nothing else will show it");
+    }
+
+    // ---- 3D: the sides that are not tied ----
+    if (b < 0 || G.isTied(b)) continue;
+    bool held[2];
+    for (int s = 0; s < 2; s++) {
+      const int f = 2 * b + s;
+      held[s] = (eng.fc.fixMask[f] & (1u << b)) != 0u || eng.fc.wallMu[f] >= 0.0;
+      for (const GridVel &g : gridVels) {                  // a box over the nodes of the face, not only over its foot
+        int i0[3], i1[3];
+        if (held[s] || (!g.affine && (g.freeMask & (1u << b))) || !ladruno_mpm::gridBoxNodes(G, g.lo, g.hi, i0, i1))
+          continue;
+        held[s] = (s == 0 ? i0[b] <= 0 : i1[b] >= G.n[b]) && i1[up] - i0[up] > 1;
+      }
+      if ((eng.fc.fixMask[f] & (1u << a)) != 0u || eng.fc.wallMu[f] > 0.0)
+        say((std::string("holds ") + faceName(f)).c_str(), a,
+            std::string(faceName(f)) + " also holds " + axis(a) + ", so the soil cannot move with the wave. Fix only " +
+                axis(b) + " there, or tie " + axis(b));
+    }
+    if (!held[0] || !held[1]) {
+      const std::string y0 = faceName(2 * b), y1 = faceName(2 * b + 1), y = axis(b);
+      say("open", a, "nothing holds " + (held[1] ? y0 : held[0] ? y1 : y0 + " and " + y1) + ", so the soil flows out"
+                     " there. Tie " + y + " too, or fix " + y0 + " " + y + " and " + y1 + " " + y);
+    }
+  }
+  return 0;
+}
+
+// The implicit step that was just accepted: how far did it carry a particle along a tied axis? The box stops a step
+// that throws the soil across the grid, and a tied axis has no end. Not a refusal: a body may slide fast.
+void
+LadrunoMPMPattern::tieStepCheck(void)
+{
+  const int nd = eng.ndm(), N = eng.P.size();
+  if (eng.grid.tied == 0u || (int)tieX.size() != nd * N) return;
+  for (int d = 0; d < nd; d++) {
+    if (!eng.grid.isTied(d)) continue;
+    double most = 0.0;
+    for (int p = 0; p < N; p++) most = std::max(most, std::fabs(eng.P.x[nd * p + d] - tieX[nd * p + d]));
+    if (most > eng.grid.h)
+      warnOnce("tie step " + tieAxes(1u << d),
+               "mpm tie " + tieAxes(1u << d) + ": a particle moved " + num(most / eng.grid.h) + " cells along " +
+                   tieAxes(1u << d) + " in the step that ended at t = " + num(this->getDomain()->getCurrentTime()) +
+                   ". Nothing stops the soil there, or the step is too large");
+  }
+}
+
 // The step [t, t + h] that starts now. 0, or -1 with the refusal in err; nothing is changed.
 int
 LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &err)
@@ -417,6 +717,10 @@ LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &
   const double cut = stepMassCutoff(drv);
   const bool weights = (drv & (DRV_F | DRV_FC | DRV_S)) == 0u;
 
+  if (G.tied != 0u) {                                      // #1669
+    if (!stepped && tieMessages(err) < 0) return -1;
+    if (theMode != MODE_EXPLICIT) tieX = eng.P.x;          // tieStepCheck compares with it
+  }
   if (!baseRows.empty()) baseMessages(t, h);               // #1639
 
   // R4: a gridvel box, at its first step

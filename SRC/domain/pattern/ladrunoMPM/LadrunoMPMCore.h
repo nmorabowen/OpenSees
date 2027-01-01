@@ -132,6 +132,13 @@ const int    MUT_B_SIGN = 29;
 const int    MUT_B_LAMBDA = 30;
 const int    MUT_B_START = 31;
 const int    MUT_B_NOFLUID = 32;
+// #1669 (`mpm tie`; 33 to 39 are kept for #1326): 40 drops the nodes a particle reaches beyond a tied side, 41 takes
+// the remainder of a node number modulo n + 1, 42 leaves the F-bar corner at node n where no particle puts mass, 43
+// counts one of the two corners that are one node on a tied axis of one cell.
+const int    MUT_T_DROP = 40;
+const int    MUT_T_PERIOD = 41;
+const int    MUT_T_CORNER = 42;
+const int    MUT_T_ONE = 43;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,
@@ -242,6 +249,38 @@ struct Grid {
   double h = 0.0;
   int    n[3] = {1, 1, 1};
   int    ghost = 1;
+  // #1669 (`mpm tie`): bit d = the two sides of axis d are one. On such an axis only the nodes 0 to n-1 exist, and
+  // every node number is replaced by its remainder modulo n. Weights and distances come from the number BEFORE the
+  // remainder: a particle that leaves on the right keeps x > x0 + n h, its position is never moved back.
+  unsigned tied = 0;
+
+  bool isTied(int d) const { return ((tied >> d) & 1u) != 0u; }
+  // The node (or the cell) that stands for number i
+  int wrap(int d, int i) const
+  {
+    if (!isTied(d)) return i;
+    const int m = n[d] + (LADRUNO_MUTATE_MPM == MUT_T_PERIOD ? 1 : 0);
+    if (i >= 0 && i < m) return i;
+    const int r = i % m;
+    return r < 0 ? r + m : r;
+  }
+  // Bit d: the tied axis d has one cell, so the cell corners c and c ^ (1 << d) are one node
+  unsigned oneCell() const
+  {
+    unsigned m = 0;
+    for (int d = 0; d < ndm; d++)
+      if (isTied(d) && n[d] == 1) m |= 1u << d;
+    return m;
+  }
+  // A box a..b (a <= b) of node numbers, whole doubles, on a tied axis as i0..i1 with 0 <= i0 < n and i1 < i0 + n:
+  // every node once, for a box of any length
+  void ring(int d, double a, double b, int &i0, int &i1) const
+  {
+    if (!(b - a < n[d] - 1)) { i0 = 0; i1 = n[d] - 1; return; }      // an infinite box too
+    i0 = (int)(a - n[d] * std::floor(a / n[d]));
+    i1 = i0 + (int)(b - a);
+  }
+  bool inRing(int d, int i, int i0, int i1) const { return wrap(d, i - i0) <= i1 - i0; }
 
   int  extCount(int d) const { return n[d] + 1 + 2 * ghost; }
   long numNodes() const       // engine (extended) node count
@@ -250,12 +289,12 @@ struct Grid {
     for (int d = 0; d < ndm; d++) c *= (long)extCount(d);
     return c;
   }
-  // engine index of a node, -ghost <= i <= n + ghost per axis
+  // engine index of a node, -ghost <= i <= n + ghost per axis; any i on a tied axis (#1669)
   long extId(const int ijk[3]) const
   {
-    const long a = ijk[0] + ghost, b = ijk[1] + ghost;
+    const long a = wrap(0, ijk[0]) + ghost, b = wrap(1, ijk[1]) + ghost;
     if (ndm == 2) return a + (long)extCount(0) * b;
-    const long c = ijk[2] + ghost;
+    const long c = wrap(2, ijk[2]) + ghost;
     return a + (long)extCount(0) * (b + (long)extCount(1) * c);
   }
   void extIJK(long id, int ijk[3]) const
@@ -277,9 +316,10 @@ struct Grid {
   // id = (i+1) + (nx+3)((j+1) + (ny+3)(k+1)), which is exactly the engine index
   // for ghost = 1 (asserted by the g++ core check).
   long publicId(long ext) const { return ext; }
-  // cell index of coordinate x on axis d: floor((x - x0)/h), clamped to n-1
+  // cell index of coordinate x on axis d: floor((x - x0)/h), clamped to n-1 (tied axis: modulo n)
   int cellOf(int d, double x) const
   {
+    if (isTied(d)) return wrap(d, (int)std::floor((x - x0[d]) / h));   // #1669
     int c = (int)std::floor((x - x0[d]) / h);
     if (c > n[d] - 1) c = n[d] - 1;
     if (c < 0) c = 0;
@@ -298,8 +338,13 @@ struct AxisSupport {
 // Admissibility on one axis (interface §4.1 as amended by A2 and A5, §4.2): the
 // particle CENTRE inside the closed real grid box, and for GIMP 0 < lp <= h/2.
 // Its support nodes beyond a face live in the ghost layers (A5): none dropped.
+// #1669: a tied axis has no end. Its bound refuses NaN, and it keeps floor() inside an int and a distance good to 1e-10 h.
 inline bool admissibleAxis(const Grid &g, Basis b, int d, double x, double lp)
 {
+  if (g.isTied(d)) {
+    const bool in = std::fabs(x - g.x0[d]) <= 1e6 * g.h;
+    return (b == BASIS_LINEAR || isBSpline(b)) ? in : (lp > 0.0) && (lp <= 0.5 * g.h) && in;
+  }
   const double lo = g.x0[d], hi = g.x0[d] + g.n[d] * g.h;
   if (b == BASIS_LINEAR || isBSpline(b))      // B3: the centre rule; lp not used
     return (lo <= x) && (x <= hi);
@@ -310,18 +355,31 @@ inline void axisSupport(const Grid &g, Basis b, int d, double x, double lp, Axis
 {
   a.count = 0;
   const double h = g.h;
+  const bool tied = g.isTied(d);
+  if (tied && g.n[d] == 1) {
+    // #1669: one cell, one node. The weights that meet there sum to 1 and their gradients to 0, for both bases
+    a.idx[0] = 0; a.S[0] = 1.0; a.dS[0] = 0.0;
+    a.count = 1;
+    return;
+  }
   if (b == BASIS_LINEAR) {
-    const int c = g.cellOf(d, x);
+    const int c = tied ? (int)std::floor((x - g.x0[d]) / h) : g.cellOf(d, x);   // #1669: x is not wrapped, nor is c
     const double xi = (x - (g.x0[d] + c * h)) / h;
-    a.idx[0] = c;     a.S[0] = 1.0 - xi; a.dS[0] = -1.0 / h;
-    a.idx[1] = c + 1; a.S[1] = xi;       a.dS[1] = 1.0 / h;
+    a.idx[0] = g.wrap(d, c);     a.S[0] = 1.0 - xi; a.dS[0] = -1.0 / h;
+    a.idx[1] = g.wrap(d, c + 1); a.S[1] = xi;       a.dS[1] = 1.0 / h;
     a.count = 2;
+    // MPM mutation family, TIEDROP
+    if (LADRUNO_MUTATE_MPM == MUT_T_DROP && tied && g.wrap(d, c) == g.n[d] - 1) a.count = 1;
     return;
   }
   const int c = (int)std::floor((x - g.x0[d]) / h);
   const int deg = (b == BASIS_BSPLINE2) ? 2 : ((b == BASIS_BSPLINE3) ? 3 : 0);
   for (int i = c - 1; i <= c + 2; i++) {
-    if (i < -g.ghost || i > g.n[d] + g.ghost) continue;   // never hit when admissible
+    if (!tied && (i < -g.ghost || i > g.n[d] + g.ghost)) continue;   // never hit when admissible
+    if (LADRUNO_MUTATE_MPM == MUT_T_DROP && tied) {       // MPM mutation family, TIEDROP
+      const int j = g.wrap(d, c) + (i - c);
+      if (j < 0 || j >= g.n[d]) continue;
+    }
     double S, dS;
     if (deg) {
       // B2: the same scan. r is measured from the NEARER face, so a node and its
@@ -334,7 +392,7 @@ inline void axisSupport(const Grid &g, Basis b, int d, double x, double lp, Axis
     }
     else gimpFactor(x - (g.x0[d] + i * h), h, lp, S, dS);
     if (S == 0.0 && dS == 0.0) continue;
-    a.idx[a.count] = i; a.S[a.count] = S; a.dS[a.count] = dS;
+    a.idx[a.count] = g.wrap(d, i); a.S[a.count] = S; a.dS[a.count] = dS;
     a.count++;
   }
 }
@@ -461,7 +519,8 @@ inline double closedVolume(double V, double V0, double gap, int smallKin)
 // n-1) and its 2^d corners: engine indices ext[k] (bit d of k set = the +h side
 // on axis d) and the Q1 shape-function gradients at the cell centre, gN[k][d] =
 // +-1/(2h) in 2D, +-1/(4h) in 3D (J1). Returns 2^d. The corners always lie in
-// the particle's own support, for every basis (J3).
+// the particle's own support, for every basis (J3). #1669: on a tied axis of one
+// cell two corners are one node (Grid::oneCell), and a sum over the corners is right.
 inline int cellCorners(const Grid &g, const double *x, long ext[8], double gN[8][3])
 {
   const int nd = g.ndm, nc = 1 << nd;
@@ -476,6 +535,11 @@ inline int cellCorners(const Grid &g, const double *x, long ext[8], double gN[8]
       else gN[k][d] = 0.0;
     }
     ext[k] = g.extId(ijk);
+    if (LADRUNO_MUTATE_MPM == MUT_T_CORNER) {             // MPM mutation family, TIECORNER
+      Grid u = g;
+      u.tied = 0;
+      ext[k] = u.extId(ijk);
+    }
   }
   return nc;
 }
@@ -1162,6 +1226,7 @@ class Engine {
       grid.x0[d] = (d < ndm) ? x0[d] : 0.0;
       grid.n[d] = (d < ndm) ? n[d] : 0;
     }
+    grid.tied = 0;                                                     // #1669
     P.ndm = ndm;
     P.nv = nv();
     mfPrev.clear();                                                    // WP-1483: they name grid nodes
