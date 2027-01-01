@@ -29,6 +29,7 @@ import importlib.util
 
 import pytest
 
+from _engine import engine_dir
 from _tcl_exe import REPO, tcl_exe
 
 
@@ -69,25 +70,53 @@ def pytest_collection_modifyitems(config, items):
             )
 
 
-# ---- a classic Tcl test may not skip while the program is there (#1653) --
-# 300 cases skipped in a green Zone-A, which builds the program in build/Release: they looked in dist/bin.
+# ---- a test may not skip for lack of the classic Tcl program (#1653) or the Python engine (#1675) while it is there --
+# 300 cases skipped in a green Zone-A, which builds the program in build/Release: they looked in dist/bin. The same for
+# the engine: whole files looked for dist/bin/opensees.pyd, where the job has opensees.so in tests/ and build/Release.
 # A skip whose reason names `OpenSees` alone (not OpenSeesSP / OpenSeesMP / mpiexec, which have builds of their own)
 # means "I did not find the classic Tcl program"; when tcl_exe() finds it, that skip is a failure.
 # "not compiled into this build" is an answer of the program, so it was found: that skip stays.
+# The engine has other ways to be named in a reason ("engine at ... has no `system Pardiso`"), so there the reason must
+# say that it is missing.
 _TCL_PROGRAM = tcl_exe()
+_ENGINE = engine_dir()
+_NO_ENGINE = re.compile(r"\b(opensees(py)?(\.(pyd|so))?|[Ee]ngine)\b[^;,]{0,40}\b(not (built|found|present|available)|absent|missing)\b"
+                        r"|\b[Nn]o (opensees|engine)\b|[Cc]ould not import 'opensees'")
+
+
+def _there_after_all(longrepr):
+    """The message for a skip that says something is missing which is there; None for every other skip."""
+    reason = str(longrepr[2]).replace(str(REPO), "")           # the checkout is a folder called OpenSees too
+    if re.search(r"OpenSees[SM]P|openseesmp|mpiexec|not compiled into this build", reason):
+        return None
+    if _TCL_PROGRAM and re.search(r"\bOpenSees\b(?![/\\])", reason):
+        return (f"skips for lack of the classic Tcl program ({reason}), but it is here: {_TCL_PROGRAM}. "
+                "Look for it with _tcl_exe.tcl_exe(), which reads LADRUNO_TCL_EXE (#1653).")
+    if _ENGINE and _NO_ENGINE.search(reason):
+        return (f"skips for lack of the Python engine ({reason}), but it is here: {_ENGINE}. "
+                "Look for it with _engine.engine_dir(), which reads LADRUNO_DIST_BIN (#1675).")
+    return None
 
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     outcome = yield
     rep = outcome.get_result()
-    if not (_TCL_PROGRAM and rep.skipped and isinstance(rep.longrepr, tuple)):
-        return
-    reason = str(rep.longrepr[2]).replace(str(REPO), "")       # the checkout is a folder called OpenSees too
-    if re.search(r"\bOpenSees\b(?![/\\])", reason) and not re.search(r"OpenSees[SM]P|mpiexec|not compiled into this build", reason):
-        rep.outcome = "failed"
-        rep.longrepr = (f"{item.nodeid} skips for lack of the classic Tcl program ({reason}), but it is here: "
-                        f"{_TCL_PROGRAM}. Look for it with _tcl_exe.tcl_exe(), which reads LADRUNO_TCL_EXE (#1653).")
+    if rep.skipped and isinstance(rep.longrepr, tuple):
+        why = _there_after_all(rep.longrepr)
+        if why:
+            rep.outcome, rep.longrepr = "failed", f"{item.nodeid} {why}"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    """The same for a whole file, skipped at import (`allow_module_level`)."""
+    outcome = yield
+    rep = outcome.get_result()
+    if rep.skipped and isinstance(rep.longrepr, tuple):
+        why = _there_after_all(rep.longrepr)
+        if why:
+            rep.outcome, rep.longrepr = "failed", f"{collector.nodeid} {why}"
 
 
 @pytest.fixture(autouse=True)

@@ -43,7 +43,7 @@ def test_a_skip_for_lack_of_a_program_that_is_there_fails(tmp_path, where, bad):
     root = tmp_path / "OpenSees"
     tests = root / "tests"
     tests.mkdir(parents=True)
-    for f in ("conftest.py", "_tcl_exe.py"):
+    for f in ("conftest.py", "_tcl_exe.py", "_engine.py"):
         shutil.copy(HERE / f, tests)
     (tests / "test_sample.py").write_text(SAMPLE)
     program = root / "build" / "Release" / ("OpenSees.exe" if os.name == "nt" else "OpenSees")
@@ -51,8 +51,8 @@ def test_a_skip_for_lack_of_a_program_that_is_there_fails(tmp_path, where, bad):
         program.parent.mkdir(parents=True)
         program.write_text("")
     argv, env = pinned_child(["-m", "pytest", "-q", "-p", "no:cacheprovider", "test_sample.py"])
-    env.pop("LADRUNO_TCL_EXE", None)
-    env.pop("PYTEST_ADDOPTS", None)
+    for v in ("LADRUNO_TCL_EXE", "LADRUNO_DIST_BIN", "LADRUNO_BIN", "PYTEST_ADDOPTS"):
+        env.pop(v, None)
     if where == "variable":
         env["LADRUNO_TCL_EXE"] = str(program.rename(tmp_path / "elsewhere"))
     elif where == "nowhere":                      # how a run turns the classic Tcl tests off
