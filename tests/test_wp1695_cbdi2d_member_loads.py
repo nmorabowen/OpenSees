@@ -461,12 +461,10 @@ def test_ddm(name, load, parameter, capfd):
 
     got = run(value, True)
     want = (run(value + step, False) - run(value - step, False)) / (2 * step)
-    # CSBDI with a shear section has another fault in the axial displacement, with and without a member load
-    first = 1 if name == "forceBeamColumnCSBDI" else 0
-    _equal(got[first:3], want[first:3], rel=1e-5)
+    _equal(got[0], want[0], rel=1e-5, scale=abs(ops.nodeDisp(1, 1) / value))
+    _equal(got[1:3], want[1:3], rel=1e-5)
     _equal(got[3], want[3], rel=1e-5, scale=np.abs(_forces()[:, 1]).max() / abs(value))
-    warned = "WARNING sensitivity" in capfd.readouterr().err
-    assert warned is (parameter == "load" and first == 1)
+    assert "WARNING sensitivity" not in capfd.readouterr().err
 
 
 # --------------------------------------------------------------------------

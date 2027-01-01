@@ -730,12 +730,12 @@ def test_an_element_that_leaves_the_load_out_warns_once(capfd):
     assert len(found) == 1 and "-beamPoint load on element 5" in found[0]
 
 
-@pytest.mark.parametrize("ndm, load, parameter, warns",
-                         [(2, UNIFORM_2D, "wy", 0), (2, POINT, "P", 0), (2, PARTIAL_2D, "wya", 0), (3, PARTIAL_3D, "wya", 1)],
+@pytest.mark.parametrize("ndm, load, parameter",
+                         [(2, UNIFORM_2D, "wy"), (2, POINT, "P"), (2, PARTIAL_2D, "wya"), (3, PARTIAL_3D, "wya")],
                          ids=["uniform", "point", "partial", "partial 3-D"])
-def test_the_curvature_based_beam_warns_in_3d_only(ndm, load, parameter, warns, capfd):
-    """forceBeamColumnCBDI in 2-D has its member loads and their derivatives since #1695 (test_wp1695_*.py). In 3-D its
-    DDM is still that of a 2-D element."""
+def test_the_curvature_based_beam_does_not_warn(ndm, load, parameter, capfd):
+    """forceBeamColumnCBDI has its member loads and their derivatives since #1695 in 2-D and #1698 in 3-D. The values are
+    checked in test_wp1695_*.py and test_wp1698_*.py."""
     _cantilever(ndm, "forceBeamColumnCBDI")
     _pattern()
     ops.eleLoad("-ele", 1, "-type", *load)
@@ -743,7 +743,7 @@ def test_the_curvature_based_beam_warns_in_3d_only(ndm, load, parameter, warns, 
     _analysis()
     capfd.readouterr()
     assert ops.analyze(1) == 0
-    assert len(_warnings(capfd)) == warns
+    assert not _warnings(capfd)
 
 
 def test_no_warning_without_an_active_parameter_of_the_load(capfd):

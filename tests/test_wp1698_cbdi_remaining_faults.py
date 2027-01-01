@@ -279,6 +279,185 @@ def test_sections_that_do_not_fit_are_refused(name, case, capfd):
 
 
 # --------------------------------------------------------------------------
+# DDM in 3-D, by central differences
+# --------------------------------------------------------------------------
+PARAMETERS = {"E": ("e", E, 1e-4), "G": ("g", G, 1e-4), "Iy": ("iy", IY, 1e-4), "A": ("area", A, 1e-4)}
+
+
+def _column(name, load, ddm=False, fixity=FREE3, intensity=None, transverse=None, tip=15.0, **section):
+    _model(name, 3, (CLAMP3, fixity), lambda: _elastic(**section))
+    ops.load(1, -0.3 * EULER / 4, tip, -9.0, 2.0, 6.0, 8.0)
+    if load:
+        values = list(LOADS[load])
+        values[1] = 10.0 * values[1] if intensity is None else intensity
+        values[2] = 10.0 * values[2] if transverse is None else transverse
+        _load(values)
+    _analysis(0.5, tol=1e-8, ddm=ddm)
+
+
+def _read():
+    return np.append(ops.nodeDisp(1), _sections()[1])
+
+
+def _read_ddm(parameter=1):
+    return np.append([ops.sensNodeDisp(1, dof, parameter) for dof in range(1, 7)],
+                     [ops.sensSectionForce(1, 2, k, parameter)[0] for k in range(1, 7)])
+
+
+def _check_ddm(run, value, step, rel=1e-5):
+    got = run(value, True)
+    reading = run(value, False)
+    want = (run(value + step, False) - run(value - step, False)) / (2 * step)
+    felt = []
+    for kind in (slice(0, 3), slice(3, 6), slice(6, 12)):         # displacements, rotations, section forces
+        scale = np.abs(reading[kind]).max() / abs(value)
+        felt.append(np.abs(want[kind]).max() / scale)
+        _equal(got[kind], want[kind], rel=rel, scale=scale)
+    assert max(felt) > 1e-3
+
+
+@pytest.mark.parametrize("parameter", PARAMETERS)
+@pytest.mark.parametrize("load", [None, *LOADS])
+@pytest.mark.parametrize("name", BEAMS)
+def test_3d_ddm_of_the_section(name, load, parameter, capfd):
+    key, value, step = PARAMETERS[parameter]
+
+    def run(value, ddm):
+        _column(name, load, ddm=ddm, **{key: value})
+        if ddm:
+            ops.parameter(1, "element", 1, parameter)
+        assert ops.analyze(2) == 0
+        return _read_ddm() if ddm else _read()
+
+    _check_ddm(run, value, step * value)
+    assert "WARNING" not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("quantity", ["wya", "wza", "wxa", "wyb", "wzb", "aOverL", "bOverL"])
+@pytest.mark.parametrize("fixity", [(0, 1, 1, 1, 0, 0), FREE3], ids=["propped", "cantilever"])
+@pytest.mark.parametrize("name", BEAMS)
+def test_3d_ddm_of_a_member_load(name, fixity, quantity, capfd):
+    """Propped: the forces of an indeterminate member change. Cantilever: the free end feels the end forces of the load.
+    In 3-D only the partial load has parameters."""
+    # -beamUniform wy wz wx a b wy wz wx
+    names = ["", "wya", "wza", "wxa", "aOverL", "bOverL", "wyb", "wzb", "wxb"]
+    base = ["-beamUniform", -100.0, 60.0, 40.0, 0.23, 0.71, -30.0, 80.0, 70.0]
+
+    def run(value, ddm):
+        load = list(base)
+        load[names.index(quantity)] = value
+        _column(name, None, ddm=ddm, fixity=fixity)
+        _load(load)
+        if ddm:
+            ops.parameter(1, "loadPattern", 1, "elementLoad", 1, quantity)
+        assert ops.analyze(2) == 0
+        return _read_ddm() if ddm else _read()
+
+    value = base[names.index(quantity)]
+    step = 1e-4 if "Over" in quantity else 1e-2 * abs(value)
+    got = run(value, True)
+    want = (run(value + step, False) - run(value - step, False)) / (2 * step)
+    assert np.abs(want[6:]).max() > 1e-3
+    _equal(got[:6], want[:6], rel=1e-5)
+    _equal(got[6:], want[6:], rel=1e-5)
+    assert "WARNING" not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("parameter", ["lpI", "lpJ"])
+@pytest.mark.parametrize("load", [None, *LOADS])
+@pytest.mark.parametrize("name", BEAMS)
+def test_3d_ddm_of_the_hinge_length(name, load, parameter):
+    """It moves the sections and changes their weights, and so the forces of the load at the sections."""
+    def run(value, ddm):
+        _column(name, None, ddm=ddm, fixity=(0, 1, 1, 1, 0, 0))
+        ops.remove("ele", 1)
+        lengths = dict({"lpI": 0.1 * L, "lpJ": 0.08 * L}, **{parameter: value})
+        ops.beamIntegration("HingeRadau", 2, 1, lengths["lpI"], 1, lengths["lpJ"], 1)
+        ops.element(name, 1, 0, 1, 1, 2, *TIGHT)
+        if load:
+            _load((LOADS[load][0], *(10.0 * v for v in LOADS[load][1:3]), *LOADS[load][3:]))
+        if ddm:
+            ops.parameter(1, "element", 1, "integration", parameter)
+        assert ops.analyze(2) == 0
+        return np.array([ops.sensNodeDisp(1, dof, 1) for dof in range(1, 7)] if ddm else ops.nodeDisp(1))
+
+    value = {"lpI": 0.1 * L, "lpJ": 0.08 * L}[parameter]
+    got = run(value, True)
+    want = (run(value + 1e-5, False) - run(value - 1e-5, False)) / 2e-5
+    assert np.abs(want[3:]).max() > 5e-8
+    _equal(got[:3], want[:3], rel=1e-5, scale=np.abs(ops.nodeDisp(1)[:3]).max() / value)
+    _equal(got[3:], want[3:], rel=1e-5)
+
+
+@pytest.mark.parametrize("name", BEAMS)
+def test_3d_ddm_of_a_nodal_load(name):
+    def run(value, ddm):
+        _column(name, "uniform", ddm=ddm, tip=value)
+        if ddm:
+            ops.parameter(1, "loadPattern", 1, "loadAtNode", 1, 2)
+        assert ops.analyze(2) == 0
+        return _read_ddm() if ddm else _read()
+
+    got = run(15.0, True)
+    want = (run(15.1, False) - run(14.9, False)) / 0.2
+    _equal(got[:6], want[:6], rel=1e-5)
+    _equal(got[6:], want[6:], rel=1e-5)
+
+
+# axial force, the load in z, what is exact, whether the element warns
+FIBRES = {"one plane": (-400.0, 0.0, slice(0, 6), 0), "two planes": (0.0, 200.0, slice(1, 6), 1),
+          "two planes, axial force": (-400.0, 200.0, None, 1)}
+
+
+@pytest.mark.parametrize("case", FIBRES)
+@pytest.mark.parametrize("name", BEAMS)
+def test_3d_ddm_with_fibres_that_yield(name, case, capfd):
+    """In one plane loaded and then loaded the other way: the history of the fibres has sensitivities of its own.
+
+    With bending in two planes the two moments of a yielding section act on each other. The stiffness of the element
+    leaves that out of the shortening by bending, and with an axial force out of the bending too. The sensitivity is
+    solved with that stiffness, so it is off as well, and the element says so."""
+    axial, transverse, exact, warned = FIBRES[case]
+    fy, steps = 3.0e5, 10
+
+    def run(value, ddm):
+        _model(name, 3, (CLAMP3, FREE3), lambda: _fibres(value))
+        ops.timeSeries("Path", 2, "-time", 0.0, 1.0, 3.0, "-values", 0.0, 1.0, -1.0)
+        ops.pattern("Plain", 2, 2)
+        ops.load(1, axial, 300.0, transverse, 5.0, 0.0, 0.0)
+        _load(("-beamUniform", 30.0, 0.1 * transverse, 0.0))
+        _analysis(1.0 / steps, tol=1e-7, ddm=ddm)
+        if ddm:
+            ops.parameter(1, "element", 1, "section", 1, "material", 1, "Fy")
+            for k in range(2, 6):
+                ops.addToParameter(1, "element", 1, "section", k, "material", 1, "Fy")
+        assert ops.analyze(steps if transverse else 3 * steps - 1) == 0
+        return np.array([ops.sensNodeDisp(1, d, 1) for d in range(1, 7)] if ddm else ops.nodeDisp(1))
+
+    got = run(fy, True)
+    warnings = capfd.readouterr().err.count("WARNING sensitivity: the stiffness of forceBeamColumnCBDI/CSBDI 1")
+    want = (run(fy * (1 + 1e-5), False) - run(fy * (1 - 1e-5), False)) / (2e-5 * fy)
+    assert abs(want[1]) > 0.1 * abs(run(fy, False)[1]) / fy, "the member has to yield"
+    if exact:
+        for kind in ([0], [1, 2], [3, 4, 5])[exact.start:]:
+            _equal(got[kind], want[kind], rel=1e-5)
+    else:
+        _equal(got[1:], want[1:], rel=1e-2)
+    assert warnings == warned
+
+
+@pytest.mark.parametrize("name", BEAMS)
+def test_3d_ddm_of_a_node_coordinate_warns(name, capfd):
+    """No transformation in 3-D has the derivative of the length."""
+    _column(name, None, ddm=True)
+    ops.parameter(1, "node", 1, "coord", 1)
+    capfd.readouterr()
+    assert ops.analyze(2) == 0
+    err = capfd.readouterr().err
+    assert err.count("leaves out the coordinates of its nodes") == 1
+
+
+# --------------------------------------------------------------------------
 # remove loadPattern
 # --------------------------------------------------------------------------
 @pytest.mark.parametrize("ndm", [2, 3])

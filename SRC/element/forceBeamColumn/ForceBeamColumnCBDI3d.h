@@ -128,6 +128,7 @@ class ForceBeamColumnCBDI3d: public Element
   int setParameter(const char **argv, int argc, Parameter &param);
   int updateParameter(int parameterID, Information &info);
   int activateParameter(int parameterID);
+  int ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor);   // Ladruno #1698
   const Vector &getResistingForceSensitivity(int gradNumber);
   const Matrix &getKiSensitivity(int gradNumber);
   const Matrix &getMassSensitivity(int gradNumber);
@@ -142,8 +143,6 @@ class ForceBeamColumnCBDI3d: public Element
  private:
   void getForceInterpolatMatrix(double xi, Matrix &b, const ID &code);
   void getDistrLoadInterpolatMatrix(double xi, Matrix &bp, const ID &code);
-  void computew(Vector &w, Vector &wp, double xi[],
-		const Vector &kappa, const Vector &gamma);
   void computedwdq(Matrix &dwidq,  const Vector &q,
 		   const Vector &w, const Vector &wp,
 		   const Matrix &lsk, const Matrix &lsg,
@@ -231,7 +230,11 @@ class ForceBeamColumnCBDI3d: public Element
   int parameterID;
   const Vector &computedqdh(int gradNumber);
   const Matrix &computedfedh(int gradNumber);
-  void computedwdh(double dwidh[], int gradNumber, const Vector &q);
+  // Ladruno #1698
+  void solveSensitivity(int gradNumber, const Vector &dvdh, Vector &dqdh, Vector &dedh, Vector &dsdh);
+  const Vector &basicDisplSensitivity(int gradNumber);
+  bool sensitivityWarned = false;
+  bool coordinateWarned = false;
   void computeReactionSensitivity(double *dp0dh, int gradNumber);
   void computeSectionForceSensitivity(Vector &dspdh, int isec, int gradNumber);
   // AddingSensitivity:END ///////////////////////////////////////////

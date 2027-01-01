@@ -3760,14 +3760,6 @@ ForceBeamColumnCBDI2d::getMassSensitivity(int gradNumber)
 int
 ForceBeamColumnCBDI2d::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)   // Ladruno #1695
 {
-  // not with shear in w(x): computedqdh() divides the shear term of the axial force by L once too often, with and
-  // without a member load
-  if (theLoad != 0 && CSBDI && numSections > 0) {
-    const ID &code = sections[0]->getType();
-    for (int i = 0; i < code.Size(); i++)
-      if (code(i) == SECTION_RESPONSE_VY)
-	return -1;
-  }
   return ladrunoForceBeamLoadSensitivity(theLoad, true);
 }
 
@@ -4068,10 +4060,9 @@ ForceBeamColumnCBDI2d::computedqdh(int gradNumber)
 	dvdh(0) += 0.5*wi[i]*dei;
 	break;
       case SECTION_RESPONSE_VY:
-	dei = oneOverL*dei;
-	dvdh(1) -= dei;
-	dvdh(2) -= dei;
-	dvdh(0) -= 0.5*wpi[i]*dei;
+	dvdh(1) -= oneOverL*dei;
+	dvdh(2) -= oneOverL*dei;
+	dvdh(0) -= 0.5*wpi[i]*dei;   // Ladruno #1698: was divided by L
       default:
 	break;
       }
