@@ -1377,15 +1377,7 @@ ForceBeamColumnWarping2d::computeSectionForceSensitivity(Vector &dspdh, int isec
 	  //sp(ii) += wy*(x-0.5*L);
 	  dspdh(ii) += dwydh*(x-0.5*L) + wy*(dxdh-0.5*dLdh);
 	  break;
-	case SECTION_RESPONSE_R:
-	  //sp(ii) += wy*(x-0.5*L);
-	  dspdh(ii) += dwydh*(x-0.5*L) + wy*(dxdh-0.5*dLdh);
-	  break;
-	case SECTION_RESPONSE_Q:
-	  //sp(ii) += wy*0.5*x*(x-L);
-	  //dspdh(ii) += 0.5 * (dwydh*x*(x-L) + wy*dxdh*(x-L) + wy*x*(dxdh-dLdh));
-	  dspdh(ii) += 0.5 * (dwydh*x*(x-L) + wy*(dxdh*(2*x-L)-x*dLdh));
-	  break;
+	// Ladruno #1674: R and Q of a load are 0 in computeSectionForces; they had the derivatives of VY and MZ here
 	default:
 	  break;
 	}
@@ -1427,14 +1419,7 @@ ForceBeamColumnWarping2d::computeSectionForceSensitivity(Vector &dspdh, int isec
 	    //sp(ii) -= V1;
 	    dspdh(ii) -= dV1dh;
 	    break;
-	  case SECTION_RESPONSE_R:
-	    //sp(ii) .... ;
-	    dspdh(ii) -= dV1dh;
-	    break;
-	  case SECTION_RESPONSE_Q:
-	    //sp(ii) ....;
-	    dspdh(ii) -= (dxdh*V1 + x*dV1dh);
-	    break;
+	  // Ladruno #1674: R and Q are 0, as above
 	  default:
 	    break;
 	  }
@@ -1449,14 +1434,7 @@ ForceBeamColumnWarping2d::computeSectionForceSensitivity(Vector &dspdh, int isec
 	    //sp(ii) += V2;
 	    dspdh(ii) += dV2dh;
 	    break;
-	  case SECTION_RESPONSE_R:
-	    //sp(ii) .....;
-	    dspdh(ii) += dV2dh;
-	    break;
-	  case SECTION_RESPONSE_Q:
-	    //sp(ii) .....;
-	    dspdh(ii) -= (dLdh-dxdh)*V2 + (L-x)*dV2dh;
-	    break;
+	  // Ladruno #1674: R and Q are 0, as above
 	  default:
 	    break;
 	  }

@@ -420,7 +420,8 @@ namespace {
 
 std::set<std::pair<int, int> > &warnedLoadSensitivity()   // element and load class tags
 {
-  static std::set<std::pair<int, int> > warned;
+  // never destroyed: the destructor of the global Domain comes here when the program ends
+  static std::set<std::pair<int, int> > &warned = *new std::set<std::pair<int, int> >;
   return warned;
 }
 
@@ -451,7 +452,7 @@ ladrunoWarnLoadSensitivity(Element &theElement, ElementalLoad &theLoad)
   opserr << "WARNING sensitivity - a parameter belongs to the " << loadCommand(theLoad.getClassTag())
          << " load on element " << theElement.getTag() << " (" << theElement.getClassType() << ") in load pattern "
          << theLoad.getLoadPatternTag() << ", and this element does not compute the derivative of that load. "
-         << "The sensitivities to this parameter are wrong: 0 when it has no other effect. Elements that compute it: "
+         << "The sensitivities to this parameter are wrong, in most elements 0. Elements that compute it: "
          << "elasticBeamColumn, dispBeamColumn, forceBeamColumn, LadrunoForceBeamColumn. Printed once per element "
          << "class and load type." << endln;
 }

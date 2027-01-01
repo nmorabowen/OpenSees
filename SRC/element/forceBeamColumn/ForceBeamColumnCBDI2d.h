@@ -128,7 +128,6 @@ class ForceBeamColumnCBDI2d: public Element
   int updateParameter(int parameterID, Information &info);
   int activateParameter(int parameterID);
   const Vector &getResistingForceSensitivity(int gradNumber);
-  int ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor);   // Ladruno #1674
   const Matrix &getKiSensitivity(int gradNumber);
   const Matrix &getMassSensitivity(int gradNumber);
   int commitSensitivity(int gradNumber, int numGrads);

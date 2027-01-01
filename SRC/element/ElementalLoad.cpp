@@ -104,17 +104,19 @@ ElementalLoad::getSensitivityData(int gradIndex)
 int
 ElementalLoad::ladrunoActivate(int paramID)   // Ladruno #1674
 {
-  const bool active = paramID != 0;
-  if (active == ladrunoActive)
+  if (paramID == 0 ? ladrunoActive == 0 : this->ladrunoIsActive(paramID))
     return 0;
-  ladrunoActive = active;
 
   // by tag: the element may have been removed since setDomain()
   Domain *theDomain = this->getDomain();
   Element *theEle = theDomain != 0 ? theDomain->getElement(eleTag) : 0;
-  if (theEle == 0)
-    return 0;
-  if (theEle->ladrunoLoadSensitivity(active ? this : 0, ladrunoLoadFactor) < 0)
+
+  // the quantities may overlap (wy and wya): take back the derivative without the new one, then add all
+  if (theEle != 0 && paramID != 0 && ladrunoActive != 0)
+    theEle->ladrunoLoadSensitivity(this, -ladrunoLoadFactor);
+  ladrunoActive = paramID == 0 ? 0 : ladrunoActive | (1u << paramID);
+
+  if (theEle != 0 && theEle->ladrunoLoadSensitivity(paramID != 0 ? this : 0, ladrunoLoadFactor) < 0)
     ladrunoWarnLoadSensitivity(*theEle, *this);
   return 0;
 }

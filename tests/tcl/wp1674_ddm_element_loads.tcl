@@ -50,7 +50,10 @@ proc sensitivity {ele load name} {
     pattern Plain 1 1 {
         eval eleLoad -ele 1 -type $load
     }
-    parameter 1 loadPattern 1 elementLoad 1 $name
+    parameter 1 loadPattern 1 elementLoad 1 [lindex $name 0]
+    foreach other [lrange $name 1 end] {
+        addToParameter 1 loadPattern 1 elementLoad 1 $other
+    }
     constraints Plain
     numberer Plain
     system FullGeneral
@@ -75,6 +78,8 @@ foreach ele {elasticBeamColumn dispBeamColumn} {
     check "$ele point x" [sensitivity $ele {-beamPoint -10. 0.4} x] \
         [expr {1.6 * -10.0 * $L * (6.0 * $L * $p - 3.0 * $p * $p) / (6.0 * $EI)}]
     check "$ele partial wy" [sensitivity $ele {-beamUniform -10. 0. 0.25 0.75} wy] [expr {1.6 * $span}]
+    check "$ele partial wya and wyb" [sensitivity $ele {-beamUniform -10. 0. 0.25 0.75} {wya wyb}] \
+        [expr {1.6 * $span}]
     check "$ele partial aOverL" [sensitivity $ele {-beamUniform -10. 0. 0.25 0.75} aOverL] \
         [expr {1.6 * 10.0 * $L * [influence $a]}]
     check "$ele partial bOverL" [sensitivity $ele {-beamUniform -10. 0. 0.25 0.75} bOverL] \
@@ -102,7 +107,7 @@ check "$ele partial bOverL" [sensitivity $ele {-beamUniform -10. 0. 0.25 0.75} b
 # left out by the element: a warning and 0
 check "timoshenkoBeamColumn" [expr {1.0 + [sensitivity timoshenkoBeamColumn {-beamUniform -10. 0.} wy]}] 1.0
 
-if {$nFail == 0 && $nCheck == 15} {
+if {$nFail == 0 && $nCheck == 17} {
     puts "WP1674_DDM_ELEMENT_LOADS: PASS ($nCheck checks)"
 } else {
     puts "WP1674_DDM_ELEMENT_LOADS: FAIL ($nFail of $nCheck checks)"

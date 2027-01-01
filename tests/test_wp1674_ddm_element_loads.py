@@ -2,11 +2,13 @@
 
 `sensNodeDisp` was 0, without a message, for the parameters of an element load on elasticBeamColumn and
 dispBeamColumn, and for a partial load on forceBeamColumn. The force-based beams also left the load factor out, and
-the 3-D ones gave a wrong gradient to every parameter when the member carried a uniform load in local z.
+the 3-D ones gave a wrong gradient to every parameter when the member carried a uniform load in local z. Elastic
+sections and plastic-hinge integrations added a random term, because nothing set their parameterID.
 
 Oracles: beam theory for cantilevers, where the sensitivity is an integral over the load, and central differences of the
 whole analysis for the rest.
 """
+import ctypes
 import os
 import subprocess
 
@@ -363,6 +365,47 @@ def test_one_parameter_of_two_loads_on_a_member(name):
     assert both == pytest.approx(first + second, rel=1e-12)
 
 
+TOGETHER = {
+    # what one parameter holds: number of dimensions, load, names, and the parameters of CASES whose theory adds up
+    "2-D wya and wyb": (2, PARTIAL_2D, ("wya", "wyb"), ("wya", "wyb")),
+    "3-D wya and wyb": (3, PARTIAL_3D, ("wya", "wyb"), ("wya", "wyb")),
+    "3-D all intensities": (3, PARTIAL_3D, ("wza", "wya", "wxb", "wzb", "wyb", "wxa"),
+                            ("wza", "wya", "wxb", "wzb", "wyb", "wxa")),
+    "overlap": (2, PARTIAL_2D, ("wyb", "wy", "wya"), ("wy",)),
+    "uniform wy and wx": (2, UNIFORM_2D, ("wy", "wx"), ("wy", "wx")),
+    "P, N and x": (2, POINT, ("P", "x", "N"), ("P", "x", "N")),
+}
+
+
+@pytest.mark.parametrize("case", TOGETHER)
+@pytest.mark.parametrize("name", BEAMS)
+def test_one_parameter_of_several_quantities_of_a_load(name, case):
+    """In 3-D a partial load has no `wy`: its intensity as one parameter is wya with wyb. Another load on the member,
+    with a parameter of its own before and after, does not disturb it."""
+    ndm, load, names, adds = TOGETHER[case]
+    factor = 1.6
+    _cantilever(ndm, name)
+    _pattern()
+    ops.eleLoad("-ele", 1, "-type", *load)
+    ops.pattern("Plain", 2, 1)
+    ops.eleLoad("-ele", 1, "-type", *(PARTIAL_3D if ndm == 3 else PARTIAL_2D))
+    for tag in (1, 3):
+        ops.parameter(tag, "loadPattern", 2, "elementLoad", 1, "bOverL")
+    _load_parameter(2, names[0])
+    for other in names[1:]:
+        ops.addToParameter(2, "loadPattern", 1, "elementLoad", 1, other)
+    _analysis(factor, steps=2)
+    assert ops.analyze(2) == 0
+
+    want = np.zeros(3 * (ndm - 1))
+    for parameter in adds:
+        for dof, value in _theory(name, ndm, load, parameter).items():
+            want[dof - 1] += factor * value
+    got = [[ops.sensNodeDisp(2, dof, tag) for dof in range(1, len(want) + 1)] for tag in (1, 2, 3)]
+    np.testing.assert_allclose(got[1], want, rtol=1e-9, atol=1e-12 * np.abs(want).max())
+    assert got[0] == got[2] and max(np.abs(got[0])) > 0.0
+
+
 # --------------------------------------------------------------------------
 # section forces
 # --------------------------------------------------------------------------
@@ -504,9 +547,13 @@ def _fibre_section(ndm, thermal):
     ops.patch("rect", 1, 8, 4, -0.15, -0.1, 0.15, 0.1)
 
 
-@pytest.mark.parametrize("name", ["forceBeamColumnThermal", "forceBeamColumnCBDI", "forceBeamColumnWarping"])
-def test_other_force_based_beams(name, capfd):
-    """Load factor 1.6, uniform load."""
+OTHER_LOADS = {"wy": ("-beamUniform", -1.0, 0.0), "P": ("-beamPoint", -1.0, 0.4, 0.0), "x": ("-beamPoint", -1.0, 0.4, 0.0)}
+
+
+@pytest.mark.parametrize("parameter", OTHER_LOADS)
+@pytest.mark.parametrize("name", ["forceBeamColumnThermal", "forceBeamColumnWarping"])
+def test_other_force_based_beams(name, parameter, capfd):
+    """Load factor 1.6, the free end of a cantilever."""
     def run(values, ddm):
         warping = [1] * ("Warping" in name)
         ops.wipe()
@@ -514,23 +561,25 @@ def test_other_force_based_beams(name, capfd):
         ops.node(1, 0.0, 0.0)
         ops.node(2, 2.4, 1.8)
         ops.fix(1, 1, 1, 1, *warping)
-        ops.fix(2, 0, 0, 1, *warping)
+        ops.fix(2, 0, 0, 0, *warping)
         if warping:
             ops.section("ElasticWarpingShear", 1, YOUNG, AREA, IZ, SHEAR, 0.8, TORSION, 1.0e-3, 1.0e-3)
         else:
-            _fibre_section(2, "Thermal" in name)
+            _fibre_section(2, True)
         ops.beamIntegration("Lobatto", 1, 1, 5)
         ops.geomTransf("Corotational" if warping else "Linear", 1)     # the only one with 4 dofs a node
         ops.element(name, 1, 1, 2, 1, 1, "-iter", 50, 1e-18)
         _pattern()
-        ops.eleLoad("-ele", 1, "-type", "-beamUniform", values[0], 0.0)
-        _load_parameter(1, "wy")
+        ops.eleLoad("-ele", 1, "-type", *OTHER_LOADS[parameter])
+        _load_parameter(1, parameter)
+        ops.updateParameter(1, values[0])
         _analysis(1.6, tol=1e-9, ddm=ddm)
         assert ops.analyze(1) == 0
-        return [[ops.sensNodeDisp(2, dof, 1) for dof in (1, 2)]] if ddm else ops.nodeDisp(2)[:2]
+        return [[ops.sensNodeDisp(2, dof, 1) for dof in (1, 2, 3)]] if ddm else ops.nodeDisp(2)[:3]
 
     # a small load: the error of the Corotational tangent grows with its square
-    _check_by_differences(run, [-1.0], [1e-2], rel=1e-5)
+    value, step = (0.4, 1e-3) if parameter == "x" else (-1.0, 1e-1)
+    _check_by_differences(run, [value], [step], rel=1e-5)
     assert _warnings(capfd) == []
 
 
@@ -551,6 +600,55 @@ def test_thermal_beam_with_a_load_in_local_z():
     assert ops.analyze(1) == 0
     assert ops.sensNodeDisp(2, 2, 1) > 1e-4
     assert abs(ops.sensNodeDisp(2, 3, 1)) < 1e-10
+
+
+# --------------------------------------------------------------------------
+# sections and integrations that no parameter touches
+# --------------------------------------------------------------------------
+def _fill_freed_memory(value):
+    """New objects then find this integer in the members that their constructors leave out."""
+    crt = ctypes.CDLL("ucrtbase" if os.name == "nt" else None)
+    crt.malloc.restype = ctypes.c_void_p
+    crt.malloc.argtypes = [ctypes.c_size_t]
+    crt.free.argtypes = [ctypes.c_void_p]
+    blocks = []
+    for size in range(16, 520, 8):
+        for _ in range(40):
+            block = crt.malloc(size)
+            (ctypes.c_int * (size // 4)).from_address(block)[:] = [value] * (size // 4)
+            blocks.append(block)
+    for block in blocks:
+        crt.free(block)
+
+
+HINGES = ("HingeMidpoint", "HingeEndpoint", "HingeRadau", "HingeRadauTwo", "ConcentratedCurvature")
+NOT_A_PARAMETER = {"2-D": (2, (), None), "3-D": (3, (), None), "3-D with shear": (3, (0.8, 0.7), None),
+                   **{hinge: (2, (), hinge) for hinge in HINGES}}
+
+
+@pytest.mark.parametrize("case", NOT_A_PARAMETER)
+def test_a_section_without_a_parameter_adds_nothing(case):
+    """An elastic member: the sensitivity to the load on its end is displacement over load. Its section or integration
+    added the derivative of whatever its parameterID, which no constructor set, happened to name."""
+    ndm, shear, integration = NOT_A_PARAMETER[case]
+    size = 3 * (ndm - 1)
+    for value in (1, 2, 3):
+        _start(ndm)
+        ops.node(1, *([0.0] * ndm))
+        ops.node(2, L, *([0.0] * (ndm - 1)))
+        ops.fix(1, *([1] * size))
+        ops.geomTransf("Linear", 1, *((0.0, 0.0, 1.0) if ndm == 3 else ()))
+        _fill_freed_memory(value)
+        ops.section("Elastic", 1, YOUNG, AREA, IZ, *((IY, SHEAR, TORSION) if ndm == 3 else ()), *shear)
+        ops.beamIntegration(*((integration, 1, 1, 0.3, 1, 0.3, 1) if integration else ("Lobatto", 1, 1, 5)))
+        _fill_freed_memory(value)
+        ops.element("forceBeamColumn", 1, 1, 2, 1, 1)
+        _pattern()
+        ops.load(2, 0.0, -12.0, *([0.0] * (size - 2)))
+        ops.parameter(1, "loadPattern", 1, "loadAtNode", 2, 2)
+        _analysis()
+        assert ops.analyze(1) == 0
+        assert ops.sensNodeDisp(2, 2, 1) == pytest.approx(ops.nodeDisp(2, 2) / -12.0, rel=1e-9)
 
 
 def test_computed_by_command():
@@ -630,6 +728,21 @@ def test_an_element_that_leaves_the_load_out_warns_once(capfd):
     assert ops.analyze(1) == 0
     found = _warnings(capfd)
     assert len(found) == 1 and "-beamPoint load on element 5" in found[0]
+
+
+@pytest.mark.parametrize("load, parameter", [(UNIFORM_2D, "wy"), (POINT, "P"), (PARTIAL_2D, "wya")],
+                         ids=["uniform", "point", "partial"])
+def test_the_curvature_based_beam_warns(load, parameter, capfd):
+    """forceBeamColumnCBDI carries a load on its span as end reactions only, without the moment inside the member. Its
+    gradient is that of another response."""
+    _cantilever(2, "forceBeamColumnCBDI")
+    _pattern()
+    ops.eleLoad("-ele", 1, "-type", *load)
+    _load_parameter(1, parameter)
+    _analysis()
+    capfd.readouterr()
+    assert ops.analyze(1) == 0
+    assert len(_warnings(capfd)) == 1
 
 
 def test_no_warning_without_an_active_parameter_of_the_load(capfd):

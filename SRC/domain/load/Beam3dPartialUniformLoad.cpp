@@ -224,7 +224,8 @@ Beam3dPartialUniformLoad::getSensitivityData(int gradNumber)
 {
   data.Zero();
 
-  switch(parameterID) {
+  // Ladruno #1674: one parameter may hold several quantities of the load
+  for (int id = 1; id <= 8; id++) if (this->ladrunoIsActive(id)) switch(id) {
   case 1:
     data(0) = 1.0;
     break;

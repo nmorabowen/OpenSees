@@ -30,6 +30,34 @@ pr: "TBD"
 - **Bites:** `sensNodeDisp` for a `loadAtNode` parameter under `LoadControl` is the derivative divided by the load factor.
   `LoadPattern::getExternalForceSensitivity` has no factor. Not touched by #1674: at load factor 1 it is right.
 
+#### One parameter that holds two quantities of the same object
+
+- **Bites:** `activateParameter` is called once for each quantity, and an object that stores one `parameterID` keeps the
+  last one: part of the gradient is lost without a message. In 3-D the intensity of a partial load needs `wya` and `wyb`
+  in one parameter, because there is no `wy`.
+- **Fix (#1674):** element loads keep a bit for each active id (`ElementalLoad::ladrunoIsActive`); `getSensitivityData`
+  has all of them. Materials, sections, elements and nodal loads still store one id: use one parameter for each quantity
+  there and add the gradients.
+
+#### A `parameterID` that no constructor sets
+
+- **Bites:** the object adds the derivative of a property that nobody asked for to every gradient, and another one in the
+  next run. It depends on what the heap held before, so small tests pass.
+- **Seen in:** `section Elastic` in 3-D, with and without shear, and the plastic-hinge integrations (`HingeMidpoint`,
+  `HingeEndpoint`, `ConcentratedCurvature`). `ElasticSection2d` and the `HingeRadau` ones had the same gap in the source.
+  Fixed in the headers, `int parameterID = 0;` (#1674).
+- **Write it so:** every new `parameterID` gets its 0 in the header. `_fill_freed_memory` in
+  `tests/test_wp1674_ddm_element_loads.py` makes such a fault show.
+- **Not checked:** `RectangularSeries`, `LowOrderBeamIntegration`, `Bilinear`, `StainlessECThermal`, `ConfinedConcrete01`,
+  `Joint2D` and `MultiYieldSurfaceClay` have a constructor without it too.
+
+#### `forceBeamColumnCBDI` and `forceBeamColumnCSBDI` in 2-D carry a member load as end reactions only
+
+- **Bites:** the moment inside the member is missing from the response: `update()` never adds `computeSectionForces`. A
+  cantilever with a uniform load deflects `w L^4 / 6 E I` instead of `w L^4 / 8 E I`. With the end rotation held both
+  agree, so a test on that case passes. Not repaired. The DDM has the whole load, so every load parameter warns. In 3-D
+  the response is right.
+
 #### Other DDM faults seen while testing #1674, not repaired
 
 - **The tangent of the model** solves for the sensitivity. In `PDelta` it is not the derivative of the forces, so every
@@ -38,8 +66,7 @@ pr: "TBD"
 - **`DisplacementControl`:** `sensNodeDisp` does not agree with differences, for nodal loads either. The controlled
   displacement gets a sensitivity other than 0.
 - **`forceBeamColumnCBDI` in 3-D:** its DDM is a copy of the 2-D one, with vectors of 3 entries where the 3-D
-  transformation reads 6. A load in local z still disturbs the gradients of other parameters. In 2-D its response leaves
-  `wx` out, so the sensitivity to `wx` is not that of the response.
+  transformation reads 6. A load in local z still disturbs the gradients of other parameters.
 - **Node coordinates:** `dispBeamColumn` in 2-D leaves out how the fixed-end forces change with the length. In 3-D the
   beams tried gave 0. Right for `forceBeamColumn` and `LadrunoForceBeamColumn` in 2-D.
 - **`parameter ... elementLoad <ele>`** reaches only the first load on that element in the pattern.

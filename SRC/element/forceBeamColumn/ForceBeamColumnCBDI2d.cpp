@@ -3639,13 +3639,6 @@ ForceBeamColumnCBDI2d::getMassSensitivity(int gradNumber)
   return theMatrix;
 }
 
-int
-ForceBeamColumnCBDI2d::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)   // Ladruno #1674
-{
-  // the response to a point load is not the one that computeSectionForceSensitivity differentiates
-  return theLoad == 0 || theLoad->getClassTag() == LOAD_TAG_Beam2dUniformLoad ? 0 : -1;
-}
-
 const Vector&
 ForceBeamColumnCBDI2d::getResistingForceSensitivity(int gradNumber)
 {
