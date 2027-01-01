@@ -718,6 +718,7 @@ struct Params {
     double implexAlpha;            // extrapolation factor multiplier (default 1.0)
     bool   implexClockStep = false;   // WP-260r2 -implexClock step: the ratio is implexAlpha, not dt / dt_commit (read by the hosts, not here)
     bool   implexControl;          // adaptive time-step error control (advisory)
+    bool   nativePS = false;       // WP-1776 -nativePlaneStress: the PlaneStress view on LadrunoRCPlaneStressKernel.h (read by LadrunoRCConcrete)
     double implexErrTol;           // error tolerance for -implexControl (default 0.05)
     double implexTimeRedLim;       // min dt fraction for -implexControl (default 0.01)
     // --- Phase 3: tension stiffening (default off => baseline-identical) ---

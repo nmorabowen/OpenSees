@@ -204,6 +204,10 @@ void* OPS_LadrunoRCFiniteStrain(void)
       opserr << "nDMaterial LadrunoRCFiniteStrain error: -crackShearLaw is an option of LadrunoRCConcrete only.\n";
       return 0;
     }
+    else if (strcmp(opt, "-nativePlaneStress") == 0) {   // Ladruno WP-1776
+      opserr << "nDMaterial LadrunoRCFiniteStrain error: -nativePlaneStress is an option of LadrunoRCConcrete only.\n";
+      return 0;
+    }
     // declared in kLadrunoRCOptions but no branch above: the table and the ladder drifted
     else { ladruno_opt::reportUnhandled("LadrunoRCFiniteStrain", tag, opt); return 0; }
   }
