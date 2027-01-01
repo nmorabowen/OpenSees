@@ -1,6 +1,7 @@
 """The engine's two HDF5 files (``Ladruno_implementation/237f_limit_files.md``): round trips and refusals. No OpenSees."""
 
 import copy
+import json
 import re
 from pathlib import Path
 
@@ -138,6 +139,9 @@ MALFORMED = {
                  _set("/", "LENGTH_SCALE", np.ones(2))],
     "h5_index": [lambda root: root.move("/REGIONS/0", "/REGIONS/1"), lambda root: root.move("/REGIONS/0", "/REGIONS/00"),
                  lambda root: root["/DOMAIN"].create_dataset("TRUNCATION_SETS", data=np.array([99], dtype="<i8"))],
+    "h5_storage": [lambda root: (root.move("/LOADS/T0", "/LOADS/old"), root.create_dataset("/LOADS/T0", data=root["/LOADS/old"][()], compression="gzip"),
+                                 root.__delitem__("/LOADS/old")),
+                   lambda root: (root.__delitem__("/LOADS/T0"), root.create_dataset("/LOADS/T0", root["/LOADS/T1"].shape, "<f8"))],
     "hash_mismatch": [_set("/", "NAME", "another name"), _set("/", "PROBLEM_SHA256", "0" * 64)],
 }
 
@@ -152,6 +156,27 @@ def test_a_malformed_file_is_refused_by_its_code(code, edit, tmp_path):
     with pytest.raises(ContractError) as error:
         files.read_problem(path)
     assert error.value.code == code
+
+
+@pytest.mark.parametrize("change", [lambda d: d["queries"][0].update(id="q\0x"), lambda d: d["regions"][0].update(name=3),
+                                    lambda d: d["units"].update(length=None)], ids=["zero byte", "number", "null"])
+def test_a_text_the_file_cannot_hold_is_refused_before_it_is_written(change, tmp_path):
+    doc, arrays = contract.case_problem_cached(CASES[0], 0)
+    doc = json.loads(json.dumps(doc))
+    change(doc)
+    doc["problem_sha256"] = contract.document_hash(doc, arrays, "problem_sha256")
+    with pytest.raises(ContractError) as error:
+        files.write_problem(tmp_path / "p.la.h5", doc, arrays)
+    assert error.value.code == "h5_dtype" and not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("name", ["../victim.npz", "a/b.npz", "C:/victim.npz", "a\\b.npz", "victim.json"])
+def test_the_converter_writes_only_in_its_folder(name, tmp_path):
+    doc, arrays = contract.case_problem_cached(CASES[0], 0)
+    (tmp_path / "out").mkdir()
+    with pytest.raises(ContractError) as error:
+        files.write_record(tmp_path / "out", "p.problem", {**doc, "arrays": name}, arrays)
+    assert error.value.code == "array_names" and [p.name for p in tmp_path.rglob("*")] == ["out"]
 
 
 @pytest.mark.parametrize("item", bad_files.refused() + bad_files.accepted(), ids=lambda item: item.name)

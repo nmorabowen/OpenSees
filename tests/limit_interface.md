@@ -133,8 +133,8 @@ grad N_ab = 4 grad L_b  if a = m;   4 grad L_a  if b = m;   0 otherwise
 - The mesh must be conforming: shared edges share their mid-edge node and no facet has three owners.
 - *Amendment 6.* The two owners of an interior facet lie on opposite sides of it: read in the order of 3.2, its vertices
   in `e+` are an odd permutation of those in `e-`. A fold is `mesh_nonconforming` (19.6.4).
-- *Amendment 7.* A node that is a vertex of one element and a mid-edge node of another is not conforming either, but **no rule
-  of version 0 finds it**: the facets there have one owner and count as exterior. Who writes the mesh answers for it (19.7).
+- *Amendment 7.* Every node is either a vertex or the mid-edge node of exactly one edge; anything else is
+  `mesh_nonconforming` (19.7). A row of `facets` is compared as a pair, not as the number `4 element + local_facet`.
 
 ### 3.5 Structured Kuhn mesh
 
@@ -257,7 +257,7 @@ its three vertices. Body force is constant in a region. A region's strength is c
 and `T2 = n x T1`. *Amendment 7:* `n` is the double that the formula of `n_S` below gives for the facet's own `a, b, c`; an
 interior facet takes them from `e-`. Where two components tie, rounding picks `m`, so another formula can turn the basis.
 
-**Symmetry sets** must be planar. All their facets share one normal and one plane within
+**Symmetry sets** must be planar. All their facets share one normal, and every vertex of them one plane, within
 `TOL_GEOM_PLANE`. The set's normal is the normal of its first facet in `facets` order.
 
 **Symmetry rows use the declared set normal (amendment 1, item 3).** In both bounds every symmetry row of set `S` uses
@@ -311,10 +311,12 @@ fixed loads `b0`, `t0` applied. All forms take `restrained`, a list of `[footing
 
 Rules:
 
-- `F0`, `F1` and `direction` are exactly zero on restrained components.
+- `F0`, `F1` and `direction` are exactly zero on restrained components. *Amendment 7:* so a restrained component may appear
+  in `fixed` only with the value 0, and it adds no row.
 - For `fixed_components`, `direction` is zero on fixed components. It is the `F1` of a ray, so the next rule holds for it
   (*amendment 7*: this line asked for a non-zero `direction` even when `t1` or `b1` carries the reference load).
-- A `ray` must have a non-zero reference load somewhere in `F1`, `t1` or `b1`.
+- A `ray` must have a non-zero reference load somewhere in `F1`, `t1` or `b1`. *Amendment 7:* `b1` counts only in a region
+  that has elements; the same holds where a `support` query asks for a zero `b1`.
 - A `support` query needs `n_f >= 1` and a non-zero `d`.
 - `d` has velocity units: translation, then angular velocity.
 - Problem `length_scale` `ell > 0` defines the reported coordinates `R_hat = (F, M/ell)` and
@@ -3271,7 +3273,9 @@ no certificate of versions 0.1.0, 0.2.0 and 0.3.0 counts for P0; `not_comparable
 **Record.** Amendment 7 is the seventh change after the freeze at `03f59c1a4`, on top of amendment 6. The author of the C++
 engine (WP-237f) implemented section 15.4 from this text alone and reported every place where the text was open, loose or
 different from its executable form. This amendment settles them. No value, mesh, hash, tolerance, limit, gate line, problem
-definition or document format moves, and it needs no owner decision.
+definition or document format moves, and it needs no owner decision. Items E to I came after the first version of this text,
+from a review of #1696 by another model family and a comparison of the validator, the checker, the engine and the reference on
+12,398 altered problems. Three of them (E, F, G) refuse more than before; no stored problem is affected.
 
 | Item | Change | Sections | Executable form |
 |---|---|---|---|
@@ -3279,17 +3283,22 @@ definition or document format moves, and it needs no owner decision.
 | B | The normal behind every tangent basis comes from one formula, that of `n_S`. Any admissible choice gives a valid program, but two writers need the same one to produce the same rows | 5, 15.4 | the comparison of `tests/test_limit_engine_identity.py` |
 | C | The order of vertices in the facet rows, of the two symmetry rows and of the `support` rows is written out | 15.4 | the same |
 | D | The text follows the validators: `direction` may be zero when `t1` or `b1` is not; `formulation_unknown`; the jump cone at `alpha = 1/sqrt(12)` | 7, 8, 12.2 | `_validate_query`, `validate_formulation`, `jump_constants` |
-| E | A node that is both a vertex and a mid-edge node is named as a case that nothing finds | 3.4 | none yet |
+| E | A node that is both a vertex and a mid-edge node, or the mid-edge node of two edges, is refused. The stated problem has a slit where its author sees continuous soil | 3.4 | `_validate_problem_arrays`; `odd_t_junction`, `odd_shared_mid_node` in `ladruno_limit_bad_files.py` |
+| F | `b1` of a region without elements is no load. Such a problem passed, and its program read `0 = 1` | 7 | `_validate_query`; `odd_load_in_unused_region` |
+| G | Every vertex of a roller is tested against its plane. The validator tested one per facet, the checker all three | 5 | `odd_roller_last_vertex` |
+| H | A fixed 0 on a restrained component is allowed. The reference alone refused it | 7 | `test_a_zero_fixed_on_a_restrained_component_adds_no_row` |
+| I | A row of `facets` is compared as a pair | 3.4 | `Geometry._boundary`; `facets_mismatch_alias`, `facets_mismatch_alias_below` |
 
 **Notes.**
 
-- The refusal codes of a problem are those of `validate_problem`. Sections 3 to 15 name only some of them.
+- The refusal codes of a problem are those of `validate_problem`. Sections 3 to 15 name only some of them. The checker may
+  answer with a coarser code or, for a curved or degenerate element, with a reason in an estimate (17.6).
 - Section 19.6.3 writes the continuity row with the opposite sign of 15.4. The set of fields is the same, and 15.4 rules for
   the program.
 - ADR 237 §13 gives a `support` direction in the scaled coordinates `d_hat`. The `direction` of section 7 is `d` itself.
 
-**What stays open.** Item E. The stated problem then has a slit where its author sees continuous soil, and a certificate is
-true for the stated problem only. A rule needs the validator, the checker and the engine together, so it waits for the next
-version of the checker. Every mesh of the cases was searched on 2027-01-01 and none has such a node.
-
-**Not changed.** The checker and its certificates: it measures the final field with the arms of item A already (19.6.2).
+**What stays open: the checker.** Version 0.3.2 is not changed by this amendment. It measures the final field with the arms of
+item A already (19.6.2), and it has the rule of item G and the second half of item E. It lacks the first half of E, F and I.
+**Because of I it can certify a false bound**: it accepts the facet row `(e + 1, f - 4)` for `(e, f)` and then reads another
+facet (#1719). Until the next version, a certificate counts only for a problem that `validate_problem` accepts. All 4,140
+stored problem files were searched on 2027-01-01: none has such a row, such a node or a shared mid-edge node.

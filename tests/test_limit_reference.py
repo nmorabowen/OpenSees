@@ -238,6 +238,17 @@ def test_geometry_refuses_curved_inverted_and_reserved_input():
 
 
 @pytest.mark.zone_a
+def test_a_zero_fixed_on_a_restrained_component_adds_no_row():
+    """Contract 7, amendment 7: it is the ray with F0 = the fixed values, and F0 is zero there as it must be."""
+    push = [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]]
+    fixed = {"id": "f", "form": "fixed_components", "restrained": [[0, 5]], "fixed": [[0, 1, 0.25], [0, 5, 0.0]], "direction": push}
+    ray = {"id": "f", "form": "ray", "restrained": [[0, 5]], "F0": [[0.0, 0.25, 0.0, 0.0, 0.0, 0.0]], "F1": push}
+    for formulation in (lr.LOWER_ID, lr.CONTROL_ID, lr.JUMP_ID):
+        one, two = (lr.assemble(*plate_unvalidated([query]), formulation, "f").arrays() for query in (fixed, ray))
+        assert all(np.array_equal(one[key], two[key]) for key in one), formulation
+
+
+@pytest.mark.zone_a
 def test_formulations_are_named_and_the_jump_refuses_steep_cones():
     problem, arrays, geo = problem_of("vm_plate_shear")
     with pytest.raises(contract.ContractError) as error:
@@ -1162,17 +1173,11 @@ def test_problems_are_validated_and_ignored_query_fields_refused(tmp_path):
     with pytest.raises(contract.ContractError) as error:
         lr.export_program(tmp_path, program)
     assert error.value.code == "hash_mismatch"
-    twice, restrained = [[0, 1, -0.5], [0, 1, -0.4]], [[0, 5, 0.0]]
+    twice, restrained = [[0, 1, -0.5], [0, 1, -0.4]], [[0, 5, 0.5]]
     for fixed, code in ((twice, "query_fixed"), (restrained, "query_restrained_load")):
         query = {"id": "f", "form": "fixed_components", "restrained": [[0, 5]], "fixed": fixed,
                  "direction": [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]]}
         bad, bad_arrays = plate_unvalidated([query])
-        if fixed is twice:                            # since amendment 6 the contract validator refuses it too
-            with pytest.raises(contract.ContractError) as error:
-                contract.validate_problem(bad, bad_arrays)
-            assert error.value.code == code
-        else:
-            contract.validate_problem(bad, bad_arrays)    # the contract validator alone accepts it
         with pytest.raises(contract.ContractError) as error:
             lr.assemble(bad, bad_arrays, lr.LOWER_ID, "f")
         assert error.value.code == code

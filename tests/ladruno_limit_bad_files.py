@@ -460,6 +460,8 @@ BAD = [
     ("query_shape_support", "query_shape", "support", cells("/QUERIES/0/DIRECTION", ((0, 2), NAN)), ""),
     ("query_restrained_load_support", "query_restrained_load", "support", cells("/QUERIES/0/DIRECTION", ((0, 5), 1.0)), ""),
     ("facets_mismatch_alias", "facets_mismatch", "plate", alias_facet, "the same 4 e + f as the right row, with f above 3"),
+    ("facets_mismatch_alias_below", "facets_mismatch", "plate", cells("/MESH/FACETS", (7, [4, -1])),
+     "[3, 3] as [4, -1]: an index that Python reads as facet 3 of the next element (#1719)"),
 ]
 
 KEEP_HASH = [  # the edit IS the hash, so it is not rebuilt
@@ -578,8 +580,6 @@ GOOD = [
      "blanks go first, then the zeros before them: 'soil'"),
     ("good_trailing_blanks", "plate", raw_text("/", "NAME", b"soil  ", pad=h5t.STR_NULLPAD), "blanks are kept: 'soil  '"),
     ("good_null_inside_terminated", "plate", raw_text("/", "NAME", b"ab\0cd"), "NULLTERM: reads as 'ab'"),
-    ("good_null_inside_padded", "plate", raw_text("/", "NAME", b"ab\0cd", pad=h5t.STR_NULLPAD),
-     "NULLPAD: five bytes, the zero among them, go into the hash"),
     ("good_no_labels", "plate", both(drop("/", "NAME"), drop("/", "UNITS_LENGTH"), drop("/", "UNITS_FORCE"),
                                               drop("/REGIONS/0", "NAME"), drop("/BOUNDARY_SETS/3", "NAME")), "absent reads as ''"),
     ("good_empty_label_present", "plate", attr("/", "NAME", ""), "a variable-length '' (the C library returns a NULL pointer)"),
@@ -652,6 +652,74 @@ def gzip_nodes(root):
     root.create_dataset("/MESH/NODES", data=nodes, compression="gzip")
 
 
+def unwritten(where, rows=None, write=0, kind=None):
+    """A chunked dataset in place of `where`, of which only the first `write` rows are ever stored."""
+    def edit(root):
+        old = root[where]
+        shape = (rows or old.shape[0], *old.shape[1:])
+        stored_type = old.id.get_type() if kind is None else h5t.py_create(np.dtype(kind))
+        first = old[:write]
+        del root[where]
+        layout = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+        layout.set_chunk((4, *shape[1:]))
+        h5d.create(root.id, where.encode(), stored_type, h5s.create_simple(shape), dcpl=layout)
+        if write:
+            root[where][:write] = first
+    return edit
+
+
+def virtual_nodes(root):
+    del root["/MESH/NODES"]
+    layout = h5py.VirtualLayout(shape=(120_000_000, 3), dtype="<f8")
+    layout[:4] = h5py.VirtualSource("nowhere.h5", "x", shape=(4, 3), dtype="<f8")
+    root["/MESH"].create_virtual_dataset("NODES", layout)
+
+
+def external_nodes(root):
+    shape = root["/MESH/NODES"].shape
+    del root["/MESH/NODES"]
+    root.create_dataset("/MESH/NODES", shape=shape, dtype="<f8", external=[("values.raw", 0, h5py.h5f.UNLIMITED)])
+
+
+def compact_nodes(root):
+    nodes = root["/MESH/NODES"][()]
+    del root["/MESH/NODES"]
+    layout = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+    layout.set_layout(h5d.COMPACT)
+    h5d.create(root.id, b"/MESH/NODES", h5t.IEEE_F64LE, h5s.create_simple(nodes.shape), dcpl=layout).write(h5s.ALL, h5s.ALL, nodes)
+
+
+def shared_mid_node():
+    """Two tetrahedra that touch where the middles of two of their edges fall together, with one node for both."""
+    points = [[-1, 0, 0], [1, 0, 0], [0, 1, 1], [0, -1, 1], [0, -1, 0], [0, 1, 0], [1, 0, -1], [-1, 0, -1]]
+    doc, arrays = small_mesh(points, [[0, 1, 2, 3], [4, 5, 6, 7]])
+    tets = arrays["tets"]
+    gone, kept = int(tets[1, 4]), int(tets[0, 4])
+    tets[1, 4] = kept
+    arrays["tets"] = tets - (tets > gone)
+    arrays["nodes"] = np.delete(arrays["nodes"], gone, axis=0)
+    return doc, arrays
+
+
+def tilted_roller(root):
+    """Two loose tetrahedra on one roller. The second plane is turned by 9e-10, less than the tolerance for a normal; of its three
+    vertices only the last one is farther from the first plane than 1e-9 of the span."""
+    first = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.2, 0.2, 1.0]])
+    second = first + [0, 1.5, 0]
+    second[:, 2] += 2.2e-9 + 0.9e-9 * first[:, 0]
+    doc, arrays = small_mesh(np.vstack([first, second]).tolist(), [[0, 1, 2, 3], [4, 5, 6, 7]])
+    arrays["facet_set"] = np.array([1 if f == 3 else 0 for _, f in arrays["facets"]], dtype="<i8")
+    replace_arrays(lambda: (doc, arrays))(root)
+    group("/BOUNDARY_SETS/1", NAME="roller", KIND="symmetry")(root)
+
+
+def load_nowhere(root):
+    for name in ("/LOADS/T1", "/QUERIES/0/F1"):
+        data(name, np.zeros_like)(root)
+    root.copy("/REGIONS/0", "/REGIONS/1")
+    root["/REGIONS/1"].attrs["B1"] = np.array([0.0, -1.0, 0.0])
+
+
 def dangling(where):
     def edit(root):
         if where in root:
@@ -706,14 +774,38 @@ ODD = [  # accepted or not understood by the first version of limit_problem_file
     ("odd_dangling_dataset", "h5_missing", "plate", dangling("/MESH/NODES"), "a soft link to nothing"),
     ("odd_dangling_group", "h5_missing", "plate", dangling("/REGIONS"), ""),
     ("odd_dangling_optional", "h5_missing", "plate", dangling("/FOOTINGS"), ""),
+    # Amendment 7 and page 1, after the review by another model family: what a small file may make a reader do.
+    ("odd_gzip", "h5_storage", "plate", gzip_nodes, "a filter: the values can be far larger than the file"),
+    ("odd_never_written", "h5_storage", "plate", unwritten("/MESH/NODES", 120_000_000), "3 GB stated in 30 KB"),
+    ("odd_never_written_lone", "h5_storage", "plate", unwritten("/MESH/ELEMENT_REGION", 2**50),
+     "the storage of a dataset before its rows are compared with those of another"),
+    ("odd_never_written_load", "h5_storage", "plate", unwritten("/LOADS/T0"), "the right shape, never written: a reader would see zeros"),
+    ("odd_half_written", "h5_storage", "plate", unwritten("/MESH/NODES", 40, write=4), "one chunk of ten"),
+    ("odd_never_written_list", "h5_storage", "ground", unwritten("/DOMAIN/TRUNCATION_SETS", 300_000_000), "nothing else bounds this list"),
+    ("odd_never_written_restrained", "h5_storage", "slip", unwritten("/QUERIES/0/RESTRAINED", 120_000_000), ""),
+    ("odd_virtual", "h5_storage", "plate", virtual_nodes, "a virtual dataset reports its storage as allocated"),
+    ("odd_external", "h5_storage", "plate", external_nodes, "and so does one whose values lie in another file"),
+    ("odd_storage_dtype", "h5_dtype", "plate", unwritten("/MESH/NODES", 120_000_000, kind=">f8"), "type and shape before storage"),
+    ("odd_storage_rows", "h5_shape", "plate", unwritten("/QUERIES/0/F0", 2**50), "n_f is known, so the rows are part of the shape"),
+    ("odd_zero_in_name", "h5_dtype", "plate", raw_text("/", "NAME", b"ab\0cd", pad=h5t.STR_NULLPAD), "no text holds a zero byte"),
+    ("odd_zero_in_query_id", "h5_dtype", "plate", raw_text("/QUERIES/0", "ID", b"q\0x", pad=h5t.STR_NULLPAD),
+     "both interpreters would show 'q'"),
+    ("odd_zero_in_kind", "h5_dtype", "plate", raw_text("/BOUNDARY_SETS/0", "KIND", b"fixed\0x", pad=h5t.STR_SPACEPAD),
+     "the text rule before the contract's list of kinds"),
+    ("odd_t_junction", "mesh_nonconforming", "two", replace_arrays(t_junction), "a mid-edge node that is a vertex of other elements"),
+    ("odd_shared_mid_node", "mesh_nonconforming", "two", replace_arrays(shared_mid_node),
+     "two elements that meet in one point, the middle of an edge of each"),
+    ("odd_roller_last_vertex", "symmetry_not_planar", "two", tilted_roller, "only the last vertex of the second facet leaves the plane"),
+    ("odd_load_in_unused_region", "query_no_reference_load", "plate", load_nowhere, "b1 of a region without elements is no load"),
 ]
 
 ODD_ACCEPTED = [
-    ("odd_gzip", "plate", gzip_nodes, "page 1: no compression filter; no code says so and the reader does not look"),
-    ("odd_t_junction", "two", replace_arrays(t_junction),
-     "contract 3.4: the mesh must be conforming. A mid-edge node that is a vertex of other elements passes every rule"),
+    ("odd_zero_fixed_restrained", "fixed",
+     both(data("/QUERIES/0/FIXED_COMPONENTS", lambda a: np.vstack([a, [[0, 5]]]).astype("<i8")), data("/QUERIES/0/FIXED_VALUES", lambda a: np.r_[a, 0.0])),
+     "contract 7, amendment 7: zero is what F0 must be there"),
+    ("odd_compact", "plate", compact_nodes, "values kept in the header of the dataset are stored too"),
     ("odd_zero_direction", "fixed", data("/QUERIES/0/DIRECTION", np.zeros_like),
-     "contract 7: direction is non-zero somewhere. The validator accepts zero when t1 or b1 is not zero"),
+     "contract 7, amendment 7: zero is allowed when t1 or b1 is not"),
 ]
 
 
