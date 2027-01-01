@@ -708,8 +708,11 @@ TrussSection::addInertiaLoadToUnbalance(const Vector &accel)
 const Vector &
 TrussSection::getResistingForce()
 {	
+    // Ladruno #1756: the vector is shared by all trusses with this number of DOFs; a 2-D truss with 3 DOFs per
+    // node writes no rotation, so the force of an earlier 3-D truss stayed there as a moment
+    theVector->Zero();
+
     if (L == 0.0) { // - problem in setDomain() no further warnings
-	theVector->Zero();
 	return *theVector;
     }
     
@@ -1021,6 +1024,7 @@ TrussSection::Print(OPS_Stream &s, int flag)
     double temp;
     int numDOF2 = numDOF/2;
 	if (theVector != 0) {
+		theVector->Zero();   // Ladruno #1756
 		for (int i=0; i<dimension; i++) {
 			temp = force*cosX[i];
 			(*theVector)(i) = -force;
