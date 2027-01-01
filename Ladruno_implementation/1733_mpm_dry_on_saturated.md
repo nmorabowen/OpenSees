@@ -70,7 +70,7 @@ included), and the rate of its loss by seepage. On the motions of 12 random bloc
 - λ < −1: needs Δt² ω² > 2, where ω is the largest frequency of the drained stiffness on the lumped mass, the one of the pencil 2/ω.
 
 So no motion grows for **Δt ≤ √2/ω = 0.7071 × the drained pencil**. That is the bound that #1127 asks for. It is sharp for motions that the particles
-do not see at all (a = 0); for a motion with one a it is the pencil over √(2 − a). The cap `mpm safety` 0.7 is below it, and the scan of T7
+do not see at all (a = 0); for a motion with one a it is the pencil over √(2 − a) with FLIP share 1, and the pencil times √((1 + a)/2) with share 0. The cap `mpm safety` 0.7 is below it, and the scan of T7
 (gimp runs at 0.7 and fails at 0.8, bspline2 0.8 and 0.9) agrees with it.
 
 **What the proof leaves out:** soil that yields (an unsymmetric tangent), particles that move through the grid, large stress against the stiffness, and a limit that is
@@ -106,14 +106,17 @@ One step of the program is this matrix: velocities equal to 1e-12, stresses to 1
 **Elastic blocks**, random start velocity, no gravity, 3000 steps. gimp, linear, bspline2; 2D and 3D; dry on wet, wet on dry, side by side; stiffness of one 0.1 to
 10 times the other's; k 1e-6, 1e-4, 1e-2; 0.2, 0.4 and 0.499 of the pencil: 810 cases. Growth means that the last quarter is more than 2 % above the second.
 
-- now: 0 of 810. Before: 172, all of them dry on wet, up to a factor of 1.0158 per step.
+- now: 0 of 810. Before: 172, in this scan all of them dry on wet, up to a factor of 1.0158 per step.
+- Other blocks grew side by side too. A second scan had 2 to 4 bodies, random stiffness, permeability and held faces, 0.499 of the pencil, 244 blocks that run. Before: layers 7 of 82, side by side
+  11 of 88, in quarters 5 of 74; the fastest was side by side, its energy grew by 1.0023 per step. Now: 0. With soil laws under their own weight, before: layers 44 of 117, side by side 6 of 82, quarters 8 of 75
+  (they grow only with the whole step, or reach 3 times the velocity of the run with a tenth of it).
 - now at 0.69 of the pencil with `mpm safety 0.7`: 0 of 90 (k 1e-4).
 
 **Soil that yields.** Every pair of elastic, DruckerPrager (yields at 1 kPa) and LadrunoHS, in stage 1 after its own weight, pushed to the side and let go; the same axes, each also with a
 quarter of the step: 384 cases, of which 12 are refused at the first step (3D bspline2, the wet body too thin for a pressure field).
 
-- now: in 7 cases the last quarter is more than 1.1 times the second. All are side by side on bspline2, and the quarter of the step and a sixteenth rise
-  in the same way, and fall again later: that is the motion of the soil. Before: 79 cases, up to 13 times.
+- now: in 7 cases the last quarter is more than 1.1 times the second. All are side by side on bspline2, and the quarter of the step rises
+  in the same way in all 7, and a sixteenth in the ones that were run with it (three pairs of laws). They fall again later: that is the motion of the soil. Before: 79 cases, up to 13 times.
 - velocity above twice that of the quarter step: now 8 (all of them fall), before 70.
 
 **Other loads**, 1.5 m dry on 1.5 m wet, gimp, 1 s, largest velocity in the first and last eighth:
@@ -139,7 +142,17 @@ What it means:
 - **A dry body far from the water** takes v₁ too. Its step is not shorter than before: route S already held all bodies to 0.5 (at most 0.7) of the drained pencil,
   while v\*\* alone would allow 1.0. What changes is a small damping. A motion of frequency ω gets the damping ratio ½ ω Δt (1 − a), and 1 − a falls with
   the square of the number of cells per wave. Measured on a dry bar that stands beside a saturated block, first mode, gimp, 0.499 of the pencil: 0.59 % with 4 cells in the height, 0.028 % with 10 and 0.003 %
-  with 20 (before: 0.20, 0.006 and 0.0006 %). bspline2: 1.05, 0.052 and 0.005 %. The period changes by less than 0.2 % with gimp and 0.5 % with bspline2. Waves of 2 or 3 cells get much more.
+  with 20 (before: 0.20, 0.006 and 0.0006 %). bspline2: 1.05, 0.052 and 0.005 %. The period changes by less than 0.2 % with gimp and 0.5 % with bspline2.
+  Short waves get much more. The same bar in modes 1 to 3, damping in % of critical at 0.499 of the pencil (`linear` has the numbers of gimp):
+
+  | cells per wavelength | gimp, now | gimp, before | bspline2, now | bspline2, before |
+  |---|---|---|---|---|
+  | 16 | 0.34 to 0.59 | 0.04 to 0.21 | 0.56 to 1.06 | 0.13 to 0.72 |
+  | 12 | 0.83 to 1.49 | 0.13 to 0.62 | 1.31 to 2.36 | 0.26 to 1.12 |
+  | 8 | 2.8 to 5.1 | 0.58 to 2.8 | 4.2 to 8.5 | 0.40 to 2.5 |
+  | 5.3 | 10.4 | 3.1 | 16.2 | 1.9 |
+
+  So the shortest wave that matters in the dry soil needs at least 16 cells, or a smaller step. With gimp a tenth of the step leaves 0.11 to 0.27 of these numbers, with bspline2 0.20 to 0.75 (the last is a layer 2 cells high: 6.4 % of 8.5 %).
 - **Contact.** `mpm contact` and `mpm wall` are refused in route S, so bodies meet only through the grid that they share, without slip. That is the case repaired here.
 - **Plates, tractions, gravity, base acceleration** are forces on the grid. They are in v₁ and in v\*\*; the rule does not touch them. Dry particles at a plate now see
   the plate's own v₁. Without a two-phase body, a plate, `pfix` or traction keeps v\*\*, and so its bits.

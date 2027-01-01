@@ -1065,12 +1065,14 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
 - **Dry and saturated soil in one explicit run** (a slope or an embankment with a water table: one body above it, one below).
   - **Run such models again if they were made before 2027-01-01 (#1733).** The dry particles had another velocity rule than the saturated
     ones, and that fed energy in at every step size: velocities that grow without a message, or a surface that heaves. 3 m of dry soil on 3 m of saturated
-    soil went from 0.31 to 11.6 m/s in 4 s; now it goes from 0.25 to 0.19 m/s and settles by 4.0 mm, as by hand. Dry on wet was the worst, and some
-    columns with the saturated body on top grew too. Strong damping hid it: with `mpm damping local 0.05` the velocity fell, more slowly than it should.
+    soil went from 0.31 to 11.6 m/s in 4 s; now it goes from 0.25 to 0.19 m/s and settles by 4.0 mm, as by hand. Dry on wet was the worst. Some
+    columns with the saturated body on top grew too, and some models with the two bodies side by side. Strong damping hid it: with `mpm damping local 0.05` the velocity fell, more slowly than it should.
   - Not touched: runs in which every body is two-phase or none is, and mode A (`mpm mode implicit`).
   - The two bodies meet in the grid that they share, without slip: `mpm contact` is refused here.
-  - The step limit is the same for all bodies (below). A dry body in such a run has a little damping of its own, more on coarse grids and for short waves: 0.6 % of critical in the first mode
-    of a layer 4 cells high, 0.03 % with 10 cells, at 0.5 of the pencil with `gimp`. A smaller step gives less.
+  - The step limit is the same for all bodies (below). The dry body gets a damping of its own in such a run, and short waves get much of it. With `gimp` at 0.5 of the
+    pencil, in % of critical: about 0.5 with 16 cells per wavelength, 1 with 12, 3 to 5 with 8, 10 with 5. `bspline2` has 1.5 to 2 times as much.
+    Give the shortest wave that matters in the dry soil at least 16 cells (in the first mode of a layer on a fixed base that is 4 cells in its height), or take a smaller step.
+    With `gimp` a tenth of the step leaves 0.1 to 0.3 of the damping. With `bspline2` it can help less: a layer 2 cells high keeps 6 % of 8.5 %.
 - **Conditions.**
   - `mpm pfix <face> <p0>`: a drained face. On B-spline faces only p0 = 0 is accepted.
   - `mpm plate <face> <F>`: a rigid, frictionless plate, one normal unknown. F is the total force,
