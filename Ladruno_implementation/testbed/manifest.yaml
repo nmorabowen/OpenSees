@@ -2392,6 +2392,9 @@ features:
       - tests/test_ladruno_mpm_opening_long.py         # WP-320: O4 footing, O5 V1, O6 (LADRUNO_MPM_GATES=1)
       - tests/test_ladruno_mpm_admission.py            # WP-1435: every setting x the seven step drivers (A1, A2), grid-face loads (A4)
       - tests/test_ladruno_mpm_arguments.py            # WP-1435: every argument is read or refused (A3; classic Tcl)
+      - tests/test_ladruno_mpm_base_acceleration.py    # #1639: `mpm baseAcceleration`: gravity loop, cut step, elastic column, sliding block, messages (classic Tcl)
+      - tests/test_ladruno_mpm_base_acceleration_io.py # #1639: the record in the database (new process, pack 12) and in the output file
+      - tests/test_ladruno_mpm_h5drm.py                # #1639: `pattern H5DRM` beside the particles: refused, or carried by `mpm seam` (classic Tcl: DRMLoadPattern)
     tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside the pytest files -- tests/ladruno_mpm_harness.py writes one deck per case, and test_ladruno_mpm_lifecycle.py carries the refusal / loadPattern-stage deck)
     zone_b: []
     core_files:

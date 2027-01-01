@@ -106,9 +106,10 @@ private:
 	// WP-233: decide before recording whether this step takes a modes snapshot
 	// (moved out of recordResultsOnNodes, so the layout step is known up front).
 	void detectEigenChange();
-	// WP-165 (R6): hash of the node/element/pressure-constraint set (tags and
-	// object addresses). A domain-change stamp move rebuilds the MODEL_STAGE only
-	// when this changed.
+	// WP-165 (R6) / WP-1528 (R4): hash of the node/element/pressure-constraint
+	// set (tags and monotonic Domain serial numbers; returns 0 if any object
+	// carries serial 0 so it always counts as changed). A domain-change stamp
+	// move rebuilds the MODEL_STAGE only when this changed.
 	unsigned long long topologyFingerprint() const;
 
 	class private_data;

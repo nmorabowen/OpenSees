@@ -113,7 +113,8 @@ FiniteDifferenceHessian::computeHessian()
         // use parameter defined perturbation for forward difference --------------------------
         double hi = theParam_i->getPerturbation();
         double originali = theParam_i->getValue();
-        theParam_i->update(originali+hi);
+        if (theParam_i->update(originali+hi) == LADRUNO_PARAMETER_REFUSED)   // Ladruno #1650
+            return -1;
 
         // set perturbed values in the variable namespace
         if (theFunctionEvaluator->setVariables() < 0) {
@@ -133,7 +134,10 @@ FiniteDifferenceHessian::computeHessian()
         stored_g(i) = g_perturbed_forward;
         
         // use parameter defined perturbation for backward difference --------------------------
-        theParam_i->update(originali-hi);
+        if (theParam_i->update(originali-hi) == LADRUNO_PARAMETER_REFUSED) {   // Ladruno #1650
+            theParam_i->update(originali);
+            return -1;
+        }
         
         // set perturbed values in the variable namespace
         if (theFunctionEvaluator->setVariables() < 0) {
@@ -166,7 +170,8 @@ FiniteDifferenceHessian::computeHessian()
             // use parameter defined perturbation for forward difference --------------------------
             double hj = theParam_j->getPerturbation();
             double originalj = theParam_j->getValue();
-            theParam_j->update(originalj+hj);
+            if (theParam_j->update(originalj+hj) == LADRUNO_PARAMETER_REFUSED)   // Ladruno #1650
+                return -1;
             theParam_i->update(originali+hi);
             
             // set perturbed values in the variable namespace

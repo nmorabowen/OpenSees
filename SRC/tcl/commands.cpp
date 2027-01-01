@@ -2168,8 +2168,20 @@ resetModel(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
 {
 	theDomain.revertToStart();
 
+	int reverted = 0;
 	if (theTransientIntegrator != 0) {
-		theTransientIntegrator->revertToStart();
+		reverted = theTransientIntegrator->revertToStart();
+	}
+	// Ladruno (WP-1528 R2): signal a kept transient analysis after revertToStart();
+	// print the unimplemented-revertToStart line only when no transient analysis got the signal.
+	bool signaled = false;
+	if (theStaticAnalysis == 0 && theTransientAnalysis != 0) {
+		theTransientAnalysis->ladrunoDomainRestored(1, false);
+		signaled = true;
+	}
+	if (reverted < 0 && !signaled) {
+		opserr << "ERROR: revertToStart() method not yet implemented " << endln
+		       << " for the chosen type of integrator. " << endln;
 	}
 	
 	return TCL_OK;
@@ -10440,6 +10452,11 @@ InitialStateAnalysis(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Ch
     InitialStateParameter theP(false);
     theP.setDomain(&theDomain);
 
+    // Ladruno (WP-1528 R2): signal a kept transient analysis after revertToStart().
+    if (theStaticAnalysis == 0 && theTransientAnalysis != 0) {
+        theTransientAnalysis->ladrunoDomainRestored(1, false);
+    }
+
     return TCL_OK;
     
   } else {
@@ -12094,8 +12111,9 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
                               "ADMSKIP", "ARGDROP",                                   // Ladruno WP-1435 (A6): 17 and 18
                               "GAPFORGET", "OPENDILATE",                              // Ladruno WP-320: 19 and 20
                               "MATGEO", "MCUTGLOBAL", "MATMID", "MATFBAR", "MCUTLOCAL",    // Ladruno WP-318: 21 to 25
-                              "OLDNORMAL", "NOFALLBACK", "HELDNOISE",   // Ladruno WP-319: 26, 27, 28
-                              "NOTRACTION", "NOGRAVITY", "RESULTANTFLIP", "WEAKCONE"};   // Ladruno WP-237f: 29 to 32
+                              "OLDNORMAL", "NOFALLBACK", "HELDNOISE",               // Ladruno WP-319: 26, 27, 28
+                              "BASESIGN", "BASELAMBDA", "BASESTART", "BASENOFLUID",   // Ladruno #1639: 29 to 32
+                              "NOTRACTION", "NOGRAVITY", "RESULTANTFLIP", "WEAKCONE"};   // Ladruno WP-237f: 33 to 36
 
   // Ladruno: count derived from the table -- see the twin in
   // OpenSeesOutputCommands.cpp for why the hardcoded bound was a live hazard.

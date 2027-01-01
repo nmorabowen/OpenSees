@@ -49,10 +49,10 @@ namespace ladruno_limit {
 typedef std::int64_t i64;
 
 // The mutant modes of family LIMIT; the numbers are those of SRC/Ladruno_mutation.h.
-const int MUT_NOTRACTION = 29;   // the rows of traction continuity across interior facets are empty
-const int MUT_NOGRAVITY = 30;    // b0 is dropped, in the Lower's equilibrium and in the Upper's W0
-const int MUT_RESULTANTFLIP = 31;   // the footing resultant has the wrong sign
-const int MUT_WEAKCONE = 32;     // the yield cone is 1.5 times too large
+const int MUT_NOTRACTION = 33;   // the rows of traction continuity across interior facets are empty
+const int MUT_NOGRAVITY = 34;    // b0 is dropped, in the Lower's equilibrium and in the Upper's W0
+const int MUT_RESULTANTFLIP = 35;   // the footing resultant has the wrong sign
+const int MUT_WEAKCONE = 36;     // the yield cone is 1.5 times too large
 const double MUT_CONE_FACTOR = 1.5;
 
 // --- tables (contract 3.1, 3.2) -------------------------------------------------------------------------------------

@@ -49,6 +49,7 @@
 #include <Information.h>
 #include <Parameter.h>
 #include <LadrunoForceBeamColumn3d.h>
+#include <LadrunoBeamLoadSensitivity.h>
 #include <MatrixUtil.h>
 #include <Domain.h>
 #include <Channel.h>
@@ -2159,17 +2160,18 @@ LadrunoForceBeamColumn3d::computeReactionSensitivity(double *dp0dh, int gradNumb
   double dLdh = crdTransf->getdLdh();
 
   for (int i = 0; i < numEleLoads; i++) {
-    const Vector &data = eleLoads[i]->getData(type, 1.0);
+    double loadFactor = eleLoadFactors[i];   // Ladruno #1674
+    const Vector &data = eleLoads[i]->getData(type, loadFactor);
 
     if (type == LOAD_TAG_Beam3dUniformLoad) {
-      double wy = data(0);
-      double wz = data(1);
-      double wa = data(2);
+      double wy = data(0) * loadFactor;
+      double wz = data(1) * loadFactor;
+      double wa = data(2) * loadFactor;
 
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dwydh = sens(0);
-      double dwzdh = sens(1);
-      double dwadh = sens(2);
+      double dwydh = sens(0) * loadFactor;
+      double dwzdh = sens(1) * loadFactor;
+      double dwadh = sens(2) * loadFactor;
 
       dp0dh[0] -= wa * dLdh + dwadh * L;
       double dVdh = 0.5 * (wy * dLdh + dwydh * L);
@@ -2179,18 +2181,21 @@ LadrunoForceBeamColumn3d::computeReactionSensitivity(double *dp0dh, int gradNumb
       dp0dh[3] -= dVdh;
       dp0dh[4] -= dVdh;
     }
+    else if (type == LOAD_TAG_Beam3dPartialUniformLoad) {
+      LadrunoPartialLoadSensitivity(*eleLoads[i], loadFactor, gradNumber, L, dLdh).addReactions(dp0dh);
+    }
     else if (type == LOAD_TAG_Beam3dPointLoad) {
-      double Py = data(0);
-      double Pz = data(1);
+      double Py = data(0) * loadFactor;
+      double Pz = data(1) * loadFactor;
       double aOverL = data(3);
 
       if (aOverL < 0.0 || aOverL > 1.0)
         continue;
 
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dPydh = sens(0);
-      double dPzdh = sens(1);
-      double dNdh = sens(2);
+      double dPydh = sens(0) * loadFactor;
+      double dPzdh = sens(1) * loadFactor;
+      double dNdh = sens(2) * loadFactor;
       double daLdh = sens(3);
 
       double dV1dh = Py * (0.0 - daLdh) + dPydh * (1.0 - aOverL);
@@ -4070,17 +4075,18 @@ LadrunoForceBeamColumn3d::computeSectionForceSensitivity(Vector &dspdh, int isec
   const ID &code = sections[isec]->getType();
 
   for (int i = 0; i < numEleLoads; i++) {
-    const Vector &data = eleLoads[i]->getData(type, 1.0);
+    double loadFactor = eleLoadFactors[i];   // Ladruno #1674
+    const Vector &data = eleLoads[i]->getData(type, loadFactor);
 
     if (type == LOAD_TAG_Beam3dUniformLoad) {
-      double wy = data(0);
-      double wz = data(1);
-      double wa = data(2);
+      double wy = data(0) * loadFactor;
+      double wz = data(1) * loadFactor;
+      double wa = data(2) * loadFactor;
 
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dwydh = sens(0);
-      double dwzdh = sens(1);
-      double dwadh = sens(2);
+      double dwydh = sens(0) * loadFactor;
+      double dwzdh = sens(1) * loadFactor;
+      double dwadh = sens(2) * loadFactor;
 
       for (int ii = 0; ii < order; ii++) {
         switch (code(ii)) {
@@ -4104,18 +4110,21 @@ LadrunoForceBeamColumn3d::computeSectionForceSensitivity(Vector &dspdh, int isec
         }
       }
     }
+    else if (type == LOAD_TAG_Beam3dPartialUniformLoad) {
+      LadrunoPartialLoadSensitivity(*eleLoads[i], loadFactor, gradNumber, L, dLdh).addSectionForces(dspdh, code, x, dxdh);
+    }
     else if (type == LOAD_TAG_Beam3dPointLoad) {
-      double Py = data(0);
-      double Pz = data(1);
+      double Py = data(0) * loadFactor;
+      double Pz = data(1) * loadFactor;
       double aOverL = data(3);
 
       if (aOverL < 0.0 || aOverL > 1.0)
         continue;
 
       const Vector &sens = eleLoads[i]->getSensitivityData(gradNumber);
-      double dPydh = sens(0);
-      double dPzdh = sens(1);
-      double dNdh = sens(2);
+      double dPydh = sens(0) * loadFactor;
+      double dPzdh = sens(1) * loadFactor;
+      double dNdh = sens(2) * loadFactor;
       double daLdh = sens(3);
 
       double a = aOverL * L;
@@ -6320,6 +6329,12 @@ LadrunoForceBeamColumn3d::getMassSensitivity(int gradNumber)
     theMatrix = crdTransf->getGlobalMatrixFromLocal(ml);
   }
   return theMatrix;
+}
+
+int
+LadrunoForceBeamColumn3d::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)
+{
+  return ladrunoForceBeamLoadSensitivity(theLoad, true);
 }
 
 const Vector &

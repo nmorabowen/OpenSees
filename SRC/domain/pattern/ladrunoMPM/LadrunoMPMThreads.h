@@ -427,7 +427,7 @@ inline int Engine::advanceThreaded(double dt, double lambda, MaterialPoints &mat
   const long nT = nTouchedP2G;
   const double mref = massRefThreaded();          // == massRef(): a max is order-free
   double b[3];
-  for (int d = 0; d < 3; d++) b[d] = lambda * par.gravity[d];
+  for (int d = 0; d < 3; d++) b[d] = par.bodyAcc(lambda, d);
   const bool al = par.antiLocking != 0;
   auto massNode = [&](long t) {
     const long i = touched[t];

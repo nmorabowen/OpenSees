@@ -109,6 +109,8 @@
 #include <TransientIntegrator.h>
 #include <CriticalTimeStep.h>   // CTSLumping, CTSResult, computeCriticalTimeStep()
 #include <LadrunoProjectionConsumer.h>   // Ladruno: ADR-30 explicit constraint projection
+#include <unordered_map>        // Ladruno (WP-1528 R1): per-node committed leap-frog snapshot
+#include <vector>
 
 class DOF_Group;
 class FE_Element;
@@ -176,6 +178,8 @@ public:
     // well-defined second-order restart (the starter evaluates C·v at the
     // full-step v_n instead of the lagged v_{n+1/2}).
     int revertToLastStep(void);
+    int revertToStart(void) override;   // Ladruno (WP-1528 R1/R2): drop cached half-step state on reset
+    void ladrunoDomainRestored(void) override;   // Ladruno (WP-1528 R1): next setup starts anew after restore/reset/ISA off
 
     // Modal-damping hook: returns the LAGGED half-step velocity (ADR C5).
     const Vector &getVel(void);
@@ -249,6 +253,20 @@ protected:
 private:
     // Time step
     double deltaT;
+    double dtOld;      // Ladruno (WP-1528 R5, #1528): step size of the last COMMITTED step (0 = none)
+
+    // Ladruno (WP-1528 R1): map nodeTag -> {serial, oldEqn[dof]} built ONLY in
+    // domainChanged() when equation numbers are made (zero work in commit()),
+    // so domainChanged() can keep Vhalf, Aprev, dtOld, prevKE and cflStepCount
+    // across equation renumbering whenever every free direction's committed
+    // (u, v) is unchanged bit for bit. Transient — NOT serialized.
+    struct NodeEqnMap {
+        unsigned long long serial = 0ULL;
+        std::vector<int>   eqns;
+    };
+    std::unordered_map<int, NodeEqnMap> eqnByNode;
+    bool eqnTableCoversAll;
+    bool hasLastCommitted;
 
     // Primary leap-frog state
     Vector *Ut;        // displacement u_n (advanced to u_{n+1} during newStep)
@@ -292,6 +310,8 @@ private:
     int    cflStepCount;       // step counter for periodic recompute
     int    committedCflStepCount; // cflStepCount at newStep() entry (revert cadence)
     bool   cflFirstComputation;// gate the detailed report to the first computation
+    bool   cflWarnPending;     // Ladruno (WP-1528 R1): compare dt vs new dt_cr on next newStep after any change (-cfl)
+    double cflLastReportedLimit; // Ladruno (WP-1528 R1): smallest/last stability limit reported by the warning
     CTSLumping lumping;        // element-mass lumping for the dt_cr pencil (-lump)
     bool   betaKWarned;        // emit the beta-K-trap warning at most once
     double smsEffectiveLimit;  // post-scaling effective stable step pushed by an SMS

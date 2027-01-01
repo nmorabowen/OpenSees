@@ -43,6 +43,8 @@
 #include <string>
 
 class Domain;
+class Element;
+class ElementalLoad;
 class ID;
 
 // true when elements of class eleClassTag are known to drop loads of class
@@ -88,5 +90,30 @@ std::string ladrunoLoadSpanText(double aOverL, double bOverL);
 // (the first 10, then how many more) and returns -1 when the ends are refused: call
 // it before any load is created.
 int ladrunoCheckLoadSpan(Domain &theDomain, const ID &eleTags, double &aOverL, double &bOverL);
+
+// The three below are for a load whose position is a parameter (#1650). The load keeps the value it was given and
+// gives the elements the snapped one.
+
+// updateParameter: position = value, 0. When value is off the member by more than 1e-9 or not finite: an error,
+// position stays and LADRUNO_PARAMETER_REFUSED comes back. The two ends of a partial load are updated one at a time,
+// so an update can pass through a reversed pair: ladrunoLoadSpanApplies judges the pair.
+int ladrunoMoveLoad(ElementalLoad &theLoad, const char *name, double &position, double value);
+
+// getData: only ends that are off the member or reversed go through ladrunoSnapLoadSpan. One that is on it stays as
+// it is, to the last bit.
+inline void ladrunoSpanOnMember(double &aOverL, double &bOverL)
+{
+  if (aOverL < 0.0 || bOverL > 1.0 || aOverL > bOverL)
+    ladrunoSnapLoadSpan(aOverL, bOverL);
+}
+
+// applyLoad: false when the ends are off the member, reversed or not finite, so that the load must not go to the
+// element. If it carries anything, the Domain then fails the step and an error is printed.
+bool ladrunoLoadSpanApplies(ElementalLoad &theLoad, double aOverL, double bOverL, bool carries);
+
+// DDM sensitivity to a parameter of a load on an element that leaves the load out (#1674): warns once per element class
+// and load type, and again after a wipe.
+void ladrunoWarnLoadSensitivity(Element &theElement, ElementalLoad &theLoad);
+void ladrunoForgetLoadSensitivityWarnings();   // Domain::clearAll
 
 #endif

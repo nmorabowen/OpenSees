@@ -103,8 +103,11 @@ class LysmerTriangle : public Element
     // method to update base vectors g1 & g2
     int UpdateBase(double Xi, double Eta);
 
+    void addFacet(Matrix &K, double ct, double cn) const;   // Ladruno #1646
+    void springForce(Vector &R, bool committed);            // Ladruno #1646
+
     Vector internalForces;    // vector of Internal Forces
-    Vector springForces;      // vector of spring forces
+    Vector springForces;      // vector of spring forces, held at stage 3 (Ladruno #1646)
     ID  myExternalNodes;      // contains the tags of the end nodes
 
     double rho;               // density
@@ -112,6 +115,7 @@ class LysmerTriangle : public Element
     double Vs;                // shear (S) wave-speed
     double A;                 // Area of the element
     double element_length;    // Used to assign a penalty stiffness.
+    bool wrongNodes;          // Ladruno #1646: a node does not have 3 DOF; update() fails
     Node *theNodes[SL_NUM_NODE];
     
     Vector g1;                // tangent vector  = d(x_Xi)/d_xi
@@ -126,12 +130,13 @@ class LysmerTriangle : public Element
     Vector dcrd2;             // current coordinates of node 2
     Vector dcrd3;             // current coordinates of node 3
 
-    Vector gnd_velocity;      //Velocity from ground motions
+    // Velocity from ground motions (LysmerVelocityLoader). Ladruno #1646: the velocity of the far end of the
+    // dashpot, so the soil receives C (gnd_velocity - v). An incident wave of velocity v_in needs 2 v_in here.
+    Vector gnd_velocity;
 
-    // Ladruno (ADR-69): incident-injection leak publisher state. The forcing
-    // R_inj = C*v_gnd pollutes the EnergyBalanceRecorder's raw IE integral
-    // (stage-0 getResistingForce returns the stale internalForces member), so
-    // commitState() integrates the leak rate R_inj^T v trapezoidally and
+    // Ladruno (ADR-69): incident-injection leak publisher state. The load
+    // R_inj = -C*v_gnd is part of getResistingForce() and with it of the
+    // EnergyBalanceRecorder's raw IE integral, so commitState() integrates the leak rate R_inj^T v trapezoidally and
     // publishes it to Ladruno::EnergyChannelRegistry (ABSORB_LEAK). Per-rank
     // diagnostic state - deliberately NOT serialized in send/recvSelf.
     double lkPrevRate;        // Ladruno (ADR-69): previous committed leak rate
@@ -145,8 +150,6 @@ class LysmerTriangle : public Element
     static Vector theVector;         // vector to return the residual
     static double oneOverRoot3;
     static double GsPts[1][1];
-
-    static Matrix Bmat;
 
 	double mLoadFactor;       // factor from load pattern
     

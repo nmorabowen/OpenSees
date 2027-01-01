@@ -189,13 +189,21 @@
 #define LADRUNO_MUT_OLDNORMAL   26
 #define LADRUNO_MUT_NOFALLBACK  27
 #define LADRUNO_MUT_HELDNOISE   28
+// #1639: family MPM only -- the base acceleration of `mpm baseAcceleration`. BASESIGN flips its sign, BASELAMBDA
+// multiplies it by the load factor of `mpm timeSeries`, BASESTART takes the record at the start of the step (or of the
+// part of a cut step), BASENOFLUID leaves it out of the drive of the pore fluid.
+#define LADRUNO_MUT_BASESIGN    29
+#define LADRUNO_MUT_BASELAMBDA  30
+#define LADRUNO_MUT_BASESTART   31
+#define LADRUNO_MUT_BASENOFLUID 32
+
 // WP-237f: the limit-analysis engine, family LIMIT only. NOTRACTION empties the traction continuity rows of the
 // Lower program, NOGRAVITY drops the fixed body force, RESULTANTFLIP turns the sign of the footing resultant, and
 // WEAKCONE takes a strength 1.5 times too high. SRC/analysis/limit/LadrunoLimitKernel.h repeats the four codes.
-#define LADRUNO_MUT_NOTRACTION  29
-#define LADRUNO_MUT_NOGRAVITY   30
-#define LADRUNO_MUT_RESULTANTFLIP 31
-#define LADRUNO_MUT_WEAKCONE    32
+#define LADRUNO_MUT_NOTRACTION  33
+#define LADRUNO_MUT_NOGRAVITY   34
+#define LADRUNO_MUT_RESULTANTFLIP 35
+#define LADRUNO_MUT_WEAKCONE    36
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not

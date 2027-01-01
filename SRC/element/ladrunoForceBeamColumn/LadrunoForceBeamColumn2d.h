@@ -133,6 +133,7 @@ class LadrunoForceBeamColumn2d : public Element
   int activateParameter(int parameterID);
 
   const Vector &getResistingForceSensitivity(int gradNumber);
+  int ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor);
   const Matrix &getInitialStiffSensitivity(int gradNumber);
   const Matrix &getMassSensitivity(int gradNumber);
   int commitSensitivity(int gradNumber, int numGrads);
