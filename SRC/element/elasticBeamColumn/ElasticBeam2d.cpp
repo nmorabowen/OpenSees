@@ -1647,6 +1647,22 @@ ElasticBeam2d::getResponse (int responseID, Information &eleInfo)
 }
 
 int
+ElasticBeam2d::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)   // Ladruno #1674
+{
+  return loadSensitivity.set(theLoad, loadFactor, theCoordTransf->getInitialLength(), release);
+}
+
+// Ladruno #1674: the element loads only. A, E, I, the mass and the nodes are not differentiated.
+const Vector &
+ElasticBeam2d::getResistingForceSensitivity(int gradNumber)
+{
+  Vector dqdh(loadSensitivity.q0, 3);
+  Vector dp0dh(loadSensitivity.p0, 3);
+  P = theCoordTransf->getGlobalResistingForce(dqdh, dp0dh);
+  return P;
+}
+
+int
 ElasticBeam2d::setParameter(const char **argv, int argc, Parameter &param)
 {
   if (argc < 1)

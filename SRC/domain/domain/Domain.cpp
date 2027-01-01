@@ -85,6 +85,7 @@
 #include <classTags.h>   // Ladruno WP-196: recorder scope names
 #include <MeshRegion.h>
 #include <LadrunoContactDomain.h>   // Ladruno: ADR-39
+#include <LadrunoElementLoadSupport.h>   // Ladruno #1674
 #include <LadrunoAEMBlockStress.h>  // Ladruno: ADR-310 P4b
 #include <LadrunoPorousOverlay.h>   // Ladruno: ADR-73
 #include <LadrunoEnergyChannels.h>  // Ladruno: ADR-69/72 — energy-channel reset on wipe
@@ -524,6 +525,7 @@ Domain::addElement(Element *element)
   // add the element to the container object for the elements
   bool result = theElements->addComponent(element);
   if (result == true) {
+    this->ladrunoStamp(element);   // Ladruno (WP-1528 R4): monotonic identity
     element->setDomain(this);
     element->update();
     // finally check the ele has correct number of dof
@@ -562,6 +564,7 @@ Domain::addNode(Node * node)
   
   bool result = theNodes->addComponent(node);
   if (result == true) {
+      this->ladrunoStamp(node);   // Ladruno (WP-1528 R4): monotonic identity
       node->setDomain(this);
       this->domainChange();
 
@@ -717,6 +720,7 @@ Domain::addPressure_Constraint(Pressure_Constraint *pConstraint)
         return false;
     } 
 
+    this->ladrunoStamp(pConstraint);   // Ladruno (WP-1528 R4): monotonic identity
     pConstraint->setDomain(this);
     this->domainChange();  
 
@@ -1173,6 +1177,8 @@ Domain::clearAll(void) {
   // `wipe` into the next model would silently produce empty recorder files there.
   contactAugmenting = false;
   m_loadConstActive = false;   // Ladruno WP-209
+  ladrunoLoadMissing = false;  // Ladruno #1650
+  ladrunoForgetLoadSensitivityWarnings();   // Ladruno #1674
 
   // set the time back to 0.0
   currentTime = 0.0;
@@ -2145,6 +2151,7 @@ Domain::applyLoad(double timeStep)
     currentTime = timeStep;
     dT = currentTime - committedTime;
     ladrunoSetTimeStands(dT, currentTime);   // Ladruno WP-260r: see ladrunoAtCommittedState
+    ladrunoLoadMissing = false;              // Ladruno #1650
 
     //
     // first loop over nodes and elements getting them to first zero their loads
@@ -2314,6 +2321,11 @@ int
 Domain::commit(void)
 {
     ladrunoStateTags.clear();   // Ladruno #1540: also when the commit is refused or is one of the contact augmentation
+
+    if (ladrunoLoadMissing) {   // Ladruno #1650: see ladrunoLoadNotApplied; no node or element has committed yet
+      opserr << "Domain::commit() - a load could not be applied (see the error above): the step is not committed" << endln;
+      return -1;
+    }
 
     // Ladruno (ADR-310 P4b): pre-commit topology & volume check for -principal AEM faces.
     // Runs before nodes or elements commit so a refused volume leaves the model unchanged.
@@ -2494,7 +2506,9 @@ Domain::revertToLastCommit(void)
     dT = 0.0;
 
     // apply load for the last committed time
+    ladrunoLoadReported = ladrunoLoadMissing;   // Ladruno #1650
     this->applyLoad(currentTime);
+    ladrunoLoadReported = false;                // Ladruno #1650
 
     return this->update();
 }
@@ -2552,7 +2566,7 @@ Domain::update(void)
   ops_Dt = dT;
   ops_TheActiveDomain = this;
 
-  int ok = 0;
+  int ok = ladrunoLoadMissing ? -1 : 0;   // Ladruno #1650
 
   // Ladruno (40b finding 1): deep per-element-type update timing. The dominant
   // frame-lane cost (force-based interior iteration, IMK hinge Newton) runs in
@@ -3125,6 +3139,28 @@ void
 Domain::setDomainChangeStamp(int newStamp)
 {
     currentGeoTag = newStamp;
+}
+
+
+void
+Domain::ladrunoStamp(Element *e)
+{
+    if (e != 0)
+        e->setLadrunoSerial(ladrunoNextSerial++);
+}
+
+void
+Domain::ladrunoStamp(Node *n)
+{
+    if (n != 0)
+        n->setLadrunoSerial(ladrunoNextSerial++);
+}
+
+void
+Domain::ladrunoStamp(Pressure_Constraint *p)
+{
+    if (p != 0)
+        p->setLadrunoSerial(ladrunoNextSerial++);
 }
 
 

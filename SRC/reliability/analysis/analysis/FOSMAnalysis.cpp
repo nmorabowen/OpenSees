@@ -112,7 +112,8 @@ FOSMAnalysis::analyze(void)
         stdvVector(j) = theRV->getStdv();
         
         // now we should update the parameter value
-        theParam->update( meanVector(j) );
+        if (theParam->update( meanVector(j) ) == LADRUNO_PARAMETER_REFUSED)   // Ladruno #1650
+            return -1;
     }
         
         

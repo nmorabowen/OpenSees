@@ -232,6 +232,7 @@ PartitionedDomain::addElement(Element *elePtr)
 
   bool result = elements->addComponent(elePtr);
   if (result == true) {
+    this->ladrunoStamp(elePtr);   // Ladruno (WP-1528 R4): monotonic identity
     elePtr->setDomain(this);
     elePtr->update();
     this->domainChange();
@@ -1582,6 +1583,7 @@ PartitionedDomain::addSubdomain(Subdomain *theSubdomain)
 
   bool result = theSubdomains->addComponent(theSubdomain);
   if (result == true) {
+    this->ladrunoStamp(theSubdomain);   // Ladruno (WP-1528 R4): monotonic identity
     theSubdomain->setDomain(this);
     this->domainChange();
   }
@@ -2120,8 +2122,13 @@ PartitionedDomain::updateParameter(int tag, double value)
 {
 
   int res = 0;
+  bool refused = false;   // Ladruno #1650: this code is passed on, not added up
 
-  res += this->Domain::updateParameter(tag, value);
+  int code = this->Domain::updateParameter(tag, value);
+  if (code == LADRUNO_PARAMETER_REFUSED)
+    refused = true;
+  else
+    res += code;
 
   // do the same for all the subdomains
   if (theSubdomains != 0) {
@@ -2129,9 +2136,16 @@ PartitionedDomain::updateParameter(int tag, double value)
     TaggedObject *theObject;
     while ((theObject = theSubsIter()) != 0) {
       Subdomain *theSub = (Subdomain *)theObject;
-      res += theSub->updateParameter(tag, value);
+      code = theSub->updateParameter(tag, value);
+      if (code == LADRUNO_PARAMETER_REFUSED)   // Ladruno #1650
+	refused = true;
+      else
+	res += code;
     }
   }
+
+  if (refused)   // Ladruno #1650
+    return LADRUNO_PARAMETER_REFUSED;
 
   res += this->Domain::updateParameter(tag, value);
 
