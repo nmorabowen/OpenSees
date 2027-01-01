@@ -28,7 +28,7 @@ date: 2027-01-01
 - **Axial load along the member:** the second-order moment inside one member is `q0 w(x)`, with the axial force `q0` at end
   J. What the load adds to the axial force on the way to end I is left out, in 3-D too. A simply supported member under a
   uniform load, whose axial load adds up to half its Euler load at end I, has 1.00 times the first-order midspan moment
-  instead of 1.33. With 16 members and `PDelta` it is 1.32; with `Linear` dividing the member does not help.
+  instead of 1.35. With 16 members and `PDelta` it is 1.32; with `Linear` dividing the member does not help.
 - **DDM for the coordinate of a node of an inclined member with a load:** `getGlobalResistingForceShapeSensitivity` leaves
   out the reactions of the load. `forceBeamColumn` has the same error.
 

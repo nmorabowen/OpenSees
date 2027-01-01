@@ -42,7 +42,11 @@ date: 2027-01-01
   with this build and save it.
 - **In 3-D an older build did not save that a member was under a load.** `update()` comes before the pattern applies
   its loads, and would solve the sections without them. So with such a record the element keeps the saved deformations
-  of its sections until the next step. Without a load that is right too.
+  of its sections until the next step. After a committed step that is right without a load too.
+- **The same first solve builds the stiffness.** A record saved before any committed step (also after a failed first
+  step, or for a member that was just added) holds none. Skipping the solve there left the element without stiffness:
+  "matrix singular", or with `algorithm Linear` a wrong answer without a message. So it is skipped only if the record
+  has a stiffness.
 
 #### Limits of the DDM in 3-D
 
@@ -62,6 +66,6 @@ date: 2027-01-01
 - **`localForce` in 3-D** puts its values at the places of the 2-D vector.
 - **`update()` does not say when it did not converge** within `-iter`.
 - **Load reversal after yielding in two planes in 3-D:** with 5 % hardening the analysis stops at the first step back,
-  with Newton, KrylovNewton and ModifiedNewton; with 30 % the first two go through. `forceBeamColumn` goes on with
-  them at 5 % too. The same before #1698.
+  with Newton, KrylovNewton and ModifiedNewton; with 30 % the first two go through. At 5 % `forceBeamColumn` goes on
+  with KrylovNewton, but mostly not with Newton. The same before #1698.
 - **A new `integrator` command drops `sensitivityAlgorithm`** without a message: `sensNodeDisp` keeps the old numbers.
