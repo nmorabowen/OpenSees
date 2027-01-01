@@ -808,8 +808,9 @@ ForceBeamColumnCBDI3d::update()
 
   dv = crdTransf->getBasicIncrDeltaDisp();    
 
-  if (initialFlag != 0 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0)
+  if (initialFlag != 0 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0 && !ladrunoSolveAgain)   // Ladruno #1698
     return 0;
+  ladrunoSolveAgain = true;   // Ladruno #1698: until this update ends well
 
   static Vector vin(NEBD);
   vin = v;
@@ -1382,6 +1383,7 @@ ForceBeamColumnCBDI3d::update()
   }
   
   initialFlag = 1;
+  ladrunoSolveAgain = (numEleLoads > 0);   // Ladruno #1698
 
   return 0;
 }

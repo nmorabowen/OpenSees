@@ -179,6 +179,7 @@ class ForceBeamColumnCBDI2d: public Element
   double tol;	                   // tolerance for relative energy norm for local iterations
   
   int    initialFlag;            // indicates if the element has been initialized
+  bool   ladrunoSolveAgain = false; // Ladruno #1698: the last state had element loads, or was not found
   
   Node *theNodes[2];   // pointers to the nodes
   

@@ -276,3 +276,28 @@ def test_sections_that_do_not_fit_are_refused(name, case, capfd):
         ops.element(name, 2, 0, 1, 1, 2)
     assert message in capfd.readouterr().err
     assert ops.getEleTags() in (1, [1], (1,))
+
+
+# --------------------------------------------------------------------------
+# remove loadPattern
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("ndm", [2, 3])
+@pytest.mark.parametrize("name", BEAMS)
+def test_no_forces_after_the_load_pattern_is_removed(name, ndm):
+    """The nodes do not move: both ends are clamped. The spring gives the analysis an equation."""
+    clamp = CLAMP2 if ndm == 2 else CLAMP3
+    _model(name, ndm, (clamp, clamp), lambda: _aggregate(CODES[ndm]))
+    for node, fixity in ((90, clamp), (91, [0] + clamp[1:])):
+        ops.node(node, node - 90.0, 9.0, *([0.0] * (ndm - 2)))
+        ops.fix(node, *fixity)
+    ops.uniaxialMaterial("Elastic", 90, 1.0)
+    ops.element("truss", 90, 90, 91, 1.0, 90)
+    _load(("-beamUniform", -10.0, 4.0) if ndm == 2 else ("-beamUniform", -10.0, 6.0, 4.0))
+    _analysis()
+    assert ops.analyze(1) == 0
+    loaded = np.abs(_sections()).max()
+    assert loaded > 1.0
+    ops.remove("loadPattern", 1)
+    assert ops.analyze(1) == 0
+    assert np.abs(_sections()).max() < 1e-9 * loaded
+    assert np.abs(ops.eleForce(1)).max() < 1e-9 * loaded

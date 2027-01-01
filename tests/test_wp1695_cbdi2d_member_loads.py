@@ -238,8 +238,7 @@ def test_the_loads_of_two_patterns_add_up():
 # --------------------------------------------------------------------------
 @pytest.mark.parametrize("name", BEAMS)
 def test_the_load_goes_to_zero_and_the_nodes_do_not_move(name):
-    """Through its time series. After `remove loadPattern` update() returns at once and the sections keep the forces of
-    the load until a node moves, as in forceBeamColumn: not repaired here."""
+    """Through its time series. For `remove loadPattern` see test_wp1698_*.py."""
     _model(name, (CLAMP, CLAMP))
     _spring()
     ops.timeSeries("Path", 2, "-time", 0.0, 1.0, 2.0, "-values", 0.0, 1.0, 0.0)
