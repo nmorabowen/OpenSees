@@ -32,6 +32,14 @@ Gates:
       which leaves PDMY01/02 untouched). PDMY03 byte-identity is WP-133's
       own G1 (tests/test_wp133_pdmy03_cs_params.py), re-run unchanged.
 
+H1, H2 and H4 drive a wild KrylovNewton iterate, and whether, when and how
+often one appears depends on the last bit of the arithmetic (#1675: inputs
+changed by 1e-13 end the pair at step 20, 80 or 100). The children therefore
+run on the arithmetic of the recordings (``D.recorded_env()``), and the step
+counts read off that run are asserted on Windows only. Elsewhere the gates
+keep what holds on any path: the analysis returns, in bounded time, not
+before the steps that every path completes.
+
 Every scenario that ground before WP-135 runs in a SUBPROCESS under a
 wall-clock timeout, so a regression fails instead of hanging the session.
 """
@@ -44,20 +52,20 @@ from pathlib import Path
 
 import pytest
 
-_HERE = Path(__file__).resolve().parent
-_WT = _HERE.parent
-_DIST = str(_WT / "dist" / "bin")
-if not os.path.isfile(os.path.join(_DIST, "opensees.pyd")):
-    pytest.skip(f"worktree engine not built: {_DIST}", allow_module_level=True)
+from _engine import NOT_BUILT, engine_dir
 
-from _engine import bind_worktree_engine  # noqa: E402
-ops = bind_worktree_engine(_DIST)
+_HERE = Path(__file__).resolve().parent
+_DIST = engine_dir()
+if _DIST is None:
+    pytest.skip(NOT_BUILT, allow_module_level=True)
 
 sys.path.insert(0, str(_HERE))
 import wp135_pdmy_decks as W  # noqa: E402
 
 pytestmark = [pytest.mark.zone_a]
 
+# ci-coverage: partial -- the recordings and the step counts read off them need a Windows MKL build; H1-H4 run everywhere
+RECORDED = os.name == "nt"
 REFUSAL = "substeps; refusing it (cut the step)"
 PDMY = ["PressureDependMultiYield", "PressureDependMultiYield02",
         "PressureDependMultiYield03"]
@@ -69,7 +77,8 @@ def _scenario(name, timeout=120.0):
     try:
         r = subprocess.run(
             [sys.executable, "-S", str(_HERE / "wp135_pdmy_decks.py"), _DIST, "run", name],
-            capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+            capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+            env=W.D.recorded_env())
     except subprocess.TimeoutExpired:
         pytest.fail(f"{name}: still inside analyze() after {timeout:.0f} s "
                     "(the pre-WP-135 substep grind)")
@@ -82,10 +91,11 @@ def _scenario(name, timeout=120.0):
 # ---------------------------------------------------------------- H1
 def test_h1_two_element_pair_past_crossing_returns():
     res, out, dt = _scenario("pair")
-    # the refusal fails the crossing step instead of grinding through it
-    assert REFUSAL in out, out[-2000:]
-    assert res["n1"] == res["n2"] < W.D.NSTEP
-    assert 15 <= res["n2"] <= 25, res  # WP-133: the brake fires at step ~20
+    assert res["n1"] == res["n2"] >= 15, res  # WP-133: the brake fires at step ~20
+    if RECORDED:
+        # the refusal fails the crossing step instead of grinding through it
+        assert REFUSAL in out, out[-2000:]
+        assert res["n2"] <= 25, res
     assert dt < 60.0, dt
 
 
@@ -93,7 +103,9 @@ def test_h1_two_element_pair_past_crossing_returns():
 def test_h2_pdmy01_one_element_deck_returns():
     res, out, dt = _scenario("pdmy01_full")
     assert REFUSAL in out and "PressureDependMultiYield::setTrialStrain" in out
-    assert res["n"] == W.PDMY01_GRIND_STEP - 1, res
+    assert W.PDMY01_GRIND_STEP - 1 <= res["n"] < W.D.NSTEP, res
+    if RECORDED:
+        assert res["n"] == W.PDMY01_GRIND_STEP - 1, res
     assert dt < 60.0, dt
 
 
@@ -118,15 +130,24 @@ def test_h3_absurd_increment_bounded_in_swallowing_host(mat):
 # ---------------------------------------------------------------- H4
 def test_h4_step_cutting_takes_the_pair_past_the_crossing():
     res, out, dt = _scenario("pair_cut", timeout=180.0)
-    assert res["cuts"] >= 1, res
     assert res["n1"] == res["n2"] == W.D.NSTEP, res
+    if RECORDED:
+        assert res["cuts"] >= 1, res
 
 
 # ---------------------------------------------------------------- B1
-def test_b1_pdmy01_02_byte_identical_to_unmodified_build():
+@pytest.mark.skipif(not RECORDED,
+                    reason="Windows only: compares with a recording of a Windows MKL build")
+def test_b1_pdmy01_02_byte_identical_to_unmodified_build(tmp_path):
     base = json.loads((_HERE / "wp135_pdmy_byteid_baseline.json").read_text())
     assert set(base) == set(W.CASES)
-    for name, fn in W.CASES.items():
-        got = W.to_hex(fn(ops))
+    out = tmp_path / "out.json"
+    r = subprocess.run([sys.executable, "-S", str(_HERE / "wp135_pdmy_decks.py"), _DIST, str(out)],
+                       capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                       env=W.D.recorded_env())
+    assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
+    data = json.loads(out.read_text())
+    for name in W.CASES:
+        got = data[name]
         assert got["n"] == base[name]["n"], name
         assert got == base[name], f"{name}: not byte-identical to the unmodified build"
