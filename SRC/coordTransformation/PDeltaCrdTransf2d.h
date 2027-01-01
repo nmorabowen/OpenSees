@@ -49,7 +49,8 @@ public:
     PDeltaCrdTransf2d(int tag);
     PDeltaCrdTransf2d(int tag,
 		      const Vector &rigJntOffsetI,
-		      const Vector &rigJntOffsetJ);
+		      const Vector &rigJntOffsetJ,
+		      bool fullTangent = false);   // Ladruno #1652
     
     PDeltaCrdTransf2d();
     ~PDeltaCrdTransf2d();
@@ -111,6 +112,7 @@ private:
     
     double *nodeIInitialDisp, *nodeJInitialDisp;
     bool initialDispChecked;
+    bool fullTangent;  // Ladruno #1652: keep (ul14/L) dN in the tangent, which makes it unsymmetric
 };
 
 #endif

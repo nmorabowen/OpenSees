@@ -105,7 +105,8 @@ int FiniteDifferenceGradient::computeGradient(double g) {
         // use parameter defined perturbation
         double h = theParam->getPerturbation();
         double original = theParam->getValue();
-        theParam->update(original + h);
+        if (theParam->update(original + h) == LADRUNO_PARAMETER_REFUSED)   // Ladruno #1650
+            return -1;
 
         // set perturbed values in the variable namespace
         if (theFunctionEvaluator->setVariables() < 0) {

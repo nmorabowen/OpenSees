@@ -34,7 +34,7 @@
 #include <Information.h>
 #include <Parameter.h>
 
-Vector Beam2dUniformLoad::data(2);
+thread_local Vector Beam2dUniformLoad::data(2);   // Ladruno #1672: read by elements on worker threads
 
 Beam2dUniformLoad::Beam2dUniformLoad(int tag, double wt, double wa,
 				     int theElementTag)
@@ -154,7 +154,7 @@ Beam2dUniformLoad::activateParameter(int paramID)
 {
   parameterID = paramID;
 
-  return 0;
+  return this->ladrunoActivate(paramID);   // Ladruno #1674
 }
 
 const Vector&
@@ -162,7 +162,8 @@ Beam2dUniformLoad::getSensitivityData(int gradNumber)
 {
   data.Zero();
 
-  switch(parameterID) {
+  // Ladruno #1674: one parameter may hold several quantities of the load
+  for (int id = 1; id <= 2; id++) if (this->ladrunoIsActive(id)) switch(id) {
   case 1:
     data(0) = 1.0;
     break;

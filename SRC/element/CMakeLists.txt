@@ -10,12 +10,14 @@ target_sources(OPS_Element
     PRIVATE
       Element.cpp
       ElementalLoad.cpp
+      LadrunoBeamLoadSensitivity.cpp # Ladruno #1674: DDM derivative of beam element loads
       LadrunoElementLoadSupport.cpp # Ladruno: which elements drop which load
       WrapperElement.cpp
       #Information.cpp
     PUBLIC
       Element.h
       ElementalLoad.h
+      LadrunoBeamLoadSensitivity.h # Ladruno
       LadrunoElementLoadSupport.h # Ladruno
       WrapperElement.h
       #Information.h

@@ -28,12 +28,18 @@
 #include <Information.h>
 #include <TaggedObject.h>
 #include <string.h>
+#include <limits.h>   // Ladruno #1650
 
 class DomainComponent;
 class MovableObject;
 class Channel;
 class FEM_ObjectBroker;
 class Domain;
+
+// Ladruno #1650: updateParameter() of an object that refuses the value and keeps the old one. Parameter::update()
+// passes it on as it is; the other codes are added up, and commands ignore them (most objects return -1 for an id
+// they do not know, and scripts live with that).
+#define LADRUNO_PARAMETER_REFUSED INT_MIN
 
 class Parameter : public TaggedObject, public MovableObject
 {

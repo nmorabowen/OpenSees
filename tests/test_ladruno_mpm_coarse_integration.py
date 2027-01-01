@@ -26,7 +26,7 @@ from ladruno_mpm_admission_harness import _l, _named, _ops, _state, _try  # noqa
 pytestmark = pytest.mark.zone_a
 
 TWO = ("-precond", "twoLevel", "-coarseAfter", 0)        # the coarse grid from the first iteration
-CURRENT = 11                                             # the pack version this build writes
+CURRENT = 12                                             # the pack version this build writes
 TANGENT = 10                                             # the first one with `mpm tangent`
 TANGENTS = ["full", "reduced"]
 
@@ -270,11 +270,11 @@ def _restored(ops, db):
 
 @pytest.mark.parametrize("record", [False, True], ids=["node-blocks", "twoLevel"])
 @pytest.mark.parametrize("ask,opening,written", [
-    (7, False, 7), (8, False, 8), (9, False, 9), (10, False, 10), (CURRENT, False, CURRENT),
+    (7, False, 7), (8, False, 8), (9, False, 9), (10, False, 10), (11, False, 11), (CURRENT, False, CURRENT),
     (9, True, 9), (10, True, 10), (CURRENT, True, CURRENT), (8, True, CURRENT)])
 def test_every_layout_restores_with_and_without_the_record(ops, ask, opening, written, record, tmp_path):
     """The layouts are 7, + the tie rows (8), + the gaps (9), + the tangent (10), + the contact tallies (11),
-    and the record of the preconditioner after the last block of each. The restored run goes on to the bits
+    + the rows of `mpm baseAcceleration` (12), and the record of the preconditioner after the last block of each. The restored run goes on to the bits
     of the other, its iteration counts included. Below 10 mode A restores with `reduced`."""
     db = str(tmp_path / "db")
     before, after = ([5.0e-3] * 22, [5.0e-3] * 22) if opening else (GROW[:2], GROW[2:])

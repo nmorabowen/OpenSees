@@ -924,3 +924,5 @@ A correction of the text. The seam block, its version (8) and the messages' firs
    version 11, and says
    `WARNING mpm restart pack -- version <v> was requested, but seam rows need version 8: writing version 11`.
    The number at the end is the engine's current version. §5.3 quotes 8 there and §14 says 10.
+3. **Version 12** (2026-12-28, #1639) adds the rows of `mpm baseAcceleration` after the tallies, so the number at the end of
+   that message is 12. A model with a seam row cannot be shaken by it, but its pack can hold the rows.

@@ -220,7 +220,8 @@ SearchWithStepSizeAndStepDirection::findDesignPoint()
         (*x)(j) = rvVal;
 
         // now we should update the parameter value
-        theParam->update(rvVal);
+        if (theParam->update(rvVal) == LADRUNO_PARAMETER_REFUSED)   // Ladruno #1650
+            return -1;
     }
 
     // Transform starting point into standard normal space to initialize u vector
@@ -412,7 +413,8 @@ SearchWithStepSizeAndStepDirection::findDesignPoint()
                 Parameter *theParam = theOpenSeesDomain->getParameterFromIndex(param_indx);
                 
                 // now we should update the parameter value
-                theParam->update( (*x)(j) );
+                if (theParam->update( (*x)(j) ) == LADRUNO_PARAMETER_REFUSED)   // Ladruno #1650
+                    return -1;
             }
         }
         

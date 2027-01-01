@@ -263,13 +263,7 @@ namespace
      */
     struct MITC4Params
     {
-        double Ax = 0.0;
-        double Ay = 0.0;
-        double Bx = 0.0;
-        double By = 0.0;
-        double Cx = 0.0;
-        double Cy = 0.0;
-        Matrix transformation = Matrix(2, 2);
+        // Ladruno #1620: the turn to the local axes is taken at each point, in computeBMatrix
         Matrix shearStrains = Matrix(4, 24);
 
         void compute(const ASDShellQ4LocalCoordinateSystem& LCS)
@@ -282,21 +276,6 @@ namespace
             double y41 = LCS.Y4() - LCS.Y1();
             double x32 = LCS.X3() - LCS.X2();
             double y32 = LCS.Y3() - LCS.Y2();
-
-            Ax = -LCS.X1() + LCS.X2() + LCS.X3() - LCS.X4();
-            Bx = LCS.X1() - LCS.X2() + LCS.X3() - LCS.X4();
-            Cx = -LCS.X1() - LCS.X2() + LCS.X3() + LCS.X4();
-            Ay = -LCS.Y1() + LCS.Y2() + LCS.Y3() - LCS.Y4();
-            By = LCS.Y1() - LCS.Y2() + LCS.Y3() - LCS.Y4();
-            Cy = -LCS.Y1() - LCS.Y2() + LCS.Y3() + LCS.Y4();
-
-            double Alpha = std::atan(Ay / Ax);
-            double Beta = 3.141592653589793 * 0.5 - std::atan(Cx / Cy);
-
-            transformation(0, 0) = std::sin(Beta);
-            transformation(0, 1) = -std::sin(Alpha);
-            transformation(1, 0) = -std::cos(Beta);
-            transformation(1, 1) = std::cos(Alpha);
 
             shearStrains.Zero();
 
@@ -639,27 +618,10 @@ namespace
         static thread_local Matrix BN(2, 24);   // Ladruno WP-192
         BN.addMatrixProduct(0.0, MITCShapeFunctions, mitc.shearStrains, 1.0);
 
-        // modify the shear strain intensity in the tying points
-        // to match the values that would be obtained using standard
-        // interpolations
-        double Temp1, Temp2, Temp3;
-        Temp1 = mitc.Cx + xi * mitc.Bx;
-        Temp3 = mitc.Cy + xi * mitc.By;
-        Temp1 = Temp1 * Temp1 + Temp3 * Temp3;
-        Temp1 = std::sqrt(Temp1) / (8.0 * Jac.detJ);
-        Temp2 = mitc.Ax + eta * mitc.Bx;
-        Temp3 = mitc.Ay + eta * mitc.By;
-        Temp2 = Temp2 * Temp2 + Temp3 * Temp3;
-        Temp2 = std::sqrt(Temp2) / (8.0 * Jac.detJ);
-        for (int i = 0; i < 24; i++) {
-            BN(0, i) *= Temp1;
-            BN(1, i) *= Temp2;
-        }
-        
-        // transform the strain-displacement matrix from natural
-        // to local coordinate system taking into account the element distortion
+        // Ladruno #1620: the rows of BN are twice the covariant shears along the natural axes at
+        // this point, whose directions are the columns of J: gamma = J^-T * (BN / 2)
         static thread_local Matrix TBN(2, 24);   // Ladruno WP-192
-        TBN.addMatrixProduct(0.0, mitc.transformation, BN, 1.0);
+        TBN.addMatrixTransposeProduct(0.0, Jac.invJ, BN, 0.5);
         for (int i = 0; i < 2; i++)
             for (int j = 0; j < 24; j++)
                 B(i + 6, j) = TBN(i, j);

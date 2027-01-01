@@ -15,5 +15,5 @@ Upstream `MPIDiagonalSOE` / `MPIDiagonalSolver` only worked for a single `setSiz
 **Fixed (WP-1161):** `MPIDiagonalSOE::setLinks(AnalysisModel&)` forwards to `setAnalysisModel()`; `MPIDiagonalSOE::setSize()` resets `isAfactored = false`, frees all prior setup arrays, and frees/clears the three neighbour maps (also freed in `~MPIDiagonalSOE()`); `MPIDiagonalSolver::setSize()` sets `notSet = true`; `MPIDiagonalSolver::solve()` reads live `theSOE->size` and `theSOE->numShared` (non-static) and frees its scratch arrays on every return path.
 
 **Still open (noted, not changed here):**
-- Algorithms with `-factorOnce` must override `domainChanged()` to re-form `A` after `setSize()` zeroes it (`Linear -factorOnce` already does; `ModifiedNewton -factorOnce` and `ExpressNewton -factorOnce` do not on base `ladruno`).
+- Any other algorithm with `-factorOnce` must override `domainChanged()` to re-form `A` after `setSize()` zeroes it (`Linear -factorOnce` already did; `ModifiedNewton -factorOnce` and `ExpressNewton -factorOnce` are armed again on every model change since WP-1528, #1589).
 - A rank without a free equation stops the run at once with `"ZERO size"` (`Mumps` runs there); this is upstream behaviour and unchanged.

@@ -77,7 +77,10 @@ template<class T>void PythonStream::err_out(T err)
   // (the same fd 2 that sys.stderr wraps in a normal session); the thread that
   // holds the GIL -- every serial print -- keeps the Python path unchanged.
   const std::string text = ss.str();
-  if (!PyGILState_Check()) {
+  // Ladruno #1612: the same holds once Python has shut down. Our Py_AtExit cleanup runs
+  // the model's destructors then, and one that prints (~LadrunoFactorReuse, the final
+  // statistics) crashed the process: PyGILState_Check() answers 1 there without looking.
+  if (!Py_IsInitialized() || !PyGILState_Check()) {
     fputs(text.c_str(), stderr);
     fflush(stderr);
     return;

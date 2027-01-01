@@ -85,19 +85,13 @@ except Exception:  # pragma: no cover
 
 # (b) THIS worktree's engine (evict any boot-.pth preloaded stale pyd).
 _ROOT = Path(__file__).resolve().parents[1]
-_DIST = str(_ROOT / "dist" / "bin")
-_BUILT = os.path.isfile(os.path.join(_DIST, "opensees.pyd"))
-if _BUILT:
-    os.environ["PATH"] = _DIST + os.pathsep + os.environ.get("PATH", "")
-    try:
-        os.add_dll_directory(_DIST)
-    except (FileNotFoundError, OSError):
-        pass
-    if _DIST not in sys.path:
-        sys.path.insert(0, _DIST)
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir  # noqa: E402
+
+_DIST = engine_dir()
+_BUILT = _DIST is not None
 
 if _HAVE_PYTEST and not _BUILT:
-    pytest.skip(f"worktree engine not built: {_DIST}", allow_module_level=True)
+    pytest.skip(NOT_BUILT, allow_module_level=True)
 
 # (c) h5py is mandatory for this battery; skip loudly if it is missing after the
 #     site-packages re-add (never a silent pass).
@@ -112,7 +106,6 @@ if _HAVE_PYTEST and _BUILT and not _HAVE_H5PY:
     pytest.skip(f"h5py unavailable after site re-add: {_H5_ERR}", allow_module_level=True)
 
 if _BUILT:
-    from _engine import bind_worktree_engine  # noqa: E402
     ops = bind_worktree_engine(_DIST)
 
 if _HAVE_PYTEST:
@@ -789,7 +782,7 @@ def _run_fatal_child(name, mode):
 
 def main():
     if not _BUILT:
-        print(f"SKIP: worktree engine not built at {_DIST}")
+        print(f"SKIP: {NOT_BUILT}")
         return 0
     if not _HAVE_H5PY:
         print(f"SKIP: h5py unavailable after site re-add: {_H5_ERR}")

@@ -553,7 +553,7 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
 
   const double mref = thr ? massRefThreaded() : massRef();    // m_ref: global, every field (§3.3)
   double b[3];
-  for (int d = 0; d < 3; d++) b[d] = lambda * par.gravity[d];
+  for (int d = 0; d < 3; d++) b[d] = par.bodyAcc(lambda, d);
   const bool al = par.antiLocking != 0;
   // pass A: the mass and the mass gradient G (Q6), per field
   pfor(nT, [&](long lo, long hi, int) {

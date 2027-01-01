@@ -140,13 +140,21 @@ class Element : public DomainComponent
     //      structured block is undefined behaviour under MSVC's OpenMP, so a
     //      throwing class cannot be allowlisted even if it is otherwise
     //      re-entrant. (Red-team N2; nothing on today's allowlist throws.)
+    //   6. The call graph includes what it READS from OTHER classes. An element
+    //      that keeps its ElementalLoad and asks getData() in update() or
+    //      getResistingForce() (the force-based beams) runs that load's code on
+    //      the worker, where a class-static return Vector is shared by every
+    //      member with the same kind of load: #1672, wrong forces with
+    //      analyze 0. Those buffers are thread_local since then (lint rule
+    //      load-class-static). An element that copies the data in addLoad(),
+    //      which runs serially, does not depend on it.
     virtual bool ladrunoThreadSafeUpdate(void) const { return false; }
 
     // Ladruno WP-192. May the OTHER element loops run this element concurrently
     // with other elements: getTangentStiff / getInitialStiff / getDamp / getMass
     // (the integrators' tangent loop), getResistingForce(IncInertia) (the
     // residual loop) and commitState (Domain::commit)? Same contract as
-    // ladrunoThreadSafeUpdate -- items 1-5 above -- over THOSE call graphs, which
+    // ladrunoThreadSafeUpdate -- items 1-6 above -- over THOSE call graphs, which
     // is a strictly larger audit: an element can be update-safe while its
     // tangent still runs on class-static scratch (LadrunoQuad::K / ::P). The
     // FE_Element / TransformationFE / Element-Rayleigh pools on the same paths
@@ -236,6 +244,12 @@ class Element : public DomainComponent
     virtual const Matrix & getDampSensitivity(int gradIndex);
     virtual const Matrix & getMassSensitivity(int gradIndex);
     virtual int   commitSensitivity(int gradIndex, int numGrads);
+
+    // Ladruno #1674. A parameter of theLoad has become active: the response sensitivity to it is computed next. theLoad
+    // acts with loadFactor; a call with the opposite factor takes the last one back. 0 instead of a load: none is active.
+    // Returns 0 when getResistingForceSensitivity() covers the derivative of this load. With the -1 of this default the
+    // gradient would be a silent 0, so the load warns.
+    virtual int ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor) { return theLoad == 0 ? 0 : -1; }
 // AddingSensitivity:END ///////////////////////////////////////////
 
     virtual int addResistingForceToNodalReaction(int flag);
@@ -250,6 +264,10 @@ class Element : public DomainComponent
     void deactivate();
 
     bool isActive();
+
+    // Ladruno (WP-1528 R4): monotonic Domain-assigned object identity (0 = never added)
+    unsigned long long getLadrunoSerial(void) const { return ladrunoSerial; }
+    void setLadrunoSerial(unsigned long long s) { ladrunoSerial = s; }
 
 
 
@@ -272,6 +290,7 @@ protected:
     bool is_this_element_active;
 
   private:
+    unsigned long long ladrunoSerial = 0ULL;   // Ladruno (WP-1528 R4)
 };
 
 

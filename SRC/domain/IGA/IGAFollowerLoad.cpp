@@ -32,7 +32,7 @@
 #include <Information.h>
 #include <Parameter.h>
 
-Vector IGAFollowerLoad::data(5);
+thread_local Vector IGAFollowerLoad::data(5);   // Ladruno #1672: read by elements on worker threads
 
 IGAFollowerLoad::IGAFollowerLoad(int tag, double xi_, double eta_, double f1_, double f2_, double f3_, int patchTag)
   : ElementalLoad(tag, LOAD_TAG_IGAFollowerLoad, patchTag),

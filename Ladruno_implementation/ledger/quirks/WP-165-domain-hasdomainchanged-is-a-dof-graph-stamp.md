@@ -10,6 +10,6 @@ date: 2026-10-03
   `remove*`, and the ADR-60 contact `-reemit` path, which calls `domainChange()` INSIDE `commit()` before the
   recorder loop — so a `-reemit` run wrote one model copy per re-sort, and stage names drifted between ranks.
   It does NOT move for `addNodalLoad`, `loadConst`, `setTime`.
-- **Workaround/status:** WP-165: rebuild only when a fingerprint of the node/element/pressure-constraint set
-  (tag AND object address — `remove element 5; element ... 5` is a new object) changed. Anything that caches
-  `Element*`/`Response*` across a stamp move must use the same test, not the stamp alone.
+- **Workaround/status:** WP-165 (updated WP-1528, #1595): rebuild only when a fingerprint of the node/element/pressure-constraint set
+  (tag AND monotonic Domain serial number — `remove element 5; element ... 5` gets a new serial even when the allocator reuses the freed address) changed. Anything that caches
+  `Element*`/`Response*` across a stamp move must use the same serial test, not the stamp or raw pointer alone.

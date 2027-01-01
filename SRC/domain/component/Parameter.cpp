@@ -191,13 +191,28 @@ Parameter::update(int newValue)
 int
 Parameter::update(double newValue)
 {
+  const double oldValue = theInfo.theDouble;   // Ladruno #1650
+  bool refused = false;                        // Ladruno #1650
+
   theInfo.theDouble = newValue;
 
   int ok = 0;
 
-  for (int i = 0; i < numObjects; i++)
-    ok += theObjects[i]->updateParameter(parameterID[i], theInfo);
-  
+  for (int i = 0; i < numObjects; i++) {
+    const int code = theObjects[i]->updateParameter(parameterID[i], theInfo);
+    if (code == LADRUNO_PARAMETER_REFUSED)     // Ladruno #1650
+      refused = true;
+    else
+      ok += code;
+  }
+
+  if (refused) {                               // Ladruno #1650
+    theInfo.theDouble = oldValue;
+    opserr << "ERROR parameter " << this->getTag() << " - the value " << newValue
+	   << " is refused, the old one stays: " << oldValue << endln;
+    return LADRUNO_PARAMETER_REFUSED;
+  }
+
   return ok;
 }
 

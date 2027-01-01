@@ -47,6 +47,7 @@ class ElementalLoad : public Load
     virtual void setDomain(Domain *theDomain);
     virtual void applyLoad(double loadfactor);
     virtual void applyLoad(const Vector &loadfactors);
+    // Ladruno #1672: elements call this on worker threads (ladrunoThreads): the Vector it returns must be thread_local or owned by the load.
     virtual const Vector &getData(int &type, double loadFactor) = 0;
     virtual const Vector &getSensitivityData(int gradIndex);
 
@@ -56,7 +57,15 @@ class ElementalLoad : public Load
     int eleTag;
     Element *theElement;  // pointer to associated element
 
+    // Ladruno #1674: activateParameter() of a load with parameters calls this after it has stored paramID. Tells the
+    // element, and warns when the element leaves the load out of its sensitivity. The ids stay active together until it
+    // is called with 0: a parameter may hold several quantities of the load, such as wya and wyb.
+    int ladrunoActivate(int paramID);
+    bool ladrunoIsActive(int paramID) const { return (ladrunoActive & (1u << paramID)) != 0; }
+
   private:
+    double ladrunoLoadFactor = 0.0;   // Ladruno #1674: of the last applyLoad()
+    unsigned ladrunoActive = 0;       // Ladruno #1674: a bit for each active paramID
 
 };
 

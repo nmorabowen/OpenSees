@@ -32,16 +32,15 @@ import sys
 import numpy as np
 import pytest
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_DIST = os.path.normpath(os.path.join(_HERE, "..", "dist", "bin"))
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir
+from _tcl_exe import tcl_exe
 
 h5py = pytest.importorskip("h5py")
-if not os.path.exists(os.path.join(_DIST, "opensees.pyd")):
-    pytest.skip("worktree dist/bin/opensees.pyd not built", allow_module_level=True)
-os.add_dll_directory(_DIST)
-sys.path.insert(0, _DIST)
+_DIST = engine_dir()
+if _DIST is None:
+    pytest.skip(NOT_BUILT, allow_module_level=True)
 os.environ.setdefault("LADRUNO_OPENSEES_QUIET", "1")
-import opensees as ops  # noqa: E402
+ops = bind_worktree_engine(_DIST)
 
 NX, NY, NZ = 6, 5, 4
 H = 0.01            # km
@@ -199,7 +198,7 @@ def test_unknown_flag_is_refused(drmfile):
 # ---------------------------------------------------------------------------
 # classic Tcl OpenSees.exe (TclPatternCommand flag filter)
 # ---------------------------------------------------------------------------
-_EXE = os.path.join(_DIST, "OpenSees.exe")
+_EXE = tcl_exe()
 
 
 def _tcl_deck(path, flags, out):
@@ -231,7 +230,7 @@ def _tcl_deck(path, flags, out):
     return "\n".join(L) + "\n"
 
 
-@pytest.mark.skipif(not os.path.exists(_EXE), reason="worktree dist/bin/OpenSees.exe not built")
+@pytest.mark.skipif(_EXE is None, reason="classic OpenSees exe not found")
 def test_block_reads_bit_identical_classic_tcl(drmfile, tmp_path):
     outs = {}
     for name in ("legacy", "default", "p5", "big"):

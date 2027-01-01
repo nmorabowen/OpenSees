@@ -45,10 +45,12 @@ import sys
 
 import pytest
 
+from _engine import NOT_BUILT, engine_dir
+
 # ---- locate this worktree's freshly-built engine ---------------------------
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
-DIST_BIN = os.path.join(_ROOT, "dist", "bin")
+DIST_BIN = engine_dir()
 DIST_MP = os.path.join(_ROOT, "dist", "openseesmp")
 
 
@@ -125,13 +127,9 @@ print("ROUNDTRIP-OK")
 '''
 
 
-def _serial_available():
-    return os.path.isfile(os.path.join(DIST_BIN, "opensees.pyd"))
-
-
 def test_serial_database_roundtrip(tmp_path):
-    if not _serial_available():
-        pytest.skip("serial opensees.pyd not built in dist/bin")
+    if DIST_BIN is None:
+        pytest.skip(NOT_BUILT)
 
     driver = tmp_path / "up_serial_driver.py"
     driver.write_text(_SERIAL_DRIVER)

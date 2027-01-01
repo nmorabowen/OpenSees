@@ -23,16 +23,16 @@ oedometer, q/E = 0.2, dt = 0.2):
 Run:  py -3.12 -S Ladruno_scripts/ci_run_pytest.py -- tests/test_ladruno_up_transient_guard.py
 """
 import importlib.util
-import os
 from pathlib import Path
 
 import pytest
 
-_DIST = str(Path(__file__).resolve().parents[1] / "dist" / "bin")
-if not os.path.isfile(os.path.join(_DIST, "opensees.pyd")):
-    pytest.skip(f"worktree engine not built: {_DIST}", allow_module_level=True)
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir
 
-from _engine import bind_worktree_engine  # noqa: E402
+_DIST = engine_dir()
+if _DIST is None:
+    pytest.skip(NOT_BUILT, allow_module_level=True)
+
 ops = bind_worktree_engine(_DIST)
 
 pytestmark = [pytest.mark.zone_b]

@@ -70,8 +70,9 @@ eats the free-field too, which is why a bare dashpot needs the input re-injected
 a force and is exact only at normal incidence.
 
 `LysmerTriangle` *is* the bare dashpot (mechanism 3 against ground, + an optional
-gravity-hold spring). It is lighter, triangular, and the clean choice for explicit
-dynamics; the ASD elements are the production free-field boundary.
+gravity-hold spring). It is lighter, triangular, and meant for explicit dynamics,
+**but as coded it does not absorb: do not use it until #1646 is fixed (§4.6)**. The
+ASD elements are the production free-field boundary.
 
 **Mental model for a complete model:**
 
@@ -132,12 +133,37 @@ are a finite-element packaging of exactly this idea, with the free-field column
 ### 2.3 The compliant base (bottom boundary)
 
 At the base you usually want to **input** a motion *and* absorb the down-going
-reflected field. The **compliant base** (a.k.a. Joyner; "within" motion) does both:
-apply, at the base nodes, a force equal to `2 · ρV · v_incident` while a Lysmer
-dashpot sits in parallel. The dashpot absorbs the reflected half; the factor of 2
-accounts for it, so the *resulting* base motion equals the incident ("within")
-motion. The corollary: **you feed the base the incident (outcrop ÷ 2) velocity
-history**, not the full outcrop and not an acceleration.
+reflected field. The **compliant base** (a.k.a. Joyner) does both. Three motions
+belong to the same earthquake at the same depth, and only one of them is the input:
+
+| motion | what it is | in a vertically travelling wave |
+|---|---|---|
+| **incident** | the up-going wave alone | `v_inc`: **this is the input** |
+| **within** | what a point at that depth does | `v_inc + v_down` (incident + reflected) |
+| **outcrop** | what the same rock does with a free surface | `2 · v_inc` |
+
+Per unit area, the bottom face puts this traction on the soil-side nodes, which move
+with `v_ss`:
+
+```
+t = 2·ρV·v_inc − ρV·v_ss        (addBaseActions)  +  (addRlk; the outer nodes are fixed)
+```
+
+In the soil, `v_ss = v_up + v_down` and the traction is `ρV·(v_up − v_down)`. Setting
+the two equal leaves `v_up = v_inc`, whatever comes down. So the **up-going wave** is
+the prescribed history, and the base nodes move with the **within** motion. That
+equals the incident motion only until the first reflection returns. The factor of 2 is
+there because the dashpot also resists the incident motion: one half of the force
+balances the dashpot, the other half is the traction of the incident wave itself.
+
+The half-space is the one the element's own `G, v, rho` describe. If its impedance
+`Z = ρV` differs from the soil's `Z_s`, `v_inc` is still the incident wave in the
+half-space, and the base first moves by `2Z/(Z + Z_s) · v_inc`.
+
+The corollary: **feed the incident velocity, which is the outcrop velocity ÷ 2**. Not
+the full outcrop, not an acceleration, and not a within record: that one already
+contains the down-going wave, so it belongs on a rigid base (imposed motion), or it has
+to be deconvolved first.
 
 ### 2.4 Static stage (gravity)
 
@@ -211,7 +237,8 @@ C_local = diag(ρV_s, ρV_s, ρV_p)            // in (t, s, n)
 C_global = Bᵀ · ( Tᵀ C_local T · A ) · B    // rotate to global, lump to nodes
 ```
 with `T` the (t̂, ŝ, n̂) rotation. Each node receives the Lysmer dashpot scaled by
-the tributary area. This is the standard viscous boundary.
+the tributary area. That is the intention, and the standard viscous boundary; the
+matrix that the code really forms is another one (§4.6).
 
 ### 4.4 Gravity-hold spring — stages 1/2
 
@@ -242,20 +269,37 @@ separate gravity restraint).
 
 ### 4.6 Velocity input & a residual subtlety
 
-The companion **`LysmerVelocityLoader`** (an `ElementalLoad`, ctor `(tag, eleTag,
-dir)`) feeds a prescribed boundary velocity into the element in direction `dir`
-(0/1/2), accumulated into `gnd_velocity` via `addLoad` and reset each `zeroLoad`.
-This is the "dashpot + incident velocity" input path without full DRM.
+The companion **`LysmerVelocityLoader`** (`eleLoad ... -type -lysmerVelocityLoader
+dir`, `dir` = 1, 2 or 3 for global x, y, z) feeds a prescribed velocity into the
+element, accumulated into `gnd_velocity` via `addLoad` and reset each `zeroLoad`. It was
+meant as the "dashpot + incident velocity" input path without full DRM.
 
-**Subtlety worth pinning** ([`getResistingForceIncInertia`, line 500](SRC/element/absorbentBoundaries/LysmerTriangle.cpp)):
-the residual is formed with `velocity = 0*v_node + gnd_velocity` — it **literally
-zeroes the node velocity** and keeps only the prescribed ground velocity. So
-`getResistingForceIncInertia` returns only the *incident-wave forcing* `C·v_gnd`;
-the reactive `C·v_node` dashpot force is delivered through the **assembled global
-damping matrix** (`getDamp()`), which the transient integrator multiplies by the
-nodal velocity. The exact residual-vs-tangent split is integrator-dependent — if it
-ever matters for a specific explicit scheme, confirm with a single-element
-velocity-step test rather than trusting the comment.
+**What the code does is something else (#1646, measured 2026-12-28).** Four things are
+wrong, and none of them gives a warning:
+
+1. **The dashpot force is not in the residual.**
+   [`getResistingForceIncInertia`](SRC/element/absorbentBoundaries/LysmerTriangle.cpp)
+   uses `velocity = 0*v_node + gnd_velocity`. `C·v_node` reaches only the tangent
+   (`getDamp`), so an integrator that takes the damping force from the residual does not
+   see the dashpot. Reflection of a shear pulse at the foot of an elastic column with
+   ν = 0.25 (+1 = free base, 0 = absorbed, −1 = fixed; the −0.30 becomes −0.45 at ν = 0.45):
+
+   | integrator | `LysmerTriangle`, stage 0 | `ASDAbsorbingBoundary3D "B"`, stage 1 |
+   |---|---|---|
+   | Newmark, converged; CentralDifferenceLadruno; ExplicitBathe; ExplicitDifference | **+1.00** | 0.00 |
+   | Newmark with `algorithm Linear` | **−0.30** | 0.00 |
+   | CentralDifference | **−0.98** | 0.00 |
+
+2. **The matrix mixes the directions.** `addMatrixTripleProduct` forms `Tᵀ·B·T` and needs
+   a 3×9 `T`; `Bmat` is 9×3. Node 1 gets the x row, node 2 the y row and node 3 the z row,
+   each spread over x, y and z.
+3. **The loader pushes the wrong way, and once.** `C·v_gnd` is returned as a *resisting*
+   force, so the soil receives `−C·v_gnd`. An incident wave needs `+2·ρV·v_inc` (§2.3).
+4. **The nodes share the facet wrongly.** `Bmat` holds 0.5 at each of the three nodes, where
+   the mean over a triangle needs 1/3. With the index order of item 2 put right, the dashpot
+   would still be 2.25 times too strong, and the foot would reflect −0.38.
+
+Until #1646 is fixed, use an ASD bottom face for the input and for the absorption.
 
 ---
 
@@ -377,13 +421,14 @@ early-return on `BND_BOTTOM`). Instead:
 
 - dashpots, with `V_p`/`V_s` **swapped** and `h = lx` (normal is now vertical,
   [line 1490](SRC/element/absorbentBoundaries/ASDAbsorbingBoundary2D.cpp)), and
-- **base actions** ([`addBaseActions`, line 1580](SRC/element/absorbentBoundaries/ASDAbsorbingBoundary2D.cpp)):
+- **base actions** ([`addBaseActions`, line 1626](SRC/element/absorbentBoundaries/ASDAbsorbingBoundary2D.cpp)):
   ```
-  f_x = 2 · v_x · (ρV_s)      // horizontal → S-wave impedance
-  f_y = 2 · v_y · (ρV_p)      // vertical   → P-wave impedance
+  f_x = 2 · v_x · (ρV_s)      // horizontal → S-wave impedance, per unit area
+  f_y = 2 · v_y · (ρV_p)      // vertical   → P-wave impedance, per unit area
   ```
   `v_x`, `v_y` come from `-fx`/`-fy` `TimeSeries` as **velocity** histories. The
-  **factor of 2** is the compliant-base signature (feed the within/incident motion).
+  **factor of 2** is the compliant-base signature: feed the **incident** motion
+  (outcrop ÷ 2), not the within motion (§2.3).
 
 ### 5.7 Resisting-force assembly (the order of operations)
 
@@ -465,7 +510,7 @@ Worth knowing it is there.
 
 ### 6.5 Base actions (3D)
 
-[`addBaseActions`, line 2543](SRC/element/absorbentBoundaries/ASDAbsorbingBoundary3D.cpp):
+[`addBaseActions`, line 2649](SRC/element/absorbentBoundaries/ASDAbsorbingBoundary3D.cpp):
 ```
 ap = -ρ·V_p·lx·ly/4,   as = -ρ·V_s·lx·ly/4
 f = { 2·as·v_x, 2·as·v_y, 2·ap·v_z }    // X,Y horizontal→S ; Z vertical→P
@@ -509,10 +554,15 @@ analyze $nsteps $dt
 - **Input is a *velocity* time history**, supplied as a `TimeSeries` on `-fx/-fy/
   -fz` of the **bottom** absorbing elements (it is multiplied by `ρV` to form a
   stress).
-- It is the **within / incident (outcrop ÷ 2)** motion — the factor of 2 in
-  `addBaseActions` is what makes the resulting base motion equal the incident
-  motion.
-- Sides take **no** input; they free-field automatically from the base motion.
+- It is the **incident** motion, i.e. the **outcrop ÷ 2**. It is *not* the within
+  motion: the factor of 2 in `addBaseActions` makes the *up-going wave* equal the input,
+  and the base nodes then move by incident + reflected (§2.3).
+- **Every** bottom element takes the same series, the edges and corners included (`"BL"`,
+  `"BR"`, `"BLF"`…). They drive the foot of the free-field columns. In a 2D block 8 m
+  wide and 50 m high, the surface moves by 2.00 × the input with `-fx` on the corners and
+  by 0.00 without it, because the side dashpots then tie the soil to columns at rest.
+- Sides take **no** input of their own; their columns free-field from those corner and
+  edge elements.
 - Alternatively, drive the box with a **DRM ring** just inside the absorbing layer
   (full 3-D incident field) and use the absorbing layer purely to absorb — then you
   do **not** use `-fx/-fy/-fz`. The two input paths are alternatives, not stacked.
@@ -542,10 +592,12 @@ soil's.
 
 ### 7.5 Explicit dynamics
 
-`LysmerTriangle` stage-0 supplies a **diagonal** dashpot (`diag(ρV_s,ρV_s,ρV_p)`)
-that folds cleanly into central difference — the structurally clean explicit choice.
-`ASDAbsorbingBoundary*` supplies coupling (non-diagonal) `M`/`C`/`K` and a
-non-symmetric tangent at the boundary ring — workable explicit but not diagonal. For
+`LysmerTriangle` stage-0 was meant to supply the simple dashpot for central
+difference, but as coded it absorbs nothing with the fork's explicit integrators (§4.6,
+#1646). `ASDAbsorbingBoundary*` supplies coupling (non-diagonal) `M`/`C`/`K` and a
+non-symmetric tangent at the boundary ring, but it carries its dashpot force in the
+residual: its bottom face absorbed the pulse of §4.6 with every explicit integrator
+tried. For
 the fork's explicit integrators see [[project_robust_central_difference]]; remember
 **damping shrinks `dt_cr`** in explicit schemes.
 
@@ -555,8 +607,9 @@ the fork's explicit integrators see [[project_robust_central_difference]]; remem
 
 1. **The free-field column needs its own Rayleigh damping** (§7.3). The single most
    overlooked detail — without it the boundary free-field is undamped.
-2. **Input is *velocity*, and the within/÷2 motion** (§7.2). Feeding acceleration or
-   full outcrop is wrong by a derivative and a factor of 2.
+2. **Input is *velocity*, and the incident motion = outcrop ÷ 2** (§7.2). Feeding
+   acceleration is wrong by a derivative, the full outcrop by a factor of 2, and a within
+   record by the down-going wave that it already contains (§2.3).
 3. **One element per ghost brick, combined `btype` at edges/corners** (§6.2). The
    element does tributary weighting; overlapping elements double-count.
 4. **Boundaries must be axis-aligned.** Sizes are coordinate differences; 3D
@@ -681,7 +734,8 @@ apeGmsh's deck/bridge should emit, in order:
 1. ghost nodes (`node`), with the soil boundary nodes already present;
 2. `element ASDAbsorbingBoundary2D/3D ...` per ghost brick (stage 0 implicitly);
 3. `region <tag> -ele <absorb_tags> -rayleigh <aM> 0 <bK> 0` (free-field damping);
-4. the base **velocity** `timeSeries` + `-fx/-fy/-fz` on the **bottom** elements
+4. the base **velocity** `timeSeries` + `-fx/-fy/-fz` on **all bottom** elements, edges
+   and corners included (§7.2)
    (or, if using DRM, the DRM ring instead — not both);
 5. the **staging hook**: after the gravity `Static` solve + `loadConst`, emit
    `setParameter -val 1 -ele <absorb_tags> stage`, then the `Transient` block.
@@ -790,8 +844,8 @@ property resolution. See §10.
 Every structural fact in this guide (class tags, DOF counts, the four mechanisms,
 the stage machine, the static condensation, the penalty scaling, the input
 convention) is **confirmed by direct citation** to this worktree's `SRC/`.
-**Absorption performance is not runtime-verified here** — there are zero bundled
-end-to-end examples in the tree.
+**Absorption performance is runtime-verified here only for the bottom face at normal
+incidence** (item 2) — there are zero bundled end-to-end examples in the tree.
 
 The natural empirical pin (same treatment the spring guide got,
 [[project_zerolength_spring_guide]]) is a 3-test battery against the CPython-3.12
@@ -800,9 +854,13 @@ The natural empirical pin (same treatment the spring guide got,
 1. **1-D column self-consistency** — ASD lateral boundaries on a single soil column
    under a vertical S-wave; the interior must reproduce the analytical free-field
    transfer function (verifies mechanisms 1–3 + the Rayleigh-on-FF requirement).
-2. **Compliant-base round-trip** — feed a Ricker *velocity* pulse via `-fx`; confirm
-   the surface motion = 2× input minus the absorbed reflection (verifies the
-   factor-of-2 and the velocity-input convention).
+2. **Compliant-base round-trip** — feed a Ricker *velocity* pulse `v(t)` via `-fx`. In an
+   undamped column of height `H` on its own half-space the base must move by
+   `v(t) + v(t − 2H/V)` and the surface by `2·v(t − H/V)`; nothing may come after that.
+   Done by hand on 2026-12-28 (50 m, 100 elements, Newmark) for `-fx`, `-fy` in 2D and
+   `-fx`, `-fy`, `-fz` in 3D: peaks of 1.00 and 2.00 × the input, within 0.3 %. A
+   half-space 2 and 4 times stiffer in impedance: 1.33 and 1.60 at the base, as
+   `2Z/(Z + Z_s)` says. Not yet a test in the tree.
 3. **Half-space radiation** — a point load in a 2-D box; measure reflected energy at
    an ASD boundary vs. a bare `LysmerTriangle` vs. a fixed boundary (quantifies the
    free-field column's benefit at oblique incidence).
@@ -839,3 +897,8 @@ The natural empirical pin (same treatment the spring guide got,
   `soil=` accepts scalar/per-layer/callable). Added gotchas #10 (linear boundary) and
   #11 (element-not-material / no-tie). Same points added to the
   [[ladruno_apegmsh_contract]] generator note.
+- 2026-12-28 — Corrected the input motion (#1639): the text called the incident motion
+  "within". The within motion is incident + reflected, and it is what the base nodes do,
+  not what they are given (§2.3, §5.6, §7.2, §8). Added that edge and corner bottom
+  elements need the series too. Rewrote §4.6 after measuring `LysmerTriangle` and its
+  loader: as coded they do not absorb (#1646).

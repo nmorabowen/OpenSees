@@ -74,6 +74,7 @@ class FE_Datastore: public Channel
 
     virtual int commitState(int commitTag);    
     virtual int restoreState(int commitTag);        
+    FEM_ObjectBroker &restoreBroker(void) {return *theObjectBroker;}       // Ladruno #1639: a save asks it whether a restore can make a class
 
     virtual int createTable(const char *tableName, int numColumns, char *columns[]);
     virtual int insertData(const char *tableName, char *columns[], 

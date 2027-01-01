@@ -119,6 +119,7 @@ REFACTOR = "-reuseCost on -reuseCostSafety 1e6 -reuseCostProbe 0"
 
 
 @needs_serial
+@pytest.mark.skipif("GITHUB_ACTIONS" in os.environ, reason="compares wall times to 20 %: the other jobs of a shared CI machine decide it")
 @pytest.mark.parametrize("regime", ["iterations_expensive", "factorization_expensive"])
 def test_trigger_follows_the_cost_ratio(tmp_path, regime):
     """The same frame, two cost regimes made with the test-only hooks:
