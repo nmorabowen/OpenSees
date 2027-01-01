@@ -723,7 +723,7 @@ ops.element('zeroLengthSection', 11, 100, 101, 7)
   OpenSees does, however, ship **dedicated, engineered absorbing-boundary
   elements outside the zeroLength/link family** (not covered in depth here):
   `ASDAbsorbingBoundary2D/3D` (Lysmer–Kuhlemeyer with the free-field correction),
-  `LysmerTriangle` + `LysmerVelocityLoader` (not until #1646: as coded it absorbs nothing; dashpot boundary element + input
+  `LysmerTriangle` + `LysmerVelocityLoader` (absorbs since #1678; dashpot boundary element + input
   motion), and a full **PML** family (`PML2D/3D`, `PML2D_3/5/12`, `PML*VISCOUS`).
   Prefer those when you need a directionally-consistent, free-field-correct
   boundary; reach for ZeroLength+Viscous when you want a simple, tunable dashpot

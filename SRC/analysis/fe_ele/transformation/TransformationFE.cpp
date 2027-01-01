@@ -245,6 +245,20 @@ TransformationFE::setID(void)
 	numTransformedDOF += dofPtr->getNumDOF();
     }
 
+    // Ladruno: setID() runs twice for each change of the domain (DOF_Numberer, then
+    // TransformationConstraintHandler::doneNumberingDOF). With more than MAX_NUM_DOF
+    // rows modTangent and modResidual belong to this object: keep them while the size
+    // is the same, free them when it changes. Each call made new ones and lost the old.
+    const int oldDOF = (modID != 0) ? modID->Size() : 0;
+    if (oldDOF != numTransformedDOF) {
+	if (oldDOF > MAX_NUM_DOF) {
+	    delete modTangent;
+	    delete modResidual;
+	}
+	modTangent = 0;
+	modResidual = 0;
+    }
+
     // create an ID to hold the array, cannot use existing as 
     // may be different size
     if (modID != 0)
@@ -294,7 +308,7 @@ TransformationFE::setID(void)
 	    modResidual = modVectors[numTransformedDOF];
 	    modTangent = modMatrices[numTransformedDOF];
 	}
-    } else {
+    } else if (modTangent == 0) {   // Ladruno: not at the second call, see above
 	// create matrices and vectors for each object instance
 	modResidual = new Vector(numTransformedDOF);
 	modTangent = new Matrix(numTransformedDOF, numTransformedDOF);

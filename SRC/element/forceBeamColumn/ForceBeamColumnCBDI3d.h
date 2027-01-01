@@ -87,6 +87,7 @@ class ForceBeamColumnCBDI3d: public Element
   ~ForceBeamColumnCBDI3d();
   
   const char *getClassType(void) const {return "ForceBeamColumnCBDI3d";};
+  static int maxSections(void) {return maxNumSections;}   // Ladruno #1698
 
   int getNumExternalNodes(void) const;
   const ID &getExternalNodes(void);
@@ -127,6 +128,7 @@ class ForceBeamColumnCBDI3d: public Element
   int setParameter(const char **argv, int argc, Parameter &param);
   int updateParameter(int parameterID, Information &info);
   int activateParameter(int parameterID);
+  int ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor);   // Ladruno #1698
   const Vector &getResistingForceSensitivity(int gradNumber);
   const Matrix &getKiSensitivity(int gradNumber);
   const Matrix &getMassSensitivity(int gradNumber);
@@ -141,8 +143,6 @@ class ForceBeamColumnCBDI3d: public Element
  private:
   void getForceInterpolatMatrix(double xi, Matrix &b, const ID &code);
   void getDistrLoadInterpolatMatrix(double xi, Matrix &bp, const ID &code);
-  void computew(Vector &w, Vector &wp, double xi[],
-		const Vector &kappa, const Vector &gamma);
   void computedwdq(Matrix &dwidq,  const Vector &q,
 		   const Vector &w, const Vector &wp,
 		   const Matrix &lsk, const Matrix &lsg,
@@ -180,7 +180,11 @@ class ForceBeamColumnCBDI3d: public Element
   int    maxIters;               // maximum number of local iterations
   double tol;	                   // tolerance for relative energy norm for local iterations
   
+  // Ladruno #1698: what a database has to say about the state, in idData(10). Older builds wrote 0 there.
+  enum {ladrunoUnderLoad = 1, ladrunoIsCSBDI = 2, ladrunoFlagsKnown = 4};
+
   int    initialFlag;            // indicates if the element has been initialized
+  bool   ladrunoSolveAgain = false; // Ladruno #1698: the last state had element loads, or was not found
   
   Node *theNodes[2];   // pointers to the nodes
   
@@ -207,6 +211,7 @@ class ForceBeamColumnCBDI3d: public Element
   int sizeEleLoads;
   ElementalLoad **eleLoads;
   double *eleLoadFactors;
+  bool restoredWithLoad = false;   // Ladruno #1698: recvSelf() got a state under element loads
 
   Matrix *Ki;
   
@@ -229,7 +234,11 @@ class ForceBeamColumnCBDI3d: public Element
   int parameterID;
   const Vector &computedqdh(int gradNumber);
   const Matrix &computedfedh(int gradNumber);
-  void computedwdh(double dwidh[], int gradNumber, const Vector &q);
+  // Ladruno #1698
+  void solveSensitivity(int gradNumber, const Vector &dvdh, Vector &dqdh, Vector &dedh, Vector &dsdh);
+  const Vector &basicDisplSensitivity(int gradNumber);
+  bool sensitivityWarned = false;
+  bool coordinateWarned = false;
   void computeReactionSensitivity(double *dp0dh, int gradNumber);
   void computeSectionForceSensitivity(Vector &dspdh, int isec, int gradNumber);
   // AddingSensitivity:END ///////////////////////////////////////////

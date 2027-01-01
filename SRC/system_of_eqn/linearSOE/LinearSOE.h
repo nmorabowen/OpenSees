@@ -144,6 +144,10 @@ class LinearSOE : public MovableObject
         gb = this->globalReduceSum(b);
     }
 
+    // Ladruno (WP-1528): collective agreement across ranks directly before the
+    // first solve after a common setSize() (MPIDiagonalSOE overrides this).
+    virtual bool ladrunoAllAgree(bool mine) { return mine; }
+
     LinearSOESolver *getSolver(void);
     
   protected:

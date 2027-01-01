@@ -191,27 +191,20 @@ def test_a_rotated_shell_feels_nothing(options):
 
 # --- #1499: back at the committed state ----------------------------------------
 
-def _open_residual(shell):
-    """Newton never closes the internal equilibrium of the enhanced strains, but with
-    -corotational (#1573). The forces then depend on the section tangent, and that of
-    cracking concrete is another one when it is asked again at its committed strain: they
-    come back 2e-3 to 5e-3 away, strains and stresses exactly (1e-2 before #1499)."""
-    return shell in ('Q4', 'Q4-drillingNL')
-
-
 def _back(shell, steps, a, b):
     """State b is the committed state a."""
-    if steps > 8 and _open_residual(shell):
+    if steps > 8 and shell in ('Q4', 'Q4-drillingNL'):
+        # cracked: the element closes the residual of its enhanced strains to 1e-9, not to zero (WP-1573), and
+        # what is left enters the forces
+        assert _apart(a, b) < 1e-9
         a, b = ({k: x[k] for k in ('strains', 'stresses')} for x in (a, b))
-    limit = 1e-9 if 'corotational' in shell else 1e-12
-    assert _apart(a, b) < limit
+    assert _apart(a, b) < (1e-9 if 'corotational' in shell else 1e-12)
 
 
 def _same_path(shell, steps, paths):
     # and the wall did crack on the way, else there is nothing to forget
     assert paths[0][-1] < 0.95 * len(paths[0]) * paths[0][0]
-    limit = 5e-4 if steps > 8 and _open_residual(shell) else 1e-7
-    assert abs(paths[1] / paths[0] - 1).max() < limit
+    assert abs(paths[1] / paths[0] - 1).max() < 1e-7
 
 
 def _more(shell, steps):
@@ -369,9 +362,9 @@ def test_initial_stiffness_does_not_follow_the_damage(shell):
 @pytest.mark.parametrize('shell', ['Q4', 'Q4-noeas'])
 def test_newton_on_the_initial_tangent(shell):
     """It converges to the answer of Newton: the internal DOFs must not move with the
-    initial tangent. KrylovNewton gives another one, 5e-3 away with the default (#1573)."""
+    initial tangent. KrylovNewton too: it was 5e-3 away with the default before WP-1573."""
     paths = []
-    for algorithm in (('Newton',), ('Newton', '-initial')):
+    for algorithm in (('Newton',), ('Newton', '-initial'), ('KrylovNewton',)):
         top = _wall(SHELLS[shell])
         _analysis(('DisplacementControl', top[0], 1, 1e-4), 1e-9, 400)
         ops.algorithm(*algorithm)
@@ -380,7 +373,8 @@ def test_newton_on_the_initial_tangent(shell):
             assert ops.analyze(1) == 0
             a.append(ops.getTime())
         paths.append(np.array(a))
-    assert abs(paths[1] / paths[0] - 1).max() < 1e-4
+    for path in paths[1:]:
+        assert abs(path / paths[0] - 1).max() < 1e-6
 
 
 class _PlateFiber:

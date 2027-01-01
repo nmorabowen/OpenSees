@@ -257,9 +257,12 @@ private:
 
     // Ladruno (WP-1528 R1): map nodeTag -> {serial, oldEqn[dof]} built ONLY in
     // domainChanged() when equation numbers are made (zero work in commit()),
-    // so domainChanged() can keep Vhalf, Aprev, dtOld, prevKE and cflStepCount
-    // across equation renumbering whenever every free direction's committed
-    // (u, v) is unchanged bit for bit. Transient — NOT serialized.
+    // so domainChanged() can keep Vhalf, Aprev, and dtOld (and in one process
+    // also prevKE and cflStepCount) across equation renumbering whenever every
+    // free direction's committed (u, v) is unchanged bit for bit. Under
+    // `system MPIDiagonal`, `askRanks` coordinates all ranks once before the
+    // first solve after setSize() so they agree to keep or start anew together.
+    // Transient — NOT serialized.
     struct NodeEqnMap {
         unsigned long long serial = 0ULL;
         std::vector<int>   eqns;
@@ -267,6 +270,7 @@ private:
     std::unordered_map<int, NodeEqnMap> eqnByNode;
     bool eqnTableCoversAll;
     bool hasLastCommitted;
+    bool askRanks;     // Ladruno (WP-1528): set in domainChanged(), cleared in newStep()
 
     // Primary leap-frog state
     Vector *Ut;        // displacement u_n (advanced to u_{n+1} during newStep)
