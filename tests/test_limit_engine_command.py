@@ -261,13 +261,28 @@ def test_an_export_that_cannot_write_all_of_it_leaves_nothing(tmp_path):
             assert result == ["RESULT refused"] and sorted(tmp_path.iterdir()) == before, (limit, done.stderr)
 
 
+OPEN_FOR_WRITING = """
+import sys
+import h5py
+from ladruno_limit_engine_harness import LOWER, ops, refusal
+source, out = sys.argv[1:]
+export = "export", "-query", "q", "-formulation", LOWER, "-file", out
+ops.limitAnalysis("problem", "-file", source)
+ops.limitAnalysis(*export)
+with h5py.File(out, "r+"):
+    print("RESULT", refusal(*export)[0])
+"""
+
+
 def test_an_older_program_open_for_writing_is_left(tmp_path):
-    load(tmp_path, *plate())
-    path = tmp_path / "x.program.h5"
-    ops.limitAnalysis(*export_args(path))
-    with h5py.File(path, "r+"):
-        message = refusal(*export_args(path))[0]
-    assert "another program has it open" in message or "cannot be deleted" in message
+    """On Linux only HDF5's file lock shows that the file is open. HDF5 reads HDF5_USE_FILE_LOCKING when it is loaded, and other
+    tests of a full run switch the lock off for the whole process, so this test has a process of its own."""
+    source, path = load(tmp_path, *plate()), tmp_path / "x.program.h5"
+    env = {name: value for name, value in os.environ.items() if name != "HDF5_USE_FILE_LOCKING"}
+    done = subprocess.run([sys.executable, "-c", OPEN_FOR_WRITING, str(source), str(path)], cwd=REPO / "tests", env=env,
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and "RESULT WARNING limitAnalysis export" in done.stdout, done.stdout + done.stderr
+    assert "another program has it open" in done.stdout or "cannot be deleted" in done.stdout
     assert files.read_program(path)[0]["formulation"] == LOWER
 
 
