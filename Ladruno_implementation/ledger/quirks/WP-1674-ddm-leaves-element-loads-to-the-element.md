@@ -53,8 +53,8 @@ pr: "#1688"
 
 #### `forceBeamColumnCBDI` and `forceBeamColumnCSBDI` in 2-D carried a member load as end reactions only
 
-- Repaired by #1695, with its DDM: see `WP-1695-cbdi2d-member-loads.md`. Element loads no longer warn, except for CSBDI
-  with a shear section. In 3-D every load parameter still warns.
+- Repaired by #1695, with its DDM: see `WP-1695-cbdi2d-member-loads.md`. Since #1698 element loads have their DDM in 3-D
+  and for CSBDI with a shear section too, and no longer warn.
 
 #### Other DDM faults seen while testing #1674, not repaired
 
@@ -63,8 +63,7 @@ pr: "#1688"
   depend on the iterations: their sensitivities were off by up to 1 %, the translations agree.
 - **`DisplacementControl`:** `sensNodeDisp` does not agree with differences, for nodal loads either. The controlled
   displacement gets a sensitivity other than 0.
-- **`forceBeamColumnCBDI` in 3-D:** its DDM is a copy of the 2-D one, with vectors of 3 entries where the 3-D
-  transformation reads 6. A load in local z still disturbs the gradients of other parameters.
+- **`forceBeamColumnCBDI` in 3-D:** repaired by #1698, see `WP-1698-cbdi-remaining-faults.md`.
 - **Node coordinates:** `dispBeamColumn` in 2-D leaves out how the fixed-end forces change with the length. In 3-D the
   beams tried gave 0. Right for `forceBeamColumn` and `LadrunoForceBeamColumn` in 2-D.
 - **`parameter ... elementLoad <ele>`** reaches only the first load on that element in the pattern.

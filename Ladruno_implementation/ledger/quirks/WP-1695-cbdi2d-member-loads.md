@@ -17,22 +17,15 @@ date: 2027-01-01
 
 - It is `+dM/dx` in `forceBeamColumn`. The sign matters as soon as shear and load meet: the load's shear has to be
   turned before it is added to `-(q1 + q2)/L`.
-- **In 3-D it is not turned.** A cantilever with a uniform load has shears of 0, 15, 30 from the clamp to the tip instead of
-  30, 15, 0. `Vz` has the same error (read in the code, not run). Not repaired.
+- In 3-D it was not turned before #1698, see `WP-1698-cbdi-remaining-faults.md`.
 
-#### Still wrong in 2-D
+#### Still wrong, in 2-D and 3-D
 
 - **Axial load along the member:** the second-order moment inside one member is `q0 w(x)`, with the axial force `q0` at end
-  J. What the load adds to the axial force on the way to end I is left out, in 3-D too. A simply supported member whose
-  axial load adds up to half its Euler load at end I has a midspan moment of 1.12 instead of 1.50. Divide the member: with
-  16 the moment is 1.48.
-- **CSBDI with a shear section and an axial force:** `getHgp` divides integers, `1/(j+1)`, so the shear part of `w'` is off
-  and the stiffness is not symmetric. In proportion to `N/GA`, with and without a member load.
-- **Order of the section:** `update()` takes the entry after `Mz` for `Vy`. Any other order has a wrong Jacobian.
-- **DDM of CSBDI with a shear section:** `computedqdh` divides the shear term of the axial force by `L` once too often.
-  The axial displacement gets a wrong gradient, the others are right. Element loads warn for it.
-- **DDM for the coordinate of a node of an inclined member with a load:** `getGlobalResistingForceShapeSensitivity` leaves
-  out the reactions of the load. `forceBeamColumn` has the same error.
-- **After `remove loadPattern`** the sections keep the forces of the load until a node moves: `update()` returns early.
-  `forceBeamColumn` does the same.
-- **Classic Tcl** reads `-iter` and does not pass it to these elements.
+  J. What the load adds to the axial force on the way to end I is left out. A simply supported member whose axial load
+  adds up to half its Euler load at end I has a midspan moment of 1.12 instead of 1.50. Divide the member: with 16 the
+  moment is 1.48.
+- **DDM for the coordinate of a node of an inclined 2-D member with a load:** `getGlobalResistingForceShapeSensitivity`
+  leaves out the reactions of the load. `forceBeamColumn` has the same error.
+
+The other faults of this list were repaired by #1698.
