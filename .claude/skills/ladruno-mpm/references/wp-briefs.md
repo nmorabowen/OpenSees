@@ -2458,7 +2458,7 @@ Each was checked in the source by the orchestrator; they supersede the text abov
 - **Q8 (accepted):** the 8-thread rows are the desktop's evidence, reported in the PR; Zone-A runs
   what its runner has (WP-253's 2/4-thread guards stay).
 - **Q9:** mode A's pack drops the matrix-free solver setting (`useMatrixFree`, `mfCfg`). Out of
-  scope; a separate issue, opened by the orchestrator.
+  scope; a separate issue, opened by the orchestrator. (Done: WP-303, #1305.)
 
 The observable list of note §7 is frozen with Q2 and Q4 applied. Round 3 next: code and tests in
 one batch, then one five-target build.
