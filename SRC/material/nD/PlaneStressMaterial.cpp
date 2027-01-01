@@ -33,6 +33,7 @@
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 #include <elementAPI.h>
+#include <LadrunoStressFreeStrain.h>   // Ladruno WP-1741
 
 //static vector and matrices
 thread_local Vector  PlaneStressMaterial::stress(3) ;   // Ladruno WP-192
@@ -225,6 +226,42 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
   int count = 0;
   const int maxCount = 20;
   double norm0;
+  double open = 0.0;   // Ladruno WP-1741: the stress across of the last pass
+
+  // Ladruno WP-1741 (#1644): where the loop below does not close, once more from the last commit, with the search of
+  // LadrunoStressFreeStrain.h for the normal strain alone. That is the whole answer where the shear strains across of the
+  // last commit leave no shear stress across. 1: found, 0: that is not the answer, -1: the law refused
+  auto elastic = [this]() -> double { return theMaterial->getInitialTangent()(2,2); };
+  auto search = [&]() -> int {
+    static thread_local Vector trial(6);
+    trial(0) = this->strain(0);
+    trial(1) = this->strain(1);
+    trial(3) = this->strain(2);
+    trial(4) = this->Cgamma12;
+    trial(5) = this->Cgamma02;
+    auto law = [this](double strain22, double &stress22) -> int {
+      trial(2) = strain22;
+      if (theMaterial->setTrialStrain(trial) < 0) {
+        opserr << "PlaneStressMaterial::setTrialStrain() - setTrialStrain in material failed with strain " << trial;
+        return -1;
+      }
+      stress22 = theMaterial->getStress()(2);
+      return 0;
+    };
+    auto tangent22 = [this]() -> double { return theMaterial->getTangent()(2,2); };
+    double strain22 = this->Cstrain22, left = 0.0;
+    const int result = LadrunoStressFreeStrain::solve(law, tangent22, elastic, strain22, left);
+    if (result < 0)
+      return -1;
+    const Vector &found = theMaterial->getStress();
+    const double shear = fabs(found(4)) + fabs(found(5));
+    if (result != LadrunoStressFreeStrain::CLOSED || !(shear <= open || shear <= LadrunoStressFreeStrain::tolStep*fabs(elastic())))
+      return 0;
+    this->Tstrain22 = strain22;
+    this->Tgamma12 = this->Cgamma12;
+    this->Tgamma02 = this->Cgamma02;
+    return 1;
+  };
 
   //newton loop to solve for out-of-plane strains
   do {
@@ -273,14 +310,41 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
       norm0 = norm;
 
     //condensation 
-    dd22.Solve(condensedStress, strainIncrement);
+    // Ladruno WP-1741: a singular dd22 would leave the stress itself in strainIncrement
+    if (dd22.Solve(condensedStress, strainIncrement) != 0)
+      strainIncrement.addVector(0.0, condensedStress, 1.0/theMaterial->getInitialTangent()(2,2));
 
     //update out of plane strains
     this->Tstrain22 -= strainIncrement(0);
     this->Tgamma12  -= strainIncrement(1);
     this->Tgamma02  -= strainIncrement(2);
+    // Ladruno WP-1741 (#1741): the last correction decides too, not the stress alone. A layer that carries nothing has a
+    // stress below 1e-8 at any strain, and sooner in kN-mm than in N-mm. A NaN ends the loop, as before.
+    open = norm;
+    if (norm == norm)
+      norm = LadrunoStressFreeStrain::closed(norm, strainIncrement.Norm(), 1.0e-09, elastic) ? 0.0 : 1.0;
+    if (count == 6 && norm > tolerance) {
+      const int found = search();
+      if (found != 0)
+        return found < 0 ? -1 : 0;
+    }
 
   } while (count++ < maxCount && norm > tolerance);
+
+  // Ladruno WP-1741: it ran away, to a NaN or to a strain at which round-off makes the stress across zero
+  if (!(fabs(this->Tstrain22 - this->Cstrain22) <= 1.0)) {
+    const double left = open;
+    open = 1.0e+300;
+    const int found = search();
+    if (found < 0)
+      return -1;
+    if (found > 0)
+      return 0;
+    LadrunoStressFreeStrain::warnLeftOpen("PlaneStressMaterial", this->getTag(), left);
+    if (theMaterial->setTrialStrain(threeDstrain) < 0)    // as the loop left it
+      return -1;
+  } else if (norm > tolerance)
+    LadrunoStressFreeStrain::warnLeftOpen("PlaneStressMaterial", this->getTag(), open);
 
   return 0;
 }

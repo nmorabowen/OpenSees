@@ -33,6 +33,7 @@
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 #include <elementAPI.h>
+#include <LadrunoStressFreeStrain.h>   // Ladruno WP-1741
 
 //static vector and matrices
 thread_local Vector  PlateFiberMaterial::stress(5);   // Ladruno WP-192
@@ -194,65 +195,41 @@ PlateFiberMaterial::getRho()
 int 
 PlateFiberMaterial::setTrialStrain(const Vector &strainFromElement)
 {
-  static const double tolerance = 1.0e-08;
-
   strain(0) = strainFromElement(0); //11
   strain(1) = strainFromElement(1); //22
   strain(2) = strainFromElement(2); //12
   strain(3) = strainFromElement(3); //23
   strain(4) = strainFromElement(4); //31
 
-  double norm;
-  double condensedStress;
-  double strainIncrement;
+  // Ladruno WP-1741 (#1741, #1644): the loop for the strain across is in LadrunoStressFreeStrain.h
   static thread_local Vector threeDstrain(6);   // Ladruno WP-192
-  double dd22;
-
-  int count = 0;
-  const int maxCount = 20;
-  double norm0;
-
-  //newton loop to solve for out-of-plane strains
-  do {
-
-    //set three dimensional strain
+  auto law = [this](double strain33, double &stress33) -> int {
+    //NDmaterial strain order          = 11, 22, 33, 12, 23, 31 
+    //PlateFiberMaterial strain order =  11, 22, 12, 23, 31, 33 
     threeDstrain(0) = this->strain(0);
     threeDstrain(1) = this->strain(1);
-    threeDstrain(2) = this->Tstrain22;
+    threeDstrain(2) = strain33;
     threeDstrain(3) = this->strain(2); 
     threeDstrain(4) = this->strain(3);
     threeDstrain(5) = this->strain(4);
-
     if (theMaterial->setTrialStrain(threeDstrain) < 0) {
       opserr << "PlateFiberMaterial::setTrialStrain - material failed in setTrialStrain() with strain " << threeDstrain;
       return -1;
     }
+    stress33 = theMaterial->getStress()(2);
+    return 0;
+  };
+  auto tangent33 = [this]() -> double { return theMaterial->getTangent()(2,2); };
+  auto elastic = [this]() -> double { return theMaterial->getInitialTangent()(2,2); };
 
-    //three dimensional stress
-    const Vector &threeDstress = theMaterial->getStress();
-
-    //three dimensional tangent 
-    const Matrix &threeDtangent = theMaterial->getTangent();
-
-    //NDmaterial strain order          = 11, 22, 33, 12, 23, 31 
-    //PlateFiberMaterial strain order =  11, 22, 12, 23, 31, 33 
-
-    condensedStress = threeDstress(2);
-
-    dd22 = threeDtangent(2,2);
-
-    //set norm
-    norm = fabs(condensedStress);
-    if (count == 0)
-      norm0 = norm;
-
-    //condensation 
-    strainIncrement = condensedStress/dd22;
-
-    //update out of plane strains
-    Tstrain22 -= strainIncrement;
-
-  } while (count++ < maxCount && norm > tolerance);
+  // from the last commit: the state of a trial does not depend on the trials before it
+  double strain33 = Cstrain22, left = 0.0;
+  const int result = LadrunoStressFreeStrain::solve(law, tangent33, elastic, strain33, left);
+  if (result < 0)
+    return -1;
+  Tstrain22 = strain33;
+  if (result == LadrunoStressFreeStrain::LEFT_OPEN)
+    LadrunoStressFreeStrain::warnLeftOpen("PlateFiberMaterial", this->getTag(), left);
 
   return 0;
 }
