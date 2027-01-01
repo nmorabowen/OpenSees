@@ -108,8 +108,7 @@ conditional);
    
     int otherDbTag;
 
-    static double workArea[];
-    static int codeArea[];
+    double *workArea;   // Ladruno #1752: of e, s, ks and fs, per object
 
 // AddingSensitivity:BEGIN //////////////////////////////////////////
     int parameterID;

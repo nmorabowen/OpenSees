@@ -50,9 +50,6 @@
 #define maxOrder 10
 
 // Assumes section order is less than or equal to maxOrder.
-// Can increase if needed!!!
-double ParallelSection::workArea[2*maxOrder*(maxOrder+1)];
-int    ParallelSection::codeArea[maxOrder];
 
 void* OPS_ParallelSection()
 {
@@ -118,7 +115,7 @@ ParallelSection::ParallelSection (int tag, int numSecs,
   SectionForceDeformation(tag, SEC_TAG_Parallel), 
   numSections(numSecs), theSections(0), 
   e(0), s(0), ks(0), fs(0), order(0), theCode(0),
-  otherDbTag(0)
+  otherDbTag(0), workArea(0)
 {
   if (theSecs == 0) {
     opserr << "ParallelSection::ParallelSection -- null section array passed\n";
@@ -195,11 +192,21 @@ ParallelSection::setUpCode(void)
     exit(-1);
   }
 
-  theCode = new ID(codeArea, order);
+  // Ladruno #1752: one area per object. It was static: the component codes and the
+  // deformations of every ParallelSection were those of the last one.
+  delete theCode;
+  delete e;
+  delete s;
+  delete ks;
+  delete fs;
+  delete [] workArea;
+
+  workArea = new double[2*order*(order+1)]();
+  theCode = new ID(order);
   e = new Vector(workArea, order);
-  s = new Vector(&workArea[maxOrder], order);
-  ks = new Matrix(&workArea[2*maxOrder], order, order);
-  fs = new Matrix(&workArea[maxOrder*(maxOrder+2)], order, order);
+  s = new Vector(&workArea[order], order);
+  ks = new Matrix(&workArea[2*order], order, order);
+  fs = new Matrix(&workArea[order*(order+2)], order, order);
 
   if (theCode == 0 || e == 0 || s == 0 || ks == 0 || fs == 0) {
     opserr << "ParallelSection::ParallelSection -- out of memory\n";
@@ -227,7 +234,7 @@ ParallelSection::ParallelSection():
   SectionForceDeformation(0, SEC_TAG_Parallel),
   numSections(0), theSections(0),
   e(0), s(0), ks(0), fs(0), order(0), theCode(0),
-  otherDbTag(0)
+  otherDbTag(0), workArea(0)
 {
 
 }
@@ -256,6 +263,8 @@ ParallelSection::~ParallelSection()
 
    if (theCode != 0)
      delete theCode;
+
+   delete [] workArea;
 }
 
 int 
