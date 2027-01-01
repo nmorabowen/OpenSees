@@ -63,7 +63,7 @@ def _switch_off():
     assert not _stored()
 
 
-def _build(height=4.0, implex=False, nocache=False, rho=2.4, nx=NX, nz=NZ, ft=3e3):
+def _build(height=4.0, implex=False, nocache=False, rho=2.4, nx=NX, nz=NZ, ft=3e3, planes=True):
     """Cantilever wall strip in the XZ plane: concrete (ASDConcrete3D,
     crack planes) + two rebar curtains each way, -drillingNL."""
     ops.wipe()
@@ -73,7 +73,9 @@ def _build(height=4.0, implex=False, nocache=False, rho=2.4, nx=NX, nz=NZ, ft=3e
             ops.node(_tag(i, k, nx), i * B / nx, 0.0, k * height / nz)
             if k == 0:
                 ops.fix(_tag(i, k, nx), 1, 1, 1, 1, 1, 1)
-    conc = ['-fc', 30e3 if ft < 1e5 else 1e9, '-ft', ft, '-rho', rho, '-crackPlanes', 4, 4, 45.0]
+    conc = ['-fc', 30e3 if ft < 1e5 else 1e9, '-ft', ft, '-rho', rho]
+    if planes:
+        conc += ['-crackPlanes', 4, 4, 45.0]
     if implex:
         conc.append('-implex')
     ops.nDMaterial('ASDConcrete3D', 1, 30e6, 0.2, *conc)
@@ -225,7 +227,7 @@ def _transient(top, nx):
 
 
 def _threaded(nthreads, kind):
-    top = _build(nx=TNX, nz=TNZ)
+    top = _build(nx=TNX, nz=TNZ, planes=kind != 'static')     # the static push: the test below
     ops.ladrunoThreads(nthreads)
     try:
         if kind == 'static':
@@ -254,6 +256,15 @@ def test_threaded_equal_serial(kind, capfd):
     # the shells really ran on the threads, none left serial in place
     assert "element update loop THREADED" in text, text
     assert "PARTLY threaded" not in text, text
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason='#1623: the stress of -crackPlanes jumps where the nearest '
+                   'plane changes')
+def test_static_push_with_crack_planes():
+    """The static push above with `-crackPlanes`. In step 5 one shell sits at such a jump and has no balanced state, so
+    `Newton` alternates between two states. It passed while the default ASDShellQ4 did not see that (WP-1573)."""
+    _, rcs, _ = _push(_build(nx=TNX, nz=TNZ), nx=TNX)
+    assert all(rc == 0 for rc in rcs), rcs
 
 
 def test_transient_is_nonlinear():

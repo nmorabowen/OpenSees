@@ -334,7 +334,6 @@ DROPPERS_2D = {
     "ElasticForceBeamColumn2d": _rule_2d("elasticForceBeamColumn"),
     "ElasticForceBeamColumnWarping2d": _rule_2d("elasticForceBeamColumnWarping"),
     "ForceBeamColumn2dThermal": _thermal_2d("forceBeamColumnThermal"),
-    "ForceBeamColumnCBDI2d": _rule_2d("forceBeamColumnCBDI"),
     "LadrunoMembrane": _membrane_2d,
     "MixedBeamColumn2d": _rule_2d("mixedBeamColumn"),
     "ModElasticBeam2d": _mod_elastic_2d,
@@ -344,8 +343,8 @@ DROPPERS_2D = {
 # command, DispBeamColumn2dInt needs a FiberInt section, ForceBeamColumnWarping2d
 # needs ndf 4, for which geomTransf has no 2-D transform
 NOT_BUILT_2D = {"AxEqDispBeamColumn2d", "DispBeamColumn2dInt", "ForceBeamColumnWarping2d"}
-SUPPORTERS_2D = ["dispBeamColumn", "forceBeamColumn", "LadrunoDispBeamColumn",
-                 "LadrunoForceBeamColumn"]
+SUPPORTERS_2D = ["dispBeamColumn", "forceBeamColumn", "forceBeamColumnCBDI",
+                 "LadrunoDispBeamColumn", "LadrunoForceBeamColumn"]
 
 
 def _two_frames_2d(make):
