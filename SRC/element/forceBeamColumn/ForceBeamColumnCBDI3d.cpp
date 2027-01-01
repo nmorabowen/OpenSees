@@ -2344,6 +2344,16 @@ ForceBeamColumnCBDI3d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBr
      for (j=0; j<NEBD; j++)
         kvcommit(i,j) = dData(loc++);
 
+  // Ladruno #1698: no stiffness means that no step was committed. Then there is no state to keep, and update() has to
+  // solve, because that builds the stiffness.
+  bool hasStiffness = false;
+  for (i=0; i<NEBD; i++)
+    for (j=0; j<NEBD; j++)
+      if (kvcommit(i,j) != 0.0)
+	hasStiffness = true;
+  if (!hasStiffness)
+    restoredWithLoad = false;
+
   kv   = kvcommit;
   Se   = Secommit;
 

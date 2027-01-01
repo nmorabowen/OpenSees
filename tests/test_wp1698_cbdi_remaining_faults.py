@@ -526,16 +526,17 @@ def test_restore(name, ndm, empty, tmp_path):
     _equal(_state(), second, rel=1e-7)
 
 
-def _as_an_older_build(path, ndm):
+def _as_an_older_build(path, ndm, elements=((1, 0, 1, 5),)):
     """Takes out what older builds did not write in the data of the element: in 3-D all the flags, in 2-D all but the
     one for a member under a load (#1695). The file has a header and the records of 11 integers, each after its
-    database tag. That of the element begins with its tag, its nodes and its 5 sections."""
+    database tag. That of an element begins with its tag, its nodes and its 5 sections."""
     file = path.parent / (path.name + ".IDs.11.1")
     data = np.frombuffer(file.read_bytes(), dtype=np.int32).copy()
     records = data[1:].reshape(-1, 12)
-    mine = [r for r in records if tuple(r[1:5]) == (1, 0, 1, 5)]
-    assert len(mine) == 1 and mine[0][11] & 4
-    mine[0][11] &= 1 if ndm == 2 else 0
+    for element in elements:
+        mine = [r for r in records if tuple(r[1:5]) == element]
+        assert len(mine) == 1 and mine[0][11] & 4
+        mine[0][11] &= 1 if ndm == 2 else 0
     file.write_bytes(data.tobytes())
 
 
@@ -575,6 +576,79 @@ def test_a_database_of_an_older_build(name, ndm, load, built, tmp_path, capfd):
     _analysis(0.5, tol=1e-7)
     assert ops.analyze(1) == 0
     _equal(_state(), second, rel=1e-7)
+
+
+def _bending(ndm):
+    return lambda: _aggregate([c for c in CODES[ndm] if c[0] != "V"])
+
+
+def _without_a_step(name, ndm, load):
+    _model(name, ndm, (CLAMP2, FREE2) if ndm == 2 else (CLAMP3, FREE3), _bending(ndm))
+    ops.load(1, *((-0.1 * EULER, 10.0, 2.0) if ndm == 2 else (-0.1 * EULER, 10.0, -6.0, 1.0, 1.5, 2.0)))
+    if load:
+        _load(("-beamUniform", -8.0, 3.0) if ndm == 2 else ("-beamUniform", -8.0, 5.0, 3.0))
+
+
+@pytest.mark.parametrize("algorithm", ["Newton", "Linear"])
+@pytest.mark.parametrize("load", [False, True], ids=["nodal loads", "member load"])
+@pytest.mark.parametrize("failed", [False, True], ids=["before the first step", "after a failed first step"])
+@pytest.mark.parametrize("record", ["2-D in place", "2-D", "3-D in place", "3-D", "3-D of an older build"])
+@pytest.mark.parametrize("name", BEAMS)
+def test_restore_of_a_record_without_a_step(name, record, failed, load, algorithm, tmp_path):
+    """No step was committed, so the record has no stiffness. The element has to make it at `restore`."""
+    ndm = int(record[0])
+    _without_a_step(name, ndm, load)
+    _analysis(0.5, tol=1e-7, algorithm=algorithm)
+    assert ops.analyze(1) == 0
+    want = _state()
+
+    _without_a_step(name, ndm, load)
+    if failed:
+        _analysis(0.5)
+        ops.test("NormUnbalance", 1e-30, 1, 0)
+        assert ops.analyze(1) != 0
+        ops.wipeAnalysis()
+    path = tmp_path / "state"
+    ops.database("File", str(path))
+    ops.save(1)
+    if "older" in record:
+        _as_an_older_build(path, ndm)
+    if "in place" not in record:
+        ops.wipe()
+        ops.database("File", str(path))
+    ops.restore(1)
+    _analysis(0.5, tol=1e-7, algorithm=algorithm)
+    assert ops.analyze(1) == 0
+    _equal(_state(), want, rel=1e-9)
+
+
+@pytest.mark.parametrize("algorithm", ["Newton", "Linear"])
+@pytest.mark.parametrize("older", [False, True], ids=["this build", "older build"])
+@pytest.mark.parametrize("name", BEAMS)
+def test_restore_after_a_member_was_added(name, older, algorithm, tmp_path):
+    """The member that is there has a committed step, the new one has none. With `algorithm Linear` an element without
+    stiffness gave a wrong answer without a message."""
+    def run(path=None):
+        _without_a_step(name, 3, True)
+        _analysis(0.5, tol=1e-7, algorithm=algorithm)
+        assert ops.analyze(1) == 0
+        ops.node(2, 2 * L, 0.0, 0.0)
+        ops.element(name, 2, 1, 2, 1, 1, *TIGHT)
+        ops.load(2, 0.0, 3.0, -2.0, 0.0, 0.0, 0.0)
+        ops.wipeAnalysis()
+        if path:
+            ops.database("File", str(path))
+            ops.save(1)
+            if older:
+                _as_an_older_build(path, 3, ((1, 0, 1, 5), (2, 1, 2, 5)))
+            ops.wipe()
+            ops.database("File", str(path))
+            ops.restore(1)
+        _analysis(0.5, tol=1e-7, algorithm=algorithm)
+        assert ops.analyze(1) == 0
+        return np.concatenate([_state(), np.array(ops.nodeDisp(2)) * 1e4])
+
+    _equal(run(tmp_path / "state"), run(), rel=1e-9)
 
 
 # --------------------------------------------------------------------------
