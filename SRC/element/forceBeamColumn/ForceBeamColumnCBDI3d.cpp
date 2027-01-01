@@ -954,6 +954,7 @@ ForceBeamColumnCBDI3d::update()
       }
     }
     isGamma = CSBDI && isGamma;
+    isGammaz = CSBDI && isGammaz;   // Ladruno #1698
     
     w.addMatrixVector(0.0, ls, kappa, L*L);
     if (isGamma) {
@@ -1068,7 +1069,7 @@ ForceBeamColumnCBDI3d::update()
       wp.addMatrixVector(1.0, lsgp, gamma, 1.0);
     }
     wz.addMatrixVector(0.0, ls, kappay, L*L);
-    if (isGamma) {
+    if (isGammaz) {   // Ladruno #1698: was isGamma
       wz.addMatrixVector(1.0, lsg, gammaz, L);    
       wpz.addMatrixVector(0.0, lskp, kappay, L);
       wpz.addMatrixVector(1.0, lsgp, gammaz, 1.0);
@@ -1195,9 +1196,9 @@ ForceBeamColumnCBDI3d::update()
 	if (code(j) == SECTION_RESPONSE_VY)
 	  stilde(index) = -wp(i)*SeTrial(0) - oneOverL*(SeTrial(1)+SeTrial(2));
 	if (code(j) == SECTION_RESPONSE_MY)
-	  stilde(index) = w(i)*SeTrial(0) + (xi[i]-1)*SeTrial(3) + xi[i]*SeTrial(4);
+	  stilde(index) = wz(i)*SeTrial(0) + (xi[i]-1)*SeTrial(3) + xi[i]*SeTrial(4);   // Ladruno #1698: was w
 	if (code(j) == SECTION_RESPONSE_VZ)
-	  stilde(index) = -wp(i)*SeTrial(0) - oneOverL*(SeTrial(3)+SeTrial(4));	
+	  stilde(index) = -wpz(i)*SeTrial(0) - oneOverL*(SeTrial(3)+SeTrial(4));   // Ladruno #1698: was wp
 	if (code(j) == SECTION_RESPONSE_T)
 	  stilde(index) = SeTrial(5);
 	
@@ -1506,7 +1507,7 @@ ForceBeamColumnCBDI3d::addLoad(ElementalLoad *theLoad, double loadFactor)
 }
 
 void
-ForceBeamColumnCBDI3d::computeSectionForces(Vector &sp, int isec)
+ForceBeamColumnCBDI3d::computeSectionForces(Vector &sp, int isec)   // sp comes in as 0
 {
   int type;
 
@@ -1680,7 +1681,7 @@ ForceBeamColumnCBDI3d::computeSectionForces(Vector &sp, int isec)
 	    sp(ii) += x*Vz1;
 	    break;
 	  case SECTION_RESPONSE_VZ:
-	    sp(ii) -= Vz1;
+	    sp(ii) += Vz1;   // Ladruno #1698: dMy/dx, as the other loads
 	    break;
 	  default:
 	    break;
@@ -1698,7 +1699,7 @@ ForceBeamColumnCBDI3d::computeSectionForces(Vector &sp, int isec)
 	    sp(ii) += (L-x)*Vz2;
 	    break;
 	  case SECTION_RESPONSE_VZ:
-	    sp(ii) += Vz2;
+	    sp(ii) -= Vz2;   // Ladruno #1698
 	    break;
 	  default:
 	    break;
@@ -1712,6 +1713,11 @@ ForceBeamColumnCBDI3d::computeSectionForces(Vector &sp, int isec)
     }
   }
   
+  // Ladruno #1698: the terms above have Vy = dMz/dx and Vz = dMy/dx. In this element V = -dM/dx, see bhat in update().
+  for (int ii = 0; ii < order; ii++)
+    if (code(ii) == SECTION_RESPONSE_VY || code(ii) == SECTION_RESPONSE_VZ)
+      sp(ii) = -sp(ii);
+
   // Don't think we need to do this anymore -- MHS
   //this->update(); // quick fix -- MHS
 }
@@ -1830,8 +1836,8 @@ ForceBeamColumnCBDI3d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 	    dspdh(ii) += (dxdh*Vz1 + x*dVz1dh);
 	    break;
 	  case SECTION_RESPONSE_VZ:
-	    //sp(ii) -= Vz1;
-	    dspdh(ii) -= dVz1dh;
+	    //sp(ii) += Vz1;
+	    dspdh(ii) += dVz1dh;   // Ladruno #1698
           break;
 	    
 	  default:
@@ -1853,8 +1859,8 @@ ForceBeamColumnCBDI3d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 	    dspdh(ii) += (dLdh-dxdh)*Vz2 + (L-x)*dVz2dh;
 	    break;
 	  case SECTION_RESPONSE_VZ:
-	    //sp(ii) += Vz2;
-	    dspdh(ii) += dVz2dh;
+	    //sp(ii) -= Vz2;
+	    dspdh(ii) -= dVz2dh;   // Ladruno #1698
 	    break;
 	  default:
 	    break;
@@ -1867,6 +1873,11 @@ ForceBeamColumnCBDI3d::computeSectionForceSensitivity(Vector &dspdh, int isec,
 	this->getTag() << endln;
     }
   }
+
+  // Ladruno #1698: the terms above have Vy = dMz/dx and Vz = dMy/dx. In this element V = -dM/dx, see bhat in update().
+  for (int ii = 0; ii < order; ii++)
+    if (code(ii) == SECTION_RESPONSE_VY || code(ii) == SECTION_RESPONSE_VZ)
+      dspdh(ii) = -dspdh(ii);
 }
 
 int 
@@ -2502,14 +2513,14 @@ ForceBeamColumnCBDI3d::getInitialDeformations(Vector &v0)
 	v0(1) += xL1*dei; v0(2) += xL*dei;
 	break;
       case SECTION_RESPONSE_VY:
-	tmp = oneOverL*dei;
+	tmp = -oneOverL*dei;   // Ladruno #1698: V = -dM/dx
 	v0(1) += tmp; v0(2) += tmp; 
 	break;
       case SECTION_RESPONSE_MY:
 	v0(3) += xL1*dei; v0(4) += xL*dei;
 	break;
       case SECTION_RESPONSE_VZ:
-	tmp = oneOverL*dei;
+	tmp = -oneOverL*dei;   // Ladruno #1698
 	v0(3) += tmp; v0(4) += tmp; 
 	break;	
       case SECTION_RESPONSE_T:
@@ -2584,7 +2595,7 @@ ForceBeamColumnCBDI3d::getHgp(int numSections, double xi[], Matrix &H)
   for (int i = 0; i < numSections; i++) {
     H(i,0) = 0;
     for (int j = 1; j < numSections; j++)
-      H(i,j) = pow(xi[i],j) - 1/(j+1);
+      H(i,j) = pow(xi[i],j) - 1.0/(j+1);   // Ladruno #1698: was 1/(j+1), in integers
   }
 }
 

@@ -2296,7 +2296,7 @@ ForceBeamColumnCBDI2d::getHgp(int numSections, double xi[], Matrix &H)
   for (int i = 0; i < numSections; i++) {
     H(i,0) = 0;
     for (int j = 1; j < numSections; j++)
-      H(i,j) = pow(xi[i],j) - 1/(j+1);
+      H(i,j) = pow(xi[i],j) - 1.0/(j+1);   // Ladruno #1698: was 1/(j+1), in integers
   }
 }
 
