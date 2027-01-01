@@ -473,7 +473,8 @@ mpm solver matrixFree -tol 1e-5 -maxIter 60 -krylov 200 -precond twoLevel -coars
   - *Shaking:* compare the step with the time a P-wave needs to cross one cell, `h/cp` with `cp = sqrt((K + 4G/3)/rho)`.
     With steps of 4 `h/cp`, 0 took 18 to 24 % longer; at 8 it made no difference; at 12 to 20 it ranged from 15 % less to
     6 % more. Use 80 below about 8.
-  - *Weight before shaking,* in `mode implicit` with large damped steps: 0 took 9 to 19 % less. Then set 80 for the record.
+  - *Weight before shaking,* in `mode implicit` with large damped steps: 0 took 9 to 19 % less for 65,000
+    particles, but 13 % more for a slope of 2,800. Set 80 again before the record.
   - *If in doubt,* run one step with the default and read `mfCoarseBuilds` and `mfKrylovIters` / `mfNewtonIters`. If it
     built no coarse matrix and needed fewer than about 20 iterations per Newton iteration, keep 80; from about 30 on, try 0.
 - **Threads.** `DruckerPrager`, `LadrunoHS` and `LadrunoSANISAND` (IntScheme 1, 2 and 129) run their material calls on all
