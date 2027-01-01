@@ -245,6 +245,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • mpm — tangent full: exact mode-A matrix, the default (WP-318)\n"
 "        • mpm — contact: normal between closest points, 2D and 3D (WP-319)\n"
 "        • mpm — opening closed: DruckerPrager soil that opens closes its gap before it builds pressure (WP-320)\n"
+"        • mpm — matrix-free implicit solver, -precond twoLevel coarse grid (WP-298, WP-1483)\n"
 "        • testNDMaterial — nD material tester: views, mixed strain/stress control, explicit commit (WP-248)\n"
 "        • LadrunoDual — dual tangents & DDM: J2, C3D, UP, hinges (WP-262..267)\n"
 "        • LadrunoRCConcrete -dualTangent — exact crack-model tangent (WP-263)\n"

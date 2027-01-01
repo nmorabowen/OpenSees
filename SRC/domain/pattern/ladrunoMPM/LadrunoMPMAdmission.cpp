@@ -220,7 +220,9 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
     }
   }
   row(quake.c_str(), !quake.empty(), 0u, 0u, " does not act on the particles",
-      "no MPM driver honours a ground-motion pattern; shake the base with `mpm gridvel`");
+      "no MPM driver honours a ground-motion pattern; work in the frame of the base: before every step give"
+      " `mpm gravity` the base acceleration with its sign reversed and the weight, both, because it replaces the whole"
+      " vector (`mpm gravity <-a> 0 -g`), with the factor of `mpm timeSeries` at 1");
   bool anyForce = false;
   for (double f : pforce) anyForce = anyForce || f != 0.0;
   row("`mpm pforce`", anyForce, ASSEMBLED | FREE, 0u,

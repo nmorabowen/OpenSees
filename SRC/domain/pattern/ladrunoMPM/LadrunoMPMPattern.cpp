@@ -58,6 +58,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>              // WP-282 (G04): std::strcmp in setParameter
 #include <filesystem>
@@ -1843,6 +1844,35 @@ LadrunoMPMPattern::debugTrialStateless(int p, double scale, std::vector<double> 
   return 0;
 }
 
+// #1590: the work counters count work done, so every attempt goes through here once, whatever became of it. What
+// describes the accepted step (its active nodes, its coarse space) is recorded where the step is accepted.
+void
+LadrunoMPMPattern::addMatrixFreeWork(const ladruno_mpm::MFStats &m)
+{
+  auto us = [](double s) { return std::llround(s * 1e6); };
+  mfNewtonTotal         += m.newtonIters;
+  mfKrylovTotal         += m.krylovIters;
+  mfResEvalsTotal       += m.resEvals;
+  mfMatVecsTotal        += m.matVecs;
+  mfFdFallbackTotal     += m.fdFallbackSteps;
+  mfNonMonotoneTotal    += m.nonMonotoneSteps;
+  mfWallP2GUs           += us(m.wallP2GS);
+  mfWallResUs           += us(m.wallResS);
+  mfWallMatVecUs        += us(m.wallMatVecS);
+  mfCoarseBuildsTotal   += m.coarseBuilds;              // WP-1483
+  mfCoarseFallbackTotal += m.coarseFallbacks;
+  mfWallCoarseUs        += us(m.wallCoarseBuildS + m.wallCoarseFactorS + m.wallCoarseSolveS);
+  if (m.coarseCheck > mfCoarseCheck) mfCoarseCheck = m.coarseCheck;
+}
+
+// #1590: the end of the line of a failed attempt, cut or given up
+static void
+printLostWork(const ladruno_mpm::MFStats &m, double seconds)
+{
+  opserr << ". Work lost: " << m.newtonIters << " Newton iterations, " << m.krylovIters << " Krylov iterations, "
+         << seconds << " s\n";
+}
+
 int
 LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnalysisRefs &A)
 {
@@ -2035,9 +2065,13 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       ops_TheActiveElement = 0;
       adapter->trialFail = -1;
       eng.lastMatFail = -1;
+      const auto tTry = std::chrono::steady_clock::now();
       const int res = eng.advanceMatrixFree(hActual, lamNow, *adapter, cfgRun, mfIn, mfStats, err);
+      const double secTry = std::chrono::duration<double>(std::chrono::steady_clock::now() - tTry).count();
+      addMatrixFreeWork(mfStats);              // #1590: before any branch, so a failed attempt counts too
       // R2-8(e): deterministic lowest failing particle index across all thread counts
-      if (eng.lastMatFail >= 0) adapter->trialFail = eng.lastMatFail;
+      // (#1590: not the adapter's own record, which keeps a refusal that the line search got over)
+      adapter->trialFail = eng.lastMatFail;
 
       if (res == -3) {
         dom->revertToLastCommit();
@@ -2055,15 +2089,21 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       if (res < 0) {
         { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278
           dom->revertToLastCommit(); }
+        if (adapter->trialFail >= 0) err += " (" + refuserText(adapter->trialFail) + ")";
         if (cuts < maxCutCount) {
           cuts++;
           nRetries++;
           hStep /= cutFactor;
+          // From "-- the step failed" to "(cut k of n)" the words are those of analyzeImplicit (the prefix is not):
+          // other programs read them, so change both or none
+          opserr << "mpm analyze (matrixFree) -- the step failed before commit at t = " << t0
+                 << "; retried with dt = " << hStep << " (cut " << cuts << " of " << maxCutCount << "): " << err.c_str();
+          printLostWork(mfStats, secTry);
           continue;
         }
-        if (adapter->trialFail >= 0) err += " (" + refuserText(adapter->trialFail) + ")";
         opserr << "ERROR mpm analyze (matrixFree) -- step failed at t = " << t1 << ": "
-               << err.c_str() << "\n";
+               << err.c_str();
+        printLostWork(mfStats, secTry);
         rc = -1;
         break;
       }
@@ -2076,22 +2116,8 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       nG2P++;
       epochSteps++;
       dtLog.push_back(hActual);
-      mfNewtonTotal      += mfStats.newtonIters;
-      mfKrylovTotal      += mfStats.krylovIters;
-      mfResEvalsTotal    += mfStats.resEvals;
-      mfMatVecsTotal     += mfStats.matVecs;
-      mfFdFallbackTotal  += mfStats.fdFallbackSteps;
-      mfNonMonotoneTotal += mfStats.nonMonotoneSteps;
-      mfWallP2GUs        += (long)std::llround(mfStats.wallP2GS * 1e6);
-      mfWallResUs        += (long)std::llround(mfStats.wallResS * 1e6);
-      mfWallMatVecUs     += (long)std::llround(mfStats.wallMatVecS * 1e6);
       mfLastActiveNodes = mfStats.nActiveNodes;
-      mfCoarseBuildsTotal   += mfStats.coarseBuilds;       // WP-1483
-      mfCoarseFallbackTotal += mfStats.coarseFallbacks;
       mfCoarseDofs = mfStats.coarseDofs;
-      mfWallCoarseUs += (long)std::llround((mfStats.wallCoarseBuildS + mfStats.wallCoarseFactorS +
-                                            mfStats.wallCoarseSolveS) * 1e6);
-      if (mfStats.coarseCheck > mfCoarseCheck) mfCoarseCheck = mfStats.coarseCheck;
 
       for (size_t gi = 0; gi < gridVels.size(); gi++) {
         gridVels[gi].force.assign(nd, 0.0);

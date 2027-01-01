@@ -40,6 +40,13 @@ doubles and, where rounding decides, in double-double arithmetic. ``SkippedRows`
 a numerical proof skips only when it looks like the identity 0 = 0. A breakdown after the documents are read is a refusal
 record, and ``gate_failures`` applies every form rule to a record, its checker's version included (19.6.5).
 
+Version 0.3.2 changes the cost of a check and no rule, so the gate takes the records of 0.3.1 as well. A sparse factorisation
+takes the better of two elimination orders (``elimination_order``). kappa_eq is proved for the scales of the candidate, which
+a Lower keeps to the end, and for an Upper also for those of the final field. It is no longer proved for those of the interior
+field of a repair, which ``InteriorSolver`` projects and the residuals judge. A singular value decomposition that breaks down
+is tried once more, with another routine (``_svd``). The proved smallest singular value of a sparse route leaves room for the
+rounding of its reader.
+
 Uses the standard library, numpy and scipy. ``tests/test_limit_certificate.py`` cross-checks every table held
 here against the contract test.
 """
@@ -55,7 +62,9 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 CHECKER_NAME = "ladruno-limit-checker"
-CHECKER_VERSION = "0.3.1"
+CHECKER_VERSION = "0.3.2"
+# The versions that share the rules of this file: a record of any of them counts for a gate, and in a bracket beside any other.
+VERSIONS_WITH_THESE_RULES = ("0.3.1", CHECKER_VERSION)
 # Interface 15.6, amendment 6 item K: every record that names one of these is invalid.
 WITHDRAWN_CHECKERS = (("ladruno-limit-checker", "0.1.0"), ("ladruno-limit-checker", "0.2.0"), ("ladruno-limit-checker", "0.3.0"))
 SCHEMA_FIXTURE_CHECKER = "schema-fixture"
@@ -1663,7 +1672,55 @@ def _pairwise(terms):
     return terms[0] if terms.shape[0] else np.zeros(terms.shape[1:])
 
 
-class Conditioning:
+def _svd(matrix, **options):
+    """The singular value decomposition of a dense matrix: by LAPACK's gesdd, and by gesvd when gesdd breaks down.
+
+    gesdd, divide and conquer, gives up on rare matrices ("SVD did not converge"). Whether it does depends on the rounding, so on
+    the number of threads, and a verdict must not. gesvd, by QR iteration, takes no more memory (measured). LAPACK states one
+    error bound for both, a modest function of the size times u sigma_1, and SVD_PERTURBATION is this checker's reading of it.
+    When gesvd breaks down too, its error is the caller's."""
+    try:
+        return scipy.linalg.svd(matrix, **options)
+    except np.linalg.LinAlgError:
+        pass                        # the second attempt waits for the end of this block: the error holds the arrays of the first
+    return scipy.linalg.svd(matrix, lapack_driver="gesvd", **options)
+
+
+class MinimumNorm:
+    """The minimum-norm solver of a reduced, scaled system A_hat (interface 17.3 step 2), as ``project`` uses it.
+
+    It solves with the first of these that is not None: ``_dense``, the kept part of a singular value decomposition, or
+    ``_normal_shift``, the normal matrix of the rows K, its order and K (None for every row), factorised once for all
+    sweeps; and otherwise by LSMR."""
+
+    task = "the minimum-norm correction"        # what a refusal says has failed
+
+    def minimum_norm(self, residual_hat):
+        """The minimum-norm correction of the scaled unknowns for one scaled residual."""
+        if self._dense is not None:
+            u, s, vt = self._dense
+            return vt.T @ ((u.T @ residual_hat) / s)
+        if self._normal_shift is not None:
+            normal, order, keep = self._normal_shift
+            if normal is None:             # not formed yet: that of the kept rows A_K
+                kept = self.a_hat if keep is None else self.a_hat[keep]
+                normal = (kept @ kept.T).tocsc()
+                order = elimination_order(normal)
+                self._normal_shift = (normal, order, keep)
+            if self._lu is None:           # factorised again on first use: only one factorisation is held at a time
+                self._lu = FrontalLDL(normal, order, self.factor_bytes_max)     # positive definite: no shift
+            if keep is None:
+                return self.a_hat.T @ self._lu.solve(residual_hat)
+            # The deleted rows are combinations of the kept ones: the kept rows' correction, checked on all rows after.
+            return self.a_hat[keep].T @ self._lu.solve(residual_hat[keep])
+        return spla.lsmr(self.a_hat, residual_hat, atol=1e-15, btol=1e-15, conlim=1e14, maxiter=20 * max(self.a_hat.shape))[0]
+
+    def release(self):
+        """Drop the factor or the decomposition after its last use, so that the next one does not stand beside it."""
+        self._dense, self._lu = None, None
+
+
+class Conditioning(MinimumNorm):
     """The reduced, scaled system A_hat of interface 17.1 (amendment 1): a proved bound on its conditioning, the
     proofs of its dependent rows, and its minimum-norm solver.
 
@@ -1769,7 +1826,7 @@ class Conditioning:
         """Dense singular values of the whole of A_hat: one block, with both separation checks of 17.1."""
         # A Lower with more rows than unknowns has null vectors beyond the thin factor, and its screen needs them all.
         full = self.screen is not None and self.n_rows > self.n_cols
-        u, s, vt = scipy.linalg.svd(self.a_hat.toarray(), full_matrices=full)
+        u, s, vt = _svd(self.a_hat.toarray(), full_matrices=full)
         vt = vt[: len(s)]
         delta = SVD_PERTURBATION * max(self.a_hat.shape) * UNIT_ROUNDOFF * float(s[0])
         upper = float(s[0]) + delta
@@ -1855,7 +1912,7 @@ class Conditioning:
         self.sigma_max_upper = upper
         top = float(spla.eigsh(normal, k=1, which="LA", v0=self._start(size), return_eigenvectors=False, tol=1e-10)[0])
         low = SHIFT_REL * top
-        order = nested_dissection(normal)       # one order for every shift: the pattern is the same
+        order = elimination_order(normal)       # one order for every shift: the pattern is the same
 
         def factor(matrix, shift, pattern_order):
             lu = FrontalLDL((matrix - shift * sp.identity(matrix.shape[0], format="csc")).tocsc(), pattern_order, self.factor_bytes_max)
@@ -1946,7 +2003,7 @@ class Conditioning:
                 if found[0] is None:
                     kept = self.a_hat[keep]
                     normal = (kept @ kept.T).tocsc()
-                    order = nested_dissection(normal)
+                    order = elimination_order(normal)
         else:
             wanted = self.n_cols - self.n_rows          # the zeros of A_hat^T A_hat when no row is dependent
             if seen != wanted:
@@ -1966,8 +2023,10 @@ class Conditioning:
             self._normal_shift = None
         self.refusal = None
         self.method = "eigen_normal_rows" if by_rows else "eigen_normal_columns"
+        # A reader squares the bound with the C library's power, which may err by nearly one unit in the last place. A product
+        # that rounds below shift - residual shows that the exact square lies below it, and then no such power exceeds it.
         lower = math.sqrt(shift - residual)
-        while lower * lower > shift - residual:         # the square of the bound must not round above shift - residual
+        while lower * lower >= shift - residual:
             lower = math.nextafter(lower, 0.0)
         self.sigma_max_upper, self.sigma_min_lower = upper, lower
         self.perturbation, self.residual = residual, residual
@@ -2057,7 +2116,7 @@ class Conditioning:
                 break
             dense = piece[:, cols].toarray()
             # All left singular vectors are needed, and no more of the right ones than the block has rows.
-            u, values, _ = scipy.linalg.svd(dense, full_matrices=dense.shape[0] > dense.shape[1])
+            u, values, _ = _svd(dense, full_matrices=dense.shape[0] > dense.shape[1])
             small = np.ones(len(members), dtype=bool)
             small[: len(values)] = values <= threshold
             grey.extend(float(v) for v in values[(values > threshold) & (values * values < low)])
@@ -2208,25 +2267,41 @@ class Conditioning:
         self.grey = math.sqrt(value)
         return True
 
+
+class InteriorSolver(MinimumNorm):
+    """The minimum-norm correction for the interior field of a repair, in that field's own scales (interface 17.3 step 5 and
+    17.4 step 4). It proves nothing and has no kappa, because nothing rests on the conditioning in these scales: the interior
+    field is judged by its omega over every row, its move and its admissibility, and the blend by the recheck.
+
+    From ``proof``, the Conditioning of the field to repair, it takes the rows that are combinations of the others: scaling
+    the unknowns does not change which they are. A row left out wrongly keeps its residual, and omega shows it. The other way
+    round, rows that the proof kept can be dependent to rounding in these scales, when the stresses of the interior field are
+    many powers of ten above the strength. The factorisation then stops, a refusal at the stage ``projection``, or omega stays
+    too large, ``interior_field_invalid``: a bound is lost, and none is certified wrongly. The route is that of the proof:
+
+    * dense: a decomposition of its own, without the singular values at or below TOL_RANK of the largest;
+    * by rows: one factorisation of A_K A_K^T, with K the rows that the proof kept, or all of them;
+    * by columns: every row counts, and LSMR, because rows that share unknowns would fill A_hat A_hat^T."""
+
+    task = "the minimum-norm correction of the interior field"
+
+    def __init__(self, matrix, scale, proof):
+        self.rows, self.cols, self.scale, self.n_rows = proof.rows, proof.cols, scale[proof.cols], proof.n_rows
+        self.total_rows, self.total_unknowns, self.nnz = proof.total_rows, proof.total_unknowns, proof.nnz
+        self.factor_bytes_max, self.dense = proof.factor_bytes_max, proof.method == "dense_svd"
+        self._dense, self._lu = None, None
+        self._normal_shift = None if proof._normal_shift is None else (None, None, proof._normal_shift[2])
+        if self.n_rows:
+            reduced = (matrix[self.rows][:, self.cols] @ sp.diags(self.scale)).tocsr()
+            self.row_max = abs(reduced).max(axis=1).toarray().reshape(-1)
+            self.a_hat = (sp.diags(1.0 / self.row_max) @ reduced).tocsr()
+
     def minimum_norm(self, residual_hat):
-        """The minimum-norm correction of the scaled unknowns for one scaled residual."""
-        if self._dense is not None:
-            u, s, vt = self._dense
-            return vt.T @ ((u.T @ residual_hat) / s)
-        if self._normal_shift is not None:
-            normal, order, keep = self._normal_shift
-            if normal is None:             # proved on A_hat A_hat^T; the correction solves on the kept rows A_K
-                kept = self.a_hat[keep]
-                normal = (kept @ kept.T).tocsc()
-                order = nested_dissection(normal)
-                self._normal_shift = (normal, order, keep)
-            if self._lu is None:           # factorised again on first use: only one factorisation is held at a time
-                self._lu = FrontalLDL(normal, order, self.factor_bytes_max)     # positive definite: no shift
-            if keep is None:
-                return self.a_hat.T @ self._lu.solve(residual_hat)
-            # The deleted rows are combinations of the kept ones: the kept rows' correction, checked on all rows after.
-            return self.a_hat[keep].T @ self._lu.solve(residual_hat[keep])
-        return spla.lsmr(self.a_hat, residual_hat, atol=1e-15, btol=1e-15, conlim=1e14, maxiter=20 * max(self.a_hat.shape))[0]
+        if self.dense and self._dense is None:          # here and not before: whatever fails is a refusal of ``_correction``
+            u, s, vt = _svd(self.a_hat.toarray(), full_matrices=False)
+            keep = s > TOLERANCES["TOL_RANK"] * s[0]
+            self._dense = u[:, keep], s[keep], vt[keep]
+        return super().minimum_norm(residual_hat)
 
 
 CAPACITY_OPTIONS = ("dense_entries_max", "sparse_rows_max", "block_entries_max", "feasibility_dense_unknowns", "factor_bytes_max")
@@ -2261,22 +2336,111 @@ def counts_max(matrix):
     return np.bincount(matrix.indices, minlength=matrix.shape[1]).max() if matrix.nnz else 0
 
 
-def nested_dissection(pattern, leaf=ND_LEAF):
-    """A fill-reducing order of a symmetric pattern and its separator tree (George's level-set dissection).
+def _hops(graph, start):
+    """The number of edges from ``start`` to every vertex."""
+    from scipy.sparse.csgraph import shortest_path
+    return shortest_path(graph, method="D", indices=start, unweighted=True, directed=False)
 
-    A connected piece is split at the smallest BFS level set from a pseudo-peripheral vertex in its middle third; the
-    separator is that level set, thinned to the vertices that touch the far side. Removing it leaves two pieces with no
-    edge between them, so every vertex is adjacent only to vertices of its own subtree and of its ancestors' separators.
-    Vertices of outlying degree form one root node, ordered last. Returns ``perm`` (new position to old index) and the
-    tree in postorder: ``(start, stop, parent)`` per node, each node
-    the contiguous positions ``start:stop``. The order changes no number in any proof: inertia and the factorisation
-    error bound are those of P M P^T, congruent to M.
+
+def level_split(graph):
+    """George's split of a connected piece: the smallest breadth-first level from one end of the piece in its middle third,
+    thinned to the vertices that touch the far side. Returns two masks, (separator, far), or None with fewer than three levels."""
+    start = 0
+    for _ in range(2):
+        start = int(np.argmax(_hops(graph, start)))
+    level = _hops(graph, start).astype(np.int64)
+    sizes = np.bincount(level)
+    if len(sizes) < 3:
+        return None
+    cumulative = np.cumsum(sizes)
+    low = max(1, int(np.searchsorted(cumulative, cumulative[-1] / 3.0)))
+    high = max(low, min(len(sizes) - 2, int(np.searchsorted(cumulative, 2.0 * cumulative[-1] / 3.0))))
+    cut = low + int(np.argmin(sizes[low:high + 1]))
+    far = level > cut
+    on_cut = np.nonzero(level == cut)[0]
+    separator = np.zeros(graph.shape[0], dtype=bool)
+    separator[on_cut[(graph[on_cut] @ far.astype(float)) > 0.0]] = True
+    return separator, far
+
+
+def cut_split(graph):
+    """The lightest set of vertices that separates the two ends of a connected piece. ``graph`` holds a 1 for each edge and no
+    diagonal. Returns two masks, (separator, far), or None when nothing separates the two ends.
+
+    Vertices with the same closed neighbourhood, such as the components of one tetrahedron, are merged first. A sum of random
+    integers over the neighbourhood finds them, and a wrong merge does no harm: the merged graph has the union of the edges,
+    so whatever separates it separates the piece. With a and b the ends of a double breadth-first sweep, the vertices are
+    sorted by "hops from b minus hops from a". The first quarter of the weight is near, the last quarter is far."""
+    size = graph.shape[0]
+    key = np.random.default_rng(4).integers(0, 2 ** 64, size=size, dtype=np.uint64)
+    _, first, label = np.unique(graph.astype(np.uint64) @ key + key, return_index=True, return_inverse=True)
+    label = np.argsort(np.argsort(first))[label]            # merged vertices in the order of their first members
+    weight = np.bincount(label)
+    member = sp.csr_matrix((np.ones(size), (np.arange(size), label)), shape=(size, len(weight)))
+    merged = (member.T @ graph @ member).tocsr()
+    merged.setdiag(0.0)
+    merged.eliminate_zeros()
+    a = int(np.argmax(_hops(merged, 0)))
+    from_a = _hops(merged, a)
+    order = np.argsort(_hops(merged, int(np.argmax(from_a))) - from_a, kind="stable")
+    upto = np.cumsum(weight[order])
+    near, far = np.zeros((2, len(weight)), dtype=bool)
+    near[order[4 * (upto - weight[order]) < size]] = True
+    far[order[4 * upto > 3 * size]] = True
+    far &= ~near
+    cut = smallest_cut(merged, weight, near, far)
+    return None if cut is None else (cut[0][label], cut[1][label])
+
+
+def smallest_cut(graph, weight, near, far):
+    """The lightest set of vertices whose removal leaves no path from ``near`` to ``far``: a minimum cut, by maximum flow.
+
+    Every vertex of the band between the two is an arc of its own weight, from an in to an out node. Every edge is a pair of
+    arcs that hold more than the total weight, so no smallest cut takes one. A near vertex that touches the far part joins the
+    band, because otherwise nothing separates the two. Returns two masks: the cut, and everything beyond it as seen from
+    ``near``. None when no near or no far vertex is left, or when the weights leave the 32-bit integers of the flow."""
+    from scipy.sparse.csgraph import breadth_first_order, maximum_flow
+    near = near & ~((graph @ far.astype(float)) > 0.0)
+    total = int(weight.sum())
+    if not (near.any() and far.any()) or 2 * total + 1 > np.iinfo(np.int32).max:
+        return None
+    band = np.nonzero(~near & ~far)[0]
+    count, inner = len(band), graph[band][:, band].tocoo()
+    entry = np.nonzero(graph[band] @ near.astype(float))[0]
+    leave = np.nonzero(graph[band] @ far.astype(float))[0]
+    source, sink = 2 * count, 2 * count + 1                # after the in nodes 0 .. count - 1 and the out nodes
+    tail = np.concatenate([np.arange(count), count + inner.row, np.full(len(entry), source), count + leave])
+    head = np.concatenate([count + np.arange(count), inner.col, entry, np.full(len(leave), sink)])
+    held = np.concatenate([weight[band], np.full(len(tail) - count, total + 1)]).astype(np.int32)
+    capacity = sp.csr_matrix((held, (tail, head)), shape=(sink + 1, sink + 1))
+    residual = capacity - maximum_flow(capacity, source, sink).flow
+    residual.eliminate_zeros()
+    reached = np.zeros(sink + 1, dtype=bool)
+    reached[breadth_first_order(residual, source, return_predecessors=False)] = True
+    cut, beyond = np.zeros(len(weight), dtype=bool), ~near
+    cut[band] = reached[:count] & ~reached[count: 2 * count]
+    beyond[band] = ~reached[:count]
+    return cut, beyond
+
+
+def nested_dissection(pattern, leaf=ND_LEAF, split=cut_split):
+    """A fill-reducing order of a symmetric pattern and its separator tree, by nested dissection. An entry that a rounded sum has
+    left on one side of the diagonal only is an edge too.
+
+    ``split`` gives the separator of a connected piece, ``cut_split`` or ``level_split``. Removing it leaves two pieces with
+    no edge between them, so every vertex is adjacent only to vertices of its own subtree and of its ancestors' separators:
+    the one fact about the order that the factorisation relies on, and it stops when an entry breaks it. Vertices of outlying
+    degree form one root node, ordered last. Returns ``perm`` (new position to old index) and the tree in postorder:
+    ``(start, stop, parent)`` per node, each node the contiguous positions ``start:stop``. An order proves nothing and needs
+    no trust: inertia and the factorisation error bound hold for P M P^T with any permutation P, and that matrix is
+    congruent to M.
     """
-    from scipy.sparse.csgraph import connected_components, shortest_path
+    from scipy.sparse.csgraph import connected_components
     graph = sp.csr_matrix(pattern, copy=True)
-    graph.data = np.ones_like(graph.data)
     graph.setdiag(0.0)
-    graph.eliminate_zeros()
+    graph.eliminate_zeros()         # neither the diagonal nor a stored zero is an edge
+    graph.data = np.ones_like(graph.data)
+    graph = graph.maximum(graph.T)
     nodes, parents, children = [], [], []
     # Dense vertices (degree far above the rest: footing-resultant rows, rows sharing the footing unknowns) collapse the
     # BFS levels, so they are set aside as one root node, ordered last, above every other piece (AMD's dense rows).
@@ -2319,25 +2483,12 @@ def nested_dissection(pattern, leaf=ND_LEAF):
                 stack.extend((group, parent, True) for group in np.split(packed, cuts))
             continue
         separator = None
-        if sub is not None:
-            start = 0
-            for _ in range(2):
-                start = int(np.argmax(shortest_path(sub, method="D", indices=start, unweighted=True, directed=False)))
-            level = shortest_path(sub, method="D", indices=start, unweighted=True, directed=False).astype(np.int64)
-            sizes = np.bincount(level)
-            if len(sizes) >= 3:
-                cumulative = np.cumsum(sizes)
-                low = max(1, int(np.searchsorted(cumulative, cumulative[-1] / 3.0)))
-                high = max(low, min(len(sizes) - 2, int(np.searchsorted(cumulative, 2.0 * cumulative[-1] / 3.0))))
-                cut = low + int(np.argmin(sizes[low:high + 1]))
-                far = level > cut
-                on_cut = np.nonzero(level == cut)[0]
-                touches = (sub[on_cut] @ far.astype(float)) > 0.0
-                separator = np.zeros(len(part), dtype=bool)
-                separator[on_cut[touches]] = True
-                near = ~far & ~separator
-                if max(near.sum(), far.sum()) > 0.95 * len(part):
-                    separator = None        # no balanced level cut: the piece stays one front, sized by the symbolic pass
+        cut = split(sub) if sub is not None else None
+        if cut is not None:
+            separator, far = cut
+            near = ~far & ~separator
+            if max(near.sum(), far.sum()) > 0.95 * len(part):
+                separator = None            # no balanced cut, or no far side: the piece stays one front, sized by the symbolic pass
         own = part if separator is None else part[separator]
         nodes.append(own)
         parents.append(parent)
@@ -2362,6 +2513,57 @@ def nested_dissection(pattern, leaf=ND_LEAF):
     bounds = np.concatenate([[0], np.cumsum([len(nodes[t]) for t in order])]).astype(np.int64)
     tree = [(int(bounds[i]), int(bounds[i + 1]), int(rank[parents[t]]) if parents[t] >= 0 else -1) for i, t in enumerate(order)]
     return perm, tree
+
+
+def symbolic_pass(matrix, order):
+    """What a multifrontal factorisation of ``matrix`` in this order will hold, before anything is allocated for it.
+
+    This pass and the numeric one read the entries on and below the diagonal of P K P^T, without the stored zeros, and the graph
+    of the order has an edge for each. Which of two sides that differ by a rounding is read does not matter: the error bound of
+    the normal matrix covers both.
+
+    Returns (P K P^T, children of each node, height of each node, rows below the pivots of each front, peak bytes). The peak is
+    the number the memory guard compares with its limit, and the number by which ``elimination_order`` chooses. It is an
+    estimate and no bound: it holds up to the last front, but batching takes more than the 12 bytes an entry counted here
+    (about 20, measured), so a small system can hold 1.5 times the peak and one of 100,000 rows 1.35 times."""
+    perm, tree = order
+    k = matrix[perm][:, perm].tocsc()
+    k.eliminate_zeros()             # stored zeros (exact cancellations) are not edges of the order's graph
+    k.sort_indices()
+    children = [[] for _ in tree]
+    height = np.zeros(len(tree), dtype=np.int64)
+    for t, (_, _, parent) in enumerate(tree):           # postorder: every child before its parent
+        if parent >= 0:
+            children[parent].append(t)
+            height[parent] = max(height[parent], height[t] + 1)
+    structs, live, stored, peak = [], {}, 0.0, 0.0
+    batched = np.zeros(int(height.max(initial=0)) + 1)   # entries of the fronts each height batches
+    for t, (start, stop, _) in enumerate(tree):
+        column = k[:, start:stop]
+        pieces = [column.indices[column.indices >= stop]] + [structs[c][structs[c] >= stop] for c in children[t]]
+        struct = np.unique(np.concatenate(pieces)).astype(np.int64)
+        structs.append(struct)
+        size, p = stop - start + len(struct), stop - start
+        pending = sum(live.values())
+        peak = max(peak, 8.0 * (stored + pending + 3.0 * size * size))
+        for c in children[t]:
+            live.pop(c, None)
+        stored += size * p
+        if p <= SOLVE_BATCH_PIVOTS:
+            batched[height[t]] += size * p
+        if len(struct):
+            live[t] = float(len(struct)) ** 2
+    # Batching one height holds its fronts twice for a moment: dense, and as sparse entries, counted as 12 bytes each.
+    return k, children, height, structs, max(peak, 8.0 * stored + 12.0 * float(batched.max(initial=0.0)))
+
+
+def elimination_order(matrix):
+    """The order to factorise a symmetric matrix in: the level-set or the smallest-cut dissection, whichever has the smaller
+    predicted peak memory, and the first on a tie. With the smallest cuts the normal matrices of 4,000 to 5,000 tetrahedra
+    need a third to a half of the memory. Large cliques, such as the thousands of rows that share the six unknowns of a
+    footing, can turn the comparison round."""
+    return min((nested_dissection(matrix, split=split) for split in (level_split, cut_split)),
+               key=lambda order: symbolic_pass(matrix, order)[-1])
 
 
 def _ldl_partial(front, p):
@@ -2411,37 +2613,9 @@ class FrontalLDL:
     def __init__(self, matrix, order=None, bytes_max=None):
         matrix = sp.csc_matrix(matrix)
         self.n = matrix.shape[0]
-        self.perm, tree = order if order is not None else nested_dissection(matrix)
-        k = matrix[self.perm][:, self.perm].tocsc()
-        k.eliminate_zeros()             # stored zeros (exact cancellations) are not edges of the order's graph
-        k.sort_indices()
-        children = [[] for _ in tree]
-        height = np.zeros(len(tree), dtype=np.int64)
-        for t, (_, _, parent) in enumerate(tree):           # postorder: every child before its parent
-            if parent >= 0:
-                children[parent].append(t)
-                height[parent] = max(height[parent], height[t] + 1)
-        # Symbolic pass: the structure of every front and the memory the numeric pass will hold at its peak, so that a
-        # factorisation that would not fit is refused before anything is allocated.
-        structs, live, stored, self.bytes_peak = [], {}, 0.0, 0.0
-        batched = np.zeros(int(height.max(initial=0)) + 1)   # entries of the fronts each height batches
-        for t, (start, stop, _) in enumerate(tree):
-            column = k[:, start:stop]
-            pieces = [column.indices[column.indices >= stop]] + [structs[c][structs[c] >= stop] for c in children[t]]
-            struct = np.unique(np.concatenate(pieces)).astype(np.int64)
-            structs.append(struct)
-            size, p = stop - start + len(struct), stop - start
-            pending = sum(live.values())
-            self.bytes_peak = max(self.bytes_peak, 8.0 * (stored + pending + 3.0 * size * size))
-            for c in children[t]:
-                live.pop(c, None)
-            stored += size * p
-            if p <= SOLVE_BATCH_PIVOTS:
-                batched[height[t]] += size * p
-            if len(struct):
-                live[t] = float(len(struct)) ** 2
-        # Batching one height holds its fronts twice for a moment: dense, and as sparse entries of 12 bytes.
-        self.bytes_peak = max(self.bytes_peak, 8.0 * stored + 12.0 * float(batched.max(initial=0.0)))
+        order = elimination_order(matrix) if order is None else order
+        self.perm, tree = order
+        k, children, height, structs, self.bytes_peak = symbolic_pass(matrix, order)
         if bytes_max is not None and self.bytes_peak > bytes_max:
             raise MemoryError(f"the factorisation would hold {self.bytes_peak:.3e} bytes, above the limit of {bytes_max:.3e}")
         fronts, self.d = [], np.empty(self.n)
@@ -2475,7 +2649,7 @@ class FrontalLDL:
         # the unit lower triangle of the batched fronts (CSC, unit diagonal stored) on positions idx, and S their rows
         # below, on the positions srows.
         self.pieces = []
-        for level in range(len(batched)):
+        for level in range(int(height.max(initial=0)) + 1):
             members = np.nonzero(height == level)[0]
             small = [t for t in members if fronts[t][1] - fronts[t][0] <= SOLVE_BATCH_PIVOTS]
             if small:
@@ -2668,7 +2842,7 @@ def _correction(conditioning, residual):
         return conditioning.scale * conditioning.minimum_norm(residual / conditioning.row_max)
     except (MemoryError, RuntimeError, ArithmeticError, np.linalg.LinAlgError) as error:
         raise CapacityRefusal({"kind": "capacity" if isinstance(error, MemoryError) else "conditioning", "stage": "projection",
-                               "detail": f"the minimum-norm correction failed: {type(error).__name__}"
+                               "detail": f"{conditioning.task} failed: {type(error).__name__}"
                                          + (f" ({error})" if str(error) else "")}, _resources(conditioning)) from error
 
 
@@ -2676,6 +2850,7 @@ def project(system, scale, x, zero, conditioning):
     """Literal zeros, then the scaled minimum-norm correction with iterative refinement (interface 17.3 step 2).
 
     The correction solves the enforced rows; omega, which says when to stop, is that of the original rows (17.1).
+    ``conditioning`` is the solver in these scales: a proved Conditioning, or the InteriorSolver of an interior field.
     Returns the field, its omega and the number of sweeps."""
     x = np.where(zero, 0.0, x)
     omega = system.omega(x, scale)
@@ -3549,8 +3724,8 @@ def _record_failures(document, kind, keys, bound):
     failures = []
     if (checker["name"], checker["version"]) in WITHDRAWN_CHECKERS:
         failures.append("checker_withdrawn")
-    elif checker["name"] == CHECKER_NAME and checker["version"] != CHECKER_VERSION:
-        failures.append("checker_version")          # this file knows the rules of its own version only
+    elif checker["name"] == CHECKER_NAME and checker["version"] not in VERSIONS_WITH_THESE_RULES:
+        failures.append("checker_version")          # a version whose rules this file does not know
     if document["tolerances"] != TOLERANCES:
         failures.append("tolerances")
     if bound not in ("lower", "upper") or document["formulation"] not in ADMITTED[bound]:
@@ -3869,6 +4044,7 @@ def _check_lower(run, model, query, result, arrays, final_check):
         # Step 2: exact affine projection, and which evaluation measures what it leaves open.
         x, _, run.report["refinement_sweeps"] = project(system, scale, x, zero, conditioning)
         x = measure.choose(x)
+        conditioning.release()
         run.record_measure(measure, system.omega(x, scale))
         checks["projection_move"] = system.move(x, start, scale)
         if not checks["projection_move"] <= t["TOL_PROJECTION_MOVE"]:
@@ -3883,7 +4059,7 @@ def _check_lower(run, model, query, result, arrays, final_check):
         checks["repair_mu"] = 0.0
         if not np.all(g <= -clearance):
             target = 2.0 * clearance
-            interior = _lower_interior(run, model, query, system, zero, result, arrays)
+            interior = _lower_interior(run, model, query, system, zero, result, arrays, conditioning)
             if isinstance(interior, str):
                 return run.stop(interior)
             g_int = cone(interior)
@@ -3924,8 +4100,9 @@ def _check_lower(run, model, query, result, arrays, final_check):
     return run.passed() if final_check else run.finish([])
 
 
-def _lower_interior(run, model, query, system, zero, result, arrays):
-    """The strictly admissible field of interface 17.3 step 5, projected, or a reason code."""
+def _lower_interior(run, model, query, system, zero, result, arrays, conditioning):
+    """The strictly admissible field of interface 17.3 step 5, projected with its own scales, or a reason code.
+    ``conditioning`` is the proof for the field to repair; the interior field needs none."""
     t = TOLERANCES
     homogeneous = not np.any(model.region_b0) and not np.any(model.t0) and not np.any(query.f0)
     if homogeneous and np.all(model.region_k > 0.0):
@@ -3942,7 +4119,7 @@ def _lower_interior(run, model, query, system, zero, result, arrays):
     if not query.is_ray and not abs(system.value(start) - value) <= t["TOL_VALUE_MATCH"] * abs(value):
         return "interior_field_invalid"
     scale = system.scales(s_ref, value)
-    x, omega, _ = project(system, scale, start, zero, _conditioning(system, scale, zero, run.options))
+    x, omega, _ = project(system, scale, start, zero, InteriorSolver(system.enforced, scale, conditioning))
     if not (system.move(x, start, scale) <= t["TOL_PROJECTION_MOVE"] and omega <= TAU_EQ):
         return "interior_field_invalid"
     return x
@@ -3985,6 +4162,7 @@ def _check_upper(run, model, query, result, arrays, final_check):
     else:
         # Step 2: exact affine projection.
         x, checks["omega_eq"], run.report["refinement_sweeps"] = project(system, scale, x, zero, conditioning)
+        conditioning.release()
         checks["projection_move"] = system.move(x, start, scale)
         if not checks["projection_move"] <= t["TOL_PROJECTION_MOVE"]:
             return run.stop("projection_move_too_large")
@@ -3998,7 +4176,7 @@ def _check_upper(run, model, query, result, arrays, final_check):
         checks["repair_mu"] = 0.0
         repair = (state.signed > t["TOL_CONE_MARGIN"] * state.kind_scale) & ~state.in_z
         if np.any(repair):
-            interior = _upper_interior(run, state, system, zero, arrays, name, repair)
+            interior = _upper_interior(conditioning, state, system, zero, arrays, name, repair)
             if isinstance(interior, str):
                 return run.stop(interior)
             x_int, signed_int = interior
@@ -4046,9 +4224,9 @@ def _check_upper(run, model, query, result, arrays, final_check):
     return run.passed() if final_check else run.finish([])
 
 
-def _upper_interior(run, state, system, zero, arrays, name, repair):
-    """The relative-interior field of interface 17.4 step 4, projected and checked, or a reason code. ``state`` is that of
-    the field to repair."""
+def _upper_interior(conditioning, state, system, zero, arrays, name, repair):
+    """The relative-interior field of interface 17.4 step 4, projected with its own scales and checked, or a reason code.
+    ``conditioning`` and ``state`` are those of the field to repair; the interior field needs no proof of its own."""
     t = TOLERANCES
     if f"interior_{name}" not in arrays:
         return "no_admissible_correction"
@@ -4057,7 +4235,7 @@ def _upper_interior(run, state, system, zero, arrays, name, repair):
     if not own.in_range(own.value):                       # the ranges of 19.6.1, an undefined value included
         return "interior_field_invalid"
     scale = system.scales(start)
-    x, omega, _ = project(system, scale, start, zero, _conditioning(system, scale, zero, run.options))
+    x, omega, _ = project(system, scale, start, zero, InteriorSolver(system.enforced, scale, conditioning))
     if not (system.move(x, start, scale) <= t["TOL_PROJECTION_MOVE"] and omega <= TAU_EQ):
         return "interior_field_invalid"
     own = UpperState(state.model, system, state.query, x)
@@ -4280,7 +4458,7 @@ def _admissible_basis(system, query):
     if len(rest):
         block = matrix[rest]
         touched = np.unique(block.indices)
-        u, sv, vt = scipy.linalg.svd(block[:, touched].toarray(), full_matrices=True)
+        u, sv, vt = _svd(block[:, touched].toarray(), full_matrices=True)
         rank = int(np.sum(sv > TOLERANCES["TOL_RANK"] * sv[0])) if len(sv) else 0
         local = vt[:rank].T @ ((u[:, :rank].T @ rhs[rest]) / sv[:rank])
         _require(float(np.max(np.abs(block[:, touched] @ local - rhs[rest]), initial=0.0))
@@ -4430,7 +4608,7 @@ def feasibility(problem, arrays, witness, witness_arrays, **options):
         norms = np.max(np.abs(scaled), axis=1) if n_rows else np.zeros(0)
         scaled = scaled[norms > 0.0] / norms[norms > 0.0][:, None]
         if scaled.shape[0]:
-            _, s, vt = scipy.linalg.svd(scaled, full_matrices=True)
+            _, s, vt = _svd(scaled, full_matrices=True)
             rank = int(np.sum(s > t["TOL_RANK"] * s[0]))
             kernel = vt[rank:].T
         else:
@@ -4438,7 +4616,7 @@ def feasibility(problem, arrays, witness, witness_arrays, **options):
         nullity = n_unknowns - rank
         if model.n_footings:
             part = kernel[system.nv:]
-            values = scipy.linalg.svdvals(part) if part.size else np.zeros(0)
+            values = _svd(part, compute_uv=False) if part.size else np.zeros(0)
             modes = int(np.sum(values > t["TOL_RANK"] * max(1.0, float(values[0])))) if len(values) else 0
 
     if frictional:
