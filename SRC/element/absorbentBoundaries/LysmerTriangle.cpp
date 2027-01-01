@@ -48,7 +48,6 @@
 
 double LysmerTriangle :: oneOverRoot3 = 1.0/sqrt(3.0);
 double LysmerTriangle :: GsPts[1][1];
-Matrix LysmerTriangle :: Bmat(9,3);
 Matrix LysmerTriangle :: tangentStiffness(SL_NUM_DOF, SL_NUM_DOF);
 Matrix LysmerTriangle :: tangentDamping(SL_NUM_DOF, SL_NUM_DOF);
 
@@ -98,10 +97,13 @@ OPS_LysmerTriangle(void)
   }
 
 // Its optional to set the element stage... will be set to 0 (damping mode) by default
-  if (num_args_remaining > 0)
+  if (num_args_remaining > 1)   // Ladruno #1646: was > 0, which read a stage after the length alone
   {
     numData = 1;
-    OPS_GetIntInput(&numData, &stage);
+    if (OPS_GetIntInput(&numData, &stage) != 0 || stage < 0 || stage > 3) {   // Ladruno #1646
+      opserr << "WARNING element LysmerTriangle " << iData[0] << ": the stage must be 0, 1, 2 or 3" << endln;
+      return 0;
+    }
   }
 
   // Parsing was successful, allocate the material
@@ -148,6 +150,7 @@ LysmerTriangle::LysmerTriangle(int tag, int Nd1, int Nd2, int Nd3, double rho_, 
   lkPrevRate = 0.0;
   lkLastTime = 0.0;
   lkSeeded = false;
+  theNodes[0] = theNodes[1] = theNodes[2] = 0;   // Ladruno #1646
 
   // if(stage != 0)
   // {
@@ -177,6 +180,8 @@ LysmerTriangle::LysmerTriangle()
   lkPrevRate = 0.0;
   lkLastTime = 0.0;
   lkSeeded = false;
+  A = 0.0;                                       // Ladruno #1646
+  theNodes[0] = theNodes[1] = theNodes[2] = 0;   // Ladruno #1646
 }
 
 //  destructor:
@@ -236,16 +241,6 @@ LysmerTriangle::setDomain(Domain *theDomain)
     lkSeeded = false;
 
     UpdateBase(GsPts[0][0], GsPts[0][0]);
-
-    Bmat(0,0) = 0.5;
-    Bmat(1,1) = 0.5;
-    Bmat(2,2) = 0.5;
-    Bmat(3,0) = 0.5;
-    Bmat(4,1) = 0.5;
-    Bmat(5,2) = 0.5;
-    Bmat(6,0) = 0.5;
-    Bmat(7,1) = 0.5;
-    Bmat(8,2) = 0.5;
 }
 
 int
@@ -259,17 +254,15 @@ LysmerTriangle::commitState()
     }
 
     // Ladruno (ADR-69): publish the incident-injection "leak". The velocity
-    // loader's forcing R_inj = C*v_gnd is what getResistingForceIncInertia
-    // leaves in the internalForces member, and stage-0 getResistingForce()
-    // returns that stale member - so the EnergyBalanceRecorder's raw IE
-    // integral silently absorbs int R_inj^T v dt. Publish exactly that
-    // quantity (resisting sign, no convention guess) so the -v2 recorder can
-    // rebucket: IE_display = IE_raw - L, E_inject = -L. R_inj is RECOMPUTED
-    // (getDamp()*v_gnd) instead of read from internalForces because stage-3
-    // getResistingForce() mutates that member on every call (reaction hack).
-    // Once per commit (implicit iterations never reach here), trapezoidal in
-    // domain time, rectangle on the first commit; dt<=0 commits (held-load
-    // augmentation sweeps, time resets) publish nothing but resync the clock.
+    // loader's force on the soil, C*v_gnd, is an element load: getResistingForce()
+    // returns it as R_inj = -C*v_gnd (Ladruno #1646; the sign was + before), so the
+    // EnergyBalanceRecorder's raw IE integral holds int R_inj^T v dt. Publish exactly
+    // that quantity so the -v2 recorder can rebucket: IE_display = IE_raw - L,
+    // E_inject = -L. The dashpot's own C*v is in getResistingForceIncInertia()
+    // alone, so the recorder books it once, as v'C v in DW. Once per commit
+    // (implicit iterations never reach here), trapezoidal in domain time,
+    // rectangle on the first commit; dt<=0 commits (held-load augmentation
+    // sweeps, time resets) publish nothing but resync the clock.
     {
         Domain *dom = this->getDomain();
         if (dom != 0) {
@@ -281,7 +274,7 @@ LysmerTriangle::commitState()
                 for (int nd = 0; nd < SL_NUM_NODE; ++nd)
                     for (int j = 0; j < SL_NUM_NDF; ++j)
                         vg(nd * SL_NUM_NDF + j) = gnd_velocity(j);
-                Rinj.addMatrixVector(0.0, C, vg, 1.0);
+                Rinj.addMatrixVector(0.0, C, vg, -1.0);   // Ladruno #1646
                 int cnt = 0;
                 for (int nd = 0; nd < SL_NUM_NODE; ++nd) {
                     const Vector &v = theNodes[nd]->getVel();
@@ -317,6 +310,7 @@ LysmerTriangle::revertToLastCommit()
 int
 LysmerTriangle::revertToStart()
 {
+	springForces.Zero();   // Ladruno #1646: the force held at stage 3 came from the run that is undone
 	return 0;
 }
 
@@ -333,10 +327,10 @@ LysmerTriangle::UpdateBase(double Xi, double Eta)
     g1 = (dcrd2 - dcrd1);
     g2 = (dcrd3 - dcrd1);
 
-  	// shape functions
-  	myNI(0) = 0.5;
-  	myNI(1) = 0.5;
-  	myNI(2) = 0.5;
+  	// shape functions at the centroid (Ladruno #1646: were 0.5, which sums to 1.5)
+  	myNI(0) = 1.0/3.0;
+  	myNI(1) = 1.0/3.0;
+  	myNI(2) = 1.0/3.0;
 
 
 	  // normal vector to primary surface as cross product of g1 and g2
@@ -367,6 +361,25 @@ LysmerTriangle::UpdateBase(double Xi, double Eta)
     return 0;
 }
 
+// Ladruno #1646: adds one coefficient per unit area, ct in the plane of the facet and cn along
+// its normal, as three equal 3x3 blocks on the diagonal:
+//     (A/3) [ ct (I - n n') + cn n n' ]
+// A uniform motion v then meets A ct v in the plane and A cn v along the normal, for any
+// orientation. Before, T' B T was formed with the 9x3 Bmat where a 3x9 one is needed: node 1 got the x
+// row, node 2 the y row and node 3 the z row, and the shares summed to 2.25.
+void
+LysmerTriangle::addFacet(Matrix &K, double ct, double cn) const
+{
+    for (int i = 0; i < SL_NUM_NDF; ++i)
+      for (int j = 0; j < SL_NUM_NDF; ++j)
+      {
+        const double nn = myNhat(i)*myNhat(j);
+        const double k = A/3.0*(ct*((i == j ? 1.0 : 0.0) - nn) + cn*nn);
+        for (int node = 0; node < SL_NUM_NODE; ++node)
+          K(node*SL_NUM_NDF + i, node*SL_NUM_NDF + j) += k;
+      }
+}
+
 const Matrix &
 LysmerTriangle::getTangentStiff(void)
 {
@@ -392,42 +405,8 @@ LysmerTriangle::getTangentStiff(void)
       double M = rho*Vp*Vp;
       double E = G*(3*M-4*G)/(M-G);
 
-      static Matrix subStiff(3,3);
-      static Matrix T(3,3);
-      static Matrix K(3,3);
-      subStiff.Zero();
-      tangentStiffness.Zero();
-      K.Zero();
-      T.Zero();
-      // K(0,0) = G/L;
-      // K(1,1) = G/L;
-      K(2,2) = E/L;
-
-      for (int i = 0; i < 3; ++i)
-      {
-         T(0,i) = myThat(i);
-         T(1,i) = myShat(i);
-         T(2,i) = myNhat(i);
-      }
-
-      subStiff.addMatrixTripleProduct(1., T, K, A);
-
-      // static bool do_once = true;
-
-      // if(do_once)
-      // {
-      //   opserr << "L = " << L << endln;
-      //   opserr << "G = " << G << endln;
-      //   opserr << "M = " << M << endln;
-      //   opserr << "E = " << E << endln;
-      //   opserr << "A = " << A << endln;
-      //   opserr << "subStiff = " << subStiff << endln;
-      //   opserr << "T = " << T << endln;
-      //   opserr << "K = " << K << endln;
-      //   do_once = false;
-      // }
-
-      tangentStiffness.addMatrixTripleProduct(1, Bmat, subStiff, 1.0);
+      // The spring acts along the normal only
+      addFacet(tangentStiffness, 0.0, E/L);   // Ladruno #1646
     }
 
     return tangentStiffness;
@@ -448,29 +427,8 @@ LysmerTriangle::getDamp(void)
     // = 2 (damping and stiffness) 
     // = 3 (damping but preserve elastic forces from springs after gravity analysis)
     tangentDamping.Zero();
-    if(stage == 0 || stage == 2 || stage == 3)
-    {
-      static Matrix subDamp(3,3);
-      static Matrix T(3,3);
-      static Matrix C(3,3);
-      subDamp.Zero();
-      tangentDamping.Zero();
-      T.Zero();
-      C.Zero();
-      C(0,0) = rho*Vs;
-      C(1,1) = rho*Vs;
-      C(2,2) = rho*Vp;
-  
-      for (int i = 0; i < 3; ++i)
-      {
-         T(0,i) = myThat(i);
-         T(1,i) = myShat(i);
-         T(2,i) = myNhat(i);
-      }
-  
-      subDamp.addMatrixTripleProduct(1., T, C, A);
-      tangentDamping.addMatrixTripleProduct(1,Bmat, subDamp, 1.0);
-    }
+    if (stage != 1)
+      addFacet(tangentDamping, rho*Vs, rho*Vp);   // Ladruno #1646
 
     return tangentDamping;
 } 
@@ -506,6 +464,33 @@ LysmerTriangle::addInertiaLoadToUnbalance(const Vector &accel)
 	return 0;
 }
 
+// Ladruno #1646: the force of the spring at the displacement u of the nodes (stages 1 and 2)
+void
+LysmerTriangle::springForce(Vector &R, bool committed)
+{
+  static Vector displacements(SL_NUM_DOF);
+
+  int count = 0;
+  for (int node = 0; node < SL_NUM_NODE; ++node)
+  {
+    const Vector &d = committed ? theNodes[node]->getDisp() : theNodes[node]->getTrialDisp();
+    for (int i = 0; i < SL_NUM_NDF; ++i)
+      displacements(count++) = d(i);
+  }
+
+  R.addMatrixVector(0.0, this->getTangentStiff(), displacements, 1.0);
+}
+
+// Ladruno #1646: rewritten. The element is a dashpot C between the soil and a far end that moves with the
+// velocity v_gnd of the LysmerVelocityLoader, beside the spring of stages 1 and 2. As resisting forces:
+//
+//   getResistingForce()           K u (stages 1, 2) or the held force (stage 3)  - C v_gnd
+//   getResistingForceIncInertia() the same + C v
+//
+// so the soil receives C (v_gnd - v). The input is an element load and sits in getResistingForce() as the
+// loads of every other element do; C v is a damping force and uses the TRIAL velocity, as Element does:
+// CentralDifference passes its history through it. Both functions compute from the state and change
+// nothing, so a recorder may call them at any time.
 const Vector &
 LysmerTriangle::getResistingForce()
 {
@@ -513,34 +498,20 @@ LysmerTriangle::getResistingForce()
   // = 1 (pure stiffness) 
   // = 2 (damping and stiffness) 
   // = 3 (damping but preserve elastic forces from springs after gravity analysis)
-  if (stage == 0)
+  internalForces.Zero();
+
+  if (stage == 1 || stage == 2)
+    this->springForce(internalForces, false);
+  else if (stage == 3)
+    internalForces = springForces;
+
+  if (stage != 1 && gnd_velocity.pNorm(0) > 0.0)
   {
-    springForces.Zero();
+    static Vector vg(SL_NUM_DOF);
+    for (int i = 0; i < SL_NUM_DOF; ++i)
+      vg(i) = gnd_velocity(i % SL_NUM_NDF);
+    internalForces.addMatrixVector(1.0, this->getDamp(), vg, -1.0);
   }
-  else if ( stage == 1  || stage == 2 )
-  {
-    static Vector displacements(9);
-    springForces.Zero();
-
-    tangentStiffness = getTangentStiff();
-
-    int count = 0;
-    for (int node = 0; node < 3; ++node)
-    {
-      const Vector &d = theNodes[node]->getTrialDisp();
-      displacements(count++) = d(0);
-      displacements(count++) = d(1);
-      displacements(count++) = d(2);
-    }
-
-    springForces.addMatrixVector(0, tangentStiffness, displacements, 1.0);
-    // internalForces += springForces;
-  } 
-  if (stage == 3) //whatever is in spring forces is directly added as a reaction force
-  {
-    internalForces -= springForces;
-  }
-
 
   return internalForces;
 }
@@ -548,120 +519,57 @@ LysmerTriangle::getResistingForce()
 const Vector &
 LysmerTriangle::getResistingForceIncInertia()
 {
-  // = 0 (pure damping) 
-  // = 1 (pure stiffness) 
-  // = 2 (damping and stiffness) 
-  // = 3 (damping but preserve elastic forces from springs after gravity analysis)
-  if (stage == 0 || stage == 2 || stage == 3) 
-  {    
-    static Vector velocities(9);
-    internalForces.Zero();
+  this->getResistingForce();
 
-    tangentDamping = getDamp();
+  if (stage != 1)
+  {
+    static Vector velocities(SL_NUM_DOF);
 
     int count = 0;
-    for (int node = 0; node < 3; ++node)
+    for (int node = 0; node < SL_NUM_NODE; ++node)
     {
-      const Vector &v = theNodes[node]->getVel();
-      velocities(count++) = 0*v(0) + gnd_velocity(0);
-      velocities(count++) = 0*v(1) + gnd_velocity(1);
-      velocities(count++) = 0*v(2) + gnd_velocity(2);
+      const Vector &v = theNodes[node]->getTrialVel();
+      for (int i = 0; i < SL_NUM_NDF; ++i)
+        velocities(count++) = v(i);
     }
 
-    internalForces.addMatrixVector(0.0, tangentDamping, velocities, 1.0);
-  } 
-  else if (stage == 1)
-  {
-    internalForces.Zero();
+    internalForces.addMatrixVector(1.0, this->getDamp(), velocities, 1.0);
   }
 
-  // Now add stiffness terms
-  return getResistingForce();
+  return internalForces;
 }
 
+// Ladruno #1646: all data in one Vector. A file database keeps one Vector per size under one tag, so the
+// three Vectors of size 9 sent before overwrote each other and a restore read the spring forces as rho, Vs
+// and Vp. The geometry comes from the nodes in setDomain().
 int
 LysmerTriangle::sendSelf(int commitTag, Channel &theChannel)
 {
-  int res;
-
-  // note: we don't check for dataTag == 0 for Element
-  // objects as that is taken care of in a commit by the Domain
-  // object - don't want to have to do the check if sending data
   int dataTag = this->getDbTag();
 
-  // LysmerTriangle packs it's data into a Vector and sends this to theChannel
-  // along with it's dbTag and the commitTag passed in the arguments
-
-  static Vector data(9);
+  static Vector data(7 + SL_NUM_DOF + SL_NUM_NDF);
   data(0) = this->getTag();
-  data(1) = SL_NUM_DOF;
-  data(2) = rho;
-  data(3) = Vs;
-  data(4) = Vp;
-  data(5) = mLoadFactor;
-  data(6) = element_length;
-  data(7) = stage;
-  data(8) = A;
+  data(1) = rho;
+  data(2) = Vs;
+  data(3) = Vp;
+  data(4) = mLoadFactor;
+  data(5) = element_length;
+  data(6) = stage;
+  for (int i = 0; i < SL_NUM_DOF; ++i)
+    data(7 + i) = springForces(i);
+  for (int i = 0; i < SL_NUM_NDF; ++i)
+    data(7 + SL_NUM_DOF + i) = gnd_velocity(i);
 
-  res = theChannel.sendVector(dataTag, commitTag, data);
-  if (res < 0) {
+  if (theChannel.sendVector(dataTag, commitTag, data) < 0) {
     opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to send data\n";
     return -1;
-  }           
+  }
 
-  // LysmerTriangle then sends the tags of it's four nodes
-  res = theChannel.sendID(dataTag, commitTag, myExternalNodes);
-  if (res < 0) {
+  // LysmerTriangle then sends the tags of its three nodes
+  if (theChannel.sendID(dataTag, commitTag, myExternalNodes) < 0) {
     opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to send myExternalNodes\n";
     return -2;
   }
-
-  res = theChannel.sendVector(dataTag, commitTag, internalForces);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to send internalForces\n";
-    return -2;
-  }
-  res = theChannel.sendVector(dataTag, commitTag, springForces);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to send internalForces\n";
-    return -2;
-  }
-  res = theChannel.sendVector(dataTag, commitTag, g1);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to send g1\n";
-    return -2;
-  }
-  res = theChannel.sendVector(dataTag, commitTag, g2);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to send g2\n";
-    return -2;
-  }
-  res = theChannel.sendVector(dataTag, commitTag, myNhat);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to send myNhat\n";
-    return -2;
-  }
-  res = theChannel.sendVector(dataTag, commitTag, myNI);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to send myNI\n";
-    return -2;
-  }
-  res = theChannel.sendVector(dataTag, commitTag, dcrd1);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to send dcrd1\n";
-    return -2;
-  }
-  res = theChannel.sendVector(dataTag, commitTag, dcrd2);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to send dcrd2\n";
-    return -2;
-  }
-  res = theChannel.sendVector(dataTag, commitTag, dcrd3);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to send dcrd3\n";
-    return -2;
-  }
-
 
   return 0;
 }
@@ -669,88 +577,32 @@ LysmerTriangle::sendSelf(int commitTag, Channel &theChannel)
 int
 LysmerTriangle::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 {
-  int res;
   int dataTag = this->getDbTag();
 
-  // LysmerTriangle creates a Vector, receives the Vector and then sets the 
-  // internal data with the data in the Vector
-  static Vector data(9);
-  res = theChannel.recvVector(dataTag, commitTag, data);
-  if (res < 0) {
+  static Vector data(7 + SL_NUM_DOF + SL_NUM_NDF);   // Ladruno #1646: see sendSelf
+  if (theChannel.recvVector(dataTag, commitTag, data) < 0) {
     opserr <<"WARNING LysmerTriangle::recvSelf() - failed to receive Vector\n";
     return -1;
-  }           
-  
+  }
+
   MyTag = (int)data(0);
-  rho = data(2);
-  Vs = data(3);
-  Vp = data(4);
-  mLoadFactor = data(5);
-  element_length = data(6);
-  stage = (int )data(7);
-  A = data(8);
+  this->setTag(MyTag);
+  rho = data(1);
+  Vs = data(2);
+  Vp = data(3);
+  mLoadFactor = data(4);
+  element_length = data(5);
+  stage = (int)data(6);
+  for (int i = 0; i < SL_NUM_DOF; ++i)
+    springForces(i) = data(7 + i);
+  for (int i = 0; i < SL_NUM_NDF; ++i)
+    gnd_velocity(i) = data(7 + SL_NUM_DOF + i);
 
-
-  this->setTag((int)MyTag);
-
-  // if(stage != 0)
-  // {
-  //   opserr << "LysmerTriangle::recvSelf - (chantag = " << theChannel.getTag() <<" ) element at tag # " << this->getTag() << " starting at stage = " << stage << " also L = " << element_length << endln;
-  // }
-
-  // LysmerTriangle now receives the tags of it's four external nodes
-  res = theChannel.recvID(dataTag, commitTag, myExternalNodes);
-  if (res < 0) {
+  // LysmerTriangle now receives the tags of its three external nodes
+  if (theChannel.recvID(dataTag, commitTag, myExternalNodes) < 0) {
     opserr <<"WARNING LysmerTriangle::recvSelf() - " << this->getTag() << " failed to receive ID\n";
     return -2;
   }
-
-  res = theChannel.recvVector(dataTag, commitTag, internalForces);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to receive internalForces\n";
-    return -2;
-  }
-  res = theChannel.recvVector(dataTag, commitTag, springForces);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to receive internalForces\n";
-    return -2;
-  }
-  res = theChannel.recvVector(dataTag, commitTag, g1);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to receive g1\n";
-    return -2;
-  }
-  res = theChannel.recvVector(dataTag, commitTag, g2);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to receive g2\n";
-    return -2;
-  }
-  res = theChannel.recvVector(dataTag, commitTag, myNhat);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to receive myNhat\n";
-    return -2;
-  }
-  res = theChannel.recvVector(dataTag, commitTag, myNI);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to receive myNI\n";
-    return -2;
-  }
-  res = theChannel.recvVector(dataTag, commitTag, dcrd1);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to receive dcrd1\n";
-    return -2;
-  }
-  res = theChannel.recvVector(dataTag, commitTag, dcrd2);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to receive dcrd2\n";
-    return -2;
-  }
-  res = theChannel.recvVector(dataTag, commitTag, dcrd3);
-  if (res < 0) {
-    opserr <<"WARNING LysmerTriangle::sendSelf() - " << this->getTag() << " failed to receive dcrd3\n";
-    return -2;
-  }
-
 
   return 0;
 }
@@ -830,9 +682,21 @@ LysmerTriangle::updateParameter(int parameterID, Information &info)
 {
   switch(parameterID) {
   case 1:
-    
-    stage = (int) info.theDouble;
+  {
+    // Ladruno #1646: stage 3 holds the force the spring has at the switch; the other stages hold none
+    const int newStage = (int) info.theDouble;
+    if (newStage < 0 || newStage > 3) {
+      opserr << "WARNING LysmerTriangle " << this->getTag() << ": the stage must be 0, 1, 2 or 3, not "
+             << newStage << "; it stays " << stage << endln;
+      return -1;
+    }
+    if (newStage != 3)
+      springForces.Zero();
+    else if ((stage == 1 || stage == 2) && theNodes[0] != 0)
+      this->springForce(springForces, true);
+    stage = newStage;
     return 0;
+  }
   case 2:
     rho = info.theDouble;
     return 0;
