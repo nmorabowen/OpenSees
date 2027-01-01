@@ -21,20 +21,26 @@ pr: "#1570, fixed in #1613"
 - **Elastic shells too, in one step.** With prescribed displacements (`sp`) and `Newton` the first
   step left the enhanced strains out: a wall pushed in one step had stresses 11 % (4 x 4) to 27 %
   (12 x 12) off, with displacements and reactions right. From the second step on they were right.
-  A parameter that changed the Poisson ratio did the same. Under loads nothing was wrong.
+  Under loads nothing was wrong, unless a parameter changed the material in between: with the Poisson
+  ratio from 0.05 to 0.45 a membrane force of one shell was off by 23 % of the largest.
 - **Fix/status:** WP-1573, issue #1573: the element solves them in every update. For implicit layers with
   their default tangent a softening shell now has the energy of its law (527 to 565 for the 540 of the
-  bar). With `-implex` layers it is closer than before, but still 24 to 70 % too much with 500 to 4000
-  steps: use `-noeas` for a wall that softens under `-implex`. The exact tangents are not cured. `-noeas`
-  did not move, nor did elastic sections under loads. To compare with an old run of the default element, use
-  `-noeas` in both, or `KrylovNewton` without `betaK0` in the old one (it did correct them, but
-  not to the end past the peak: 746 to 864 for the bar).
+  bar). With `-implex` layers and `Newton` it is closer than before, but still 24 to 70 % too much with
+  500 to 4000 steps: use `-noeas` for a wall that softens under `-implex`. The exact tangents are not
+  cured. `-noeas` did not move, nor did elastic sections under loads. To compare with an old run of the
+  default element, use `-noeas` in both, or `KrylovNewton` without `betaK0` in the old one (it did correct
+  them, but not to the end past the peak: 808 to 873 for the bar, implicit).
 - **Left:** where a law jumps there may be no enhanced strain that balances the shell.
   `ASDConcrete3D -crackPlanes`, implicit, does (#1623): `Newton` can then alternate between two
   states and refuse a step that it passed before, on a residual it did not see. Smaller steps do
-  not always help; `KrylovNewton` got past it in every run. The solver stops before the jump and
-  does not look behind it: in 14 to 40 % of such exits a balanced state did exist at the same
+  not always help; `KrylovNewton` got past it in every run of the implicit walls. The solver stops before
+  the jump and does not look behind it: in 14 to 40 % of such exits a balanced state did exist at the same
   displacements, with forces 2 % away in the median and 11 % at most.
+- **`-implex` with `DisplacementControl` needs `-implexClock step`** (WP-260r). By default the law extrapolates its
+  damage with the ratio of two time steps, and the time is the load factor here. At a load peak its last increment
+  is almost zero: in the refused step of a cyclic wall the ratio was 800 in the median and up to 4600, another one
+  in each iteration, and `Newton` moved the wall by 4 to 10 mm for a step of 0.25. Of 28 runs 12 finished, 18 on
+  older builds and 17 with `-noeas`; with `-implexClock step` all 84 did, without one cut.
 - **`Newton` alternates at the yield point of the steel.** With the enhanced strains in balance, a
   fully cracked shell carries the force of its reinforcement alone at all four points. When
   `Hysteretic` steel yields there, its stiffness changes by a factor of 3000, and `Newton` can go
@@ -45,24 +51,59 @@ pr: "#1570, fixed in #1613"
   cut. `KrylovNewton`, from the start or only for a refused step, finished all 8 runs.
 - **Implicit distorted walls need many iterations, or a second algorithm.** Four meshes (6 x 6 and 8 x 8,
   distorted by 0.15 and 0.3 of a cell, implicit `ASDConcrete3D`) were pushed to 15 mm with plain
-  `Newton`. With at most 100 iterations three of them stopped at 2.5 to 4 mm. With 1000 they passed
-  14.5 mm, all four with `ASDSteel1D` bars and the two 6 x 6 ones with `Hysteretic` bars; the 8 x 8 ones
-  with `Hysteretic` bars stayed at 13.5 mm. With `KrylovNewton` and `NewtonLineSearch` for a refused
-  step and a tolerance of 1e-5 all eight walls finished, in 2.5 to 8 times the time of an older build.
-  Older builds got further with 100 iterations on the three meshes, with enhanced strains out of
-  balance by up to their full terms.
+  `Newton`. With at most 100 iterations three of them stopped at 2.5 to 4 mm, the fourth got to 12 to
+  13 mm. With 1000 they passed 14.5 mm, all four with `ASDSteel1D` bars and the two 6 x 6 ones with
+  `Hysteretic` bars; the 8 x 8 ones with `Hysteretic` bars stayed at 13.5 mm. With `KrylovNewton` and
+  `NewtonLineSearch` for a refused step and a tolerance of 1e-5 all eight walls finished, in 2.5 to 8.4
+  times the time of an older build. At 1e-6 three of the 8 x 8 walls did not finish in 200 s, and one run
+  stopped at 8.25 mm. An older build passed all eight with 1000 iterations in 9 to 42 s, with enhanced
+  strains out of balance by 0.5 to 0.7 of their terms. **`-noeas` with the two extra algorithms
+  finished all eight in 8 to 25 s at 1e-5,** with the shear within 2 %.
 - **A solve inside the shell can end at its limit of 25 iterations.** With the default secant tangent of
   `ASDConcrete3D` the stiffness from the sections was up to 600 times the true one in a corner shell.
   Nearly all of these are trial states: in the eight walls above 11 of 24,584 accepted states were open
-  by more than 1e-6 of the terms, one of them by more than 1e-3 (1.1e-3).
+  by more than 1e-6 of the terms, one of them by more than 1e-3 (1.1e-3; up to 3e-3 in other runs).
+- **Enhanced strains that run away are held.** Where the bars are broken (`MinMax`) and the concrete is down
+  to its residual strength, or where every bar of a shell of bars only yields, a shell has a constant force and
+  next to no stiffness. No enhanced strain may balance it then, and the solver's strain grows by a constant
+  factor in every iteration, up to 1e4 after 25 of them. The global test sees no change of force and would accept
+  it: older builds did, with strains up to 1e24 in 7 to 8 of 10 shells of bars, and up to 1000 times those of
+  the nodes in a wall with broken bars. Now the shell goes back to its enhanced strains of the last commit, and
+  the iteration goes on from there. Until an update balances the shell, its nodal forces are those of its
+  sections. If a step is accepted in that state, the shell is out of balance, and a warning at the next step
+  names it and the time. In ten runs of a 12 x 12 wall that broke 28 to 35 of its bar points, this was one shell
+  in one step, and in 56 runs of a 6 x 6 wall one more.
+- **Shells of bars only, without any hardening,** can still stay out of balance once every bar yields: about
+  1 in 15 random shapes by more than 1e-2, where nearly all did on older builds. If all bars of such a shell
+  break, it carries nothing and any strain balances it. A hardening of 1e-4 or concrete avoids both.
+- **A few strains far above those of the nodes are real.** In one run in ten of that wall some shells had enhanced
+  strains of 20 to 31 times the nodes' and were balanced to 1e-7; they came back to 7 times in the next
+  steps. Older builds have such strains in 3 of the 10 runs, up to 1030 times and out of balance. `-noeas`
+  spreads the same crack over the two rows of Gauss points.
+- **With `-implex`, read the base shear from the load factor, not from the reactions, while bars break.** At the
+  commit the law replaces its extrapolated stress by the corrected one, and the reactions are formed from that. In
+  ten runs of that wall they differed from the load by 545 kN in the median and 3785 at most, with older builds by
+  1370 and 20,400, with `-noeas` by 1521 and 1530, where the load was 1000 to 1500. The default shell adds a second
+  cause: the condensation multiplies the residual that the commit opens with a matrix that can be nearly singular.
+  A cyclic 6 x 6 wall with `-crackPlanes` had a single false peak like that in 4 of 14 runs, up to 5769 kN with a
+  load of 1140. The wall itself was in balance and stayed on its path. Older builds and `-noeas` had none there.
+- **Reading the forces of a shell after a step can change an explicit run of shells of bars.** The next update
+  then starts from an extrapolation with the matrices of that call, without it from the last enhanced strains.
+  Where all bars yield, the matrix is nearly singular, and a residual that stays open becomes a false force on
+  the nodes. Of 200 free shells 29 got more than 1.3 times the velocity of `-noeas` on older builds when the forces
+  were read, and 3 when not. Now it is 3, 7 times at most, and none. `-noeas` does not have it.
 - **The exact tangents still give a softening shell too much energy.** With `LadrunoRCConcrete
   -dualTangent` or `ASDConcrete3D -tangent`, implicit, it can stay in its uniform state, which balances
   but is not stable: 700 to 1082 with 8 cells, where 540 is given and older builds gave 1071 to 1082.
-  Some step counts stop early. The default tangent gives 527 to 565, and `-noeas` 534 to 541 with either.
-- **`-implex` layers too, with any tangent.** The bar dissipates 921, 815, 737 and 669 with 500, 1000,
-  2000 and 4000 steps, where `-noeas` gives 574, 546, 543 and 542. Older builds stayed near 1085 at any
-  number of steps. Not proven: a step with `-implex` is linear, so it has one solution, and the crack can
-  move into one row of Gauss points only from step to step. On a 12 x 12 distorted `-implex` wall the
+  Single values move by up to 140 with the last digits. Some step counts stop early; `Newton` does at 150,
+  300 and 350 steps on older builds and with `-noeas` as well. The default tangent gives 527 to 565, and
+  `-noeas` 534 to 541 with either.
+- **`-implex` layers too, with any tangent.** With `Newton` the bar dissipates 921, 815, 737 and 669 with
+  500, 1000, 2000 and 4000 steps, where `-noeas` gives 574, 546, 543 and 542. Older builds stayed near 1085
+  at any number of steps. `KrylovNewton` gives 900 and 801 with 500 and 1000 steps, on older builds too.
+  `LadrunoRCConcrete` and `ASDConcrete3D` agree within 0.5 %. Not proven: a step with `ASDConcrete3D -implex`
+  is linear, so it has one solution, and the crack can move into one row of Gauss points only from step to
+  step. On a 12 x 12 distorted `-implex` wall the
   peak is 1 % above that of `-noeas`.
 - **A lower load past the peak.** The crack localizes in one row of Gauss points, as the
   characteristic length assumes. On a 6 x 6 wall with `LadrunoConcrete3D` the load at 0.2 mm is

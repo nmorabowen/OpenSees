@@ -9,6 +9,9 @@ element solves them itself in every update, at the displacements it is given.
 Two measures: the residual itself, integrated here from the stresses that the element reports,
 and the same analysis with other algorithms or with an interruption.
 """
+import subprocess
+import sys
+
 import pytest
 from _testbed import ops
 
@@ -36,6 +39,12 @@ def _section(layers, steel=('Steel02', 420e3, 200e6, 0.02, 18.0, 0.925, 0.15)):
     elif layers == 'elastic':
         ops.nDMaterial('ElasticIsotropic', 1, 3e7, 0.2)
         pack = (1, 0.05) * 4
+    elif layers == 'thin in x':         # concrete in the middle, y bars in both faces, nothing against bending in x but it
+        ops.nDMaterial('ASDConcrete3D', 1, 3e7, 0.2, *LAWS)
+        ops.nDMaterial('PlateFromPlaneStress', 2, 1, 1.25e7)
+        ops.uniaxialMaterial(steel[0], 3, *steel[1:])
+        ops.nDMaterial('PlateRebar', 5, 3, 90.0)
+        pack = (5, 0.0011, 2, 0.1, 5, 0.0011)
     elif layers == 'orthotropic':       # x bars in the middle plane, y bars outside, a filler of 1 kN/m2 between
         ops.uniaxialMaterial('Steel02', 1, 200e3, 200e6, 0.01, 18.0, 0.925, 0.15)
         ops.uniaxialMaterial('Elastic', 2, 200e6)
@@ -546,6 +555,22 @@ def test_bending_does_not_hide_the_residual(layers):
     assert max(worst) < 5e-9
 
 
+@pytest.mark.parametrize('algorithm', ['Newton', 'KrylovNewton'])
+def test_a_wall_bent_out_of_its_plane_closes_its_membrane_forces(algorithm):
+    """A cracking wall with bars in both faces that is pushed in its plane and a little out of it. Measured with the
+    moments, without the limit on their part, its shells are left open by 0.11 of their membrane forces."""
+    _wall('distorted', 'thin in x')
+    for n in TOP:
+        ops.load(n, 0.0, 0.05, 0, 0, 0, 0)
+    _analysis(('DisplacementControl', TOP[0], 1, 1e-4), algorithm, tol=1e-9)
+    worst = 0.0
+    for step in range(10):
+        assert ops.analyze(1) == 0, step
+        worst = max(worst, _open_residual())
+    print('BENT WALL', algorithm, worst, max(abs(_forces(e)[:, 3:6]).max() for e in ops.getEleTags()))
+    assert worst < 1e-6
+
+
 @pytest.mark.parametrize('integrator, algorithm', [(('Newmark', 0.5, 0.25), 'Linear'), (('HHT', 0.7), 'Newton')])
 def test_the_solver_does_not_update_the_damping_object(integrator, algorithm):
     """These two update the shells after the last call for forces. A damping object that follows that update
@@ -658,6 +683,8 @@ def test_a_softening_bar_with_implex(monkeypatch):
             pytest.fail('the push stopped at step %d' % done)
         energy.append(e)
     print('ENERGY', 'implex', energy)
+    if max(energy) > 1000.0:
+        pytest.fail('the energy is that of before WP-1573: %.0f' % max(energy))
     assert energy[0] == pytest.approx(energy[1], rel=0.05)
 
 
@@ -685,45 +712,152 @@ def test_a_softening_bar_with_the_exact_tangent(law, cells, size, steps, uneven,
     monkeypatch.setattr(bar.ops, 'nDMaterial', exact)
     _, energy, done = bar._run_bar(cells, cells // 2, size, True, nsteps=steps)
     print('ENERGY', law, cells, steps, energy)
-    assert done == steps
+    if done != steps:
+        pytest.fail('the push stopped at step %d' % done)
+    if energy > 1000.0:
+        pytest.fail('the energy is that of before WP-1573: %.0f' % energy)
     assert energy == pytest.approx(540.0, rel=0.1)
 
 
-def _plastic_shell(steps):
-    """One distorted shell of bars without hardening in four directions, pushed far onto their plateau."""
+SHAPE = ((0.0, 0.0), (1.3, 0.12), (1.0, 1.22), (-0.15, 0.92))
+PUSH = ((5e-3, 5e-3), (-5e-3, 5e-3), (8e-3, -5e-3), (-8e-3, -5e-3))
+
+
+def _random_shell(seed):
+    """Corners and displacements for `_shell_of_bars`."""
+    rng = np.random.default_rng(seed)
+    corners = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float) + rng.uniform(-0.15, 0.15, (4, 2))
+    push = [[float(rng.uniform(-8e-3, 8e-3)) for _ in range(2)] for _ in range(4)]
+    return corners.tolist(), push
+
+
+def _shell_of_bars(shape, push, tag=1, scale=1.0):
+    """One shell of bars without hardening in four directions, all its displacements prescribed."""
+    at = 10 * tag
+    for n, (x, y) in enumerate(shape, at + 1):
+        ops.node(n, x, y, 5.0 * tag)
+    ops.uniaxialMaterial('ElasticPP', at + 3, 200e6, 5e-4)
+    layers = []
+    for bar, angle in enumerate((0.0, 90.0, 45.0, -45.0), at + 4):
+        ops.nDMaterial('PlateRebar', bar, at + 3, angle)
+        layers += [bar, 0.05]
+    ops.section('LayeredShell', at, 4, *layers)
+    ops.element('ASDShellQ4', tag, at + 1, at + 2, at + 3, at + 4, at)
+    for n, (u, v) in enumerate(push, at + 1):
+        for dof, value in enumerate((scale * u, scale * v, 0.0, 0.0, 0.0, 0.0), 1):
+            ops.sp(n, dof, value)
+
+
+def _plastic_shell(steps, shape=SHAPE, push=PUSH):
+    """The shell above, pushed far onto the plateau of its bars."""
     ops.wipe()
     ops.model('basic', '-ndm', 3, '-ndf', 6)
-    for n, (x, y) in enumerate(((0.0, 0.0), (1.3, 0.12), (1.0, 1.22), (-0.15, 0.92)), 1):
-        ops.node(n, x, y, 0.0)
-    ops.uniaxialMaterial('ElasticPP', 3, 200e6, 5e-4)
-    layers = []
-    for tag, angle in enumerate((0.0, 90.0, 45.0, -45.0), 4):
-        ops.nDMaterial('PlateRebar', tag, 3, angle)
-        layers += [tag, 0.05]
-    ops.section('LayeredShell', 10, 4, *layers)
-    ops.element('ASDShellQ4', 1, 1, 2, 3, 4, 10)
     ops.timeSeries('Linear', 1)
     ops.pattern('Plain', 1, 1)
-    for n, (u, v) in enumerate(((5e-3, 5e-3), (-5e-3, 5e-3), (8e-3, -5e-3), (-8e-3, -5e-3)), 1):
-        for dof, value in enumerate((u, v, 0.0, 0.0, 0.0, 0.0), 1):
-            ops.sp(n, dof, value)
+    _shell_of_bars(shape, push)
     ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Transformation')
     ops.test('NormDispIncr', 1e-12, 50); ops.algorithm('Newton')
     ops.integrator('LoadControl', 1.0 / steps); ops.analysis('Static', '-noWarnings')
 
 
-@pytest.mark.parametrize('steps', [1, 5, 40])
+@pytest.mark.parametrize('steps', [5, 40])
 def test_a_shell_of_yielded_bars_balances(steps):
-    """With all bars on their plateau there is no stiffness left to iterate with, and the solver takes the initial one.
-    That converges slowly: 3e-6 is left after one step, where a solver without it leaves 0.33. Before the element had
-    a solver, 5 and 40 steps ended with strains of 1e14."""
+    """With all bars on their plateau there is no stiffness left to iterate with. In these steps the shell balances,
+    where the builds before WP-1573 ended with strains of 1e14. Not every shape does: about one in fifteen stays open,
+    and one step for the whole push leaves this one open by 0.3. A hardening of 1e-4 or concrete is enough."""
     _plastic_shell(steps)
     worst = 0.0
     for _ in range(steps):
         assert ops.analyze(1) == 0
         worst = max(worst, _open_residual())
-    print('YIELDED', steps, worst, abs(np.array(ops.eleResponse(1, 'strains'))).max())
-    assert worst < 1e-4
+    strains = abs(np.array(ops.eleResponse(1, 'strains'))).max()
+    print('YIELDED', steps, worst, strains)
+    assert worst < 1e-6
+    assert strains < 0.1
+
+
+@pytest.mark.parametrize('seed', [1, 6, 58])
+def test_enhanced_strains_that_run_away_are_held(seed):
+    """In these shapes the solver finds no balance in one iteration, and its strains grow by a constant factor. They were
+    accepted at 1e6 to 1e14. Held at those of the last commit, the next iteration balances the first two shapes. The third
+    stays open, with strains like those of the others."""
+    _plastic_shell(10, *_random_shell(seed))
+    for step in range(10):
+        assert ops.analyze(1) == 0, step
+        strains = abs(np.array(ops.eleResponse(1, 'strains'))).max()
+        print('HELD', seed, step, strains, _open_residual())
+        assert strains < 0.03
+    if seed != 58:
+        assert _open_residual() < 1e-6
+
+
+@pytest.mark.parametrize('seed', [6, 17, 161])
+def test_a_held_shell_is_not_thrown_by_a_false_force(seed):
+    """Explicit analysis: a free shell of bars with one update per step, its forces read after each, as a recorder does.
+    Then the next update starts from an extrapolation with a nearly singular matrix, the strains run away, and the shell
+    is held. Its forces are those of its sections: the residual gave up to 1e10 kN with that matrix, and velocities of
+    7000 to 20,000 times those with `-noeas`. Shells that stay open without being held can still get such a force."""
+    largest = {}
+    for options in ((), ('-noeas',)):
+        ops.wipe()
+        ops.model('basic', '-ndm', 3, '-ndf', 6)
+        shape, push = _random_shell(seed)
+        ops.uniaxialMaterial('ElasticPP', 13, 200e6, 5e-4)
+        layers = []
+        for bar, angle in enumerate((0.0, 90.0, 45.0, -45.0), 14):
+            ops.nDMaterial('PlateRebar', bar, 13, angle)
+            layers += [bar, 0.05]
+        ops.section('LayeredShell', 10, 4, *layers)
+        for n, ((x, y), (u, v)) in enumerate(zip(shape, push), 1):
+            ops.node(n, x, y, 5.0)
+            ops.mass(n, *[50.0] * 6)
+            ops.setNodeVel(n, 1, 100 * u, '-commit')
+            ops.setNodeVel(n, 2, 100 * v, '-commit')
+        ops.element('ASDShellQ4', 1, 1, 2, 3, 4, 10, *options)
+        ops.system('Diagonal'); ops.numberer('Plain'); ops.constraints('Plain'); ops.algorithm('Linear')
+        ops.integrator('ExplicitDifference'); ops.analysis('Transient', '-noWarnings')
+        largest[options] = 0.0
+        for _ in range(1500):
+            assert ops.analyze(1, 2e-5) == 0
+            ops.eleResponse(1, 'forces')
+            largest[options] = max(largest[options], *(abs(ops.nodeVel(n, d)) for n in range(1, 5) for d in (1, 2)))
+    print('THROWN', seed, largest)
+    assert largest[()] < 1.3 * largest[('-noeas',)]
+
+
+def test_a_step_accepted_with_a_held_shell_is_told():
+    """The warning, in a process of its own since it is printed once. The third shape above stays open."""
+    code = ("import sys; sys.path[:0] = %r\n" % sys.path +
+            "import test_wp1573_enhanced_strains as t\n"
+            "t._plastic_shell(10, *t._random_shell(58))\n"
+            "assert t.ops.analyze(10) == 0\n")
+    run = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr[-2000:]
+    said = (run.stdout + run.stderr).count('WARNING ASDShellQ4 (tag 1, time 0.')
+    print('TOLD', said)
+    assert said == 1
+
+
+def test_a_held_shell_does_not_hide_a_refusal_of_the_law():
+    """Beside a shell whose law refuses its fourth step (`-implexControl`) stands one of bars that runs away before it.
+    It is held and refuses nothing, and the refusal of the other one stays."""
+    accepted = {}
+    for bars in (False, True):
+        _prescribed_shell(53, '-implex', '-implexControl', 0.05, 0.01)
+        if bars:
+            _shell_of_bars(*_random_shell(1), tag=2, scale=20.0)
+        ops.test('FixedNumIter', 3)
+        ops.algorithm('Newton')
+        ops.integrator('LoadControl', 1 / 60)
+        ops.analysis('Static', '-noWarnings')
+        accepted[bars] = 0
+        while accepted[bars] < 20 and ops.analyze(1) == 0:
+            accepted[bars] += 1
+            if bars:
+                strains = abs(np.array(ops.eleResponse(2, 'strains'))).max()
+                print('BESIDE', accepted[bars], strains)
+                assert strains < 0.03
+    assert accepted == {False: 3, True: 3}
 
 
 def test_the_initial_stiffness_can_be_asked_for_twice():

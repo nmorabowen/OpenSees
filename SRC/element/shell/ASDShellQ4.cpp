@@ -31,6 +31,7 @@
 // can be modelled since this element is not assumed flat.
 //
 
+#include <atomic>   // Ladruno WP-1573
 #include <cstring>   // Ladruno WP-1573
 #include <ASDShellQ4.h>
 #include <ASDShellQ4CorotationalTransformation.h>
@@ -994,8 +995,15 @@ ASDShellQ4::ASDShellQ4(
     }
 }
 
+// Ladruno WP-1573: a shell that was held (AGQIhold) in a step that was accepted, for the warning of zeroLoad()
+static std::atomic<const ASDShellQ4*> held_shell{nullptr};
+static std::atomic<int> held_tag{0};
+static std::atomic<double> held_time{0.0};
+
 ASDShellQ4::~ASDShellQ4( )
 {
+    const ASDShellQ4* self = this;   // Ladruno WP-1573: no warning about a shell of the model before
+    held_shell.compare_exchange_strong(self, nullptr);
     // clean up section
     for (int i = 0; i < 4; i++)
         delete m_sections[i];
@@ -1257,6 +1265,13 @@ int  ASDShellQ4::commitState()
     if(m_eas) {
         m_eas->U_converged = m_eas->U;
         m_eas->Q_converged = m_eas->Q;
+        m_eas->strain_converged = m_eas->strain;   // Ladruno WP-1573
+        m_eas->held_converged = m_eas->held;
+        if (m_eas->held && m_eas->open) {
+            held_tag = getTag();
+            held_time = getDomain() ? getDomain()->getCurrentTime() : 0.0;
+            held_shell = this;
+        }
         m_eas->at_commit = true;   // Ladruno WP-1499
     }
 
@@ -1292,6 +1307,7 @@ int  ASDShellQ4::revertToLastCommit()
         // Ladruno WP-1499
         if (!m_eas->at_commit)
             m_eas->putBackCondensation();
+        m_eas->held = m_eas->held_converged;   // Ladruno WP-1573
         m_eas->at_commit = true;
         m_eas->reverted = true;
     }
@@ -1346,8 +1362,13 @@ int ASDShellQ4::update()
     auto& RHS = ASDShellQ4Globals::instance().RHS;
     int result = calculateAll(LHS, RHS, (OPT_UPDATE));
     // Ladruno WP-1573 (#1573). Not after a revert: the internal DOFs stay those of the commit
-    if (m_eas && !m_eas->at_commit && result >= 0)
-        result = AGQIsolve();
+    if (m_eas && result >= 0) {
+        if (!m_eas->at_commit)
+            result = AGQIsolve();
+        int held = AGQIhold();
+        if (result >= 0)
+            result = held;
+    }
     return result;
 }
 
@@ -1477,6 +1498,16 @@ const Matrix& ASDShellQ4::getMass()
 
 void  ASDShellQ4::zeroLoad()
 {
+    // Ladruno WP-1573: said at the next step, for the updates and the commits can run in threads
+    if (held_shell != nullptr) {
+        static bool said = false;
+        if (!said)
+            opserr << "WARNING ASDShellQ4 (tag " << held_tag << ", time " << held_time << "): a step was accepted with this "
+                "shell out of balance inside. Its enhanced strains had run away, as they can where its bars are broken, "
+                "and were put back to those of the step before. Smaller steps can help, or -noeas. Printed once.\n";
+        said = true;
+        held_shell = nullptr;
+    }
     if (m_load)
         m_load->Zero();
 }
@@ -2595,9 +2626,11 @@ int ASDShellQ4::calculateAll(Matrix& LHS, Vector& RHS, int options)
             m_eas->condensed = true;
         }
         KUQ_KQQ_inv.addMatrixProduct(0.0, m_eas->KUQ, m_eas->KQQ_inv, 1.0);
-        if (options & OPT_RHS)
+        // Ladruno WP-1573: the internal DOFs of a held shell do not move, so its forces are those of its
+        // sections. With its nearly singular KQQ the residual would add up to 1e10 kN
+        if ((options & OPT_RHS) && !m_eas->held)
             RHS.addMatrixVector(1.0, KUQ_KQQ_inv, m_eas->Q_residual, 1.0);
-        if (options & OPT_LHS)
+        if ((options & OPT_LHS) && (!m_eas->held || (options & OPT_LHS_IS_INITIAL)))
             LHS.addMatrixProduct(1.0, KUQ_KQQ_inv, m_eas->KQU, -1.0);
     }
 
@@ -2645,6 +2678,8 @@ void ASDShellQ4::AGQIinitialize()
     m_eas->KQQ_inv.Zero();
     m_eas->KQU.Zero();
     m_eas->condensed = false;   // Ladruno WP-1573
+    m_eas->strain = m_eas->strain_converged = 0.0;
+    m_eas->held = m_eas->held_converged = false;
     m_eas->at_commit = true;
     m_eas->reverted = false;
 }
@@ -2655,7 +2690,6 @@ void ASDShellQ4::AGQIinitialize()
 // - secant corrections, for the laws whose tangent is not that of their stress;
 // - the negative eigenvalues of the stiffness made positive where its step would raise the work
 //   (softening): this leads away from a uniform softening shell, which is not stable;
-// - the initial stiffness where there is none left (all points on a plateau);
 // - shorter steps where the work of the residual along the step changes sign and stays large.
 // A law can jump (ASDConcrete3D -crackPlanes, where the crack plane changes). Then there may be no
 // q that balances the shell, and q stays before the jump, without a look at the other side of it.
@@ -2675,8 +2709,10 @@ int ASDShellQ4::AGQIsolve()
         return 0;
 
     // In a slab the membrane forces are what the layers leave over, down to round-off. The terms
-    // are then those of the layers: 3 M / h, with h from the elastic stiffness of the section in x, and
-    // at most 4 times the smallest 3 / h of xx, yy, xy (a section with next to no bending stiffness in x)
+    // are then those of the layers: 3 M / h, with h from the initial stiffness of the section in x (in
+    // the PlateFiber sections that is the current one), and at most 4 times the smallest 3 / h of xx, yy,
+    // xy: a section can have next to no bending stiffness in x. With none at all the moments do not
+    // count, on purpose: a slab then iterates on round-off, which costs time and no accuracy
     const Matrix& C0 = m_sections[0]->getInitialTangent();
     double bending = C0(3, 3) != 0.0 ? 3.0 * std::sqrt(std::abs(C0(0, 0) / C0(3, 3)) / 12.0) : 0.0;
     double cap = bending;
@@ -2714,10 +2750,6 @@ int ASDShellQ4::AGQIsolve()
         if (!(w > 0.0)) {
             solveAbs4(K, R, d);
             w = dot4(R, d);
-        }
-        if (!(w > 0.0)) {
-            AGQIstiffness(K, true);
-            w = solve4(K, R, d) ? dot4(R, d) : 0.0;
             if (!(w > 0.0))
                 break;
         }
@@ -2769,6 +2801,60 @@ int ASDShellQ4::AGQIsolve()
     return result;
 }
 
+// Ladruno WP-1573: internal DOFs whose strains ran away go back to those of the last commit.
+// Where the bars are broken and the concrete is down to its residual strength, the shell has a constant
+// force and next to no stiffness. Then no q may balance it, and its strain grows by a constant factor in
+// every iteration (1.8 times in a wall: a strain of 1e4 after 25 of them); the global test sees nothing
+// move and would accept that. The step is not refused: most of these are trial states, and the next
+// iteration balances.
+// Far is 1000 times the reference, or 10 times with a residual above 1e-3 of its terms. The reference is
+// the largest membrane strain from the nodes now, or with q at the last commit, or 1e-3 (an initial strain
+// can crack a shell whose nodes do not move). The shell stays held until an update balances it: until then
+// calculateAll() takes its forces and its tangent with q fixed, and a commit tells it to zeroLoad().
+int ASDShellQ4::AGQIhold()
+{
+    auto& G = ASDShellQ4Globals::instance();
+    double q[4], own, nodes = 1.0e-3;
+    auto measure = [&]() {
+        own = m_eas->strain = 0.0;
+        for (int i = 0; i < 4; i++)
+            q[i] = m_eas->Q(i);
+        for (int g = 0; g < 4; g++) {
+            for (int i = 0; i < 3; i++) {
+                double e = dot4(G.BQm[g][i], q);
+                own = std::max(std::abs(e), own);   // in this order a NaN stays, and is held
+                nodes = std::max(nodes, std::abs(G.E0[g][i]));
+                m_eas->strain = std::max(m_eas->strain, std::abs(e + G.E0[g][i]));
+            }
+        }
+    };
+    measure();
+    if (m_eas->at_commit) {   // after a revert or a restore: the state is that of the commit
+        m_eas->strain_converged = m_eas->strain;
+        return 0;
+    }
+    double reference = std::max(nodes, m_eas->strain_converged);
+    bool far = !(own <= 10.0 * reference);
+    if (!far && !m_eas->held)
+        return 0;
+    double R[4], scale[2];
+    auto open = [&]() { return !(std::sqrt(dot4(R, R)) <= 1.0e-3 * scale[0]); };
+    AGQIresidual(R, scale);
+    m_eas->open = open();
+    if (!m_eas->open && own <= 1.0e3 * reference) {
+        m_eas->held = false;
+        return 0;
+    }
+    if (!far)
+        return 0;   // still out of balance: it stays held where the solver left it
+    m_eas->held = true;
+    m_eas->Q = m_eas->Q_converged;
+    measure();
+    int result = AGQItry(q, R, scale);
+    m_eas->open = open();
+    return result;
+}
+
 // Ladruno WP-1573: R at the current state of the sections, and the size of its terms: the same sum
 // with each term positive, for the membrane forces and for the largest moment in their place.
 // Without the forces of a Damping object: they are linear in the history of the stresses, with one
@@ -2814,15 +2900,15 @@ int ASDShellQ4::AGQItry(const double* q, double* R, double* scale)
     return result;
 }
 
-// Ladruno WP-1573: K = int(BQ^T D BQ) at the current state of the sections, or with their initial tangent
-void ASDShellQ4::AGQIstiffness(double K[4][4], bool initial)
+// Ladruno WP-1573: K = int(BQ^T D BQ) at the current state of the sections
+void ASDShellQ4::AGQIstiffness(double K[4][4])
 {
     auto& G = ASDShellQ4Globals::instance();
     for (int a = 0; a < 4; a++)
         for (int b = 0; b < 4; b++)
             K[a][b] = 0.0;
     for (int g = 0; g < 4; g++) {
-        const Matrix& D = initial ? m_sections[g]->getInitialTangent() : m_sections[g]->getSectionTangent();
+        const Matrix& D = m_sections[g]->getSectionTangent();
         double B[3][4];   // BQ in the axes of the section
         for (int i = 0; i < 3; i++)
             for (int k = 0; k < 4; k++)
