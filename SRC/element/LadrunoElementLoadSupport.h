@@ -43,6 +43,7 @@
 #include <string>
 
 class Domain;
+class Element;
 class ElementalLoad;
 class ID;
 
@@ -109,5 +110,10 @@ inline void ladrunoSpanOnMember(double &aOverL, double &bOverL)
 // applyLoad: false when the ends are off the member, reversed or not finite, so that the load must not go to the
 // element. If it carries anything, the Domain then fails the step and an error is printed.
 bool ladrunoLoadSpanApplies(ElementalLoad &theLoad, double aOverL, double bOverL, bool carries);
+
+// DDM sensitivity to a parameter of a load on an element that leaves the load out (#1674): warns once per element class
+// and load type, and again after a wipe.
+void ladrunoWarnLoadSensitivity(Element &theElement, ElementalLoad &theLoad);
+void ladrunoForgetLoadSensitivityWarnings();   // Domain::clearAll
 
 #endif

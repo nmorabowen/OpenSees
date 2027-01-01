@@ -2237,6 +2237,12 @@ DispBeamColumn2d::getMassSensitivity(int gradNumber)
 
 
 
+int
+DispBeamColumn2d::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)   // Ladruno #1674
+{
+  return loadSensitivity.set(theLoad, loadFactor, crdTransf->getInitialLength());
+}
+
 const Vector &
 DispBeamColumn2d::getResistingForceSensitivity(int gradNumber)
 {
@@ -2412,8 +2418,12 @@ DispBeamColumn2d::getResistingForceSensitivity(int gradNumber)
     P += crdTransf->getGlobalResistingForceShapeSensitivity(q, dp0dh, gradNumber);
   }
   
+  // Ladruno #1674: the element loads. They are 0 unless the parameter belongs to one of them.
+  for (int i = 0; i < 3; i++)
+    dqdh(i) += loadSensitivity.q0[i];
+
   // A^T (dqdh + k dAdh u)
-  P += crdTransf->getGlobalResistingForce(dqdh, dp0dh);
+  P += crdTransf->getGlobalResistingForce(dqdh, Vector(loadSensitivity.p0, 3));
   
   return P;
 }

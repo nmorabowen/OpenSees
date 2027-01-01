@@ -233,7 +233,7 @@ Beam2dPartialUniformLoad::activateParameter(int paramID)
 {
   parameterID = paramID;
 
-  return 0;
+  return this->ladrunoActivate(paramID);   // Ladruno #1674
 }
 
 const Vector&
@@ -241,7 +241,8 @@ Beam2dPartialUniformLoad::getSensitivityData(int gradNumber)
 {
   data.Zero();
 
-  switch(parameterID) {
+  // Ladruno #1674: one parameter may hold several quantities of the load
+  for (int id = 1; id <= 8; id++) if (this->ladrunoIsActive(id)) switch(id) {
   case 1:
     data(0) = 1.0;
     data(1) = 1.0;    

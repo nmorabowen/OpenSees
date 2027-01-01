@@ -74,7 +74,7 @@ class ConcentratedCurvatureBeamIntegration : public BeamIntegration
   double lpI;
   double lpJ;
 
-  int parameterID;
+  int parameterID = 0;   // Ladruno #1674: no constructor set it, and it chooses a term of every gradient
 };
 
 #endif
