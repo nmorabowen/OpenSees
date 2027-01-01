@@ -31,7 +31,7 @@
 #include <Parameter.h>
 #include <LadrunoElementLoadSupport.h>   // Ladruno #1650
 
-Vector Beam2dPartialUniformLoad::data(6);
+thread_local Vector Beam2dPartialUniformLoad::data(6);   // Ladruno #1672: read by elements on worker threads
 
 Beam2dPartialUniformLoad::Beam2dPartialUniformLoad(int tag, double wt, double wa,
 						   int theElementTag)

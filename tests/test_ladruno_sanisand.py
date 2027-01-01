@@ -226,6 +226,7 @@ import tempfile
 
 import pytest
 
+from _tcl_exe import tcl_exe
 from _testbed import ops
 
 
@@ -1129,7 +1130,10 @@ def _opensees_exe():
     classic-Tcl registration path (the fork's most common silent failure) and
     the only exact assertion on the echoed p_residual/p_min values.  Found by
     mutation testing during the pre-merge adversarial review.
+    LADRUNO_TCL_EXE comes first, as everywhere (#1653).
     """
+    if os.environ.get('LADRUNO_TCL_EXE'):
+        return tcl_exe()
     for root in (_DIST_BIN, os.path.join(_ROOT, "build", "Release")):
         for name in ('OpenSees.exe', 'OpenSees'):
             cand = os.path.join(root, name)

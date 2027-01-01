@@ -33,6 +33,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from _tcl_exe import tcl_exe
 from _testbed import ops
 from _testbed.rsa_tower import build_tower, spectrum
 
@@ -452,9 +453,9 @@ def test_d_inertia_only_needs_no_element_pass():
 
 
 def test_d_classic_tcl_parity(tmp_path):
-    exe = ROOT / 'dist' / 'bin' / 'OpenSees.exe'
-    if not exe.exists():
-        pytest.skip('dist/bin/OpenSees.exe not built')
+    exe = tcl_exe()
+    if exe is None:
+        pytest.skip('classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)')
     deck = ['model basic -ndm 2 -ndf 3',
             'node 1 0 0', 'fix 1 1 1 1', 'node 2 0 3', 'mass 2 2.0e4 0 0',
             'node 3 0 6', 'mass 3 1.0e4 0 0', 'node 4 4 0', 'fix 4 1 1 1',
@@ -478,7 +479,7 @@ def test_d_classic_tcl_parity(tmp_path):
             'puts $out [dict get $r linearCheckModes]', 'puts $out $bad', 'close $out']
     (tmp_path / 'deck.tcl').write_text('\n'.join(deck) + '\n')
     env = dict(os.environ, LADRUNO_OPENSEES_QUIET='1')
-    subprocess.run([str(exe), 'deck.tcl'], cwd=tmp_path, env=env, check=True,
+    subprocess.run([exe, 'deck.tcl'], cwd=tmp_path, env=env, check=True,
                    stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     lines = (tmp_path / 'res.txt').read_text().split('\n')
     ops.wipe()

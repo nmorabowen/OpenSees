@@ -55,7 +55,7 @@ def _env():
 
 
 def _serial_exe():
-    exe = os.environ.get("LADRUNO_SERIAL_EXE")
+    exe = os.environ.get("LADRUNO_SERIAL_EXE") or os.environ.get("LADRUNO_TCL_EXE")
     if exe:
         return exe if Path(exe).exists() else None
     name = "OpenSees.exe" if os.name == "nt" else "OpenSees"

@@ -349,7 +349,7 @@ ProfileSPDLinSOE::addA(const Matrix &m, const ID &id, double fact)
     // the compare below is idSize^2/2 in-cache subtractions against an
     // addA scatter that is already O(idSize^2), done for only
     // ASYM_CHECK_BUDGET assemblies out of every ASYM_RESAMPLE_PERIOD.
-    if (symGuard.latched == 0 && (asymBudget > 0 || symGuard.strict) &&
+    if (symGuard.latched == 0 && (asymBudget > 0 || symGuard.strict || Ladruno::unsymmetricTangentSeen()) &&   // Ladruno #1652
         idSize == m.noRows() && idSize == m.noCols()) {
 	if (symGuard.check(m, idSize, asymPass)) {
 	    opserr << "WARNING ProfileSPDLinSOE: an assembled element matrix is "

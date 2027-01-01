@@ -44,6 +44,8 @@
 #include <string.h>
 #include <Response.h>
 #include <FE_Datastore.h>
+#include <LadrunoAddedNodeMass.h>        // Ladruno #1648
+#include <LadrunoMassScalingEnergy.h>    // Ladruno #1648
 //#include <DamageModel.h>
 #include <ElementIter.h>
 #include <NodeIter.h>
@@ -1242,6 +1244,11 @@ RemoveRecorder::updateNodalMasses(int theEleTag, double theEleMass)
  // update the nodal masses and loads if requested
 	  if (theEleMass != 0) {
 
+		  // Ladruno #1648: this changes the bare masses, not those with the part that a lumped mass scaling added
+		  Ladruno::AddedNodeMass *const added = Ladruno::MassScalingEnergyRegistry::instance().nodalMass(theDomain);
+		  if (added != 0)
+			  added->hide();
+
 		  Element* theEle = theDomain->getElement(theEleTag);
 		  ID endNodes = theEle->getExternalNodes();
 	  	  for (int k = 0; k<theEle->getNumExternalNodes(); k++) {
@@ -1275,6 +1282,8 @@ RemoveRecorder::updateNodalMasses(int theEleTag, double theEleMass)
 				 }
 			  }	
 		  }
+		  if (added != 0)                       // Ladruno #1648
+			  added->show();
 	  }
 	  return 0;
 }

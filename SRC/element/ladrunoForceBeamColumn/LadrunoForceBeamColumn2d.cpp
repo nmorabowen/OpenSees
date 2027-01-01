@@ -68,6 +68,7 @@
 #include <LadrunoResponseTokens.h>
 #include <LadrunoHingeStatus.h>
 #include <ElementalLoad.h>
+#include <LadrunoThreads.h>
 #include <elementAPI.h>
 #include <UniaxialMaterial.h>
 #include <LadrunoCohesiveHinge.h>
@@ -2624,6 +2625,7 @@ LadrunoForceBeamColumn2d::computeSectionForces(Vector &sp, int isec)
       }
     }
     else {
+      LadrunoOutputGuard ladrunoOut;   // #1672: update() runs on worker threads
       opserr << "LadrunoForceBeamColumn2d::addLoad -- load type unknown for element with tag: "
              << this->getTag() << endln;
     }
