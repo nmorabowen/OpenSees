@@ -681,32 +681,12 @@ const Matrix&  ShellMITC4Thermal::getInitialStiff( )
   double By =  xl[1][0]-xl[1][1]+xl[1][2]-xl[1][3];
   double Cy = -xl[1][0]-xl[1][1]+xl[1][2]+xl[1][3];
 
-  double alph = atan(Ay/Ax);
-  double beta = 3.141592653589793/2-atan(Cx/Cy);
   Matrix Rot(2,2);
-  Rot.Zero();
-  Rot(0,0)=sin(beta);
-  Rot(0,1)=-sin(alph);
-  Rot(1,0)=-cos(beta);
-  Rot(1,1)=cos(alph);
   Matrix Bs(2,12);
-  
-  double r1 = 0;
-  double r2 = 0;
-  double r3 = 0;
 
   //gauss loop 
   for ( i = 0; i < ngauss; i++ ) {
     
-    r1 = Cx + sg[i]*Bx;
-    r3 = Cy + sg[i]*By;
-    r1 = r1*r1 + r3*r3;
-	r1 = sqrt (r1);
-	r2 = Ax + tg[i]*Bx;
-	r3 = Ay + tg[i]*By;
-	r2 = r2*r2 + r3*r3;
-	r2 = sqrt (r2);
-
     //get shape functions    
     shape2d( sg[i], tg[i], xl, shp, xsj ) ;
     //volume element to also be saved
@@ -719,10 +699,12 @@ const Matrix&  ShellMITC4Thermal::getInitialStiff( )
 	Ms(0,3)=1+tg[i];
 	Bsv = Ms*G;
 
-    for ( j = 0; j < 12; j++ ) {
-		Bsv(0,j)=Bsv(0,j)*r1/(8*xsj);
-		Bsv(1,j)=Bsv(1,j)*r2/(8*xsj);
-    }
+    // Ladruno #1620: Bsv holds twice the covariant shears along the natural axes at this
+    // point, whose directions are the columns of J: gamma = J^-T * (Bsv / 2)
+    Rot(0,0) =  (Cy + sg[i]*By)/(8*xsj);
+    Rot(0,1) = -(Ay + tg[i]*By)/(8*xsj);
+    Rot(1,0) = -(Cx + sg[i]*Bx)/(8*xsj);
+    Rot(1,1) =  (Ax + tg[i]*Bx)/(8*xsj);
     Bs=Rot*Bsv;
     
     // j-node loop to compute strain 
@@ -1427,31 +1409,11 @@ ShellMITC4Thermal::formResidAndTangent( int tang_flag )
   double By =  xl[1][0]-xl[1][1]+xl[1][2]-xl[1][3];
   double Cy = -xl[1][0]-xl[1][1]+xl[1][2]+xl[1][3];
 
-  double alph = atan(Ay/Ax);
-  double beta = 3.141592653589793/2-atan(Cx/Cy);
   Matrix Rot(2,2);
-  Rot.Zero();
-  Rot(0,0)=sin(beta);
-  Rot(0,1)=-sin(alph);
-  Rot(1,0)=-cos(beta);
-  Rot(1,1)=cos(alph);
   Matrix Bs(2,12);
-  
-  double r1 = 0;
-  double r2 = 0;
-  double r3 = 0;
 
   //gauss loop 
   for ( i = 0; i < ngauss; i++ ) {
-
-    r1 = Cx + sg[i]*Bx;
-    r3 = Cy + sg[i]*By;
-    r1 = r1*r1 + r3*r3;
-	r1 = sqrt (r1);
-	r2 = Ax + tg[i]*Bx;
-	r3 = Ay + tg[i]*By;
-	r2 = r2*r2 + r3*r3;
-	r2 = sqrt (r2);
 
     //get shape functions    
     shape2d( sg[i], tg[i], xl, shp, xsj ) ;
@@ -1465,10 +1427,12 @@ ShellMITC4Thermal::formResidAndTangent( int tang_flag )
 	Ms(0,3)=1+tg[i];
 	Bsv = Ms*G;
 
-    for ( j = 0; j < 12; j++ ) {
-		Bsv(0,j)=Bsv(0,j)*r1/(8*xsj);
-		Bsv(1,j)=Bsv(1,j)*r2/(8*xsj);
-    }
+    // Ladruno #1620: Bsv holds twice the covariant shears along the natural axes at this
+    // point, whose directions are the columns of J: gamma = J^-T * (Bsv / 2)
+    Rot(0,0) =  (Cy + sg[i]*By)/(8*xsj);
+    Rot(0,1) = -(Ay + tg[i]*By)/(8*xsj);
+    Rot(1,0) = -(Cx + sg[i]*Bx)/(8*xsj);
+    Rot(1,1) =  (Ax + tg[i]*Bx)/(8*xsj);
     Bs=Rot*Bsv;
 
     //zero the strains
