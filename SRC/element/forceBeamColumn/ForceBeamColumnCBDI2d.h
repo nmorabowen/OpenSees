@@ -127,6 +127,7 @@ class ForceBeamColumnCBDI2d: public Element
   int setParameter(const char **argv, int argc, Parameter &param);
   int updateParameter(int parameterID, Information &info);
   int activateParameter(int parameterID);
+  int ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor);   // Ladruno #1695
   const Vector &getResistingForceSensitivity(int gradNumber);
   const Matrix &getKiSensitivity(int gradNumber);
   const Matrix &getMassSensitivity(int gradNumber);
@@ -203,6 +204,7 @@ class ForceBeamColumnCBDI2d: public Element
   int sizeEleLoads;
   ElementalLoad **eleLoads;
   double *eleLoadFactors;
+  bool restoredWithLoad = false;   // Ladruno #1695: recvSelf() got a state under element loads
 
   Matrix *Ki;
   
