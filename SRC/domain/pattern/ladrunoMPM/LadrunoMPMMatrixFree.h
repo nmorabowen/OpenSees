@@ -91,8 +91,9 @@ struct MFConfig {
   // WP-1483: node blocks around a coarse correction (LadrunoMPMCoarseGrid.h); needs the tangent product
   bool   twoLevel        = false;
   bool   coarseIncrements = true;  // the displacement increments of the last accepted steps join the coarse space
-  // Krylov iterations one linear solve may spend on node blocks before the step turns to the coarse grid. At
-  // about 80 they have cost what a coarse matrix does (65,000 to 131,000 particles), so an easy step pays nothing.
+  // Krylov iterations one linear solve may spend on node blocks before the step turns to the coarse grid (0 = at
+  // once). From the timings of #1625: 0 is faster where node blocks need many iterations, and up to half slower
+  // where they need few (short dynamic steps, small settlements). No other value, and no split by mode, was safe.
   int    coarseAfter     = 80;
   double coarseDamping   = 1.5;   // over rho(D^-1 K); a sweep amplifies from 2 on, which only the tests want
   bool   checkCoarse     = false; // diagnostic: compare the coarse matrix with P^T (K (P x)), column by column
@@ -1928,11 +1929,12 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           stats.krylovIters++;
           // Safeguard: a sound cycle leaves less of V[j] than there was, but for a few early ones. One that keeps
           // amplifying (31 to 58 % of the iterations with too large a damping, at most 4 % otherwise) is dropped.
-          // An aged one sooner: on a sliding slope it can amplify from the first cycle on.
+          // An aged one sooner: on a sliding slope it can amplify from the first cycle on. Not counted is the first
+          // direction after a GMRES restart (#1625): a sound cycle amplifies most of those, and no later one.
           if (cycled) {
             double left = 0.0;
             for (int dof = 0; dof < nDof; dof++) left += (V[j][dof] - w[dof]) * (V[j][dof] - w[dof]);
-            if (left > 1.0 && ++nAmplify == (coarseAge > 0 ? 2 : 10)) {
+            if (left > 1.0 && (rst == 0 || j > 0) && ++nAmplify == (coarseAge > 0 ? 2 : 10)) {
               nAmplify = 0;
               if (coarseAge > 0) holdReuse();
               dropCoarse();

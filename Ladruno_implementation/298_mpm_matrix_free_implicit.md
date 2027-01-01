@@ -86,11 +86,11 @@ Node blocks reach one node per iteration, so the iteration count grows with the 
   - *It is still cheap:* what later solves need beyond the measure adds up (a solve that needs fewer earns no credit), and at 8 extra iterations the next iterate builds anew. A build costs about 7 to 12 iterations, the damping estimate included (7 to 8 at 65,000 particles, 9 to 12 at 522,000), so eight is about right for the smaller models and mildly cautious for the larger ones.
   - *Reuse has not just failed:* an aged build is given up in the middle of a solve after 2 amplifying cycles, or 16 iterations over the measure. It has then saved nothing, because the solve goes on with a new build, so the next 4 iterates make their own; after the second such loss in the step 8, then 16.
 
-  In a linear solve longer than the restart length (`-krylov`, default 40) the first direction after a restart usually counts as an amplifying cycle, so an aged build is given up there early. That costs builds, not accuracy.
+  In a linear solve longer than the restart length (`-krylov`, default 40) the first direction after a restart does not count as an amplifying cycle (#1625). With friction a sound build amplified 279 of 488 of those and none of the 14,719 later ones, so the count had given up sound builds: on a small slope at `-krylov 6` it made 15 where 11 are enough, and at `-krylov 3` it sent 48 solves back to node blocks.
 
   The rule counts iterations, never seconds, so a run is repeatable; no build outlives its step, so a restart needs nothing more in the pack, and a change of `mpm tangent` between two steps cannot leave a matrix of the other tangent behind.
-- **Safeguard.** A cycle that leaves more of the residual than there was ($\lVert v-KMv\rVert>\lVert v\rVert$) amplifies. After ten of those in one linear solve the matrix is built again, without folding if it was folded; an aged one is renewed after two. The count is per solve: a folded matrix that amplifies fewer than ten times in the solve it was built in stays. If the unfolded one amplifies too, the linear solve goes on with node blocks and is counted in `mfCoarseFallbacks`. On the slopes and footings at most 4 % of the cycles amplify with a sound damping, and 31 to 58 % with one forced too high.
-- **When it starts (`-coarseAfter n`, default 80).** A step begins on node blocks. When one linear solve has spent `n` iterations, the step turns to the coarse grid and stays on it for its remaining Newton iterations; the next step begins on node blocks again. At about 80 iterations node blocks had cost what forming and factoring the coarse matrix did before WP-1500, so a step that is easy without it pays nothing, bit for bit. The rule counts iterations and not seconds because the run must be repeatable. `-coarseAfter 0` uses the coarse grid from the first iteration.
+- **Safeguard.** A cycle that leaves more of the residual than there was ($\lVert v-KMv\rVert>\lVert v\rVert$) amplifies. After ten of those in one linear solve the matrix is built again, without folding if it was folded; an aged one is renewed after two. The first cycle after a GMRES restart is left out. The count is per solve: a folded matrix that amplifies fewer than ten times in the solve it was built in stays. If the unfolded one amplifies too, the linear solve goes on with node blocks and is counted in `mfCoarseFallbacks`. On the slopes and footings at most 4 % of the cycles amplify with a sound damping, and 31 to 58 % with one forced too high.
+- **When it starts (`-coarseAfter n`, default 80).** A step begins on node blocks. When one linear solve has spent `n` iterations, the step turns to the coarse grid and stays on it for its remaining Newton iterations; the next step begins on node blocks again. A step that is easy without the coarse grid pays nothing, bit for bit. The value was set before WP-1500 and confirmed by the timings of #1625 (below): `0` is faster on many models, but not safe on all. The rule counts iterations and not seconds because the run must be repeatable. `-coarseAfter 0` uses the coarse grid from the first iteration.
 - **Fallback.** A coarse matrix that cannot be factored, or fails the test, also without folding, leaves that linear solve on node blocks, counted in `mfCoarseFallbacks`. A finite-difference solve (`mfFdFallbacks`) always uses node blocks. In a step that has turned to the coarse grid it is not the last word: if the finite-difference iteration also leaves more than 0.35 of the residual, the tangent was not what made Newton slow, and the next iteration goes back to it.
 - **Refused, not ignored:** `-jvp fd` with it, a material without a tangent, `solver direct`, its options without it. Two-phase models are refused by the matrix-free mode itself.
 - **State.** `mpm reset` forgets the increments; a restart pack carries them (`tests/mpm_interface.md` §6.9). A failed or cut step leaves none.
@@ -100,21 +100,18 @@ Measured on a 12-core desktop CPU, 12 threads, `-tol 1e-5`, `-krylov 200` (the d
 | Case (particles) | Node blocks | `twoLevel` | Before WP-1500 | `-coarseAfter 0` |
 |---|---:|---:|---:|---:|
 | Slope (65,280) | 57.8 s | **17.6 s** (3.3×) | 20.9 s | 12.9 s |
-| Slope (130,560) | 130.9 s | **39.8 s** (3.3×) | 52.8 s | |
-| Slope, 40 m wide (522,240) | 548.6 s | **174.9 s** (3.1×) | 348.1 s | 129.9 s ¹ |
-| Slope, half the cell size (523,264) | 1866.3 s | **230.1 s** (8.1×) | 380.2 s | 179.4 s ¹ |
+| Slope (130,560) | 130.9 s | **39.8 s** (3.3×) | 52.8 s | 29.0 s ¹ |
+| Slope, 40 m wide (522,240) | 548.6 s | **174.9 s** (3.1×) | 348.1 s | 130.4 s ¹ |
+| Slope, half the cell size (523,264) | 1866.3 s | **230.1 s** (8.1×) | 380.2 s | 180.0 s ¹ |
 | Settlement (131,072) | 11.4 s | **11.2 s** | 11.2 s | 10.2 s |
 | Shaken slope (65,280), load ramp | 80.6 s | **17.8 s** (4.5×) | 20.4 s | 14.3 s |
 | Same, 8 steps of 0.02 s | 15.0 s | **14.6 s** | 14.6 s | 14.8 s |
 | Same, 8 steps of 0.05 s | 75.7 s | **54.1 s** (1.4×) | 57.2 s | 45.9 s |
-| Shaken slope (130,560), 8 steps of 0.02 s | | **32.8 s** | 32.6 s | |
-| Same, 8 steps of 0.05 s | | **101.8 s** | 125.2 s | 107.0 s ¹ |
+| Shaken slope (130,560), 8 steps of 0.02 s | | **32.8 s** | 32.6 s | 32.9 s ¹ |
+| Same, 8 steps of 0.05 s | | **101.8 s** | 125.2 s | 107.5 s ¹ |
 | Shaken slope with friction (65,280), 11 strengths | 2044 s | 1435 s | **1093 s** | |
 
-¹ From the series of #1625: the merged code (5d3829d6d), 12 threads, `-krylov 200`, one run each, both settings in the same
-series. In s, `-coarseAfter 80` → 0: slope of 522,240 particles 175.7 → 129.9; of 523,264, 232.3 → 179.4; shaken slope of
-65,280 at 0.02 s 14.7 → 15.2, at 0.05 s 54.2 → 45.7; of 130,560 at 0.05 s 102.4 → 107.0. The table keeps the earlier runs of
-the two cases of 65,280 (14.8 and 45.9 s).
+¹ From the series of #1625, below, which ran both settings again with the restart fix. The other cells keep the earlier runs.
 
 - **With friction WP-1500 is slower over the whole set, because of one step.** The slope of the last row is non-associated Drucker-Prager soil (30°, no dilation) with cohesions of 10 to 20 kPa, the same load ramp and 8 steps of 0.1 s. At 10 kPa Newton does not converge in one of the hardest steps; after 60 iterations, 19 of them by finite differences, the step is cut in half, and the run takes 672.8 s against 245.0 s. The other ten strengths take 762 s against 848 s. Single strengths go either way, from 35 % faster (13) to 12 % slower (19), because Newton takes another path through the hard steps. The cut is not proper to WP-1500: at 9.8 kPa both codes lose the same step, and node blocks lose one at 10 and one at 11, to judge by the times. Without a cut the coarse grid needs about as many iterations as before and a quarter fewer builds.
 - **With friction, over more strengths.** On a larger set WP-1500 neither loses more steps nor gains much, although its total is 7 % higher: the same shaken slope as a slice one cell wide (8,160 particles, one thread a run), 111 strengths from 9.0 to 20.0 kPa in steps of 0.1. A step was cut in 12 runs with the option off, in 9 before WP-1500 and in 7 with it (6 strengths in common; sign test p = 0.62). All runs together took 8,389, 6,640 and 7,112 s; the 101 strengths where neither of the last two cut a step took 5,026 s before and 4,665 s with it, the other ten 1,614 and 2,447 s. The median ratio of the times is 0.99, the mean 1.01 (95 % interval 0.95 to 1.06).
@@ -122,10 +119,40 @@ the two cases of 65,280 (14.8 and 45.9 s).
 - **Krylov iterations per Newton iteration** on the slope fall from 93–260 to 21–46 (on the finer slope from 205–760 to 23–48), and to 5–13 a step with `-coarseAfter 0` (32,640 and 130,560 particles, 25 to 135 % of the load, the merged code 5d3829d6d), and do not grow from 65,000 to 522,000 particles of the same size. Newton counts differ by at most one a step from node blocks on the four slopes, and from the code before WP-1500 in the shaken steps too.
 - **In dynamic steps** the coarse grid has less to do, because the mass already ties the long modes down. At dt 0.02 no solve reaches 80 iterations, so nothing changes; at 0.05 some do.
 - **On a sliding slope** Newton's path is sensitive to small differences, and single steps can take several times the usual with or without the option. Over 57 strengths of an 8,128-particle J2 slope, four load steps each, the runs with folding and reuse need 4 % fewer Newton iterations in all than before WP-1500 (1,723 against 1,794) and half the builds (699 against 1,354), but in the last step, where the slope slides, single runs differ by −12 to +4 (by −12 to +5 with `-coarseAfter 0`). No step was cut and no solve fell back to node blocks, before or after.
-- **With much loose material the coarse grid does not help.** A slope of 65,000 particles with loose clumps and blocks at rest on it took 155 s on node blocks; with the coarse grid, five of six steps took about 135 s and the run was not finished after 240 s, before and after WP-1500 alike. (Measured during its review with a development build and the tangent that is now `reduced`; not repeated since.)
+- **With much loose material the coarse grid does not help.** A slope of 65,000 particles with loose clumps and blocks at rest on it took 155 s on node blocks; with the coarse grid, five of six steps took about 135 s and the run was not finished after 240 s, before and after WP-1500 alike. (Measured during its review with a development build and the tangent that is now `reduced`.) In #1625 a dynamic slope of this kind did not finish in 400 s with `-coarseAfter` 80 or 0: one and two steps were done. A static slope with fewer loose pieces had no such trouble (table below).
 - **Where the time goes** (40 m wide slope, 522,240 particles): products 84.4 s, residuals 30.7 s, the coarse part 34.3 s in 15 builds. Before WP-1500 the coarse part was 211.0 s in 30 builds; over the first three load steps 81 % of it was the factorization (measured with the tangent that is now `reduced`).
 - **The settlement** never spends 80 iterations in one solve, so it never builds the coarse matrix. From the first iteration on, the coarse grid now makes it faster, 10.2 s against 11.2 s.
-- **The default of 80 is from before WP-1500,** when a build cost more. With `-coarseAfter 0` the static slopes of the table that were run take 23 to 27 % less, and the settlement 9 % less. The steps of the shaken slopes go from 16 % less to 5 % more: the later series (¹) has 3 % more for 65,280 particles at 0.02 s and 5 % more for 130,560 at 0.05 s. Three strengths with friction (12, 16 and 20 kPa) take less too: 93, 52 and 41 s against 108, 63 and 51 s. The 111 strengths of the one-cell slice take 4,441 s with it (7 runs with a cut step) against 7,112 s at the default, and took 6,238 s (11 runs) before WP-1500. It has not been changed, because the cases do not cover small models or loose material.
+- **Why the default is still 80 (#1625).** The rule was written before the runs: another default may make no case more than 5 % slower. None passed. Time against 80, `-krylov` 200 / 40, 12 threads (4 for the two small settlements), on a machine with at most 0.3 cores of other load, medians of three runs for pairs closer than 10 % and single runs otherwise (ten for the small settlements):
+
+  | Case (particles) | 80 | 0 | 10 | 20 | 40 |
+  |---|---:|---:|---:|---:|---:|
+  | Slope (65,280) | 17.5 s | 0.74 / 0.76 | 0.79 / 0.83 | 0.84 / 0.88 | 0.91 / 0.92 |
+  | Slope (130,560) | 39.5 s | 0.73 / 0.75 | 0.81 / 0.82 | 0.85 / 0.87 | 0.92 / 0.91 |
+  | Slope, 40 m wide (522,240) | 175.3 s | 0.74 / 0.75 | | 0.86 / 0.87 | |
+  | Slope, half the cell size (523,264) | 230.7 s | 0.78 / 0.80 | | 0.87 / 0.90 | |
+  | Slope, ten load steps of 1 % (65,280) | 21.4 s | 0.86 / 0.77 | | | |
+  | Slope, `bspline2` (65,280) | 28.9 s | 0.67 / 0.69 | | | |
+  | Slope with friction (65,280) | 6.9 s | 0.61 / 0.63 | | | |
+  | Slope with loose pieces | 14.9 s | 0.79 / 0.80 | | | |
+  | Settlement (131,072) | 11.2 s | 0.91 / 0.89 | 0.96 / 0.96 | 0.94 / 0.93 | **1.08 / 1.08** |
+  | Settlement, elastic soil (131,072) | 8.0 s | 0.59 / 0.59 | | | |
+  | Settlement (16,384) | 0.88 s | **1.11 / 1.11** | | | |
+  | Settlement (2,048) | 0.07 s | **1.46 / 1.47** | | | |
+  | Shaken slope (65,280), 0.01 s | 9.3 s | **1.20 / 1.18** | **1.25 / 1.19** | **1.22 / 1.20** | 1.01 / 1.00 |
+  | Same, 0.02 s | 14.4 s | 1.02 / 1.01 | 1.04 / 1.01 | **1.07 / 1.05** | **1.06** / 1.03 |
+  | Same, 0.03 s | 20.9 s | 0.88 | | | |
+  | Same, 0.05 s | 53.5 s | 0.85 / 1.03 | 0.89 / 1.03 | 0.86 / **1.26** | 0.76 / 0.95 |
+  | Shaken slope (130,560), 0.01 s | 19.9 s | **1.24** | | | |
+  | Same, 0.02 s | 32.6 s | 1.01 | | | |
+  | Same, 0.05 s | 101.9 s | **1.06** | | | |
+  | Shaken slope with friction (65,280), 12 + 16 + 20 kPa | 203.9 s | 0.87 | | | |
+
+  - *Middle values* lose twice: the step pays for the iterations on node blocks and for a build made in the middle of a solve, which has no measure and is not reused. A start by counts, when node blocks have cost what a build costs (33 to 44 products, so after 18 iterations for the shaken slope and 34 for the settlement), took 25 % more in the steps of 0.01 s.
+  - *By mode,* 0 in `quasiStatic` and 80 in `implicit`, was the last candidate. It passed every large static case and failed on small settlements: 39 to 47 % slower at 2,048 particles, 14 to 16 % at 6,912 and 11 % at 16,384, far outside the scatter of the repeats (7 % at most while the load was steady).
+  - *What decides* is how many iterations node blocks need, not the mode or the size. Where a step never leaves node blocks, 0 lost with up to about 20 iterations per Newton iteration (11, 14 and 19 in the small settlements, 14 in the steps of 0.01 s), came out even near 28 and won at 29 to 34 in the large settlements.
+  - *In shaking* that number grows with the step. The time a P-wave needs to cross a cell is $h/c_p$ with $c_p=\sqrt{(K+4G/3)/\rho}$; here 246 m/s, cells of 0.625 m and 2.5 ms. Steps of 0.01, 0.02, 0.03 and 0.05 s are 3.9, 7.9, 11.8 and 19.7 of those: 0 cost about a fifth at 4, nothing at 8, and from 12 on it ranged from 15 % less to 6 % more.
+  - *The weight stage of a shaken model* also runs in `mode implicit`. Over four load steps 0 took 19 % less with steps of 0.25 s and 9 % less with 1 s, both with mass damping, and 19 % less with 0.5 s without it (65,280 particles). With steps of 5 s the last one is cut twice and sets the time, 440 s either way. The option may be set again between two `mpm analyze` calls: weight at 0 and eight steps of 0.01 s at 80 took 14.4 + 9.5 s, against 17.7 + 9.3 s at 80 and 14.3 + 11.2 s at 0. A small model gains nothing: 40 damped steps of 0.1 s on a slope of 2,816 particles took 13 % longer with 0 (4 threads).
+  - *The mass cut-off.* The shaken decks use `mpm massCutoff 1e-6`, the default is 5e-2. At 0.02 s it changes neither the time (14.2 against 14.4 s) nor the mean displacement by more than 0.02 %. At 0.05 s, where the slope slides, the default takes 70.9 against 53.5 s (51.2 against 45.2 s with `-coarseAfter 0`), because Newton needs more iterations, and the mean displacement differs by 0.2 %.
 - **Mode A**, with the tangent of #1454, takes 55.6 s for the 65,280-particle slope and 160.8 s for the one of 130,560.
 - **With `mpm opening closed`** the Newton counts are not within one a step. Over four decks of 60 steps, 26 of the 240 steps differ from node blocks by more than one, 4 of them by 3 or more, the largest by 5 (with F-bar, `mpm tangent reduced`). Before WP-1500, `-precond diag` against `block` left the band in 5 steps and reached 3 in one. The larger scatter therefore comes from the coarse grid (`tests/test_ladruno_mpm_coarse_integration.py`, a strict expected failure).
 - **Decks pushed far into yielding** leave the band without that law too: 47 of 832 small J2 and Drucker-Prager steps with the coarse grid, 30 with `-precond diag`.
