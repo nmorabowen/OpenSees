@@ -1,6 +1,6 @@
 ---
 wp: WP-1690
-pr: "TBD"
+pr: "#1739"
 title: "constraints Transformation: wrong and random matrices where the constrained nodes of an element have different numbers of DOFs"
 date: 2027-01-01
 status: "fixed-by WP-1690"
