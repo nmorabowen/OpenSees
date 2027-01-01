@@ -10,8 +10,8 @@ record carries `ladrunoBuild`.
 
 - **Route E (mode A):** a monolithic u-p step. Each two-phase `LadrunoMPMPoint` assembles
   LadrunoUP's blocks (Q, H, S, H̃, f_seep) at its own weights under Newmark.
-- **Route S (mode F):** the explicit skeleton is USL for two-phase particles, and the pressure is
-  implicit: [S* + Δt H + Δt² QᵀM⁻¹Q] p by Jacobi-PCG, then the correction. The run-time limit is
+- **Route S (mode F):** the explicit skeleton is USL for two-phase particles (since 2027-01-01 for every
+  particle of a model with a two-phase body, WP-1733), and the pressure is implicit: [S* + Δt H + Δt² QᵀM⁻¹Q] p by Jacobi-PCG, then the correction. The run-time limit is
   s·Δt_d with s ≤ 0.5 (≤ 0.7 warned).
 - **Shared:**
   - The particle pressure carrier P5a: FLIP on a consistent L2 projection, probe-guarded.

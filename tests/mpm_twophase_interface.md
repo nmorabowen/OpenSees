@@ -644,7 +644,7 @@ changes: the skeleton strain's velocity, the u-activity rule, and the run-time l
 `pfix` or a traction. A route-S step is a *two-phase step* when the model has at least one two-phase
 body. The two changes below marked "two-phase step" apply only then; a route-S step without a
 two-phase body (a plate or a traction on single-phase particles) keeps the u cutoff `massCutoff`
-and MUSL's v** for every particle.
+and MUSL's v** for every particle. In a two-phase step every particle takes v₁ (amended 2027-01-01, #1733).
 
 **1. The u-activity rule (two-phase step; replaces §7a Q4 "inactive node" and the 3d3699a50 rule
 "keep the correction on light u components").**
@@ -673,6 +673,7 @@ particles; ruling 9064acca3 (2) is amended accordingly).**
   at ε_n + Δε, as before.
 - A single-phase particle in a two-phase step keeps MUSL: L from the conditioned second projection
   v** of the updated particle momentum, with the same u-activity rule (a dropped node gives 0).
+  *Replaced on 2027-01-01 (#1733): it takes v₁ like the two-phase ones, see the amendment at the end of §7c.*
 - G2P of p (P5a) is unchanged.
 
 **3. The run-time limit (every route-S step; owner's decision, T7 "allow measuring it").**
@@ -747,7 +748,7 @@ applies to two-phase steps and also to a route-S step without a two-phase body, 
    (per component, Σ W m_p over the kept entries; *amended (review of record): Σ S′_c m_p for a
    plate axis's normal component*), momentum and forces; the predictor; M⁻¹; Q's u rows
    (∂_i S′_{i,a} renormalised); the correction; MUSL G2P; and L (v₁ for two-phase particles,
-   v** for the rest).
+   v** for the rest; *since 2027-01-01 v₁ for every particle of a two-phase step, #1733*).
 
 **Consequence for T0 (iii).** From step 3 the ghost row j = −1 (m_a ≈ 1e-8 m_p) is dropped, and each
 particle that touched it is renormalised over its remaining nodes. Steps 1–2 change only by the
@@ -756,6 +757,23 @@ round-off of σ = 1.
 **T13 (new gate, pre-registered by the orchestrator): translation patch.** A free two-phase block in
 rigid translation keeps v, σ′ and p to rel 1e-10 for 200 steps. It runs on both routes, gimp and
 bspline2, with and without a `plate` face.
+
+### 7c (2), amended on 2027-01-01 (#1733): one velocity for the strain of every particle
+
+This replaces "A single-phase particle in a two-phase step keeps MUSL" in 7c (2). Derivation and numbers:
+`Ladruno_implementation/1733_mpm_dry_on_saturated.md`. The step as a matrix: `tests/mpm_mixed_step_reference.py`.
+
+- **The rule.** In a two-phase step **every** particle takes L from v₁, the dry ones too, near the water or far from it. In a route-S step
+  without a two-phase body, and in `advance`, every particle takes v\*\*. No step has both.
+- **Why.** v₁ = v\*\* − Δt R F, with F the inner force at the nodes and R = M⁻¹ − M⁻¹ M_c M⁻¹ ⪰ 0. The extra strain of v₁ does the work −Δt² Fᵀ R F if all
+  particles have it, which is never positive. If only the two-phase ones have it, the cross term −Δt² F_wᵀ R F_d remains. It can be positive and
+  is of the same order in Δt, so such a step grows at every Δt. v\*\* for all is no way out: the fluid balance keeps v₁ (the Mandel case above).
+- **Not only near the water.** v₁ only for dry particles that share a node with a two-phase one moves the cross term to the next dry ones.
+- **The bound (#1127).** With v₁ for all, elastic particles that stay in place, a symmetric D, any basis, any mix, any K_f, k and stabilisation, held faces, a plate and a FLIP
+  share from 0 to 1, no motion grows for Δt ≤ Δt_d/√2 = 0.7071 Δt_d. The cap s ≤ 0.7 is below it. T7's column failed between 0.7 and 0.8 (gimp) and between 0.8 and 0.9 (bspline2), which agrees. T7 stays a recorded miss.
+- **Unchanged:** models of one kind, to the last bit; the limit s · Δt_d, which held for every body before; the restart pack; every other part of the step.
+- **Gate.** `tests/test_ladruno_mpm_dry_on_saturated.py`: one step against the matrix (stress to 1e-8, velocity to 1e-12), no growth in blocks and in the column of the
+  issue, its settlement to 5 % of the value by hand, and the recorded numbers of models of one kind.
 
 ## 8. Proposed amendments and objections (none applied)
 

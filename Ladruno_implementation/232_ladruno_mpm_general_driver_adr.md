@@ -996,7 +996,8 @@ Slice column: **S1** = slice 1; **P*n*** = phase *n* of §9.
 >     assembles LadrunoUP's blocks through `LadrunoUPKernel.h`, under Newmark only. T1 shows
 >     identity with LadrunoUP Q4/H8 when particles sit at the Gauss points (≤ 1.1e-15).
 >   - **Route S (mode F).** IMEX: an explicit skeleton, with the strain from the grid velocity v₁
->     for two-phase particles (USL; the owner's consistency fix), and an implicit pressure
+>     for two-phase particles (USL; the owner's consistency fix; since 2027-01-01 for every particle of
+>     a model with a two-phase body, `1733_mpm_dry_on_saturated.md`), and an implicit pressure
 >     [S* + Δt H + Δt² QᵀM⁻¹Q] p by Jacobi-PCG.
 >     - u weights are renormalised over the u-active nodes; light nodes below
 >       max(massCutoff, pressureCutoff) are dropped.
@@ -1048,7 +1049,7 @@ Slice column: **S1** = slice 1; **P*n*** = phase *n* of §9.
 >   - #1124: no fix-2 term in route S, refused (A7).
 >   - #1125: no drainage switch at particles; R row 5 not run.
 >   - #1126: a pressure-shape transient at the start of a mode-A translation.
->   - #1127: the USL limit as a bound.
+>   - #1127: the USL limit as a bound (0.7071 of the drained pencil for elastic soil, `1733_mpm_dry_on_saturated.md`).
 >   - Porosity is constant; serial only.
 
 **Mutation gate (ADR-87 D2)**, through the fork's existing mechanism: a new family `MPM` in the

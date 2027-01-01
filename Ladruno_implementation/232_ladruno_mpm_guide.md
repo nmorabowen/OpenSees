@@ -1060,8 +1060,17 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
     ndf = ndm + 1 in a two-phase epoch. **Newmark only**: HHT and GeneralizedAlpha are refused, as
     are `quasiStatic` (no S or Qᵀ terms, so it cannot consolidate) and symmetric-storage systems.
   - **Route S, mode F (`mpm mode explicit`):** an explicit skeleton with an implicit pressure solve
-    (Jacobi-PCG) and a velocity correction. Two-phase particles take the skeleton strain from the
+    (Jacobi-PCG) and a velocity correction. Every particle takes its strain from the
     corrected grid velocity v₁ (USL, §7c). Particles carry p only.
+- **Dry and saturated soil in one explicit run** (a slope or an embankment with a water table: one body above it, one below).
+  - **Run such models again if they were made before 2027-01-01 (#1733).** The dry particles had another velocity rule than the saturated
+    ones, and that fed energy in at every step size: velocities that grow without a message, or a surface that heaves. 3 m of dry soil on 3 m of saturated
+    soil went from 0.31 to 11.6 m/s in 4 s; now it goes from 0.25 to 0.19 m/s and settles by 4.0 mm, as by hand. Dry on wet was the worst, and some
+    columns with the saturated body on top grew too. Strong damping hid it: with `mpm damping local 0.05` the velocity fell, more slowly than it should.
+  - Not touched: runs in which every body is two-phase or none is, and mode A (`mpm mode implicit`).
+  - The two bodies meet in the grid that they share, without slip: `mpm contact` is refused here.
+  - The step limit is the same for all bodies (below). A dry body in such a run has a little damping of its own, more on coarse grids and for short waves: 0.6 % of critical in the first mode
+    of a layer 4 cells high, 0.03 % with 10 cells, at 0.5 of the pencil with `gimp`. A smaller step gives less.
 - **Conditions.**
   - `mpm pfix <face> <p0>`: a drained face. On B-spline faces only p0 = 0 is accepted.
   - `mpm plate <face> <F>`: a rigid, frictionless plate, one normal unknown. F is the total force,
@@ -1112,7 +1121,7 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
   - **A7:** route S refuses fix 2's term. An impervious B-spline face under a normal fluid drive,
     such as gravity over a fixed base, needs mode A, gimp / linear, or a drained face.
   - **T7 is a recorded miss:** with the USL skeleton, route S is stable only to 0.7× (gimp) / 0.8×
-    (bspline2) the drained pencil, hence the cap above.
+    (bspline2) the drained pencil, hence the cap above. For elastic soil 0.7071× is a proven bound (§7c, #1733).
   - **No drainage switch:** a face is drained or impervious for the whole epoch.
   - Porosity is constant (no J-update).
 - **The particle-pressure motion residual.** Particles carry p with FLIP increments on a consistent
