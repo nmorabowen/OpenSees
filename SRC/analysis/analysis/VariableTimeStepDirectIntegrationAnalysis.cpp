@@ -104,7 +104,8 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
     // if a failure - we stop the analysis & resize time step if failure
     //
 
-    if (theIntegratr->newStep(currentDt) < 0) {
+    // Ladruno #1673: a step that is zero, negative or NaN never reaches the end; some integrators accept it
+    if (!(currentDt > 0.0) || theIntegratr->newStep(currentDt) < 0) {
       result = -2;
     }
 
@@ -120,7 +121,8 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
 
     TransientIntegrator* theIntegrator = this->getIntegrator();
 
-    if (theIntegrator->shouldComputeAtEachStep()) {
+    // Ladruno #1673: not after a failed step; the result was overwritten and the failed step was committed
+    if (result >= 0 && theIntegrator->shouldComputeAtEachStep()) {
 	
       result = theIntegrator->computeSensitivities();
       if (result < 0) {
@@ -146,6 +148,7 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
     // if the time step was successful increment delta T for the analysis
     // otherwise revert the Domain to last committed state & see if can go on
 
+    const bool stepFailed = result < 0;   // Ladruno #1673
     if (result >= 0) 
       currentTimeIncr += currentDt;
     else {
@@ -158,7 +161,9 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
 
       // if last dT was <= min specified the analysis FAILS - return FAILURE
       // Ladruno #1650: a load that cannot be applied stops it too, a shorter step does not repair the load
-      if (currentDt <= dtMin || loadMissing) {
+      // Ladruno #1673: with dtMin at or near 0 it ends when the step is below the round-off of the time asked for:
+      // such steps never add up to it
+      if (!(currentDt > dtMin) || !(totalTimeIncr + currentDt > totalTimeIncr) || loadMissing) {
 	opserr << "VariableTimeStepDirectIntegrationAnalysis::analyze() - ";
 	opserr << " failed at time " << theDom->getCurrentTime() << endln;
 	return result;
@@ -170,7 +175,16 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
     }
 
     // now we determine a new delta T for next loop
-    currentDt = this->determineDt(currentDt, dtMin, dtMax, Jd, theTest);
+    double newDt = this->determineDt(currentDt, dtMin, dtMax, Jd, theTest);
+
+    // Ladruno #1673: the number of iterations says nothing when the element or the integrator failed, and
+    // Jd/iterations may be 1 or more. The step after a failed one must be shorter, or dtMin is never reached.
+    if (stepFailed && !(newDt < currentDt)) {
+      newDt = 0.5*currentDt;
+      if (newDt < dtMin)
+	newDt = dtMin;
+    }
+    currentDt = newDt;
   }
 
   if (theDom != 0 && flush) {
@@ -205,7 +219,8 @@ VariableTimeStepDirectIntegrationAnalysis::determineDt(double dT,
   
   // ensure: dtMin <~~ dT <= dtMax
   if (newDt < dtMin)
-    newDt = dtMin - DBL_EPSILON;  // to ensure we get out of the analysis 
+    // Ladruno #1673: dtMin itself when the difference is not a positive step
+    newDt = dtMin > DBL_EPSILON ? dtMin - DBL_EPSILON : dtMin;  // to ensure we get out of the analysis 
                                // loop if can't converge on next step
   else if (newDt > dtMax)
     newDt = dtMax;

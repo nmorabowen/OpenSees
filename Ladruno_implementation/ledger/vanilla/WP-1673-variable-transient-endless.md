@@ -1,0 +1,9 @@
+---
+wp: WP-1673
+title: "VariableTransient and PFEM end when a step keeps failing"
+date: 2026-12-31
+files: ["`SRC/analysis/analysis/VariableTimeStepDirectIntegrationAnalysis.cpp`", "`SRC/analysis/analysis/PFEMAnalysis.cpp`"]
+table: "main"
+---
+| `SRC/analysis/analysis/VariableTimeStepDirectIntegrationAnalysis.cpp` | `// Ladruno #1673` the step after a failed one is always shorter (half, where `Jd`/iterations does not shorten it), so dtMin is reached and the error returned; it was repeated without end. A failure also ends the analysis when dt is below the round-off of the time asked for; a step that is zero, negative or NaN is refused; dtMin at or below `DBL_EPSILON` no longer gives a negative step; the sensitivities are not computed after a failed step, whose error they replaced. | WP-1673 |
+| `SRC/analysis/analysis/PFEMAnalysis.cpp` | `// Ladruno #1673` a failed step that the ratio does not shorten returns -1; a ratio of 1 or more, and dtmin 0, repeated it without end. | WP-1673 |
