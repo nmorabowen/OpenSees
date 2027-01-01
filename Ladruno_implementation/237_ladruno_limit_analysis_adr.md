@@ -14,7 +14,7 @@ related:
   - "Fork ADR 236 (draft PR #1117): material history transfer; not a dependency of Level A"
   - "apeGmsh ADR 0136 (apeGmsh#3052, accepted and merged 2026-12-14): adaptive mesh convergence; needed from P4"
 tags: [adr, limit-analysis, conic-optimization, bounds, certificate, apegmsh, wp-237]
-updated: 2026-12-25
+updated: 2027-01-01
 ---
 
 # ADR 237 — Certified finite-element limit analysis
@@ -45,9 +45,9 @@ updated: 2026-12-25
 |---|---|---|
 | What is built | 3D finite-element Lower and Upper bounds for perfectly plastic, associated solids, with an independent certificate | [owner] 3D; [proposed] the rest |
 | Where | In the fork, as a one-shot engine behind one `limitAnalysis` command row, present in every build | [owner] fork; [proposed] the shape |
-| Input | A separate versioned problem file `<stem>.la.h5`, not the Domain | [proposed] O3 |
+| Input | A separate versioned problem file `<stem>.la.h5`, not the Domain | [owner] O3, 2027-01-01 |
 | Output | The engine's own `.ladruno` writer, not `recorder ladruno` | [proposed] |
-| Materials | A `LimitMaterial` registry, separate from `NDMaterial`. Von Mises and Drucker-Prager first; Tresca and Mohr-Coulomb in P5 | [proposed] O4 |
+| Materials | A `LimitMaterial` registry, separate from `NDMaterial`. Von Mises and Drucker-Prager first; Tresca and Mohr-Coulomb in P5 | [owner] O4, 2027-01-01 |
 | Lower | Discontinuous linear stress on straight tetrahedra (§8) | [proposed] |
 | Upper | `upper.p2d-jump-bernstein.v0` is the P0 Upper formulation; continuous P2 is a **control** (§9) | [owner] the gate and the whole-facet rule; orchestrator ruling for the formulation |
 | True-3D gate | Non-structured meshes, at least three sizes, fixed and roller walls, conformal footprint, rank and residual, then certified quality (§10.1) | [owner] the gate; [proposed] its detail |
@@ -211,7 +211,7 @@ One `LADRUNO_COMMAND("limitAnalysis", ...)` row, with subcommands in the style o
 
 ---
 
-## 5. Problem file [proposed, O3]
+## 5. Problem file [owner, O3]
 
 `<stem>.la.h5` is a versioned contract owned by the fork. 237a freezes it field by field, with rule
 codes, as `Ladruno_implementation/232a_mpm_contracts.md` did for MPM.
@@ -253,7 +253,8 @@ mesh `m` has the stem `<case>.m<m>`, and its records are:
 - **Reserved checker names:** `schema-fixture`, for hand-made fixtures, and `procedure-demo`, for the contract's
   demonstration, whose producer and checker share an author. No gate accepts a record with either name.
 
-`.la.h5` is the engine's file from P1 onward. 237f fixes its layout from these records.
+`.la.h5` is the engine's file from P1 onward. Its layout, and the layout of the program that `export` writes, are in
+[[237f_limit_files]]. Both stand for these records and keep their hash.
 
 ---
 
@@ -1122,6 +1123,18 @@ checker's slow part" in the order above.
 *Disclosure.* The decision rests on measurements with a patched copy of 0.3.1, which certify nothing: the check of the target's Lower at 38,584 tetrahedra went
 from 27 to 4 minutes and from 32 to 10 GB, with the same value to 2e-8. The certified gaps above were known. These runs are not in this repository.
 
+**The engine, decided by the owner on 2027-01-01.** P1 starts with these five.
+
+- **Two pull requests, the first without a solver.** Part 1 is the problem file, the kernel, the assembler, the command and `export`. It is done when the
+  exported program is the Python reference's program, entry by entry. Part 2 is the solver adapter, the solve steps and the `.ladruno` writer, after a
+  contract annex that writes the solve steps down.
+- **O3: the engine reads its own problem file**, not the Domain.
+- **O4: von Mises and Drucker-Prager first**; Tresca and Mohr-Coulomb stay in P5.
+- **O9: `limitAnalysis` also works in classic Tcl** (`OpenSees.exe`). It refuses in OpenSeesSP and OpenSeesMP.
+- **O8: yes, a model of another family reviews part 1** before its merge (ADR-87 D4). The reviewer is Gemini.
+
+O15, how users get a solver adapter, is decided with part 2.
+
 **Working defaults, proposed, not decided one by one.** They are the design to build to since the acceptance, and each is still confirmed
 before the step it names. The acceptance does not start P1: the owner decided on 2026-12-23 that the C++ engine (237f) waits for P0 exit and
 a provisional K1 table for the four angles, on 2026-12-25 that it waits for the first target, and on 2026-12-28 that it follows checker 0.3.2 (above).
@@ -1130,8 +1143,8 @@ a provisional K1 table for the four angles, on 2026-12-25 that it waits for the 
 |---|---|---|
 | O1 | P0 contract, reference and checker in `tests/`; solver studies in `Ladruno_files/testbed/limit_analysis/` | first push; in use since 2026-11-19 |
 | O2 | Fork ADR 237; apeGmsh limit ADR through T; amending ADR 0136 | the dependent step |
-| O3 | Separate problem file for the engine | P1 |
-| O4 | Von Mises and Drucker-Prager first; Tresca and Mohr-Coulomb in P5 | P1 |
+| O3 | Separate problem file for the engine | P1; confirmed by the owner on 2027-01-01 (above) |
+| O4 | Von Mises and Drucker-Prager first; Tresca and Mohr-Coulomb in P5 | P1; confirmed by the owner on 2027-01-01 (above) |
 | O5 | Box-labelled bounds first, extent study, extension elements later | any half-space claim |
 
 **Open.**
@@ -1140,13 +1153,13 @@ a provisional K1 table for the four angles, on 2026-12-25 that it waits for the 
 |---|---|---|---|
 | O6 | New apeGmsh families or a token under `analysis` | new families | L1 |
 | O7 | Amend apeGmsh#3052 before acceptance, or follow up | overtaken: #3052 was merged as accepted on 2026-12-14, so any further request is a follow-up | C0 |
-| O8 | Is an ADR-87 D4 out-of-family verdict required | not decided with the acceptance; decide before the 237f merge | 237f merge |
-| O9 | Classic Tcl wired or recorded absent | wire if inexpensive | 237f |
+| O8 | Is an ADR-87 D4 out-of-family verdict required | decided yes on 2027-01-01, for part 1 of 237f (above) | 237f merge |
+| O9 | Classic Tcl wired or recorded absent | decided on 2027-01-01: wired (above) | 237f |
 | O10 | A separate licence for the OpenSees-free kernel | keep the option open; seek advice first | external release |
 | O12 | Do fork merges stay with the owner, or are they delegated | owner unless the program issue says otherwise | first ready-flip |
 | O13 | ADR 236 §6 questions | decide in D0; coordinate S1 with MPM | D1 |
 | O14 | ADR 0136 questions: Level A first, driver location, Bezier gate | ADR 0136 was accepted on 2026-12-04 and merged on 2026-12-14; confirm that it settles all three | C0 |
-| O15 | How run-time solver adapters are distributed | separate from the default fork build; decide before release | 237f release |
+| O15 | How run-time solver adapters are distributed | separate from the default fork build; decide with part 2 of 237f | 237f part 2 |
 | O17 | Make `limit-open-solver` a required check | decided yes on 2026-12-25 (above); the workflow is ready, the branch-protection setting is the last step | I1 |
 | O18 | Confirm the FEniCS reading rules of §15. (MKL PARDISO for the solve was ruled on by the owner on 2026-12-15; the toolchain reading came with the acceptance, §14.1) | as written | 237e |
 
@@ -1245,6 +1258,8 @@ This records the method of the table in §10.1. It is not a reference implementa
 - **2026-12-25, K5 and the first target.** K5 is read as a gap above 0.20, and the target is an associated footing at `phi = 20` degrees; both after results (§18.3, §19.2).
   237f waits for that target, two-mesh brackets are approved in principle, and O17 is decided (§19.2).
 - **2026-12-28, checker 0.3.2 instead of a compiled checker**, then 237f; 0.4.0 waits until a problem needs it (§19.2).
+
+- **2027-01-01, the engine starts.** Two pull requests, the first without a solver; O3, O4, O8 and O9 decided (§19.2). The layout of `.la.h5` is fixed (§5.1).
 
 ## Implementation log
 
