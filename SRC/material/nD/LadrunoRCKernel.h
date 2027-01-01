@@ -87,7 +87,7 @@ enum { STATUS_OK = 0, STATUS_SINGULAR = 1, STATUS_NO_CONVERGE = 2 };
 const int    MAXPTS    = 32;       // hardening backbone point cap
 const double YTOL      = 1.0e-12;  // HardeningLaw y/q floor (m_ytolerance)
 const double XTOL      = 1.0e-12;  // HardeningLaw x tolerance (m_xtolerance)
-const double STRESS_TOL = 1.0e-9;  // tensile-measure gate (ht.stressTolerance)
+const double STRESS_TOL = 1.0e-9;  // tensile-measure gate (ht.stressTolerance), for ft up to 10: see tensileGate
 
 // ---------------------------------------------------------------------------
 // Hardening backbone: (x = equiv strain, y = nominal stress, q = effective stress)
@@ -976,10 +976,16 @@ inline T crackedShare(const Backbone& b, double xPeak, T e)
     return (s < 1.0) ? s : T(1.0);
 }
 
+// Ladruno WP-1776 (#1775): the tensile measure is zero below this principal stress. It was 1e-9 in whatever unit the model
+// uses, and in Pa that is less than the round-off of a stress, so a point in plain compression got a tensile measure from a
+// principal stress that is zero. The same number for ft up to 10 (all normal concretes in MPa, and any in GPa or ksi),
+// 1e-10 ft above (psi, kPa, Pa, and a tensile strength above 10 MPa).
+inline double tensileGate(const Params& P) { return STRESS_TOL * fmax(1.0, 0.1 * P.ftPeak); }
+
 template <class T>
-inline T equivTensile(const T Si[3], double fcft, double Kc)
+inline T equivTensile(const T Si[3], double fcft, double Kc, double gate)
 {
-    if (Si[0] < STRESS_TOL) return T(0.0);
+    if (Si[0] < gate) return T(0.0);
     return lublinerCriterion(Si[0], Si[1], Si[2], 1.0 / fcft, 1.0, 1.0, 1.0 / fcft, Kc);
 }
 template <class T>
@@ -1166,7 +1172,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     double rc2 = 1.0 - rc1;
 
     // /E converts the Lubliner STRESS measure to the strain abscissa (cpp:2509/2522)
-    T xt_meas = equivTensile(D.Si, P.fcft_ratio, P.Kc) / E;
+    T xt_meas = equivTensile(D.Si, P.fcft_ratio, P.Kc, tensileGate(P)) / E;
     T xc_meas = equivCompressive(D.Si, P.fcft_ratio, P.Kc, k1c) / E;
     T xt_trial = xt_meas + xt_pl;
     T xc_trial = xc_meas + xc_pl;
@@ -1183,7 +1189,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     if (!implexExplicit && (in.xt > 0.0 || in.xc > 0.0)) {
         Decomp Dn;
         decompose(in.stress_eff, P.cdf, Dn);
-        const double ot = (in.xt - value(xt_pl)) - equivTensile(Dn.Si, P.fcft_ratio, P.Kc) / E;
+        const double ot = (in.xt - value(xt_pl)) - equivTensile(Dn.Si, P.fcft_ratio, P.Kc, tensileGate(P)) / E;
         const double oc = (in.xc - value(xc_pl)) - equivCompressive(Dn.Si, P.fcft_ratio, P.Kc, k1c) / E;
         if (ot < 0.0) xt_trial += ot;
         if (oc < 0.0) xc_trial += oc;
