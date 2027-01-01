@@ -123,7 +123,7 @@ const double  BbarBrick::wg[] = { 1.0, 1.0, 1.0, 1.0,
 //null constructor
 BbarBrick::BbarBrick( ) :
 Element( 0, ELE_TAG_BbarBrick ),
-connectedExternalNodes(8), applyLoad(0), load(0), Ki(0)
+connectedExternalNodes(8), applyLoad(0), load(0), Ki(0), massType(0)   // Ladruno #1464: massType
 {
   for (int i=0; i<8; i++ ) {
     materialPointers[i] = 0;
@@ -1219,6 +1219,10 @@ int  BbarBrick::sendSelf (int commitTag, Channel &theChannel)
   idData(22) = connectedExternalNodes(6);
   idData(23) = connectedExternalNodes(7);
 
+  // Ladruno #1464: a lumped mass as a negative class tag of the first material, so the record keeps its length
+  if (massType != 0)
+    idData(0) = -idData(0);
+
   res += theChannel.sendID(dataTag, commitTag, idData);
   if (res < 0) {
     opserr << "WARNING BbarBrick::sendSelf() - " << this->getTag() << "failed to send ID\n";
@@ -1269,6 +1273,11 @@ int  BbarBrick::recvSelf (int commitTag,
   }
 
   this->setTag(idData(24));
+
+  if (idData(0) < 0) {   // Ladruno #1464: else it stays: 0 (consistent) in a new model, its own in a live one
+    massType = 1;
+    idData(0) = -idData(0);
+  }
 
   // recv damping & body forces coefficients
   static Vector dData(7);

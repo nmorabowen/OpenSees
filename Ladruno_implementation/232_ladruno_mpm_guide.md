@@ -160,7 +160,7 @@ solved with the particles, so there it is honoured: the elements around the mate
 ties nothing and does not count. Particles that fill a hole in the ground followed the free field to 1.2 %, with one tied
 node per grid cell. A database cannot take the pattern: remove it before `save`, not after a save that failed, which has
 already destroyed an older one of the same number, and give it again after the save or the restore. Use `LadrunoBrick` for
-ground that will be restarted: `stdBrick` can come back with another mass matrix (#1464). `pattern DRMLoadPattern` (classic
+ground that will be restarted if the build is older than the repair of #1464: there `stdBrick` can come back with another mass matrix. `pattern DRMLoadPattern` (classic
 Tcl) is refused, with a seam too: nobody has tried it there.
 
 **Checks on where the material is.** They warn once per epoch, except where the list says refused:
