@@ -382,10 +382,19 @@ past the earlier checks become fatal in `LagrangeMP_FE`/`PenaltyMP_FE::getResidu
 > [!warning] `Transformation` in builds before WP-1690 (2027-01)
 > If one element has two or more constrained nodes of MP constraints (a retained node does not count),
 > and these nodes have different ndf (3 and 6, 3 and 2, 4 and 3), its tangent, mass and damping were
-> wrong and changed from run to run, with return code 0. It is right since WP-1690. In an older build
-> give these nodes the same ndf, or use `Lagrange`, `Penalty` or `Auto`. The three handlers are no way
-> out for a `LadrunoRigidBody` in an implicit run (another number, return code 0, or no convergence),
-> with `system Diagonal`, or for DDM sensitivities (#1200). Numbers: quirk
+> wrong and changed from run to run, with return code 0 unless Newton gave up. It is right since WP-1690.
+> In an older build:
+>
+> | The element | What to do |
+> |---|---|
+> | `9_4_QuadUP`, `20_8_BrickUP`, `LadrunoUP` with the pressure at the corners | `constraints Plain`, if every MP constraint is an `equalDOF` and every `fix` and `sp` is zero. Else `Lagrange`, `Penalty` or `Auto` |
+> | `LadrunoEmbeddedNode`, `ASDEmbeddedNodeElement`, `LadrunoKinematicCoupling`, `LadrunoDistributingCoupling` between solid and beam nodes | Swap the two nodes of the `rigidLink` or `equalDOF` that holds the beam node, so that the beam node is the retained one, and keep `Transformation`. Else `Lagrange`, `Penalty` or `Auto` |
+> | `LadrunoRigidBody` over solid and beam nodes | **None with this element**, in any kind of run. Use `LadrunoKinematicCoupling` from a 6-DOF node at the centre of mass that carries the mass and the rotational inertia (small rotations) |
+>
+> `Lagrange`, `Penalty` and `Auto` are no way out with `system Diagonal` or for DDM sensitivities (#1200).
+> Do not give solid nodes 6 DOFs for this: the bricks take them without a message and give wrong numbers
+> (§3.2), and the porous elements refuse them. Only a node whose elements all take the other ndf, such as a
+> node with only a truss, can get it. Numbers and limits: quirk
 > `WP-1690-transformation-with-different-numbers-of-dofs`.
 
 ---
