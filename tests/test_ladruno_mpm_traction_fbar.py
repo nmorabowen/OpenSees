@@ -8,9 +8,12 @@ that has none, without a message. Now a traction adds nodal forces and nothing e
 * the load itself: linear in t (T2), the stress patch (T3), the impulse of a free block (T3b), the forces of the base
   and of the loaded row, the load factor (T9), a two-phase body and a plate, which stay on the general path (T12);
 * the answer: a strip load on a nearly incompressible block against a numpy solution (T4), the tangent (T5);
-* a pack written by a build that left the F-bar off says so once (T10); what stays refused, and the words (T11).
+* a pack written by a build that left the F-bar off says so once (T10); what stays refused, and the words (T11);
+* a traction beside `mpm baseAcceleration` (#1639, T13): the momentum and the stress against closed forms, the same record
+  as a particle body force, the explicit mode, both of them 0, a restart, `loadConst`, and what is refused.
 
-Most rows run in both drivers, in 2D and 3D, on the GIMP and the linear basis. The file takes about 20 seconds.
+Most rows run in both drivers, in 2D and 3D, on the GIMP and the linear basis. The file took
+3 minutes beside running builds.
 """
 from __future__ import annotations
 
@@ -344,8 +347,9 @@ SETTINGS = {
     "GeneralizedAlpha": lambda nd: dict(integ=("GeneralizedAlpha", 1., .8)),
     "rayleigh": lambda nd: dict(more=[("rayleigh", 2., 1e-4)]),
     "flip": lambda nd: dict(more=[("flip", .9)]),
+    "baseAcceleration": lambda nd: dict(more=[("baseAcceleration", "x", 8, "-factor", 3.)]),
 }
-DYNAMIC = ("HHT", "GeneralizedAlpha", "rayleigh", "flip")
+DYNAMIC = ("HHT", "GeneralizedAlpha", "rayleigh", "flip", "baseAcceleration")
 ROWS = [(m, nd, s) for m in DT for nd in (2, 3) for s in SETTINGS if m == "implicit" or s not in DYNAMIC]
 
 
@@ -546,3 +550,239 @@ def test_t11_no_traction_beside_free_fe_dofs(ops, capfd, tie):
         ops.uniaxialMaterial("Elastic", 5, 1e3)
         ops.element("zeroLength", 1, 9002, 9001, "-mat", 5, 5, "-dir", 1, 2)
     refused(ops, capfd, "quasiStatic", "no test holds it with a traction")
+
+
+# --------------------------------------------------------------------------- #
+#  T13: with the acceleration of the base (#1639)                              #
+# --------------------------------------------------------------------------- #
+# The load factor (traction, weight) and the record at the ends of the steps: multiples of 1/64, as the steps are
+SDT = 2.0 ** -8
+LAM = [0., .5, 1., .75, .25, 1.25, 1., .5, 1.5]
+REC = [0., 3., -2., 4., 5., -1., 2., 3., -4.]
+STEPS = len(REC) - 1
+STILL = [0.] * (STEPS + 1)
+AXES = {2: [1., -.5], 3: [1., -.5, .25]}                                       # the factor of the record on each axis
+PUSH = {2: [2.0e4, -5.0e3], 3: [2.0e4, -5.0e3, 2.5e3]}
+fbars = pytest.mark.parametrize("fbar", [False, True], ids=["off", "fbar"])
+
+
+def shake(ops, nd, rec=REC):
+    """After build(): the load factor is LAM, and every axis takes the record with its factor. None: no record"""
+    ops.timeSeries("Path", 20, "-dt", SDT, "-values", *LAM, 0.)
+    ops.mpm("timeSeries", 20)
+    if rec is not None:
+        ops.timeSeries("Path", 21, "-dt", SDT, "-values", *rec, 0.)
+        for d, f in enumerate(AXES[nd]):
+            ops.mpm("baseAcceleration", "xyz"[d], 21, "-factor", f)
+
+
+def base(ops):
+    """(a, v) of the base, one value per axis each"""
+    q = lst(ops.mpm("info", "baseAcceleration"))
+    return q[:len(q) // 2], q[len(q) // 2:]
+
+
+def end(ops):
+    return bits(ops), counts(ops), base(ops), ops.getTime()
+
+
+FREE = {"block": [], "plate": [("plate", "ymin", 1.2e4)],
+        "two-phase": [("twoPhase", 1, "-Kf", 2.2e7, "-poro", .4, "-rhoF", 1000., "-perm", 1e-6, 1e-6)]}
+
+
+@pytest.mark.parametrize("nd,basis,fbar,what", [(nd, b, f, "block") for nd, b in SPACE for f in (False, True)]
+                         + [(2, b, False, w) for b in BASES for w in ("plate", "two-phase")])
+def test_t13_only_the_traction_gives_a_free_body_momentum(ops, nd, basis, fbar, what):
+    """Nothing holds the body. Seen from the ground its momentum is the impulse of the traction, with the load factor, and
+    of the plate; the base moves away below it. Newmark 1/2, 1/4 moves the centre of mass by the trapezoidal rule. A plate
+    and a two-phase body are on the general step path."""
+    y = 0. if what == "plate" else .5
+    push = np.array([2.0e4, 0.] if what == "plate" else PUSH[nd])              # a plate takes its nodes' share (#1681)
+    lo, hi = [0.] + [y] * (nd - 1), [1.] + [y + 1.] * (nd - 1)
+    build(ops, "implicit", nd, basis, fbar=fbar, nu=.3, fix=False, gravity=False, cells=[8] * nd, box=lo + hi,
+          more=FREE[what] + [("traction", "q", "xmin", *lo, *hi, *push)], tol=1e-7)
+    shake(ops, nd)
+    x0 = data(ops, "x", nd).mean(0)
+    go(ops, "implicit", STEPS, SDT)
+    push = push + (np.array([0., 1.2e4]) if what == "plate" else 0.)
+    ground, v, x = np.outer(LAM, push / RHO), np.zeros(nd), np.zeros(nd)
+    acc = ground - np.outer(REC, AXES[nd])
+    for p, q in zip(acc, acc[1:]):
+        x += SDT * v + .25 * SDT ** 2 * (p + q)
+        v += .5 * SDT * (p + q)
+    got = data(ops, "v", nd).mean(0)
+    most = (1e-5 if what == "plate" else 1e-9) * abs(v).max()                  # a plate on GIMP: 3e-6
+    assert abs(got - v).max() < most
+    assert abs(data(ops, "x", nd).mean(0) - x0 - x).max() < most * STEPS * SDT
+    assert abs(got + base(ops)[1] - SDT * (ground.sum(0) - .5 * (ground[0] + ground[-1]))).max() < most
+    assert counts(ops) == [STEPS * 8 ** nd if fbar else 0, 0]
+
+
+@fbars
+@space
+def test_t13_a_traction_that_carries_the_block_with_the_base(ops, nd, basis, fbar):
+    """t = rho L a on one end gives the block the acceleration of the base, so it does not move in the frame of the base,
+    and the force in its section at x is rho a (L - x). Both grow in 1/2 s, slowly against its longest period of 0.06 s."""
+    a, n = 4.0, 48
+    lo, hi = [0.] + [.25] * (nd - 1), [1.] + [.75] * (nd - 1)
+    build(ops, "implicit", nd, basis, fbar=fbar, nu=.3, fix=False, gravity=False, cells=[6] + [4] * (nd - 1), box=lo + hi,
+          more=[("rayleigh", 20., 0.), ("traction", "q", "xmin", *lo, *hi, RHO * a, *[0.] * (nd - 1))], tol=1e-7)
+    ops.timeSeries("Path", 20, "-time", 0., .5, 1e9, "-values", 0., 1., 1.)
+    ops.mpm("timeSeries", 20)
+    ops.mpm("baseAcceleration", "x", 20, "-factor", a)
+    x0 = data(ops, "x", nd)
+    go(ops, "implicit", n, 4 * SDT)
+    way = a * (.5 ** 2 / 6 + .5 * .5 * .25 + .5 * .25 ** 2)                    # of the base
+    assert base(ops)[1][0] == pytest.approx(.5 * a)
+    dx = data(ops, "x", nd) - x0
+    assert abs(dx.mean(0)).max() < 1e-9 * way and abs(dx).max() < .01 * way
+    s, cell = data(ops, "sig", nd + len(R.SHEAR[nd]))[:, 0], (x0[:, 0] // H).astype(int)
+    N = np.array([s[cell == c].mean() for c in range(4)])
+    assert abs(N + RHO * a * (1. - (np.arange(4) + .5) * H)).max() < .01 * RHO * a
+
+
+@fbars
+@pytest.mark.parametrize("basis", BASES)
+def test_t13_a_load_has_no_inertia_and_stays_at_its_place_in_the_grid(ops, capfd, basis, fbar):
+    """A block on a smooth floor under 1.2 times its weight as a traction. The base runs away below it at a: the block falls
+    behind by all of a, and the load stays above the same point of the floor. The run ends with an error when less than
+    99 % of the load is over material, which is after 0.19 m and before 0.25 m, one cell. With the F-bar the floor's force
+    swings by 5 % and its centre by 0.05 m when particles change their cell, at constant speed without a record too."""
+    a, dt = 4.0, 1.0 / 64
+    near = .06 if fbar else .01
+    build(ops, "implicit", 2, basis, fbar=fbar, nu=.3, fix=False, gravity=False, cells=[12, 4], box=[1., 0., 2., 1.],
+          more=[("fix", "ymin", "y"), ("rayleigh", 30., 0.), ("traction", "q", "ymax", 1., 0., 2., 1., 0., -2.0e4)], tol=1e-7)
+    ops.timeSeries("Path", 20, "-time", 0., .25, 1e9, "-values", 0., 1., 1.)
+    ops.mpm("timeSeries", 20)
+    go(ops, "implicit", 60, dt)
+    ops.mpm("rayleigh", 0., 0.)
+    ops.loadConst("-time", 0.)
+    ops.mpm("baseAcceleration", "x", 8, "-factor", a)
+    assert counts(ops) == [60 * 64 if fbar else 0, 0]
+    at = []
+    for n in (1, 19):
+        go(ops, "implicit", n, dt)
+        ops.reactions()
+        r = np.array([(ops.nodeCoord(q)[0], ops.nodeReaction(q, 2)) for q in ops.getNodeTags() if abs(ops.nodeCoord(q)[1]) < 1e-9])
+        at.append((data(ops, "x", 2)[:, 0].mean(), r.prod(1).sum() / r[:, 1].sum()))
+        assert r[:, 1].sum() == pytest.approx(2.0e4, rel=near)
+    assert abs(data(ops, "v", 2)[:, 0].mean() + a * 19.5 * dt) < 1e-9 * a
+    assert at[1][0] - at[0][0] == pytest.approx(-.1857, rel=.01) and abs(at[1][1] - at[0][1]) < near
+    capfd.readouterr()
+    with pytest.raises(Exception):
+        ops.mpm("analyze", 3, dt)
+    assert "`mpm traction` 'q' on ymax" in (said := capfd.readouterr().err) and "99 % is required" in said
+    assert at[0][0] - data(ops, "x", 2)[:, 0].mean() < H
+
+
+@fbars
+@space
+def test_t13_the_record_is_a_particle_body_force(ops, nd, basis, fbar):
+    """The block on its floor, with its weight and the traction under a load factor that changes at every step. The same
+    record as `mpm particleBodyForce`, given anew before each step: the same bits."""
+    out = []
+    for by in ("record", "force", "nothing"):
+        build(ops, "implicit", nd, basis, fbar=fbar, t=PUSH[nd])
+        shake(ops, nd, REC if by == "record" else None)
+        for k in range(1, STEPS + 1):
+            if by == "force":
+                ops.mpm("particleBodyForce", *[-f * REC[k] for f in AXES[nd]] * 8 ** nd)
+            go(ops, "implicit", 1, SDT)
+        out.append((bits(ops), counts(ops), data(ops, "v", nd)))
+    assert out[0][:2] == out[1][:2]
+    assert abs(out[2][2] - out[0][2]).max() > .05 * abs(out[0][2]).max()
+
+
+@space
+def test_t13_the_explicit_mode_gives_the_same_motion(ops, nd, basis):
+    """A traction puts the explicit mode in route S, which has no F-bar. The load and the record are half waves."""
+    out, T = [], 1.0 / 8
+    for mode, dt in (("implicit", 2.0 ** -8), ("explicit", 2.0 ** -11)):
+        build(ops, mode, nd, basis, fbar=False, nu=.3, t=PUSH[nd], tol=1e-7)
+        ops.timeSeries("Trig", 20, 0., 1., 4 * T)
+        ops.timeSeries("Trig", 21, 0., 1., 2 * T)
+        ops.mpm("timeSeries", 20)
+        for d, f in enumerate(AXES[nd]):
+            ops.mpm("baseAcceleration", "xyz"[d], 21, "-factor", 10. * f)
+        x0 = data(ops, "x", nd)
+        ops.mpm("analyze", round(T / dt), dt)
+        out.append((data(ops, "x", nd) - x0, data(ops, "v", nd).mean(0)))
+    for a, b in zip(*out):
+        assert abs(a - b).max() < .03 * abs(a).max()
+
+
+@space
+def test_t13_a_traction_and_a_record_of_zero_change_no_bit(ops, nd, basis):
+    def ends(t, rec):
+        build(ops, "implicit", nd, basis, t=t)
+        shake(ops, nd, rec)
+        go(ops, "implicit", STEPS, SDT)
+        return bits(ops), counts(ops)
+
+    none, shaken, pushed = ends(None, None), ends(None, REC), ends(PUSH[nd], None)
+    assert ends(0., STILL) == none and ends(0., REC) == shaken and ends(PUSH[nd], STILL) == pushed
+    assert none[1] == [STEPS * 8 ** nd, 0] and none[0] != shaken[0] != pushed[0] != none[0]
+
+
+@space
+def test_t13_restart(ops, tmp_path, nd, basis):
+    """A save in the middle of the record, read back in place and in a model made anew."""
+    def start(n):
+        build(ops, "implicit", nd, basis, t=PUSH[nd])
+        shake(ops, nd)
+        go(ops, "implicit", n, SDT)
+        return end(ops)
+
+    ref = start(STEPS)
+    assert ref[1] == [STEPS * 8 ** nd, 0] and min(map(abs, ref[2][0] + ref[2][1])) > 0.
+    half = start(3)
+    ops.database("File", str(tmp_path / "db"))
+    ops.save(1)
+    go(ops, "implicit", 2, SDT)
+    for again in (lambda: ops.restore(1), lambda: reopen(ops, tmp_path / "db", nd, "implicit")):
+        again()
+        assert end(ops) == half
+        go(ops, "implicit", STEPS - 3, SDT)
+        assert end(ops) == ref
+
+
+@space
+def test_t13_loadconst_holds_the_traction_and_not_the_record(ops, nd, basis):
+    """Weight and traction grow, `loadConst -time 0`, the base shakes: the run whose load factor stays at 1 anyway."""
+    out = []
+    for hold in (True, False):
+        build(ops, "implicit", nd, basis, t=PUSH[nd])
+        ops.timeSeries("Path", 20, "-time", 0., 8 * SDT, 1e9, "-values", 0., 1., 1.)
+        ops.timeSeries("Path", 21, "-dt", SDT, "-values", *REC, 0.)
+        ops.mpm("timeSeries", 20)
+        go(ops, "implicit", 8, SDT)
+        if hold:
+            ops.loadConst("-time", 0.)
+        ops.mpm("baseAcceleration", "x", 21, *(() if hold else ("-start", 8 * SDT)))
+        go(ops, "implicit", STEPS, SDT)
+        out.append(end(ops)[:3])
+    assert out[0] == out[1] and out[0][2][1][0] != 0.
+
+
+NO_FBAR = "`mpm antiLocking fbar` is refused with a two-phase body"
+BOTH = {
+    "quasiStatic": ("quasiStatic", [], "`mpm baseAcceleration` has no meaning in mode quasiStatic"),
+    "matrix-free": ("implicit", [("solver", "matrixFree")], "`mpm traction`: the matrix-free step has no traction"),
+    "plate": ("implicit", [("plate", "ymax", 100.)], NO_FBAR), "two-phase": ("implicit", [TWO], NO_FBAR),
+    "explicit": ("explicit", [], NO_FBAR),
+    "seam-row": ("implicit", [], "no test holds it with a traction"),
+    "free-FE-DOF": ("implicit", [], "`mpm baseAcceleration` acts on the particles only; the FE nodes would not be shaken"),
+}
+
+
+@pytest.mark.parametrize("case", list(BOTH))
+def test_t13_refusals(ops, capfd, case):
+    """What one of the two refuses stays refused with the other."""
+    mode, more, words = BOTH[case]
+    build(ops, mode, 2, "gimp", t=2000., nu=.3, cells=[6, 4], more=[*more, ("baseAcceleration", "x", 8)])
+    if case in ("seam-row", "free-FE-DOF"):
+        ops.node(9001, .55, .65)
+        ops.mass(9001, 1., 1.)
+    if case == "seam-row":
+        ops.mpm("seam", "s", "-nodes", 9001)
+    refused(ops, capfd, mode, words, 1e-5)

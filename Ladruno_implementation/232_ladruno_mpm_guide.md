@@ -586,6 +586,10 @@ mpm analyze 8000 0.005
   `mpm fix` cannot be released later. A sand layer of 60 × 10 m (φ = 33°, c = 1 kPa) stopped in the gravity ramp without that
   pressure. With it the layer finished gravity and 3 s of 0.3 g, but the first 5 m beside a side still moved outward by up to
   9 cm, against 0.2 cm in the middle. Read results away from the sides, or hold the shaken direction and keep them far away.
+- **A load on a face** (`mpm traction`) is a force without mass, so the record does not shake what stands on the soil. Model
+  a building or a fill whose inertia matters as a body. The load also keeps its place in the grid, which moves with the base:
+  after a block had slid 0.19 m below it, the load was still above the same point of the floor. The run ended with an error
+  before the block had slid one cell, because less than 99 % of the load was over material.
 - **The pore fluid** of a two-phase body is driven by the record too. Its seepage law leaves out the acceleration a of the soil
   relative to the base. Where soil slides or falls, the seepage velocity is therefore off by k̄ρ_F a: in a block 1 m long that
   falls at 1.5 m/s² the pressures were wrong by up to 570 Pa at k̄ = 10⁻⁶ m⁴/(N·s), and by 2 Pa at 10⁻⁹.

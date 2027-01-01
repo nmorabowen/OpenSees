@@ -454,6 +454,9 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   body is driven by `b_f − a` too. `t` is the time at which the driver evaluates its loads: the end of the step or of the
   part of a step that is cut, the alpha time of `HHT` and `GeneralizedAlpha`. The factor of §6.2 does not scale it and
   `loadConst` does not freeze it.
+- **Beside `mpm traction`.** The nodal forces of a traction have no mass and take nothing from the record: the momentum of a
+  free body, seen from the ground, is their impulse. They keep their place in the grid, the factor of §6.2 and `loadConst`.
+  In assembled mode A the F-bar is on with both (#1614; `test_ladruno_mpm_traction_fbar.py`, T13).
 - **The velocity of the base** advances once per accepted step or part, from the committed time t_n to t_(n+1), by
   `(t_(n+1) − t_n) (a(t_n) + a(t_(n+1))) / 2`. No step reads it.
 - **What is relative to the base:** positions, velocities, accelerations, momentum, kinetic energy, and the velocity on which

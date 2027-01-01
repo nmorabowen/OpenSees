@@ -328,11 +328,13 @@ This adds to section 4, which names no load.
 2. **Honoured in assembled mode A with `mpm traction`.** A traction adds nodal forces and nothing else: with one of
    0 Pa every particle field and the counts are those of the run without it, bit for bit. Until #1614 the step with a
    traction had no F-bar, and nothing said so.
-3. **Packs.** The version stays 11. A pack of version 6 or more with the setting on, a traction, accepted steps and no
-   particle flag was written by such a build. After the restore `mpm analyze` and `mpm debug assemble` say it at every
-   call until the first step runs (a successful `assemble` counts as one): `WARNING mpm restart pack -- it was written
-   with `mpm antiLocking fbar` and a traction by a build that left the F-bar off ... (#1614)`. Not always: a run that had
-   used the F-bar before the traction came (earlier steps, also before an `mpm reset`, or a debug hook) has the flags, so
-   it cannot be recognised.
+3. **Packs.** No new version. A pack of version 6 or more (12 too: #1639 came first) with the setting on, a traction,
+   accepted steps and no particle flag was written by such a build. After the restore `mpm analyze` and `mpm debug
+   assemble` say it at every call until the first step runs (a successful `assemble` counts as one): `WARNING mpm restart
+   pack -- it was written with `mpm antiLocking fbar` and a traction by a build that left the F-bar off ... (#1614)`. Not
+   always: a run that had used the F-bar before the traction came (earlier steps, also before an `mpm reset`, or a debug
+   hook) has the flags, so it cannot be recognised.
 4. **Grid nodes.** With a traction too, a step now refuses a load, a support, a constraint or an element of the user on a
    grid node (232n N-K4).
+5. **With `mpm baseAcceleration` (#1639) and a traction** the F-bar is on in mode implicit: a traction and a record of 0
+   change no bit of a run with the F-bar.
