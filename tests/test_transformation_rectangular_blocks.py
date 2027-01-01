@@ -2,15 +2,16 @@
 
 For such an element the handler forms T(i)' K(i,j) T(j), and the block K(i,j) between node i and node j is not square.
 `Matrix::addMatrixTripleProduct` counted the columns of this block to its number of rows. A block 3x6 lost its last
-columns, and a block 6x3 was multiplied with what lies behind the matrix T(j) in the memory: a wrong tangent, mass and
-damping, another one in each process, with return code 0.
+columns and met the wrong columns of T(j), and with a block 6x3 the loop read behind both matrices in the memory: a wrong
+tangent, mass and damping, another one in each process, with return code 0.
 
 The right number never comes from the product under test. It is the closed form of a cantilever, or the matrix of the
 model without the ties, condensed here with numpy, or `constraints Lagrange`, or the same model with equal numbers of DOFs.
 
 "Before" in a test is the build before the repair (6453360f3). `FILLS`: the free memory of the process is filled with
-this number before the model is made, so that what lies behind a matrix is not zero. None leaves it as it is: then the body
-with the 6-DOF node first was wrong only now and then. Every other test here failed in each of 6 runs of that build.
+this number before the model is made, so that what lies behind a matrix is not zero. None leaves it as it is. In 30 runs of
+that build 42 tests failed each time. Of the body with the 6-DOF node first, two tests with nan failed in 26 and 28 runs, and
+the four with None in none of them: there 3 of 40 processes were wrong in another series.
 """
 from __future__ import annotations
 
