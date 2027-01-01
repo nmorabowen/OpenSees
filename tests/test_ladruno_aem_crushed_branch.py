@@ -1108,12 +1108,12 @@ def test_10_refusals_and_option_order(dim: int, tmp_path: Path):
         gf_alone = "['-gf', 100.0]"
         mode_f_setup = (
             "ops.wipe(); ops.model('basic', '-ndm', 2, '-ndf', 3)\n"
-            "ops.aem('init', '-ndm', 2, '-dt', 1e-5)\n"
-            "ops.aem('block', 1, 0.0, 0.0, 1.0, 1.0, 0.1, [0,0, 0.05,0, 0.05,0.05, 0,0.05])\n"
-            "ops.aem('block', 2, 0.05, 0.0, 1.0, 1.0, 0.1, [0.05,0, 0.1,0, 0.1,0.05, 0.05,0.05])\n"
+            "ops.aem('init', 1)\n"
+            "ops.aem('block', 0, 0.1, 2400.0, '-verts', 4, 0,0, 0.05,0, 0.05,0.05, 0,0.05)\n"
+            "ops.aem('block', 1, 0.1, 2400.0, '-verts', 4, 0.05,0, 0.1,0, 0.1,0.05, 0.05,0.05)\n"
         )
         mode_f_cmd = (
-            "['interface', 1, 1, 2, 0.05, 0.0, 0.05, 0.05, 0.1, 4, "
+            "['interface', 0, 1, 0.05, 0.0, 0.05, 0.05, 4, "
             "'-E', 30e9, '-G', 12.5e9, '-concrete', " + conc_str + "]"
         )
     else:
@@ -1128,12 +1128,12 @@ def test_10_refusals_and_option_order(dim: int, tmp_path: Path):
         gf_alone = "['-gf', 2.5e6, 100.0]"
         mode_f_setup = (
             "ops.wipe(); ops.model('basic', '-ndm', 3, '-ndf', 6)\n"
-            "ops.aem('init', '-ndm', 3, '-dt', 1e-5)\n"
-            "ops.aem('block', 1, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.05, 0.05, 0.1)\n"
-            "ops.aem('block', 2, 0.05, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.05, 0.05, 0.1)\n"
+            "ops.aem('init', 1)\n"
+            "ops.aem('block', 0, 2400.0, '-box', 0.0, 0.0, 0.0, 0.05, 0.05, 0.1)\n"
+            "ops.aem('block', 1, 2400.0, '-box', 0.05, 0.0, 0.0, 0.05, 0.05, 0.1)\n"
         )
         mode_f_cmd = (
-            "['interface', 1, 1, 2, 0.025, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, "
+            "['interface', 0, 1, 0.025, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, "
             "0.05, 0.1, 4, 4, '-E', 30e9, '-G', 12.5e9, '-concrete', " + conc_str + "]"
         )
 
@@ -1170,7 +1170,9 @@ def test_10_refusals_and_option_order(dim: int, tmp_path: Path):
             f"dim={dim} {bname} refused without message"
         )
 
-    # Mode F aem interface must refuse both options with a message
+    # Mode F aem interface works without the options, and refuses both options with a message
+    p_mf_ok = _run_py_subprocess(mode_f_setup + f"ops.aem(*({mode_f_cmd}))\nprint('MF_OK')\n")
+    assert p_mf_ok.returncode == 0 and "MF_OK" in p_mf_ok.stdout, p_mf_ok.stdout + p_mf_ok.stderr
     for opt_tail in ("['-compactRatio', 0.1]", "['-compactEps', 0.02]"):
         code = (
             mode_f_setup
@@ -1184,7 +1186,7 @@ def test_10_refusals_and_option_order(dim: int, tmp_path: Path):
         p = _run_py_subprocess(code)
         comb = p.stdout + p.stderr
         assert "UNEXPECTED_OK" not in comb, f"dim={dim} Mode F {opt_tail} was not refused!\n{comb}"
-        assert len(comb.strip()) > 0
+        assert "unknown" in comb.lower() or "warning" in comb.lower() or "error" in comb.lower(), comb
 
     # Tampered database file: bit 8 set with bad (compact_eps, compact_ratio) values
     db_src = tmp_path / f"d{dim}_tamper_src"
