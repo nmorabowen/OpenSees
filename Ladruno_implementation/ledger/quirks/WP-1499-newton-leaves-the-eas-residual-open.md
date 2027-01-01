@@ -81,12 +81,13 @@ pr: "#1570, fixed in #1613"
   out of balance once every bar yields: about 1 in 15 random shapes by more than 1e-2, where nearly all did
   on older builds. A hardening of 1e-4 cures that, but not the next one.
 - **Shells of bars that can break (`MinMax`) can lose all their load in one large step, and nothing says so.** The
-  iteration throws the free nodes to strains far above the limit, every bar breaks, and without forces
-  everything is in balance. A cantilever of one shell, 39 random shapes, pushed in steps of 2 mm with `Newton`:
-  10 shapes with a hardening of 1e-4 and 7 with 1e-2. Older builds lost 2 and 4 and stopped in 23 and 24. With
-  `KrylovNewton` it is 13 and 10, on older builds 25 and 4. In steps of 0.5 mm it is one shape each. `-noeas` loses 1 and 0, and
-  with a soft layer of 3e4 kN/m2 in the section none is lost. `AGQIhold()` cannot see it: it measures the
-  enhanced strains against those of the nodes, and here the nodes ran away.
+  iteration throws the free nodes past the limit, every bar breaks, and without forces everything is in
+  balance. A cantilever of one shell, 39 random shapes, pushed by 8 mm in steps of 2 mm with `Newton`: 17 shapes
+  with a hardening of 1e-4 and 8 with 1e-2, on older builds 5 and 10. Far fewer are stopped (2 and 6, before 23 and
+  15), so more finish with their load: 20 and 25, before 11 and 14, with `-noeas` 34 and 35. `KrylovNewton`
+  loses 22 and 10, before 28 and 4. In steps of 0.5 mm one shape each is lost. With a soft layer of 3e4 kN/m2 in the
+  section none is, where older builds lost 14 and 4. A stricter `AGQIhold()` was tried: it still lost 16 and 5, and
+  not one shell more finished with its load. In all of them the nodes alone were past the limit.
 - **After the peak `-noeas` keeps more stress in a single panel.** PV27 and PV19 of Vecchio and Collins on one
   shell, one node moved by 1e-4 of the side: 3.73 and 3.57 MPa at a shear strain of 0.012, the default shell 0.65
   and 1.85, the peaks are the same. Which one is right is not known.
