@@ -2,7 +2,7 @@
 wp: WP-1675
 title: "The one-quad PDMY decks turn the last bit of the input into another last step: a recording holds on one MKL path only"
 date: 2026-12-31
-pr: "—"
+pr: "#1689"
 ---
 ### A recorded PDMY run repeats on one MKL code path only
 
