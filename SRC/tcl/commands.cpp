@@ -823,6 +823,14 @@ ladrunoAEM(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
   return (OPS_LadrunoAEM() < 0) ? TCL_ERROR : TCL_OK;   // Ladruno AEM Mode-F
 }
 
+int OPS_LadrunoLimitAnalysis(void);   // Ladruno WP-237f (defined in analysis/limit/OPS_LadrunoLimit.cpp)
+static int
+ladrunoLimitAnalysis(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)   // Ladruno WP-237f
+{
+  OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);   // Ladruno WP-237f
+  return (OPS_LadrunoLimitAnalysis() < 0) ? TCL_ERROR : TCL_OK;             // Ladruno WP-237f
+}
+
 int
 getPID(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv);
 
@@ -12076,6 +12084,7 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
     {"SHELLMOD",  LADRUNO_MUTATE_SHELLMOD},   // Ladruno: ADR 91
     {"CPML",      LADRUNO_MUTATE_CPML},       // Ladruno: C-PML wave absorbing element
     {"MPM",       LADRUNO_MUTATE_MPM},        // Ladruno WP-232: explicit MPM engine
+    {"LIMIT",     LADRUNO_MUTATE_LIMIT},      // Ladruno WP-237f: limit-analysis engine
   };
   // Ladruno WP-232m (C10): modes 4-6 are the MPM contact mutants; Ladruno WP-301 (G1m): 7-9 the restart mutants
   const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT", "NOAPPROACH", "NORMALFLIP", "NOFRICTION",
@@ -12085,7 +12094,8 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
                               "ADMSKIP", "ARGDROP",                                   // Ladruno WP-1435 (A6): 17 and 18
                               "GAPFORGET", "OPENDILATE",                              // Ladruno WP-320: 19 and 20
                               "MATGEO", "MCUTGLOBAL", "MATMID", "MATFBAR", "MCUTLOCAL",    // Ladruno WP-318: 21 to 25
-                              "OLDNORMAL", "NOFALLBACK", "HELDNOISE"};   // Ladruno WP-319: 26, 27, 28
+                              "OLDNORMAL", "NOFALLBACK", "HELDNOISE",   // Ladruno WP-319: 26, 27, 28
+                              "NOTRACTION", "NOGRAVITY", "RESULTANTFLIP", "WEAKCONE"};   // Ladruno WP-237f: 29 to 32
 
   // Ladruno: count derived from the table -- see the twin in
   // OpenSeesOutputCommands.cpp for why the hardcoded bound was a live hazard.

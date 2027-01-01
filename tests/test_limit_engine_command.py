@@ -1,0 +1,239 @@
+"""The `limitAnalysis` command (WP-237f part 1): what it refuses, what it keeps, and the same file from both interpreters.
+
+The malformed files are those of ladruno_limit_bad_files.py. Each one is refused with the code the contract gives it, which
+tests/limit_problem_file.py must agree on, except where that reader and the layout page are known to differ.
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+import h5py
+import numpy as np
+import pytest
+
+import ladruno_limit_bad_files as bad_files
+import limit_problem_file as files
+import test_limit_contract as contract
+from _tcl_exe import REPO
+from ladruno_limit_engine_harness import (CONTROL, FORMULATIONS, JUMP, LOWER, export, load, ops, refusal, run_tcl, sealed)
+
+pytestmark = pytest.mark.zone_a
+
+
+def plate():
+    return contract.load_document(contract.DATA / "vm_plate_shear.m0.problem.json")
+
+
+def export_args(path, query="q", formulation=LOWER):
+    return "export", "-query", query, "-formulation", formulation, "-file", str(path)
+
+
+@pytest.fixture(autouse=True)
+def no_problem_left():
+    ops.limitAnalysis("reset")
+    yield
+    ops.limitAnalysis("reset")
+
+
+# --- the problem file ------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("item", bad_files.refused(), ids=lambda item: item.name)
+def test_a_malformed_file_is_refused_by_its_code(item, tmp_path):
+    path = item.write(tmp_path)
+    if item.python == item.code:
+        with pytest.raises(contract.ContractError) as error:
+            files.read_problem(path)
+        assert error.value.code == item.code
+    message, code = refusal("problem", "-file", str(path))
+    assert code == item.code, message
+
+
+@pytest.mark.parametrize("item", bad_files.accepted(), ids=lambda item: item.name)
+def test_an_unusual_file_is_read_with_its_hash(item, tmp_path):
+    """Other encodings of attributes, text in UTF-8, absent labels, negative zeros: the hash covers what was read."""
+    path = item.write(tmp_path)
+    doc, _ = files.read_problem(path)
+    assert ops.limitAnalysis("problem", "-file", str(path)) == doc["problem_sha256"]
+
+
+def test_every_code_of_the_problem_has_a_file():
+    """No code that validate_problem or read_problem can give is left untested."""
+    sources = [(contract.__file__, r"^def (?:_validate_query|validate_problem|_validate_problem_arrays)\(.*?(?=^def )"),
+               (files.__file__, r"^# --- problem -.*?(?=^# --- program -)")]
+    codes = set()
+    for path, block in sources:
+        text = open(path, encoding="utf-8").read()
+        for part in re.findall(block, text, flags=re.S | re.M):
+            codes |= set(re.findall(r"(?:require|fail)\((?:[^\"]*?, )?\"([a-z_0-9]+)\"", part))
+    assert len(codes) > 30
+    assert codes - {item.code for item in bad_files.refused()} <= {
+        "format", "array_names", "array_dtype"}  # of the JSON and NPZ record only: a .la.h5 file cannot hold them
+
+
+def test_a_file_that_cannot_be_opened(tmp_path):
+    (tmp_path / "text.la.h5").write_text("not HDF5")
+    for name in ("absent.la.h5", "text.la.h5"):
+        message, code = refusal("problem", "-file", str(tmp_path / name))
+        assert code is None and name in message
+
+
+def test_a_path_outside_ascii(tmp_path):
+    folder = tmp_path / "cálculo φ"
+    folder.mkdir()
+    doc, arrays = plate()
+    load(folder, doc, arrays, "zapata ñ.la.h5")
+    record, data = export(folder, "q", LOWER)
+    contract.validate_program(record, data, doc, arrays)
+
+
+# --- the state -------------------------------------------------------------------------------------------------------
+
+def test_info_reset_and_wipe(tmp_path):
+    empty = ops.limitAnalysis("info")
+    assert empty == {"formulations": list(FORMULATIONS), "hdf5": 1, "loaded": 0}
+    doc, arrays = plate()
+    path = load(tmp_path, doc, arrays)
+    info = ops.limitAnalysis("info")
+    assert (info["loaded"], info["file"], info["name"], info["problem_sha256"], info["queries"]) == (
+        1, str(path), doc["name"], doc["problem_sha256"], ["q"])
+    interior, exterior = contract.mesh_facets(arrays["tets"])
+    assert [info[key] for key in ("nodes", "elements", "interiorFacets", "exteriorFacets", "regions", "boundarySets",
+                                  "footings")] == [len(arrays["nodes"]), len(arrays["tets"]), len(interior), len(exterior),
+                                                   len(doc["regions"]), len(doc["boundary_sets"]), 1]
+    for forget in (lambda: ops.limitAnalysis("reset"), ops.wipe):
+        load(tmp_path, doc, arrays)
+        forget()
+        assert ops.limitAnalysis("info") == empty
+        assert "no problem is loaded" in refusal(*export_args(tmp_path / "x.program.h5"))[0]
+
+
+def test_a_refused_problem_leaves_none_and_a_usage_error_changes_nothing(tmp_path):
+    doc, arrays = plate()
+    load(tmp_path, doc, arrays)
+    refusal("problem", "-fil", "x")
+    refusal("problem")
+    assert ops.limitAnalysis("info")["loaded"] == 1
+    refusal("problem", "-file", str(tmp_path / "absent.la.h5"))
+    assert ops.limitAnalysis("info")["loaded"] == 0
+
+
+# --- export ----------------------------------------------------------------------------------------------------------
+
+def test_export_refusals_leave_no_file(tmp_path):
+    doc, arrays = plate()
+    load(tmp_path, doc, arrays)
+    out = tmp_path / "x.program.h5"
+    for query, formulation, want in (("other", LOWER, "query_mismatch"), ("q", "lower.p2.v0", "formulation_not_admitted"),
+                                     ("q", "lower.p1d-vertex.V0", "formulation_not_admitted")):
+        assert refusal(*export_args(out, query, formulation))[1] == want
+        assert not out.exists()
+    ops.limitAnalysis(*export_args(out))
+    assert out.exists()
+    assert refusal(*export_args(out, "other"))[1] == "query_mismatch"
+    assert not out.exists()  # the older program would pass for the one that was refused
+    message, code = refusal(*export_args(tmp_path / "no folder" / "x.program.h5"))
+    assert code is None and "cannot create" in message
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["p.la.h5"]
+
+
+def test_the_jump_upper_is_refused_where_no_jump_is_admissible(tmp_path):
+    """Contract 12.2: alpha >= 1/sqrt(12), in any region, also one without an element."""
+    doc, arrays = plate()
+    doc["regions"].append({"name": "steep", "criterion": "drucker_prager", "k": 1.0, "alpha": 0.3, "b0": [0.0] * 3,
+                           "b1": [0.0] * 3})
+    sealed(doc, arrays)
+    load(tmp_path, doc, arrays)
+    for formulation in (LOWER, CONTROL):
+        contract.validate_program(*export(tmp_path, "q", formulation), doc, arrays)
+    assert refusal(*export_args(tmp_path / "x.program.h5", "q", JUMP))[1] == "formulation_not_applicable"
+
+
+def test_export_never_replaces_another_file(tmp_path):
+    doc, arrays = plate()
+    problem = load(tmp_path, doc, arrays)
+    notes = tmp_path / "notes.txt"
+    notes.write_text("keep me")
+    for path in (problem, notes):
+        before = path.read_bytes()
+        assert "is not an exported program" in refusal(*export_args(path))[0]
+        assert path.read_bytes() == before
+
+
+def test_export_replaces_an_older_program(tmp_path):
+    doc, arrays = plate()
+    load(tmp_path, doc, arrays)
+    out = tmp_path / "x.program.h5"
+    for formulation in (LOWER, CONTROL):
+        ops.limitAnalysis(*export_args(out, "q", formulation))
+        assert files.read_program(out)[0]["formulation"] == formulation
+
+
+def test_the_program_file_is_the_layout(tmp_path):
+    """237f_limit_files.md 3: exact types, contiguous datasets, and nothing else in the file."""
+    doc, arrays = plate()
+    load(tmp_path, doc, arrays)
+    record, data = export(tmp_path, "q", JUMP)
+    files.write_program(tmp_path / "twin.h5", record, data)
+    with h5py.File(tmp_path / f"p.q.{JUMP}.program.h5") as mine, h5py.File(tmp_path / "twin.h5") as twin:
+        assert set(mine) == set(twin) and set(mine.attrs) == set(twin.attrs)
+        for name in twin:
+            assert mine[name].dtype == twin[name].dtype and mine[name].shape == twin[name].shape
+            assert mine[name].chunks is None and mine[name].compression is None and not len(mine[name].attrs)
+
+
+@pytest.mark.parametrize("args", [
+    (), ("solve",), ("info", "x"), ("reset", 1), ("problem",), ("problem", "-file"), ("problem", "-file", 3),
+    ("problem", "-file", "a", "-file", "b"), ("problem", "a"), ("export", "-query", "q"),
+    ("export", "-query", "q", "-formulation", LOWER, "-file", "x", "-scale", "1"),
+], ids=str)
+def test_usage_errors(args):
+    from ladruno_limit_engine_harness import captured
+    with captured() as text, pytest.raises(ops.OpenSeesError):
+        ops.limitAnalysis(*args)
+    assert text.getvalue().startswith("WARNING limitAnalysis ")
+
+
+# --- the other programs ----------------------------------------------------------------------------------------------
+
+def test_tcl_writes_the_same_programs(tmp_path):
+    doc, arrays = plate()
+    load(tmp_path, doc, arrays)
+    bad = tmp_path / "bad.la.h5"
+    files.write_problem(bad, doc, arrays)
+    with h5py.File(bad, "r+") as root:
+        root.attrs["NAME"] = "another name"
+    exports = "\n".join(f"limitAnalysis export -file tcl.{name}.h5 -formulation {name} -query q" for name in FORMULATIONS)
+    text = run_tcl(f"""
+puts "SHA [limitAnalysis problem -file p.la.h5]"
+{exports}
+puts "ELEMENTS [dict get [limitAnalysis info] elements]"
+puts "CAUGHT [catch {{limitAnalysis export -file tcl.x.h5 -formulation upper -query q}}] [file exists tcl.x.h5]"
+wipe
+puts "LOADED [dict get [limitAnalysis info] loaded]"
+puts "CAUGHT [catch {{limitAnalysis problem -file bad.la.h5}}]"
+""", tmp_path)
+    assert f"SHA {doc['problem_sha256']}" in text and f"ELEMENTS {len(arrays['tets'])}" in text and "LOADED 0" in text
+    assert "CAUGHT 1 0" in text and text.count("CAUGHT 1") == 2
+    assert "limitAnalysis export -- formulation_not_admitted" in text and "limitAnalysis problem -- hash_mismatch" in text
+    for name in FORMULATIONS:
+        mine, its = export(tmp_path, "q", name), files.read_program(tmp_path / f"tcl.{name}.h5")
+        assert {**mine[0], "arrays": ""} == {**its[0], "arrays": ""}
+        assert all(np.array_equal(mine[1][key], its[1][key]) for key in mine[1])
+
+
+@pytest.mark.parametrize("program", ["OpenSeesSP", "OpenSeesMP", "openseesmp"])
+def test_the_parallel_programs_refuse(program, tmp_path):
+    mp_dir, bin_dir = REPO / "dist" / "openseesmp", REPO / "dist" / "bin"
+    mpiexec = mp_dir / "mpiexec.exe"
+    target = mp_dir / "openseesmp.pyd" if program == "openseesmp" else bin_dir / f"{program}.exe"
+    if not (mpiexec.is_file() and target.is_file()):
+        pytest.skip(f"{program} or mpiexec is not built here")
+    (tmp_path / "deck.tcl").write_text("limitAnalysis info\n", encoding="utf-8")
+    run = [str(target), "deck.tcl"] if program != "openseesmp" else [
+        sys.executable, "-c", "import openseesmp as ops; ops.limitAnalysis('info')"]
+    env = dict(os.environ, PYTHONPATH=str(mp_dir), PATH=os.pathsep.join([str(mp_dir), str(bin_dir), os.environ["PATH"]]))
+    done = subprocess.run([str(mpiexec), "-n", "1", *run], cwd=tmp_path, env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, errors="replace", timeout=120)
+    assert "limitAnalysis -- not available in OpenSeesSP or OpenSeesMP" in done.stdout + done.stderr
