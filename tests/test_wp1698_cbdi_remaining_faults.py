@@ -526,33 +526,38 @@ def test_restore(name, ndm, empty, tmp_path):
     _equal(_state(), second, rel=1e-7)
 
 
-def _as_an_older_build(path):
-    """Clears the flags in the data of the element: older builds wrote 0 there. The file has a header and the records of
-    11 integers, each after its database tag. That of the element begins with its tag, its nodes and its 5 sections."""
+def _as_an_older_build(path, ndm):
+    """Takes out what older builds did not write in the data of the element: in 3-D all the flags, in 2-D all but the
+    one for a member under a load (#1695). The file has a header and the records of 11 integers, each after its
+    database tag. That of the element begins with its tag, its nodes and its 5 sections."""
     file = path.parent / (path.name + ".IDs.11.1")
     data = np.frombuffer(file.read_bytes(), dtype=np.int32).copy()
     records = data[1:].reshape(-1, 12)
     mine = [r for r in records if tuple(r[1:5]) == (1, 0, 1, 5)]
     assert len(mine) == 1 and mine[0][11] & 4
-    mine[0][11] = 0
+    mine[0][11] &= 1 if ndm == 2 else 0
     file.write_bytes(data.tobytes())
 
 
+@pytest.mark.parametrize("built", [False, True], ids=["empty domain", "model built first"])
+@pytest.mark.parametrize("load", [False, True], ids=["nodal loads", "member load"])
 @pytest.mark.parametrize("ndm", [2, 3])
 @pytest.mark.parametrize("name", BEAMS)
-def test_a_database_of_an_older_build(name, ndm, tmp_path, capfd):
-    """It does not say if the element is CBDI or CSBDI. With shear in the section that matters: refused when the element
-    has to be made from the database, read when the element is there. Without shear the two are the same."""
-    path = tmp_path / "state"
-    first, second = _saved_column(name, ndm, path, load=False)
-    _as_an_older_build(path)
-    ops.restore(1)
-    _equal(_state(), first, rel=1e-9)
-    assert ops.analyze(1) == 0
-    _equal(_state(), second, rel=1e-7)
-    ops.wipe()
-    ops.database("File", str(path))
-    capfd.readouterr()
+def test_a_database_of_an_older_build(name, ndm, load, built, tmp_path, capfd):
+    """It does not say if the element is CBDI or CSBDI: refused with shear in the section, without shear the two are the
+    same. In 3-D it does not say either that the member was under a load: the section forces must be the saved ones. A
+    model that the script built before `restore` changes nothing, because the domain is made again from the database."""
+    def reopen(path, codes):
+        _as_an_older_build(path, ndm)
+        ops.wipe()
+        if built:
+            _model(name, ndm, (CLAMP2, FREE2) if ndm == 2 else (CLAMP3, FREE3), lambda: _aggregate(codes))
+        ops.database("File", str(path))
+        capfd.readouterr()
+
+    path = tmp_path / "shear"
+    _saved_column(name, ndm, path, load=load)
+    reopen(path, CODES[ndm])
     try:
         ops.restore(1)
     except Exception:
@@ -562,12 +567,14 @@ def test_a_database_of_an_older_build(name, ndm, tmp_path, capfd):
 
     codes = [c for c in CODES[ndm] if c[0] != "V"]
     path = tmp_path / "bending"
-    first, second = _saved_column(name, ndm, path, codes, load=False)
-    _as_an_older_build(path)
-    ops.wipe()
-    ops.database("File", str(path))
+    first, second = _saved_column(name, ndm, path, codes, load=load)
+    reopen(path, codes)
     ops.restore(1)
     _equal(_state(), first, rel=1e-9)
+    ops.wipeAnalysis()
+    _analysis(0.5, tol=1e-7)
+    assert ops.analyze(1) == 0
+    _equal(_state(), second, rel=1e-7)
 
 
 # --------------------------------------------------------------------------

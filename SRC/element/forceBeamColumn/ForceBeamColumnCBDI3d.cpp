@@ -2103,7 +2103,9 @@ ForceBeamColumnCBDI3d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBr
   const bool blank = numSections == 0;   // made by the broker, not by the element command
   if (flags & ladrunoFlagsKnown)
     CSBDI = (flags & ladrunoIsCSBDI) != 0;
-  restoredWithLoad = (flags & ladrunoUnderLoad) != 0;
+  // An older build did not save if a load was there. Keeping the saved state is right in both cases;
+  // solving here would take the part of the load out of the sections.
+  restoredWithLoad = (flags & ladrunoUnderLoad) != 0 || !(flags & ladrunoFlagsKnown);
   ladrunoSolveAgain = restoredWithLoad;
 
   // create a new crdTransf object if one needed
