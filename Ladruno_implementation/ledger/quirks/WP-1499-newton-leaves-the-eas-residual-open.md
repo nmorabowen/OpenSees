@@ -24,12 +24,21 @@ pr: "#1570, fixed in #1613"
   Under loads nothing was wrong, unless a parameter changed the material in between: with the Poisson
   ratio from 0.05 to 0.45 a membrane force of one shell was off by 23 % of the largest.
 - **Fix/status:** WP-1573, issue #1573: the element solves them in every update. For implicit layers with
-  their default tangent a softening shell now has the energy of its law (527 to 565 for the 540 of the
-  bar). With `-implex` layers and `Newton` it is closer than before, but still 24 to 70 % too much with
-  500 to 4000 steps: use `-noeas` for a wall that softens under `-implex`. The exact tangents are not
+  their default tangent a softening shell now has close to the energy of its law: 527 to 565 for the 540 of
+  the bar with 8 cells, but not on every mesh (below, #1728). With `-implex` layers and `Newton` it is
+  closer than before, but still 24 to 70 % too much with 500 to 4000 steps: use `-noeas` for a wall that softens under `-implex`. The exact tangents are not
   cured. `-noeas` did not move, nor did elastic sections under loads. To compare with an old run of the
   default element, use `-noeas` in both, or `KrylovNewton` without `betaK0` in the old one (it did correct
   them, but not to the end past the peak: 808 to 873 for the bar, implicit).
+- **Any algorithm can stop at first cracking, `KrylovNewton` most.** Bar of 12 cells, regular mesh, both concrete laws,
+  101 to 400 steps: `KrylovNewton` stops in 92 of 600 pushes between steps 2 and 6, 12 on older builds, 8 with
+  `-noeas`, and `Newton` passes all 92. With the nodes moved by 5 % of a cell it is the other way round: 12 of 30,
+  28 on older builds, 7 with `-noeas`. Give a refused step the other algorithm.
+- **Left: a shell whose four points all soften takes twice its energy** (#1728), because of the halved length. In the
+  bar on a regular mesh with 3, 5, 7 or 9 rows the middle row stays uniform, in balance but not stable: 1.31, 1.12,
+  1.08 and 1.06 times the energy, 0.98 to 1.00 with 1, 2, 4 or 6 rows. With the nodes moved by up to 5 % of a cell it is
+  1.07 to 1.22 and with 20 % 1.46 to 2.55, with `-noeas` 0.99 to 1.11 and 1.23 to 2.28, on older builds with `Newton`
+  always about 2 or more. So a bar that is right on one mesh proves nothing for the next: try odd numbers of rows too.
 - **Left:** where a law jumps there may be no enhanced strain that balances the shell.
   `ASDConcrete3D -crackPlanes`, implicit, does (#1623): `Newton` can then alternate between two
   states and refuse a step that it passed before, on a residual it did not see. Smaller steps do
@@ -111,7 +120,7 @@ pr: "#1570, fixed in #1613"
   -dualTangent` or `ASDConcrete3D -tangent`, implicit, it can stay in its uniform state, which balances
   but is not stable: 700 to 1082 with 8 cells, where 540 is given and older builds gave 1071 to 1082.
   Single values move by up to 140 with the last digits. Some step counts stop early; `Newton` does at 150,
-  300 and 350 steps on older builds and with `-noeas` as well, and now also at 425 or 450. The default tangent gives 527 to 565, and
+  300 and 350 steps on older builds and with `-noeas` as well, and now also at 425 or 450. The default tangent gives 527 to 565 there, and
   `-noeas` 534 to 541 with either.
 - **`-implex` layers too, with any tangent.** With `Newton` the bar dissipates 921, 815, 737 and 669 with
   500, 1000, 2000 and 4000 steps, where `-noeas` gives 574, 546, 543 and 542. Older builds stayed near 1085
@@ -129,4 +138,4 @@ pr: "#1570, fixed in #1613"
   of 1 mm ends 6e-3 apart with `Newton` and `KrylovNewton`, both balanced, at any tolerance; with
   quarter steps they agree to 4e-8. `-noeas` does not show it there.
 
-Learned 2026-12-27 and 2026-12-28.
+Learned 2026-12-27 and 2026-12-28, the meshes and the stops 2027-01-01.
