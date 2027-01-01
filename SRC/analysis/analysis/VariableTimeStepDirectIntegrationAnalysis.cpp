@@ -41,6 +41,7 @@
 #include <Domain.h>
 #include <ConvergenceTest.h>
 #include <float.h>
+#include <math.h>   // Ladruno #1673: fabs
 #include <AnalysisModel.h>
 
 // Constructor
@@ -81,6 +82,8 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
   double totalTimeIncr = numSteps * dT;
   double currentTimeIncr = 0.0;
   double currentDt = dT;
+  int numFailed = 0;             // Ladruno #1673: failed steps, and the time reached 1000 failures ago
+  double lastTimeIncr = 0.0;
 
   // loop until analysis has performed the total time incr requested
   while (currentTimeIncr < totalTimeIncr) {
@@ -161,28 +164,44 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
 
       // if last dT was <= min specified the analysis FAILS - return FAILURE
       // Ladruno #1650: a load that cannot be applied stops it too, a shorter step does not repair the load
-      // Ladruno #1673: with dtMin at or near 0 it ends when the step is below the round-off of the time asked for:
-      // such steps never add up to it
-      if (!(currentDt > dtMin) || !(totalTimeIncr + currentDt > totalTimeIncr) || loadMissing) {
+      if (!(currentDt > dtMin) || loadMissing) {
 	opserr << "VariableTimeStepDirectIntegrationAnalysis::analyze() - ";
 	opserr << " failed at time " << theDom->getCurrentTime() << endln;
 	return result;
       }
-
-      
-      // if still here reset result for next loop
-      result = 0;
     }
 
     // now we determine a new delta T for next loop
     double newDt = this->determineDt(currentDt, dtMin, dtMax, Jd, theTest);
 
-    // Ladruno #1673: the number of iterations says nothing when the element or the integrator failed, and
-    // Jd/iterations may be 1 or more. The step after a failed one must be shorter, or dtMin is never reached.
-    if (stepFailed && !(newDt < currentDt)) {
-      newDt = 0.5*currentDt;
-      if (newDt < dtMin)
-	newDt = dtMin;
+    if (stepFailed) {
+      // Ladruno #1673: the number of iterations says nothing when the element or the integrator failed, and
+      // Jd/iterations may be 1 or more. The step after a failed one must be shorter, or dtMin is never reached.
+      if (!(newDt < currentDt)) {
+	newDt = 0.5*currentDt;
+	if (newDt < dtMin)
+	  newDt = dtMin;
+      }
+
+      // Ladruno #1673: dtMin at or near 0 is no limit. A step too short to change the state "converges", the next
+      // ones grow and fail again. So it also ends when the next step is below the round-off of the domain time or
+      // of the time asked for, and when 1000 failures have gained less than a millionth of a step.
+      const double domainTime = fabs(theDom->getCurrentTime());
+      const double largeTime = domainTime > totalTimeIncr ? domainTime : totalTimeIncr;
+      bool noProgress = !(largeTime + newDt > largeTime);
+      if (++numFailed % 1000 == 0) {
+	if (!(currentTimeIncr - lastTimeIncr > 1.0e-6*(dtMax < dT ? dtMax : dT)))
+	  noProgress = true;
+	lastTimeIncr = currentTimeIncr;
+      }
+      if (noProgress) {
+	opserr << "VariableTimeStepDirectIntegrationAnalysis::analyze() - ";
+	opserr << " failed at time " << theDom->getCurrentTime() << ", shorter steps make no progress" << endln;
+	return result;
+      }
+
+      // reset result for next loop
+      result = 0;
     }
     currentDt = newDt;
   }
@@ -219,8 +238,7 @@ VariableTimeStepDirectIntegrationAnalysis::determineDt(double dT,
   
   // ensure: dtMin <~~ dT <= dtMax
   if (newDt < dtMin)
-    // Ladruno #1673: dtMin itself when the difference is not a positive step
-    newDt = dtMin > DBL_EPSILON ? dtMin - DBL_EPSILON : dtMin;  // to ensure we get out of the analysis 
+    newDt = dtMin - DBL_EPSILON;  // to ensure we get out of the analysis 
                                // loop if can't converge on next step
   else if (newDt > dtMax)
     newDt = dtMax;

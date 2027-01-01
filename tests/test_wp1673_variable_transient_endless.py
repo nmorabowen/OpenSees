@@ -78,6 +78,7 @@ def _run(engine, lines, tmp_path, limit=5_000_000, seconds=90):
 
 
 PRINTED = ("analyze", "getTime", "nodeDisp", "sensNodeDisp")
+NO_PROGRESS = "shorter steps make no progress"
 
 
 def _literal(a):
@@ -161,7 +162,7 @@ ROUND_OFF = 55                                            # attempts before a st
     (1.0e-3, 1.0e-4, 0.0, 10, 2),
     (1.0e-3, 1.0e-4, math.nan, 10, 5),
     (1.0e-3, math.nan, 1.0e-3, 10, 1),
-    (1.0e-3, 1.0e-17, 1.0e-3, 0, 2),                      # dtMin below DBL_EPSILON gave a negative step
+    (1.0e-3, 1.0e-17, 1.0e-3, 0, 1),                      # the step after it would be dtMin - DBL_EPSILON
     (1.0e-3, 1.0e-17, 1.0e-3, 10, ROUND_OFF),
     (1.0e-3, 0.0, 1.0e-3, 10, ROUND_OFF),
     (1.0e-3, -1.0, 1.0e-3, 10, ROUND_OFF),
@@ -189,6 +190,50 @@ def test_a_step_of_zero(tmp_path):
     got, _ = _run("python", [*_oscillator("python", 25, integrator=("Newmark", 0.5, 0.25, "-form", "A")), *VARIABLE,
                              ("analyze", 2, 1.0e-3, 0.0, 0.0, 10), ("getTime",)], tmp_path, seconds=30)
     assert got == [-2, 1.0e-3]
+
+
+# --------------------------------------------------------------------------
+# a dtMin that is no limit
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("dt_min", [0.0, 1.0e-15])
+@pytest.mark.parametrize("start", [1.0, 100.0, -100.0])
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_start_at_a_later_time(engine, start, dt_min, tmp_path):
+    """The load is zero at the start: steps that leave the domain time unchanged converge, and dt grew again."""
+    # from 1e-3 the halves reach the round-off of the time, 1e-16 or 7e-15, after 43 or 37 of them
+    got, out = _run(engine, [*_oscillator(engine, 1, series=("Trig", 1, start, start + 100.0, 1.0)), *VARIABLE,
+                             ("setTime", start), ("analyze", 1, 1.0e-3, dt_min, 1.0e-3, 10), ("getTime",),
+                             ("nodeDisp", 2, 1)], tmp_path)
+    assert got == [-3, start, 0.0]
+    assert 30 <= out.count(LOST) <= 45
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_step_too_short_to_move_the_model(engine, tmp_path):
+    """At u = 10 and v = 1 a step below 1e-15 leaves u as it is and converges, but the time, near 0, does advance."""
+    spring = [c for c in _oscillator(engine, 1) if c[0] in ("uniaxialMaterial", "element")]
+    got, out = _run(engine, [("model", "basic", "-ndm", 1, "-ndf", 1), ("node", 1, 0.0), ("node", 2, 0.0), ("fix", 1, 1),
+                             ("mass", 2, 1.0), ("setNodeDisp", 2, 1, 10.0, "-commit"),
+                             ("setNodeVel", 2, 1, 1.0, "-commit"), *spring, *_options(), *VARIABLE,
+                             ("analyze", 1, 1.0e-3, 0.0, 1.0e-3, 10), ("getTime",), ("nodeDisp", 2, 1)], tmp_path)
+    assert got[0] == -3
+    assert 0.0 <= got[1] < 1.0e-9                         # a millionth of the step
+    assert got[2] == pytest.approx(10.0, abs=1.0e-9)
+    assert NO_PROGRESS in out and out.count(LOST) <= 1000
+
+
+@pytest.mark.parametrize("dt_min", [1.0e-17, 2.0e-16])
+@pytest.mark.parametrize("engine", ENGINES)
+def test_no_failure_and_a_dt_min_below_round_off(engine, dt_min, tmp_path):
+    """Jd 1 shortens the step after each step that works: to a negative one, refused, and not to 1e-17 for ever."""
+    k, options = 100.0, [c if c[0] != "test" else ("test", "RelativeNormDispIncr", 1.0e-8, 30, 0) for c in _options()]
+    got, _ = _run(engine, [("model", "basic", "-ndm", 1, "-ndf", 1), ("node", 1, 0.0), ("node", 2, 0.0), ("fix", 1, 1),
+                           ("mass", 2, 1.0), ("uniaxialMaterial", "Elastic", 1, k),
+                           ("element", "zeroLength", 1, 1, 2, "-mat", 1, "-dir", 1), ("timeSeries", "Linear", 1),
+                           *_pattern(engine, 1, ("load", 2, 1.0)), *options, *VARIABLE,
+                           ("analyze", 10, 1.0e-3, dt_min, 1.0e-3, 1), ("getTime",)], tmp_path, seconds=30)
+    assert got[0] == -2
+    assert 1.0e-3 < got[1] < 1.0e-2
 
 
 # --------------------------------------------------------------------------
@@ -228,6 +273,17 @@ def test_a_shorter_step_recovers(engine, cause, options, failure, tmp_path):
     assert TOTAL <= time < TOTAL + DT_MAX
     assert disp == pytest.approx(_runge_kutta(time, 6.0), rel=3e-3)
     assert disp > 0.1                                     # ten yield displacements
+
+
+def test_more_than_1000_failures_that_are_worth_it(tmp_path):
+    """The analysis is given up after 1000 failures only when they gained no time: here each step of 0.02 fails first."""
+    got, out = _run("python", [*_oscillator("python", 3, tol=1.0e-4, amplitude=6.0), *VARIABLE,
+                               ("analyze", 400, DT_MAX, 1.0e-6, DT_MAX, 10), ("getTime",), ("nodeDisp", 2, 1)], tmp_path)
+    assert out.count(LOST) > 1000
+    code, time, disp = got
+    assert code == 0
+    assert 8.0 <= time < 8.0 + DT_MAX
+    assert disp == pytest.approx(_runge_kutta(time, 6.0), rel=1e-2)
 
 
 # --------------------------------------------------------------------------
