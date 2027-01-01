@@ -581,7 +581,7 @@ FAMILIES = {
     # (test_limit_engine_command.py, which the other four cannot change). A mode touches one operator or one rule, so the
     # scores are small and the gate is must_kill.
     # Floors just under the measured scores: NOTRACTION 3, NOGRAVITY 11, RESULTANTFLIP 4 and WEAKCONE 24 of 54 (run
-    # 53115641043); LAXSTORAGE 1, ZEROTEXT 3, SHAREDNODE 2, ONEVERTEX 1 and IDLELOAD 1 of 313. New refusal tests lower
+    # 53115641043); LAXSTORAGE 1, ZEROTEXT 3, SHAREDNODE 2, ONEVERTEX 1 and IDLELOAD 1 of 324. New refusal tests lower
     # the last five, so these floors leave room.
     "LIMIT": {
         "paths": ["test_limit_engine.py"],
