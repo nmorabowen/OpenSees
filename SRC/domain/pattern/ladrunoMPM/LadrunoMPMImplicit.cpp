@@ -736,13 +736,14 @@ LadrunoMPMPattern::admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, 
     }
   }
   // WP-232n (§4.2, N-K5): free FE DOFs are admitted in mode A, checked per step (N-K4, §4.3),
-  // on the single-phase step path. The general path (a two-phase body, a plate, a traction)
-  // has no seam and keeps the phase-1 refusal.
+  // on the single-phase step path. The general path (a two-phase body, a plate) has no seam and
+  // keeps the phase-1 refusal. A traction is on the single-phase path since #1614; it stays refused
+  // here because no test holds the seam with a traction.
   std::string which;
   if ((anyTwoPhase() || anyPlate() || !tractions.empty()) && this->domainHasFreeDOF(which)) {
     err = "the Domain has a free FE DOF (" + which + "); the FE-MPM seam (232n) runs on the"
-          " single-phase path only: a two-phase body, a plate or a traction with free FE DOFs is"
-          " refused";
+          " single-phase path only, and no test holds it with a traction: a two-phase body, a plate or a"
+          " traction with free FE DOFs is refused";
     return -1;
   }
   return 0;
@@ -1121,9 +1122,9 @@ LadrunoMPMPattern::GridVel::boxAt(double t, double lo_[3], double hi_[3]) const
 int
 LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
 {
-  // WP-232l (tests/mpm_twophase_interface.md P4, P9, P10): a two-phase epoch, a plate or a
-  // traction take the general path; without them this function runs bit for bit as before
-  if (anyTwoPhase() || anyPlate() || !tractions.empty()) return prepareStepUP(hStep, err);
+  // WP-232l (tests/mpm_twophase_interface.md P4, P9, P10): a two-phase epoch and a plate take the
+  // general path. A traction is nodal forces only and stays here, with the F-bar (#1614)
+  if (anyTwoPhase() || anyPlate()) return prepareStepUP(hStep, err);
   Domain *dom = this->getDomain();
   ladruno_mpm::Particles &P = eng.P;
   const ladruno_mpm::Grid &G = eng.grid;
@@ -1502,6 +1503,7 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
     gridVels[gi].nodes.clear();
     for (long x : gvExt[gi]) gridVels[gi].nodes.push_back(liveTag[x]);
   }
+  assembleTractions(want, nd);               // P10b (#1614)
 
   MPM_PHASE_NEXT(ph, "mpm.a.domainChange");  // WP-232g: the raise itself
   // ---- Domain::domainChange() from C++, unconditionally (W1, W4) -------------------------
@@ -1767,7 +1769,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
     opserr << "ERROR mpm analyze -- " << err.c_str() << "\n";
     return -1;
   }
-  if (restoredSinceStep && !hostSendsMaterials()) warnOldBackStress();
+  if (restoredSinceStep && !hostSendsMaterials()) { warnOldBackStress(); warnFbarWasOff(); }
   if ((int)mats.size() != N) {
     opserr << "ERROR mpm analyze -- internal: " << (int)mats.size() << " particle materials for "
            << N << " particles; refused\n";
@@ -1866,6 +1868,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
       freshDomainStamp(theMode == MODE_IMPLICIT ? A.ta->ladrunoDomainStamp()
                                                 : A.sa->ladrunoDomainStamp());   // #1512
       stepT0 = dom->getCurrentTime();
+      loadLost = false;                                // #1614 (applyLoad)
       failNow = (failStep > 0 && failStep == epochSteps + 1 && attempt <= failAttempts)
                 ? (failAfterTrial ? 2 : 1) : 0;
       if (failNow)
@@ -1897,6 +1900,10 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
         else
           opserr << "ERROR mpm analyze -- the step failed after its commit began (" << res
                  << "); the particle state is not consistent: the run is aborted until `mpm reset`\n";
+        rc = -1;
+        break;
+      }
+      if (loadLost) {                  // #1614: applyLoad has said why, and a smaller step would lose the load too
         rc = -1;
         break;
       }
@@ -2059,6 +2066,20 @@ void packVersionRefused(int v)
             " (known: 1 to " << MPM_PACK_VERSION << ")\n";
 }
 }  // namespace
+
+// #1614: until then a traction took assembled mode A past the F-bar, without a word. A pack written so has the
+// setting, a traction, accepted steps, and no particle that ever got its F-bar path. A pack below 6 has no such
+// flags, so nothing can be said about it; nor about a run that had used the F-bar before the traction came (earlier
+// steps, also before an `mpm reset`, or a debug hook). Called where the restored state is first used: `mpm analyze`
+// and `mpm debug assemble`
+void
+LadrunoMPMPattern::warnFbarWasOff(void) const
+{
+  if (restoredPackVersion < 6 || !eng.par.antiLocking || !stepped || tractions.empty() || !eng.alFlag.empty()) return;
+  opserr << "WARNING mpm restart pack -- it was written with `mpm antiLocking fbar` and a traction by a build that"
+            " left the F-bar off in every step with a traction (#1614). From here on it is on, so the state and the"
+            " steps that follow do not belong together: run it again from the start\n";
+}
 
 int
 LadrunoMPMPattern::setPackVersion(int v)
