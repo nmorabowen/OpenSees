@@ -1,7 +1,7 @@
 ---
 wp: WP-1575
 title: "A restored material has only what recvSelf sets: what the constructor computes, the tangent and the class tag are lost without a message"
-pr: "#PRNUM"
+pr: "#1703"
 date: 2027-01-01
 ---
 ### A restored material has only what `recvSelf` sets: what the constructor computes, the tangent and the class tag are lost without a message (WP-1575, 2027-01-01)
