@@ -39,6 +39,8 @@
 #include <Domain.h>
 #include <OPS_Globals.h>
 #include <ID.h>
+#include <LadrunoAddedNodeMass.h>        // Ladruno #1648
+#include <LadrunoMassScalingEnergy.h>    // Ladruno #1648
 
 int FE_Datastore::lastDbTag(0);
 
@@ -120,7 +122,13 @@ FE_Datastore::commitState(int commitTag)
   // invoke sendSelf on the domain object with this as an arg
   int res = 0;
   if (theDomain != 0) {
+    // Ladruno #1648: a database holds the node masses without the part that a lumped mass scaling added. The file cannot say what was added
+    Ladruno::AddedNodeMass *const added = Ladruno::MassScalingEnergyRegistry::instance().nodalMass(theDomain);
+    if (added != 0)
+      added->hide();
     res = theDomain->sendSelf(commitTag, *this);
+    if (added != 0)                       // Ladruno #1648: also after a save that failed
+      added->show();
     if (res < 0) {
       opserr << "FE_Datastore::commitState - domain failed to sendSelf\n";
       return res;
@@ -155,6 +163,10 @@ FE_Datastore::restoreState(int commitTag)
     } else
       this->tagInUse(maxlastDbTag(0));    // Ladruno #1577: never down
 
+    // Ladruno #1648: the run that is there goes on with its added mass, also after a restore that failed. A new set-up takes it off again
+    Ladruno::AddedNodeMass *const added = Ladruno::MassScalingEnergyRegistry::instance().nodalMass(theDomain);
+    if (added != 0)
+      added->putBack();
   }
     
   return res;

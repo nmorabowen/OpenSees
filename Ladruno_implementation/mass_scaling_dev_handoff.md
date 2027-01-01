@@ -90,7 +90,7 @@ three consistent integrators:
   to replace `a` with `M̃⁻¹r`. Converges in 3–21 iters (M̄ is a small perturbation of the
   dominant lumped diagonal). It NEVER mutates `Node` mass ⇒ no inject/restore lifecycle.
 - All sizing (`dt_e`, self-report skip, betaK-damped `s = T²+2Tc`, MP-node exclusion, cap)
-  is the ONE shared kernel `LadrunoMassScaling.h` (`buildMassScaling` / `applyMassScaling`
+  is the ONE shared kernel `LadrunoMassScaling.h` (`buildMassScaling`, then `AddedNodeMass::put` in `LadrunoAddedNodeMass.h`,
   for lumped; `buildMassScalingConsistent` / `consistentMatVec` / `consistentPCG` +
   `struct ConsistentBlock` for consistent). Oracle: `Ladruno_implementation/mass_scaling_consistent/`.
 
@@ -192,9 +192,10 @@ SRC/analysis/integrator/
                               query lump/eigensolve IDENTICALLY through this.
   LadrunoMassLumping.h        HRZ kernel (ADR 35): Ladruno::hrzLump + OpenSees-free
                               hrzLumpRaw (g++-verified). CTSLumping::HRZ mode.
-  LadrunoMassScaling.h        SMS core (ADR 36): buildMassScaling (sizing + the guards) +
-                              applyMassScaling (commit/restore nodal ΔM). HEADER-ONLY.
+  LadrunoMassScaling.h        SMS core (ADR 36): buildMassScaling (sizing + the guards). HEADER-ONLY.
                               ConsistentBlock now also carries eleTag (V4 energy conduit).
+  LadrunoAddedNodeMass.h      The lumped ΔM on the nodes (#1648): bare and written mass of each
+                              node, on and off, and around save/restore. HEADER-ONLY.
   LadrunoMassScalingEnergy.{h,cpp}  V4 energy conduit: process-global owner-guarded
                               MassScalingEnergyRegistry (eleTag -> node-major M̄ₑ) so the
                               EnergyBalanceRecorder can add ½vᵀM̄ₑv (consistent KE closure).
@@ -373,7 +374,7 @@ peak ratio 1.000.
 - **Consistent/Olovsson scaling (recommended next):** sequential, Zone-A-testable, real
   value. Inject a consistent ΔM matrix (not a diagonal) sized to preserve the element's
   frequencies; pair with `T-CONSISTENT` (frequency-preservation vs lumped at the same
-  %added-mass). `applyMassScaling` currently writes diagonal-only via `Node::setMass`; the
+  %added-mass). `AddedNodeMass::put` writes diagonal-only via `Node::setMass`; the
   consistent path needs the off-diagonal nodal mass route.
 - **MPI shared-node reduction: DONE — lumped AND consistent.** Lumped is parallel-correct via
   the distributed/MPI diagonal solver's solve-time shared-DOF sum; consistent got a distributed
