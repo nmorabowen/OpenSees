@@ -29,6 +29,7 @@
 //   element LadrunoAEMInterface2D tag iNode jNode p0x p0y p1x p1y thickness nSprings
 //       [-E E] [-G G]
 //       [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps]
+//       [-compactEps epsR] [-compactRatio k]
 //       [-gf Gf] [-gfII GfII] [-principal Vi Vj] [-wSep wSep] [-minStiff factor]
 //       [-shearLocking] [-gridShear] [-noCorot] [-noKg] [-keepRebarOnSep]
 //       [-rebar rx ry area ax ay Es Gs fy fu hardening epsU wShear soften] ...
@@ -61,6 +62,7 @@ void* OPS_LadrunoAEMInterface2D(void)
            << "Want: element LadrunoAEMInterface2D tag iNode jNode "
            << "p0x p0y p1x p1y thickness nSprings "
            << "[-E E] [-G G] [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps] "
+           << "[-compactEps epsR] [-compactRatio k] "
            << "[-gf Gf] [-gfII GfII] [-principal Vi Vj] [-wSep wSep] [-minStiff factor] "
            << "[-shearLocking] [-gridShear] [-noCorot] [-noKg] [-keepRebarOnSep] "
            << "[-rebar rx ry area ax ay Es Gs fy fu hardening epsU wShear soften]\n";
@@ -113,6 +115,8 @@ void* OPS_LadrunoAEMInterface2D(void)
 
   LadrunoAEMKernel2D::MatrixMat2D mat;
   bool hasConcrete = false;
+  bool hasCompactEps = false;
+  bool hasCompactRatio = false;
   bool hasGf = false;
   bool hasGfII = false;
   bool hasPrincipal = false;
@@ -173,6 +177,25 @@ void* OPS_LadrunoAEMInterface2D(void)
                << ": " << concreteReason.c_str() << "\n";
         return nullptr;
       }
+    } else if (std::strcmp(opt, "-compactEps") == 0) {
+      num = 1;
+      if (OPS_GetNumRemainingInputArgs() < 1 ||
+          OPS_GetDoubleInput(&num, &mat.compact_eps) < 0 ||
+          !std::isfinite(mat.compact_eps) || !(mat.compact_eps > 0.0)) {
+        opserr << "WARNING LadrunoAEMInterface2D " << tag
+               << ": -compactEps requires a finite positive strain in [2.5*epsCu, 1)\n";
+        return nullptr;
+      }
+      hasCompactEps = true;
+    } else if (std::strcmp(opt, "-compactRatio") == 0) {
+      num = 1;
+      if (OPS_GetNumRemainingInputArgs() < 1 ||
+          OPS_GetDoubleInput(&num, &mat.compact_ratio) < 0) {
+        opserr << "WARNING LadrunoAEMInterface2D " << tag
+               << ": -compactRatio wants 1 value\n";
+        return nullptr;
+      }
+      hasCompactRatio = true;
     } else if (std::strcmp(opt, "-gf") == 0) {
       num = 1;
       if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetDoubleInput(&num, &mat.Gf) < 0 ||
@@ -294,6 +317,16 @@ void* OPS_LadrunoAEMInterface2D(void)
     opserr << "WARNING LadrunoAEMInterface2D " << tag
            << ": -gfII requires both -concrete and -gf\n";
     return nullptr;
+  }
+  if (hasCompactEps || hasCompactRatio) {
+    std::string compactReason;
+    if (!LadrunoAEM::checkCompaction(
+            hasConcrete, mat.eps_cu, mat.compact_eps, mat.compact_ratio,
+            true, &compactReason)) {
+      opserr << "WARNING LadrunoAEMInterface2D " << tag
+             << ": " << compactReason.c_str() << "\n";
+      return nullptr;
+    }
   }
   if (hasPrincipal) {
     if (ladruno_parallelBuild()) {

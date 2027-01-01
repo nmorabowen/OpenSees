@@ -30,6 +30,7 @@
 //       fcx fcy fcz nx ny nz t1x t1y t1z w1 w2 n1 n2
 //       -E E -G G
 //       [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps]
+//       [-compactEps epsR] [-compactRatio k]
 //       [-gf ft Gf] [-gfII GfII] [-principal Vi Vj] [-resShear factor] [-sepJump wSep] [-wSep wSep]
 //       [-length L] [-gridShear] [-noKg] [-symK] [-keepRebarOnSep]
 //       [-rebar rx ry rz area ax ay az Es Gs fy fu hardening epsU wShear soften] ...
@@ -62,6 +63,7 @@ void* OPS_LadrunoAEMInterface3D(void)
            << "Want: element LadrunoAEMInterface3D tag iNode jNode "
            << "fcx fcy fcz nx ny nz t1x t1y t1z w1 w2 n1 n2 "
            << "-E E -G G [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps] "
+           << "[-compactEps epsR] [-compactRatio k] "
            << "[-gf ft Gf] [-gfII GfII] [-principal Vi Vj] [-resShear f] [-sepJump wSep] [-wSep wSep] "
            << "[-length L] [-gridShear] [-noKg] [-symK] [-keepRebarOnSep] "
            << "[-rebar rx ry rz area ax ay az Es Gs fy fu hardening epsU wShear soften]\n";
@@ -121,6 +123,8 @@ void* OPS_LadrunoAEMInterface3D(void)
   bool hasE = false;
   bool hasG = false;
   bool hasConcrete = false;
+  bool hasCompactEps = false;
+  bool hasCompactRatio = false;
   bool hasGf = false;
   bool hasGfII = false;
   bool hasPrincipal = false;
@@ -184,6 +188,25 @@ void* OPS_LadrunoAEMInterface3D(void)
                << ": " << concreteReason.c_str() << "\n";
         return nullptr;
       }
+    } else if (std::strcmp(opt, "-compactEps") == 0) {
+      num = 1;
+      if (OPS_GetNumRemainingInputArgs() < 1 ||
+          OPS_GetDoubleInput(&num, &mat.compact_eps) < 0 ||
+          !std::isfinite(mat.compact_eps) || !(mat.compact_eps > 0.0)) {
+        opserr << "WARNING LadrunoAEMInterface3D " << tag
+               << ": -compactEps requires a finite positive strain in [2.5*epsCu, 1)\n";
+        return nullptr;
+      }
+      hasCompactEps = true;
+    } else if (std::strcmp(opt, "-compactRatio") == 0) {
+      num = 1;
+      if (OPS_GetNumRemainingInputArgs() < 1 ||
+          OPS_GetDoubleInput(&num, &mat.compact_ratio) < 0) {
+        opserr << "WARNING LadrunoAEMInterface3D " << tag
+               << ": -compactRatio wants 1 value\n";
+        return nullptr;
+      }
+      hasCompactRatio = true;
     } else if (std::strcmp(opt, "-gf") == 0) {
       double gfData[2];
       num = 2;
@@ -330,6 +353,16 @@ void* OPS_LadrunoAEMInterface3D(void)
     opserr << "WARNING LadrunoAEMInterface3D " << tag
            << ": -gfII requires both -concrete and -gf\n";
     return nullptr;
+  }
+  if (hasCompactEps || hasCompactRatio) {
+    std::string compactReason;
+    if (!LadrunoAEM::checkCompaction(
+            hasConcrete, mat.eps_cu, mat.compact_eps, mat.compact_ratio,
+            true, &compactReason)) {
+      opserr << "WARNING LadrunoAEMInterface3D " << tag
+             << ": " << compactReason.c_str() << "\n";
+      return nullptr;
+    }
   }
 
   if (hasConcrete) {
