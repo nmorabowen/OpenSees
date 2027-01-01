@@ -86,6 +86,7 @@ GLOBS = [
     "SRC/material/nD/LadrunoJ2.*", "SRC/material/nD/LadrunoJ2Kernel.h",
     "SRC/material/nD/LadrunoJ2Finite.*",
     "SRC/material/nD/LadrunoRCConcrete.*", "SRC/material/nD/LadrunoRCKernel.h",
+    "SRC/material/nD/LadrunoRCPlaneStressKernel.h",   # WP-1776: plane-stress form of LadrunoRCConcrete
     "SRC/material/nD/LadrunoASDConcretePS*",   # WP-260s: plane-stress ASDConcrete3D -implex
     "SRC/material/nD/LadrunoRCFiniteStrain.*",
     "SRC/material/LadrunoMaterialStatus.h",

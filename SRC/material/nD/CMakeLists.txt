@@ -179,6 +179,7 @@ target_sources(OPS_Material
     LadrunoMCFTStrip.h
     LadrunoMCFTKernel.h
     LadrunoRCKernel.h
+    LadrunoRCPlaneStressKernel.h    # Ladruno WP-1776: LadrunoRCConcrete in plane stress without the search (header-only)
     LadrunoHardening.h
     LadrunoConcrete3D.h
     LadrunoConcrete3DKernel.h
