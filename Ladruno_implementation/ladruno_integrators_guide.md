@@ -251,7 +251,7 @@ suppress inertia in the residual).
   every change was a new start, which is of second order without damping — whoever needs that
   at a jump builds the analysis again there with `wipeAnalysis` and the analysis commands; the
   `integrator` command alone is not enough, as after a removal it can crash and it can drop the
-  ties of `LadrunoProjection`), and `modalDamping` with equation reordering still drifts in
+  ties of `LadrunoProjection` (#1663)), and `modalDamping` with equation reordering still drifts in
   `setupModal()`, `#1594`; in `OpenSeesMP`, every rank must give `reset`, `InitialStateAnalysis off`,
   and `restore`), and run the $\Delta t_{cr}$
   eigensolve unconditionally (so the query is valid pre-analyze).

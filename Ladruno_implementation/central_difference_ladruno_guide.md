@@ -439,7 +439,7 @@ step; before WP-1528 every change was a new start, which is of second order
 without damping. Whoever needs that at a jump builds the analysis again there:
 `wipeAnalysis` and the analysis commands. The `integrator` command alone is not
 enough: after a removal it can crash, and it can drop the ties of
-`LadrunoProjection`; with `modalDamping`, a silent element that reorders equations
+`LadrunoProjection` (#1663); with `modalDamping`, a silent element that reorders equations
 (e.g. under `RCM`) still changes digits because
 `IncrementalIntegrator::setupModal()` caches modal vectors in the old equation
 order (`#1594`). (R1 addresses `#1591`; R5 addresses `#1528` for

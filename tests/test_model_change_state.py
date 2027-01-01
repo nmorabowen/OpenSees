@@ -1845,6 +1845,146 @@ exit
     assert ma2 == pytest.approx(sa2, rel=1e-12, abs=1e-15)
 
 
+# ci-coverage: local-only -- needs OpenSeesMP and mpiexec
+@pytest.mark.skipif(
+    MP_EXE is None or MPIEXEC is None or TCL_EXE is None,
+    reason="OpenSeesMP, OpenSees, or mpiexec not found",
+)
+@pytest.mark.parametrize("how", ["reset", "isa", "three_resets"])
+def test_r2_opensees_mp_reset_two_ranks_mpidiagonal(tmp_path, how):
+    """R2 (#1592, #1638): OpenSeesMP on 2 ranks with `system MPIDiagonal`,
+    `numberer ParallelPlain`, `algorithm Linear`, `integrator CentralDifferenceLadruno`,
+    and a kept analysis reproduces the exact digits of (u, v, a) on both ranks
+    across `reset`, `InitialStateAnalysis on/off`, and three consecutive `reset`
+    cycles, with every return code 0 and matching serial `system Diagonal`."""
+    n_repeats = 3 if how == "three_resets" else 1
+    cmd_on = "InitialStateAnalysis on" if how == "isa" else ""
+    cmd_off = "InitialStateAnalysis off" if how == "isa" else "reset"
+    deck_body = f"""
+set np [getNP]; set pid [getPID]
+model BasicBuilder -ndm 1 -ndf 1
+set lo 1; set hi 5; set elo 1; set ehi 4
+if {{$np == 2}} {{
+    if {{$pid == 0}} {{ set hi 3; set ehi 2 }} else {{ set lo 3; set elo 3 }}
+}}
+for {{set i $lo}} {{$i <= $hi}} {{incr i}} {{ node $i [expr {{$i - 1.0}}] }}
+if {{$lo == 1}} {{ fix 1 1 }}
+foreach n {{2 3 4 5}} {{
+    set c 0.0
+    if {{$np == 1}} {{ set c 1.0 }} elseif {{$n >= $lo && $n <= $hi}} {{
+        if {{$n == 3}} {{ set c 0.5 }} else {{ set c 1.0 }}
+    }}
+    if {{$c > 0.0}} {{ mass $n $c }}
+}}
+uniaxialMaterial Elastic 1 200.0
+for {{set i $elo}} {{$i <= $ehi}} {{incr i}} {{ element truss $i $i [expr {{$i + 1}}] 1.0 1 }}
+rayleigh 0.2 0.0 0.0 0.0
+timeSeries Trig 1 0.0 10.0 0.5
+pattern Plain 1 1 {{
+    if {{$np == 1 || $pid == 1}} {{ load 5 25.0 }}
+}}
+constraints Plain
+if {{$np == 2}} {{ numberer ParallelPlain; system MPIDiagonal }} else {{ numberer Plain; system Diagonal }}
+algorithm Linear
+integrator CentralDifferenceLadruno
+analysis Transient -noWarnings
+proc emit_state {{pid run_idx rc nodes}} {{
+    set vals [list]
+    foreach n $nodes {{
+        lappend vals [format %.17g [nodeDisp $n 1]]
+        lappend vals [format %.17g [nodeVel $n 1]]
+        lappend vals [format %.17g [nodeAccel $n 1]]
+    }}
+    puts "MP_DIAG $pid $run_idx $rc [join $vals {{ }}]"
+}}
+if {{$np == 1}} {{ set my_nodes {{2 3 4 5}} }} elseif {{$pid == 0}} {{ set my_nodes {{2 3}} }} else {{ set my_nodes {{3 4 5}} }}
+{cmd_on}
+set rc0 [analyze 40 0.005]
+emit_state $pid 0 $rc0 $my_nodes
+if {{$rc0 != 0}} {{ exit 2 }}
+for {{set r 1}} {{$r <= {n_repeats}}} {{incr r}} {{
+    {cmd_off}
+    setTime 0.0
+    set rc [analyze 40 0.005]
+    emit_state $pid $r $rc $my_nodes
+    if {{$rc != 0}} {{ exit [expr {{10 + $r}}] }}
+}}
+flush stdout
+if {{$np == 2}} {{ barrier }}
+wipe
+exit
+"""
+    deck_serial = tmp_path / f"serial_diag_{how}.tcl"
+    deck_mp = tmp_path / f"mp2_diag_{how}.tcl"
+    deck_serial.write_text(
+        "proc getNP {} { return 1 }\nproc getPID {} { return 0 }\n" + deck_body,
+        encoding="utf-8",
+    )
+    deck_mp.write_text(deck_body, encoding="utf-8")
+
+    def _parse(text):
+        out = {}
+        for ln in text.splitlines():
+            s = ln.strip()
+            if s.startswith("MP_DIAG "):
+                parts = s.split()
+                pid = int(parts[1])
+                run_idx = int(parts[2])
+                rc = int(parts[3])
+                vals = [float(x) for x in parts[4:]]
+                out[(pid, run_idx)] = (rc, vals)
+        return out
+
+    p_ser = subprocess.run(
+        [str(TCL_EXE), str(deck_serial)],
+        capture_output=True,
+        text=True,
+        env=_tcl_env(TCL_EXE),
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+    )
+    ser_out = p_ser.stdout + "\n" + p_ser.stderr
+    assert p_ser.returncode == 0, f"Serial Diagonal ({how}) failed:\n{ser_out}"
+    ser = _parse(ser_out)
+    assert len(ser) == n_repeats + 1, ser_out
+    ser_rc0, ser_v0 = ser[(0, 0)]
+    assert ser_rc0 == 0 and max(abs(x) for x in ser_v0) > 1.0e-3
+    for r in range(1, n_repeats + 1):
+        rc_r, v_r = ser[(0, r)]
+        assert rc_r == 0 and v_r == ser_v0
+
+    mp_env = _tcl_env(MP_EXE)
+    mp_env["PATH"] = str(MPIEXEC.parent) + os.pathsep + mp_env.get("PATH", "")
+    rc, timed_out, out = _run_in_job(
+        [str(MPIEXEC), "-n", "2", str(MP_EXE), str(deck_mp)],
+        env=mp_env,
+        log_path=tmp_path / f"mp2_diag_{how}.log",
+        timeout=30,
+    )
+    if timed_out:
+        pytest.fail(f"OpenSeesMP MPIDiagonal ({how}) hung (>30s):\n{out}")
+    assert rc == 0, f"OpenSeesMP MPIDiagonal ({how}) failed (rc={rc}):\n{out}"
+    got = _parse(out)
+    # Rank 0 reports nodes 2, 3 (indices 0..5 of serial 2..5); rank 1 reports 3, 4, 5 (indices 3..11)
+    expected_slices = {0: ser_v0[0:6], 1: ser_v0[3:12]}
+    for pid in (0, 1):
+        assert (pid, 0) in got, f"Missing rank {pid} run 0:\n{out}"
+        rc0, base_vals = got[(pid, 0)]
+        assert rc0 == 0
+        assert len(base_vals) == len(expected_slices[pid])
+        assert max(abs(x) for x in base_vals) > 1.0e-3
+        assert base_vals == pytest.approx(expected_slices[pid], rel=1e-12, abs=1e-15), (
+            f"Rank {pid} run 0 != serial Diagonal: {base_vals} vs {expected_slices[pid]}"
+        )
+        for r in range(1, n_repeats + 1):
+            assert (pid, r) in got, f"Missing rank {pid} run {r}:\n{out}"
+            rc_r, vals_r = got[(pid, r)]
+            assert rc_r == 0, f"Rank {pid} run {r} rc={rc_r}"
+            assert vals_r == base_vals, (
+                f"Rank {pid} run {r} ({how}) digits changed:\n  got ={vals_r}\n  want={base_vals}"
+            )
+
+
 @pytest.mark.parametrize("name,args,is_imp,n_steps,dt", [
     ("CentralDifferenceLadruno", (), False, 150, 2.0e-5),
     ("CentralDifferenceSMS", (8.0e-4,), False, 150, 2.0e-5),

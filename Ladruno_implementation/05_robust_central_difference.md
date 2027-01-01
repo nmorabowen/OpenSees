@@ -186,7 +186,7 @@ It does **not** solve for `a₀` — Δt is unset and the SOE is unfactored ther
   the step; before WP-1528 every change was a new start, which is of second order without
   damping. Whoever needs that at a jump builds the analysis again there: `wipeAnalysis` and
   the analysis commands. The `integrator` command alone is not enough: after a removal it can
-  crash, and it can drop the ties of `LadrunoProjection`; (d) with `modalDamping`, a silent
+  crash, and it can drop the ties of `LadrunoProjection` (#1663); (d) with `modalDamping`, a silent
   element that reorders equations (e.g. under `RCM`) still changes digits because
   `IncrementalIntegrator::setupModal()` caches modal vectors in the old equation order (`#1594`).
 - **Variable time step (WP-1528 R5, `#1528` for `CentralDifferenceLadruno` only; `#1593` tracks legacy explicit integrators):** when Δt changes between committed steps
