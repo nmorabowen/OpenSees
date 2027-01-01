@@ -31,6 +31,7 @@
 #include <ElementalLoad.h>
 #include <Element.h>
 #include <Domain.h>
+#include <LadrunoElementLoadSupport.h>   // Ladruno #1674
 
 ElementalLoad::ElementalLoad(int tag, int cTag, int theEleTag)
   :Load(tag, cTag), eleTag(theEleTag), theElement(0)
@@ -80,6 +81,7 @@ ElementalLoad::setDomain(Domain *theDomain)
 void 
 ElementalLoad::applyLoad(double loadFactor) 
 {
+  ladrunoLoadFactor = loadFactor;   // Ladruno #1674
   if (theElement != 0)
     theElement->addLoad(this, loadFactor);
 }
@@ -97,6 +99,24 @@ ElementalLoad::getSensitivityData(int gradIndex)
   static Vector trash(10);
 
   return trash;
+}
+
+int
+ElementalLoad::ladrunoActivate(int paramID)   // Ladruno #1674
+{
+  const bool active = paramID != 0;
+  if (active == ladrunoActive)
+    return 0;
+  ladrunoActive = active;
+
+  // by tag: the element may have been removed since setDomain()
+  Domain *theDomain = this->getDomain();
+  Element *theEle = theDomain != 0 ? theDomain->getElement(eleTag) : 0;
+  if (theEle == 0)
+    return 0;
+  if (theEle->ladrunoLoadSensitivity(active ? this : 0, ladrunoLoadFactor) < 0)
+    ladrunoWarnLoadSensitivity(*theEle, *this);
+  return 0;
 }
 
 int

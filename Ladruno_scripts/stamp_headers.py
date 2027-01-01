@@ -64,6 +64,7 @@ GLOBS = [
     "SRC/element/solidTransformation/*.cpp", "SRC/element/solidTransformation/*.h",
     "SRC/utility/profiler/*.cpp", "SRC/utility/profiler/*.h",
     "SRC/element/LadrunoElementLoadSupport.*",   # which elements drop which elemental load
+    "SRC/element/LadrunoBeamLoadSensitivity.*",   # #1674: DDM derivative of beam element loads
     "SRC/domain/node/RelativeMassDamping.*",   # relativeMassDamping
     "SRC/analysis/analysis/LadrunoComplexEigen.*",
     "SRC/analysis/analysis/LadrunoDampingAssembler.*",

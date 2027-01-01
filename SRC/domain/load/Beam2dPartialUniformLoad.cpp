@@ -233,7 +233,7 @@ Beam2dPartialUniformLoad::activateParameter(int paramID)
 {
   parameterID = paramID;
 
-  return 0;
+  return this->ladrunoActivate(paramID);   // Ladruno #1674
 }
 
 const Vector&

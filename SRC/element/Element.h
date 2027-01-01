@@ -236,6 +236,11 @@ class Element : public DomainComponent
     virtual const Matrix & getDampSensitivity(int gradIndex);
     virtual const Matrix & getMassSensitivity(int gradIndex);
     virtual int   commitSensitivity(int gradIndex, int numGrads);
+
+    // Ladruno #1674. A parameter of theLoad has become active: the response sensitivity to it is computed next. theLoad
+    // acts with loadFactor. 0 instead of a load: no longer. Returns 0 when getResistingForceSensitivity() covers the
+    // derivative of this load. With the -1 of this default the gradient would be a silent 0, so the load warns.
+    virtual int ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor) { return theLoad == 0 ? 0 : -1; }
 // AddingSensitivity:END ///////////////////////////////////////////
 
     virtual int addResistingForceToNodalReaction(int flag);

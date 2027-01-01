@@ -32,6 +32,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <set>
+#include <utility>
 
 // upstream defines these two in DispBeamColumn[23]dWithSensitivity.cpp only
 #ifndef ELE_TAG_DispBeamColumn2dWithSensitivity
@@ -412,4 +414,50 @@ ladrunoLoadSpanApplies(ElementalLoad &theLoad, double aOverL, double bOverL, boo
            << theLoad.getElementTag() << " cannot be applied, it wants 0 <= aOverL <= bOverL <= 1 and has "
            << ladrunoLoadSpanText(aOverL, bOverL).c_str() << ". The analysis step fails." << endln;
   return false;
+}
+
+namespace {
+
+std::set<std::pair<int, int> > &warnedLoadSensitivity()   // element and load class tags
+{
+  static std::set<std::pair<int, int> > warned;
+  return warned;
+}
+
+const char *loadCommand(int loadClassTag)
+{
+  switch (loadClassTag) {
+  case LOAD_TAG_Beam2dUniformLoad:
+  case LOAD_TAG_Beam3dUniformLoad:
+    return "-beamUniform";
+  case LOAD_TAG_Beam2dPartialUniformLoad:
+  case LOAD_TAG_Beam3dPartialUniformLoad:
+    return "partial or trapezoidal -beamUniform";
+  case LOAD_TAG_Beam2dPointLoad:
+  case LOAD_TAG_Beam3dPointLoad:
+    return "-beamPoint";
+  default:
+    return "element";
+  }
+}
+
+} // namespace
+
+void
+ladrunoWarnLoadSensitivity(Element &theElement, ElementalLoad &theLoad)
+{
+  if (!warnedLoadSensitivity().insert(std::make_pair(theElement.getClassTag(), theLoad.getClassTag())).second)
+    return;
+  opserr << "WARNING sensitivity - a parameter belongs to the " << loadCommand(theLoad.getClassTag())
+         << " load on element " << theElement.getTag() << " (" << theElement.getClassType() << ") in load pattern "
+         << theLoad.getLoadPatternTag() << ", and this element does not compute the derivative of that load. "
+         << "The sensitivities to this parameter are wrong: 0 when it has no other effect. Elements that compute it: "
+         << "elasticBeamColumn, dispBeamColumn, forceBeamColumn, LadrunoForceBeamColumn. Printed once per element "
+         << "class and load type." << endln;
+}
+
+void
+ladrunoForgetLoadSensitivityWarnings()
+{
+  warnedLoadSensitivity().clear();
 }

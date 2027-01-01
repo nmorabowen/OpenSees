@@ -56,7 +56,13 @@ class ElementalLoad : public Load
     int eleTag;
     Element *theElement;  // pointer to associated element
 
+    // Ladruno #1674: activateParameter() of a load with parameters calls this after it has stored paramID. Tells the
+    // element, and warns when the element leaves the load out of its sensitivity.
+    int ladrunoActivate(int paramID);
+
   private:
+    double ladrunoLoadFactor = 0.0;   // Ladruno #1674: of the last applyLoad()
+    bool ladrunoActive = false;       // Ladruno #1674
 
 };
 

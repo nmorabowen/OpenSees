@@ -85,6 +85,7 @@
 #include <classTags.h>   // Ladruno WP-196: recorder scope names
 #include <MeshRegion.h>
 #include <LadrunoContactDomain.h>   // Ladruno: ADR-39
+#include <LadrunoElementLoadSupport.h>   // Ladruno #1674
 #include <LadrunoAEMBlockStress.h>  // Ladruno: ADR-310 P4b
 #include <LadrunoPorousOverlay.h>   // Ladruno: ADR-73
 #include <LadrunoEnergyChannels.h>  // Ladruno: ADR-69/72 — energy-channel reset on wipe
@@ -1174,6 +1175,7 @@ Domain::clearAll(void) {
   contactAugmenting = false;
   m_loadConstActive = false;   // Ladruno WP-209
   ladrunoLoadMissing = false;  // Ladruno #1650
+  ladrunoForgetLoadSensitivityWarnings();   // Ladruno #1674
 
   // set the time back to 0.0
   currentTime = 0.0;
