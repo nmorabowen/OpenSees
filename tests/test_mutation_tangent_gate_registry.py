@@ -32,7 +32,7 @@ MEASURED_FLOORS = {"CONTINUUM": 0.40, "SHELLMOD": 0.55, "CPML": 0.65, "MPM": 0.9
 # WP-237f: LIMIT writes a matrix and has no tangent, so no IDENT mutant (CMake refuses the pair); these are all its modes
 # with their floors, just under the measured scores (mutation_gate.py comment)
 OWN_MODES = {"LIMIT": {"NOTRACTION": 0.05, "NOGRAVITY": 0.18, "RESULTANTFLIP": 0.06, "WEAKCONE": 0.40, "LAXSTORAGE": 0.002,
-                       "ZEROTEXT": 0.006, "SHAREDNODE": 0.004, "ONEVERTEX": 0.002, "IDLELOAD": 0.002}}
+                       "ZEROTEXT": 0.015, "SHAREDNODE": 0.006, "ONEVERTEX": 0.002, "IDLELOAD": 0.006}}
 GATE_FILES = {"CONTINUUM": ("test_continuum_tangent_gate.py", 14),   # min. passing legs
               "SHELLMOD": ("test_shellmod_tangent_gate.py", 1)}
 CPML_FD_TESTS = {"test_ladruno_cpml_waveguide_mms.py": "def test_group1_opensees_finite_difference_tangent",

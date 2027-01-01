@@ -581,7 +581,7 @@ FAMILIES = {
     # (test_limit_engine_command.py, which the other four cannot change). A mode touches one operator or one rule, so the
     # scores are small and the gate is must_kill.
     # Floors just under the measured scores: NOTRACTION 3, NOGRAVITY 11, RESULTANTFLIP 4 and WEAKCONE 24 of 54 (run
-    # 53115641043); LAXSTORAGE 1, ZEROTEXT 3, SHAREDNODE 2, ONEVERTEX 1 and IDLELOAD 1 of 324. New refusal tests lower
+    # 53115641043); LAXSTORAGE 1, ZEROTEXT 6, SHAREDNODE 3, ONEVERTEX 1 and IDLELOAD 3 of 332. New refusal tests lower
     # the last five, so these floors leave room.
     "LIMIT": {
         "paths": ["test_limit_engine.py"],
@@ -606,7 +606,7 @@ FAMILIES = {
             "IDLELOAD": ["test_a_malformed_file_is_refused_by_its_code[odd_load_in_unused_region]"],
         },
         "min_score": {"NOTRACTION": 0.05, "NOGRAVITY": 0.18, "RESULTANTFLIP": 0.06, "WEAKCONE": 0.40,
-                      "LAXSTORAGE": 0.002, "ZEROTEXT": 0.006, "SHAREDNODE": 0.004, "ONEVERTEX": 0.002, "IDLELOAD": 0.002},
+                      "LAXSTORAGE": 0.002, "ZEROTEXT": 0.015, "SHAREDNODE": 0.006, "ONEVERTEX": 0.002, "IDLELOAD": 0.006},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
