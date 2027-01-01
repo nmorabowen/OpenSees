@@ -16,7 +16,7 @@ rise of the stiffness of 10 % makes no new limit.) The results are compared with
 * several bodies and Parameters; a finite element in the same Parameter; the same value again; mode A;
 * LadrunoSANISAND: its first step after an update has the new stiffness, in all three schemes, in MPM and in an element.
 
-The file takes four to ten minutes; five long runs (2200 steps) are slow rows.
+The file takes four to ten minutes; five long runs (2200 steps, 30 to 210 s each on Linux) are slow rows.
 """
 from __future__ import annotations
 
@@ -695,7 +695,11 @@ def test_a_long_shaken_run(ops, capfd, row):
     0.75 m) with 60 kPa on a third of it, and load and weight that swing 8 times in a second between 0.1 and 1.9 of their
     value, with 0.3 g sideways. A slow growth would show against the same steps in four parts. (LadrunoHS in 2D settles by 73 mm,
     the finer run by 72; LadrunoSANISAND has no strip, its basis takes none. DruckerPrager of 1 kPa has 30 kPa: beside 50 or
-    60 kPa it heaves until a particle leaves the grid, with the whole step and with a tenth of it; here 26 mm are left.)"""
+    60 kPa it heaves until a particle leaves the grid, with the whole step and with a tenth of it; here 26 mm are left.)
+
+    An open miss: LadrunoSANISAND passes on Linux (moves 7.35 mm for 7.82) and misses the band of the moves on Windows (6.50
+    for 7.73); its velocities are in their band on both. IntScheme 1 amplifies round-off: its weight times 1 + 1e-15 to 1 + 1e-12
+    changes the moves by 12 to 21 % in the mean, with whole steps and with a sixteenth, and 4 of 8 such runs are in the band."""
     nd, make, g, strip = SHAKEN[row]
     steps, out = [], []
     for part in (1, 4):
