@@ -11,6 +11,13 @@ Run as a script to capture the byte-identity baseline::
 
     python -S tests/wp133_pdmy03_deck.py <dist/bin> <out.json>
 
+With a third argument, a JSON list of flag lists, it runs the deck once per
+list instead (``TAIL`` plus those flags) and writes the list of results.
+
+Run it in ``recorded_env()``: the deck amplifies round-off (KrylovNewton on a
+surface-switching tangent), so MKL's AVX2 and SSE kernels give other iterates,
+another last step, and 1e-5 in the stresses.
+
 It imports nothing from opensees at module import; callers pass ``ops``.
 """
 import json
@@ -28,6 +35,12 @@ DY = -5.0e-4      # top displacement per step (1x1 element -> axial strain)
 NSTEP = 100
 
 
+def recorded_env():
+    """The recordings are of a Windows build on MKL's SSE path. A build with another
+    compiler or another LAPACK (Zone-A on Linux has no MKL) cannot repeat them."""
+    return dict(os.environ, MKL_CBWR="COMPATIBLE")
+
+
 def build_material(ops, tag, base=None, tail=None, extra=()):
     args = list(base if base is not None else BASE)
     if tail:
@@ -37,7 +50,7 @@ def build_material(ops, tag, base=None, tail=None, extra=()):
 
 
 def run_quad(ops, mat_tag, node0=0, ele_tag=1, x0=0.0, nstep=NSTEP,
-             wipe=True, materials=None):
+             wipe=True, materials=None, **how):
     """Build (optionally after wipe) and run one drained quad.
 
     ``materials`` is a callable(ops) that defines the nDMaterial(s) after
@@ -51,7 +64,7 @@ def run_quad(ops, mat_tag, node0=0, ele_tag=1, x0=0.0, nstep=NSTEP,
         if materials is not None:
             materials(ops)
     add_quad(ops, mat_tag, node0, ele_tag, x0)
-    return drive(ops, [(node0, ele_tag)], nstep)[ele_tag]
+    return drive(ops, [(node0, ele_tag)], nstep, **how)[ele_tag]
 
 
 def add_quad(ops, mat_tag, node0, ele_tag, x0):
@@ -67,7 +80,9 @@ def add_quad(ops, mat_tag, node0, ele_tag, x0):
     ops.element("quad", ele_tag, *n, 1.0, "PlaneStrain", mat_tag)
 
 
-def drive(ops, quads, nstep):
+def drive(ops, quads, nstep, algorithm="KrylovNewton", step=None):
+    """``step(ops)`` takes one compression step and returns its rc; the
+    default is one analyze(1)."""
     # stage 0: elastic confinement
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
@@ -80,7 +95,7 @@ def drive(ops, quads, nstep):
     ops.numberer("Plain")
     ops.system("FullGeneral")
     ops.test("NormDispIncr", 1e-9, 100, 0)
-    ops.algorithm("KrylovNewton")
+    ops.algorithm(algorithm)
     ops.integrator("LoadControl", 0.1)
     ops.analysis("Static")
     assert ops.analyze(10) == 0
@@ -100,7 +115,7 @@ def drive(ops, quads, nstep):
     ops.analysis("Static")
     out = {ele: dict(stress=[], strain=[]) for _, ele in quads}
     for _ in range(nstep):
-        rc = ops.analyze(1)
+        rc = step(ops) if step else ops.analyze(1)
         if rc != 0:
             break
         for _, ele in quads:
@@ -153,11 +168,18 @@ def to_hex(res):
                 strain=[[float(v).hex() for v in row] for row in res["strain"]])
 
 
-def main(dist, out):
-    os.add_dll_directory(dist)
+def main(dist, out, extras=None):
+    getattr(os, "add_dll_directory", str)(dist)  # Windows only
     sys.path.insert(0, dist)
     import opensees as ops
     assert os.path.normcase(os.path.dirname(ops.__file__)) == os.path.normcase(dist), ops.__file__
+    if extras is not None:
+        set_ele_mat(1, 1)
+        runs = [to_hex(run_quad(ops, 1, materials=lambda o: build_material(
+            o, 1, tail=TAIL, extra=e))) for e in json.loads(extras)]
+        with open(out, "w") as f:
+            json.dump(runs, f)
+        return
     data = {name: to_hex(fn(ops)) for name, fn in CASES.items()}
     with open(out, "w") as f:
         json.dump(data, f, indent=0)
@@ -166,4 +188,4 @@ def main(dist, out):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main(*sys.argv[1:4])

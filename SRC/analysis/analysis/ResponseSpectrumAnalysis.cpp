@@ -149,6 +149,7 @@ OPS_ResponseSpectrumAnalysis(void)
 	bool sign_given = false;
 	bool revert_at_end = false;
 	double sign = 1.0;
+	bool both_signs = false; // Ladruno #1651
 	// Ladruno WP-212: required cumulative mass ratio (0 => warn only)
 	double require_mass = 0.0;
 
@@ -167,8 +168,11 @@ OPS_ResponseSpectrumAnalysis(void)
 			<< "or\n"
 			<< "ResponseSpectrumAnalysis $dir -Tn $TnValues -fn $fnValues -Sa $SaValues <-scale $scale> <-damp $damp>\n"
 			// Ladruno WP-207
-			<< "with <-increment <-sign $sign> <-revert>> to impose each mode about the committed state,\n"
+			<< "with <-increment <-sign ($sign | both)> <-revert>> to impose each mode about the committed state,\n"
 			<< "and ResponseSpectrumAnalysis -revert to return to it.\n"
+			// Ladruno #1651
+			<< "-increment records committed + u. With P-Delta members the forces of that state less the committed ones\n"
+			<< "are not linear in the mode: use -sign both, two rows per mode (+u, then -u), and half their difference.\n"
 			// Ladruno WP-212
 			<< "<-requireMass $ratio> errors when the modes carry less than $ratio of the free mass.\n"
 			"Error: at least 2 arguments should be provided.\n";
@@ -276,18 +280,28 @@ OPS_ResponseSpectrumAnalysis(void)
 			}
 			xi_list.assign(1, xi_one); // single value broadcast to all modes
 		}
-		// Ladruno WP-207: -increment [-sign +1|-1] [-revert]
+		// Ladruno WP-207: -increment [-sign +1|-1|both] [-revert]
 		else if (strcmp(value, "-increment") == 0) {
 			increment = true;
 		}
 		else if (strcmp(value, "-sign") == 0) {
-			if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetDouble(&numData, &sign) < 0) {
-				opserr << "ResponseSpectrumAnalysis Error: -sign requires a value (+1 or -1).\n";
-				return -1;
+			// Ladruno #1651: the word first; a number in Python is no string (null)
+			both_signs = false;
+			if (OPS_GetNumRemainingInputArgs() > 0) {
+				const char* word = OPS_GetString();
+				both_signs = word != nullptr && strcmp(word, "both") == 0;
+				if (!both_signs)
+					OPS_ResetCurrentInputArg(-1);
 			}
-			if (sign != 1.0 && sign != -1.0) {
-				opserr << "ResponseSpectrumAnalysis Error: -sign must be +1 or -1 (got " << sign << ").\n";
-				return -1;
+			if (!both_signs) {
+				if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetDouble(&numData, &sign) < 0) {
+					opserr << "ResponseSpectrumAnalysis Error: -sign requires a value (+1, -1 or both).\n";
+					return -1;
+				}
+				if (sign != 1.0 && sign != -1.0) {
+					opserr << "ResponseSpectrumAnalysis Error: -sign must be +1, -1 or both (got " << sign << ").\n";
+					return -1;
+				}
 			}
 			sign_given = true;
 		}
@@ -419,7 +433,7 @@ OPS_ResponseSpectrumAnalysis(void)
 
 	ResponseSpectrumAnalysis rsa(theAnalysisModel, ts, Tn, Sa, dir, scale);
 	if (increment)
-		rsa.setIncrement(sign, revert_at_end); // Ladruno WP-207
+		rsa.setIncrement(sign, revert_at_end, both_signs); // Ladruno WP-207, #1651
 	rsa.setRequiredMassRatio(require_mass); // Ladruno WP-212
 	int result;
 	// Ladruno ADR44 P1b: if -combine given, run the combination stage (one
@@ -497,19 +511,8 @@ int ResponseSpectrumAnalysis::analyze()
 	// it's up to the user.
 	for (m_current_mode = 0; m_current_mode < num_eigen; ++m_current_mode)
 	{
-		// init the new step
-		error_code = beginMode();
-		if (error_code < 0) return error_code;
-
-		// compute modal acceleration for this mode using the 
-		// provided response spectrum function (time series)
-		error_code = solveMode();
-		if (error_code < 0) return error_code;
-
-		// done with the current step.
-		// here the modal displacements will be recorded (and all other results
-		// if requested via recorders...)
-		error_code = endMode();
+		// Ladruno #1651: the steps of one mode are in runMode(), which -sign both runs twice
+		error_code = runMode();
 		if (error_code < 0) return error_code;
 	}
 
@@ -546,21 +549,48 @@ int ResponseSpectrumAnalysis::analyze(int mode_id)
 	error_code = checkMass(mp);
 	if (error_code < 0) return error_code;
 
-	// init the new step
-	error_code = beginMode();
+	// Ladruno #1651: the steps of one mode are in runMode(), which -sign both runs twice
+	error_code = runMode();
 	if (error_code < 0) return error_code;
 
-	// compute modal acceleration for this mode using the 
-	// provided response spectrum function (time series)
-	error_code = solveMode();
-	if (error_code < 0) return error_code;
+	return 0;
+}
 
-	// done with the current step.
-	// here the modal displacements will be recorded (and all other results
-	// if requested via recorders...)
-	error_code = endMode();
-	if (error_code < 0) return error_code;
+// Ladruno #1651: with -sign both, +u and then -u, each through the whole sequence
+// of a call of its own (revert, update, record), so the two rows are bit for bit
+// those of -sign 1 and -sign -1. A shorter sequence would not do: elements can
+// record a state that depends on it (ASDShellQ4, #1587).
+int ResponseSpectrumAnalysis::runMode()
+{
+	const int num_signs = m_both_signs ? 2 : 1;
+	for (int i = 0; i < num_signs; ++i) {
+		if (m_both_signs)
+			m_sign = i == 0 ? 1.0 : -1.0;
 
+		// init the new step
+		int error_code = beginMode();
+
+		// compute modal acceleration for this mode using the 
+		// provided response spectrum function (time series)
+		if (error_code >= 0)
+			error_code = solveMode();
+
+		// done with the current step.
+		// here the modal displacements will be recorded (and all other results
+		// if requested via recorders...)
+		if (error_code >= 0)
+			error_code = endMode();
+
+		if (error_code < 0) {
+			if (m_both_signs) {
+				opserr << "ResponseSpectrumAnalysis Error: -sign both failed at mode " << m_current_mode + 1
+					<< (i == 0 ? ", +u: this mode has no complete pair of rows.\n"
+					           : ", -u: the row recorded last, +u of this mode, has no pair.\n");
+				m_model->revertDomainToLastCommit();
+			}
+			return error_code;
+		}
+	}
 	return 0;
 }
 
@@ -743,10 +773,11 @@ void ResponseSpectrumAnalysis::setCombination(int rule, const std::vector<double
 }
 
 // Ladruno WP-207: opt-in incremental mode about the committed state.
-void ResponseSpectrumAnalysis::setIncrement(double sign, bool revertAtEnd)
+void ResponseSpectrumAnalysis::setIncrement(double sign, bool revertAtEnd, bool bothSigns)
 {
 	m_increment = true;
 	m_sign = sign;
+	m_both_signs = bothSigns; // Ladruno #1651
 	m_revert_at_end = revertAtEnd;
 }
 

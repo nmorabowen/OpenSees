@@ -69,6 +69,17 @@ namespace {
     
 }
 
+// Ladruno #1652: is `-fullTangent` among the arguments that are still to be read?
+static bool ladrunoAsksFullTangent()
+{
+    int n = OPS_GetNumRemainingInputArgs();
+    bool asked = false;
+    for (int i = 0; i < n; i++)
+	if (strcmp(OPS_GetString(), "-fullTangent") == 0) asked = true;
+    if (n > 0) OPS_ResetCurrentInputArg(-n);
+    return asked;
+}
+
 int OPS_CrdTransf()
 {
     if (OPS_GetNumRemainingInputArgs() < 2) {
@@ -77,6 +88,12 @@ int OPS_CrdTransf()
     }
 
     const char* type = OPS_GetString();
+
+    // Ladruno #1652: the other transformations skip an option they do not know
+    if (strcmp(type, "PDelta") != 0 && ladrunoAsksFullTangent()) {
+	opserr << "WARNING geomTransf: -fullTangent is an option of PDelta only\n";
+	return -1;
+    }
 
     // create it
     CrdTransf* transf = 0;

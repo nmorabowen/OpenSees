@@ -110,16 +110,10 @@ if "scipy" not in sys.modules:
 
 # (c) THIS worktree's engine (evict any boot-.pth preloaded stale pyd).
 _ROOT = Path(__file__).resolve().parents[1]
-_DIST = str(_ROOT / "dist" / "bin")
-_BUILT = os.path.isfile(os.path.join(_DIST, "opensees.pyd"))
-if _BUILT:
-    os.environ["PATH"] = _DIST + os.pathsep + os.environ.get("PATH", "")
-    try:
-        os.add_dll_directory(_DIST)
-    except (FileNotFoundError, OSError):
-        pass
-    if _DIST not in sys.path:
-        sys.path.insert(0, _DIST)
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir  # noqa: E402
+
+_DIST = engine_dir()
+_BUILT = _DIST is not None
 
 if not _BUILT:
     # Collection-safe skip: under pytest (which IMPORTS every module before
@@ -128,14 +122,13 @@ if not _BUILT:
     # `python -S` run exits (cleanly, 0). NB: pytest must NOT be imported by
     # this module before this check — the sys.modules probe is how we tell a
     # pytest collection apart from a standalone run.
-    _msg = f"worktree engine not built: {_DIST}"
+    _msg = NOT_BUILT
     if "pytest" in sys.modules:
         import pytest
         pytest.skip(_msg, allow_module_level=True)
     print(f"SKIP: {_msg}")
     raise SystemExit(0)
 
-from _engine import bind_worktree_engine  # noqa: E402
 ops = bind_worktree_engine(_DIST)
 
 try:
@@ -1141,7 +1134,7 @@ _ALL = [
 
 def main():
     if not _BUILT:
-        print(f"SKIP: worktree engine not built at {_DIST}")
+        print(f"SKIP: {NOT_BUILT}")
         return 0
     import traceback
     fails, rider = [], None

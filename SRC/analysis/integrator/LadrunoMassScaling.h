@@ -36,9 +36,8 @@
 //
 // Nodal injection (not SOE injection): nodal mass is the canonical M every
 // consumer reads (the leap-frog M^-1 AND the EnergyBalanceRecorder KE), so energy
-// still closes with the scaled mass. The injected increment is recorded per node
-// so it can be re-baselined on a re-entrant domainChanged and restored on
-// integrator destruction (M5) -- never a permanent mutation of shared Domain state.
+// still closes with the scaled mass. How the increment gets onto the nodes and off
+// again is in LadrunoAddedNodeMass.h.
 //
 // Header-only. Written: N. Mora-Bowen (Ladruno), 2026.
 
@@ -204,8 +203,9 @@ inline void noteOverlayAugmentedSMS(int nAugmented)
 }
 
 // Build the per-node fictitious-mass increment (additive diagonal) into `injected`
-// (node tag -> Vector(ndf)) for the given target step. Does NOT touch the Domain;
-// call applyMassScaling to commit. `injected` must be empty (freshly re-baselined).
+// (node tag -> Vector(ndf)) for the given target step. Does NOT touch the Domain:
+// AddedNodeMass::put writes it to the nodes. `injected` must be empty, and the nodes
+// must have their bare masses.
 inline MassScalingReport
 buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
                  bool useTangent, std::map<int, Vector> &injected)
@@ -499,28 +499,6 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
     }
     noteOverlayAugmentedSMS(nAugmented);   // Ladruno (ADR-73 P3b): one-time INFO
     return rep;
-}
-
-// Commit (+1) or restore (-1) the recorded increments to the Domain's node masses.
-// sign = +1 adds the increment (apply), sign = -1 subtracts it (re-baseline /
-// teardown). Reads each node's current ndf x ndf mass, adjusts the diagonal, and
-// writes it back (Node::setMass overwrites).
-inline void
-applyMassScaling(Domain *theDomain, const std::map<int, Vector> &injected, double sign)
-{
-    if (theDomain == 0) return;
-    for (std::map<int, Vector>::const_iterator it = injected.begin();
-         it != injected.end(); ++it) {
-        Node *nd = theDomain->getNode(it->first);
-        if (nd == 0) continue;
-        const Vector &inj = it->second;
-        Matrix m = nd->getMass();          // copy of the node's ndf x ndf mass
-        int ndf = m.noRows();
-        int lim = (inj.Size() < ndf) ? inj.Size() : ndf;
-        for (int k = 0; k < lim; ++k)
-            m(k, k) += sign * inj(k);
-        nd->setMass(m);
-    }
 }
 
 // ==========================================================================

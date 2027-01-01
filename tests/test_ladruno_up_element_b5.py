@@ -125,22 +125,20 @@ Run: py -3.12 -m pytest tests/test_ladruno_up_element_b5.py -v
 will not import it. Solver = UmfPack - the honest-p tangent is unsymmetric.)
 """
 import math
-import os
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir
+
 # --------------------------------------------------------------------------
 # bootstrap: THIS worktree's engine (evict any boot-.pth preloaded stale pyd)
 # --------------------------------------------------------------------------
-_DIST = str(Path(__file__).resolve().parents[1] / "dist" / "bin")
-if not (os.path.isfile(os.path.join(_DIST, "opensees.pyd"))
-        or os.path.isfile(os.path.join(_DIST, "opensees.so"))):
-    pytest.skip(f"worktree engine not built: {_DIST}", allow_module_level=True)
+_DIST = engine_dir()
+if _DIST is None:
+    pytest.skip(NOT_BUILT, allow_module_level=True)
 
-from _engine import bind_worktree_engine  # noqa: E402
 ops = bind_worktree_engine(_DIST)
 
 pytestmark = [pytest.mark.zone_b]

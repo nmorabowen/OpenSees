@@ -38,6 +38,8 @@ import zlib
 import pytest
 
 from _cxx import cxx_runtime_flags
+from _engine import NOT_BUILT, engine_dir
+from _tcl_exe import tcl_exe
 
 pytestmark = [pytest.mark.zone_a]
 
@@ -47,10 +49,8 @@ TESTBED = os.path.join(HERE, "_testbed")
 sys.path.insert(0, os.path.join(REPO, "Ladruno_scripts"))
 import wp260c2_gbyte as gb  # noqa: E402
 
-_DIST_BIN = os.environ.get("LADRUNO_DIST_BIN") or os.path.join(REPO, "dist", "bin")
-_EXE = os.environ.get("LADRUNO_TCL_EXE") or os.path.join(_DIST_BIN, "OpenSees.exe" if os.name == "nt" else "OpenSees")
-_HAVE_PYD = os.path.exists(os.path.join(_DIST_BIN, "opensees.pyd" if os.name == "nt" else "opensees.so"))
-_HAVE_EXE = os.path.exists(_EXE)
+_DIST_BIN = engine_dir()
+_EXE = tcl_exe()
 
 
 # ------------------------------------------------------------------------------------------------ kernels (g++)
@@ -142,7 +142,7 @@ _MP_CASES = [(v, f, sc) for v in _ORDER for f, sc in (("", 1.5e-4), ("", 1.2e-3)
                                                          ("-eta 0.05", 3.0e-4), ("-subIncr refuse", 2.0e-3))]
 
 
-@pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
+@pytest.mark.skipif(_EXE is None, reason="classic OpenSees exe not built")
 @pytest.mark.parametrize("view,flags,scale", _MP_CASES)
 def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
     ops = _sequence(zlib.crc32(("%s|%s|%g" % (view, flags, scale)).encode()), _ORDER[view], scale)
@@ -160,7 +160,7 @@ def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
     assert len(ks) > 2 and (lazy.count("C") > 10 or lazy.count("R") > 5), (len(ks), lazy.count("C"), lazy.count("R"))
 
 
-@pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
+@pytest.mark.skipif(_EXE is None, reason="classic OpenSees exe not built")
 @pytest.mark.parametrize("view", ["ThreeDimensional", "PlaneStrain", "PlaneStress"])
 def test_implex_non_finite_trial_still_refuses(view, tmp_path):
     """Under -implex a trial whose strain overflows (the elastic predictor goes to inf) is refused at the trial, and
@@ -180,9 +180,20 @@ _FE_LAZY = ["brick3d/newton/default", "brick3d/modnewton/default", "lbrick3d/kry
             "brick3d/krylov/implex", "d1b/krylov/default"]
 
 
-@pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+def _has_pardiso():
+    """False only if the engine answers that it does not know `system Pardiso`; any other failure shows in the test."""
+    code = ("import os, sys; d = sys.argv[1]; getattr(os, 'add_dll_directory', str)(d); sys.path.insert(0, d); "
+            "import opensees as ops; ops.model('basic', '-ndm', 1, '-ndf', 1); ops.system('Pardiso')")
+    p = subprocess.run([sys.executable, "-S", "-c", code, _DIST_BIN], stdin=subprocess.DEVNULL, capture_output=True,
+                       text=True, timeout=120)
+    return "unknown system type Pardiso" not in p.stdout + p.stderr
+
+
+@pytest.mark.skipif(_DIST_BIN is None, reason=NOT_BUILT)
 @pytest.mark.parametrize("key", _FE_LAZY)
 def test_fe_lazy_equals_eager(key):
+    if key.startswith("d1b") and not _has_pardiso():
+        pytest.skip("the d1b deck needs `system Pardiso` (MKL), which is not compiled into this build")
     lazy = gb.run_case(_DIST_BIN, key)
     eager = gb.run_case(_DIST_BIN, key, ["-eagerTangent"])
     assert gb.diff(eager, lazy) == "", (key, gb.diff(eager, lazy))
@@ -198,7 +209,7 @@ def test_fe_lazy_equals_eager(key):
             assert formed_l < formed_e, (key, lazy["forms"])
 
 
-@pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+@pytest.mark.skipif(_DIST_BIN is None, reason=NOT_BUILT)
 @pytest.mark.parametrize("key", ["brick3d/krylov/default", "brick3d/krylov/implex", "shell/krylov/implex"])
 def test_fe_threaded_equals_serial(key):
     """The lazy tangent is formed on the threaded tangent loop (stdBrick, ASDShellQ4): 8 threads give the 1-thread
@@ -213,7 +224,7 @@ _HS_FE = r'''
 import json, os, sys
 dist = sys.argv[1]
 os.environ["PATH"] = dist + os.pathsep + os.environ.get("PATH", "")
-os.add_dll_directory(dist)
+getattr(os, "add_dll_directory", str)(dist)  # Windows only
 sys.path.insert(0, dist)
 import opensees as ops
 mat = json.loads(sys.argv[2])
@@ -299,7 +310,7 @@ def _tangents(r):
     return [[float.fromhex(v) for v in p] for p in r["pts"][2::6]]
 
 
-@pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+@pytest.mark.skipif(_DIST_BIN is None, reason=NOT_BUILT)
 def test_fe_hs_implex_frozen_ge():
     """HSsmall -implex on the footing: the default (secant Ge) IMPL-EX tangent is unsymmetric somewhere; with
     -implexGe frozen every Gauss-point tangent is symmetric, the run converges, the push yields, the results differ
@@ -330,7 +341,7 @@ def test_fe_hs_implex_frozen_ge():
 _HS_DB = r'''
 import json, os, sys
 d = sys.argv[1]
-os.add_dll_directory(d); sys.path.insert(0, d); os.environ["LADRUNO_OPENSEES_QUIET"] = "1"
+getattr(os, "add_dll_directory", str)(d); sys.path.insert(0, d); os.environ["LADRUNO_OPENSEES_QUIET"] = "1"
 import opensees as ops
 mat, mode, db = json.loads(sys.argv[2]), sys.argv[3], sys.argv[4]
 CUBE = {1: (0., 0., 0.), 2: (1., 0., 0.), 3: (1., 1., 0.), 4: (0., 1., 0.),
@@ -375,7 +386,7 @@ def _hs_db(mat, mode, db):
     return json.loads(res[-1][len("RESULT "):])
 
 
-@pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+@pytest.mark.skipif(_DIST_BIN is None, reason=NOT_BUILT)
 def test_hs_implex_frozen_ge_survives_database_restore(tmp_path):
     """Save a frozen HSsmall -implex cube at step 5, restore it into a model built WITHOUT -implexGe frozen, run steps
     6-10: bit for bit the uninterrupted frozen run (stress, tangent, implexError), so slot 30 bit 1 came back. Control:

@@ -13,7 +13,8 @@ Every way local Windows test evidence went wrong in WP-175..178 is closed here:
   ours (WP-175/176). `site-packages` is then added by path, so pytest and numpy
   resolve, but no `.pth` IMPORT line runs.
 * `dist\\bin` is pinned for this process (`sys.path` + `add_dll_directory`)
-  and for children (`PYTHONPATH`), and `opensees.__file__` is asserted.
+  and for children (`PYTHONPATH`) and for `tests/_engine.py` (`LADRUNO_DIST_BIN`),
+  and `opensees.__file__` is asserted.
 * `--expect-sha` (default `$GITHUB_SHA` when set, else no check) must equal
   `opensees.ladrunoBuild()`, which proves the tests run on the commit just built.
   The stamp is taken at CMake CONFIGURE time (BUILD_GOTCHAS "ladrunoBuild lags"),
@@ -51,6 +52,7 @@ def main(argv):
     sys.path[:0] = [dist, tests]
     sys.path.append(site_pkgs)
     os.environ["PYTHONPATH"] = os.pathsep.join([dist, tests, site_pkgs])
+    os.environ["LADRUNO_DIST_BIN"] = dist          # tests/_engine.py: the tests that bind an engine bind this one (#1675)
     os.environ.setdefault("LADRUNO_OPENSEES_QUIET", "1")
 
     if "opensees" in sys.modules:

@@ -200,7 +200,7 @@ def _scenario(ops, name):
 
 
 def _bind(dist):
-    os.add_dll_directory(dist)
+    getattr(os, "add_dll_directory", str)(dist)  # Windows only
     os.environ["PATH"] = dist + os.pathsep + os.environ.get("PATH", "")
     sys.path.insert(0, dist)
     import opensees as ops

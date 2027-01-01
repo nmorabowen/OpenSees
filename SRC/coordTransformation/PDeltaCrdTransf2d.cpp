@@ -41,11 +41,23 @@
 #include <Channel.h>
 #include <elementAPI.h>
 #include <string>
+#include <math.h>
+#include <stdlib.h>
 #include <PDeltaCrdTransf2d.h>
+#include <LadrunoSymmetryGuard.h>   // Ladruno #1652
 
 // initialize static variables
 thread_local Matrix PDeltaCrdTransf2d::Tlg(6,6);   // Ladruno
 thread_local Matrix PDeltaCrdTransf2d::kg(6,6);   // Ladruno
+
+// Ladruno #1652
+static bool ladrunoIsNumber(const std::string &word)
+{
+    if (word == "Invalid String Input!") return true;   // what OPS_GetString gives for a Python number
+    char *end = 0;
+    strtod(word.c_str(), &end);
+    return end != word.c_str() && *end == 0;
+}
 
 void* OPS_PDeltaCrdTransf2d()
 {
@@ -62,16 +74,26 @@ void* OPS_PDeltaCrdTransf2d()
     // get option
     Vector jntOffsetI(2), jntOffsetJ(2);
     double *iptr=&jntOffsetI(0), *jptr=&jntOffsetJ(0);
-    while(OPS_GetNumRemainingInputArgs() > 4) {
+    bool fullTangent = false;
+    while(OPS_GetNumRemainingInputArgs() > 0) {   // Ladruno #1652: no option is skipped without a word
 	std::string type = OPS_GetString();
 	if(type == "-jntOffset") {
+	    if(OPS_GetNumRemainingInputArgs() < 4) {
+		opserr<<"WARNING geomTransf PDelta "<<tag<<": -jntOffset wants 4 numbers; SKIPPED, no offsets\n";
+		continue;
+	    }
 	    numData = 2;
 	    if(OPS_GetDoubleInput(&numData,iptr) < 0) return 0;
 	    if(OPS_GetDoubleInput(&numData,jptr) < 0) return 0;
+	} else if(type == "-fullTangent") {
+	    fullTangent = true;
+	} else if(!ladrunoIsNumber(type)) {   // a number without an option was always skipped
+	    opserr<<"WARNING geomTransf PDelta "<<tag<<": unknown option "<<type.c_str()
+		  <<" SKIPPED, want <-jntOffset dXi dYi dXj dYj> <-fullTangent>\n";
 	}
     }
 
-    return new PDeltaCrdTransf2d(tag,jntOffsetI,jntOffsetJ);
+    return new PDeltaCrdTransf2d(tag,jntOffsetI,jntOffsetJ,fullTangent);
 }
 
 
@@ -81,7 +103,7 @@ PDeltaCrdTransf2d::PDeltaCrdTransf2d(int tag)
 nodeIPtr(0), nodeJPtr(0),
 nodeIOffset(0), nodeJOffset(0),
 cosTheta(0), sinTheta(0), L(0), ul14(0),
-nodeIInitialDisp(0), nodeJInitialDisp(0), initialDispChecked(false)
+nodeIInitialDisp(0), nodeJInitialDisp(0), initialDispChecked(false), fullTangent(false)
 {
     // Does nothing
 }
@@ -90,12 +112,13 @@ nodeIInitialDisp(0), nodeJInitialDisp(0), initialDispChecked(false)
 // constructor:
 PDeltaCrdTransf2d::PDeltaCrdTransf2d(int tag,
                                      const Vector &rigJntOffset1,
-                                     const Vector &rigJntOffset2)
+                                     const Vector &rigJntOffset2,
+                                     bool theFullTangent)
   :CrdTransf(tag, CRDTR_TAG_PDeltaCrdTransf2d),
    nodeIPtr(0), nodeJPtr(0),
    nodeIOffset(0), nodeJOffset(0),
    cosTheta(0), sinTheta(0), L(0), ul14(0),
-   nodeIInitialDisp(0), nodeJInitialDisp(0), initialDispChecked(false)
+   nodeIInitialDisp(0), nodeJInitialDisp(0), initialDispChecked(false), fullTangent(theFullTangent)
 {
     // check rigid joint offset for node I
     if (rigJntOffset1.Size() != 2 ) {
@@ -128,7 +151,7 @@ PDeltaCrdTransf2d::PDeltaCrdTransf2d()
 nodeIPtr(0), nodeJPtr(0),
 nodeIOffset(0), nodeJOffset(0),
 cosTheta(0), sinTheta(0), L(0), ul14(0),
-nodeIInitialDisp(0), nodeJInitialDisp(0), initialDispChecked(false)
+nodeIInitialDisp(0), nodeJInitialDisp(0), initialDispChecked(false), fullTangent(false)
 {
     
 }
@@ -692,6 +715,18 @@ PDeltaCrdTransf2d::getGlobalStiffMatrix(const Matrix &kb, const Vector &pb)
     kl[1][4] -= NoverL;
     kl[4][1] -= NoverL;
     
+    // Ladruno #1652: the shear is (ul14/L) q0, so a change of q0 changes it too: ul14/L times row 3, which is
+    // dq0. No column mirrors this, so the matrix is unsymmetric: only with -fullTangent.
+    if (fullTangent && ul14 != 0.0) {
+        const double lean = ul14*oneOverL;
+        for (int j = 0; j < 6; j++) {
+            kl[1][j] += lean*kl[3][j];
+            kl[4][j] -= lean*kl[3][j];
+        }
+        if (fabs(lean) > LadrunoSymmetryGuard::tolerance())
+            Ladruno::noteUnsymmetricTangent();
+    }
+
     double t02 = 0.0;
     double t12 = 0.0;
     double t35 = 0.0;
@@ -978,7 +1013,7 @@ PDeltaCrdTransf2d::getCopy2d(void)
         offsetJ(1) = nodeJOffset[1];
     }
     
-    theCopy = new PDeltaCrdTransf2d(this->getTag(), offsetI, offsetJ);
+    theCopy = new PDeltaCrdTransf2d(this->getTag(), offsetI, offsetJ, fullTangent);
     
     theCopy->nodeIPtr = nodeIPtr;
     theCopy->nodeJPtr = nodeJPtr;
@@ -997,7 +1032,11 @@ PDeltaCrdTransf2d::sendSelf(int cTag, Channel &theChannel)
     int res = 0;
     
     static thread_local Vector data(12);   // Ladruno
+    // Ladruno #1652: -fullTangent is sent as half a unit on the tag, away from zero. The record keeps its
+    // length, one without the option is the same to the last bit, and (int) gives the tag in any build.
     data(0) = this->getTag();
+    if (fullTangent)
+        data(0) += (data(0) < 0.0) ? -0.5 : 0.5;
     data(1) = L;
     if (nodeIOffset != 0) {
         data(2) = nodeIOffset[0];
@@ -1061,6 +1100,7 @@ PDeltaCrdTransf2d::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &the
     
     
     this->setTag((int)data(0));
+    fullTangent = (data(0) != (double)this->getTag());   // Ladruno #1652: see sendSelf
     L = data(1);
     data(0) = this->getTag();
     data(1) = L;
@@ -1284,6 +1324,8 @@ PDeltaCrdTransf2d::Print(OPS_Stream &s, int flag)
 			s << "\tnodeI Offset: " << nodeIOffset[0] << ' ' << nodeIOffset[1] << endln;
 		if (nodeJOffset != 0)
 			s << "\tnodeJ Offset: " << nodeJOffset[0] << ' ' << nodeJOffset[1] << endln;
+		if (fullTangent)   // Ladruno #1652
+			s << "\tfull tangent" << endln;
 	}
 	
 	if (flag == OPS_PRINT_PRINTMODEL_JSON) {
@@ -1292,6 +1334,8 @@ PDeltaCrdTransf2d::Print(OPS_Stream &s, int flag)
 			s << ", \"iOffset\": [" << nodeIOffset[0] << ", " << nodeIOffset[1] << "]";
 		if (nodeJOffset != 0)
 			s << ", \"jOffset\": [" << nodeJOffset[0] << ", " << nodeJOffset[1] << "]";
+		if (fullTangent)   // Ladruno #1652
+			s << ", \"fullTangent\": true";
 		s << "}";
 	}
 }

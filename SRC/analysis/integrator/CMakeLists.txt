@@ -156,6 +156,7 @@ target_sources(OPS_Analysis
        CentralDifferenceSMSConsistent.h
        LadrunoMassLumping.h
        LadrunoMassScaling.h
+       LadrunoAddedNodeMass.h
        LadrunoMassScalingEnergy.h
        LadrunoDynamicRelaxation.h
        CriticalTimeStep.h
