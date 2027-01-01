@@ -2062,8 +2062,9 @@ void packVersionRefused(int v)
 
 // #1614: until then a traction took assembled mode A past the F-bar, without a word. A pack written so has the
 // setting, a traction, accepted steps, and no particle that ever got its F-bar path. A pack below 6 has no such
-// flags, so nothing can be said about it; nor about a run whose traction came after its first steps. Called where
-// the restored state is first used: `mpm analyze` and `mpm debug assemble`
+// flags, so nothing can be said about it; nor about a run that had used the F-bar before the traction came (earlier
+// steps, also before an `mpm reset`, or a debug hook). Called where the restored state is first used: `mpm analyze`
+// and `mpm debug assemble`
 void
 LadrunoMPMPattern::warnFbarWasOff(void) const
 {

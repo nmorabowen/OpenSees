@@ -75,8 +75,9 @@ def analysis(ops, mode, dt=None, tol=1e-6, handler=("Transformation",), integ=("
 
 
 def build(ops, mode, nd, basis, fbar=True, t=None, nu=.49, mat="elastic", cells=None, box=None, before=(), fix=True,
-          gravity=True, more=(), **k):
+          gravity=True, more=(), at=None, **k):
     ops.wipe()
+    at = at or [0.] * nd                                                       # the origin of the grid, and of the body
     ops.model("basic", "-ndm", nd, "-ndf", nd)
     E = 2.0e6
     if mat == "elastic":
@@ -88,10 +89,10 @@ def build(ops, mode, nd, basis, fbar=True, t=None, nu=.49, mat="elastic", cells=
                        1.0 if mat == "dp" else 0.0, 0., 1.7)
     ops.timeSeries("Linear", 7)
     ops.timeSeries("Constant", 8)
-    ops.mpm("grid", 1, "-origin", *[0.] * nd, "-h", H, "-cells", *(cells or ([6, 6] if nd == 2 else [5, 5, 5])),
+    ops.mpm("grid", 1, "-origin", *at, "-h", H, "-cells", *(cells or ([6, 6] if nd == 2 else [5, 5, 5])),
             "-basis", basis)
     ops.mpm("mode", mode)
-    ops.mpm("body", 1, "box", *(box or [0.] * nd + [1.] * nd), "-ppc", 2, "-mat", 1, "-rho", RHO)
+    ops.mpm("body", 1, "box", *(box or [*at, *[c + 1. for c in at]]), "-ppc", 2, "-mat", 1, "-rho", RHO)
     for a in before:
         ops.mpm(*a)
     if fix:
@@ -104,7 +105,7 @@ def build(ops, mode, nd, basis, fbar=True, t=None, nu=.49, mat="elastic", cells=
     for a in more:
         ops.mpm(*a)
     if t is not None:
-        traction(ops, nd, t)
+        traction(ops, nd, t, lo=at, hi=[c + 1. for c in at])
     analysis(ops, mode, **k)
 
 
@@ -226,6 +227,24 @@ def test_t4_strip_load_against_numpy(ops, nd, basis, fbar):
     assert abs(s - r[fbar]).max() < 1e-5 * abs(r[fbar]).max()
     assert abs(s - r[not fbar]).max() > 0.5 * abs(r[fbar]).max()
     assert counts(ops) == [len(x0) if fbar else 0, 0]
+
+
+@every
+def test_t4b_a_grid_away_from_the_origin(ops, mode, nd, basis):
+    """The traction of `xmin` and one on a part of the top, with the whole model moved: the same answer."""
+    out = []
+    for at in ([0., 0., 0.][:nd], [-3., 2.5, -7.25][:nd]):
+        lo, hi = [c + .1 for c in at], [c + .8 for c in at]
+        lo[-1], hi[-1] = at[-1], at[-1] + 1.
+        top = ("traction", "top", "ymax" if nd == 2 else "zmax", *lo, *hi, 1e3, *[0.] * (nd - 2), -4e3)
+        build(ops, mode, nd, basis, t=2e4, at=at, more=[top], cells=[6, 4] if nd == 2 else [6, 6, 4], tol=1e-8)
+        go(ops, mode, 3)
+        s = state(ops)
+        s["x"] = [x - at[i % nd] for i, x in enumerate(s["x"])]
+        out.append({f: np.array(s[f]) for f in ("x", "v", "F", "sig")})
+    for f in out[0]:
+        assert abs(out[0][f] - out[1][f]).max() <= 1e-8 * abs(out[0][f]).max(), f
+    assert out[0]["x"].reshape(-1, nd)[:, 0].mean() > .5 + 1e-5
 
 
 @every
@@ -495,6 +514,17 @@ def test_t11_refusals(ops, capfd, case):
         ops.wipeAnalysis()
         ops.mpm("mode", "explicit")
     refused(ops, capfd, mode, words, 1e-5 if mode == "explicit" else None)
+
+
+@pytest.mark.parametrize("mode", list(DT))
+def test_t11_a_load_of_the_user_on_a_grid_node(ops, capfd, mode):
+    """Also with a traction, and without the F-bar (before #1614 that step did not look, and the load acted on the grid)."""
+    build(ops, mode, 2, "gimp", fbar=False, t=2000.)
+    go(ops, mode, 1)
+    node = min(ops.getNodeTags(), key=lambda n: sum(abs(c - 1.) for c in ops.nodeCoord(n)))
+    ops.pattern("Plain", 50, 8)
+    ops.load(node, 1000., 0.)
+    refused(ops, capfd, mode, "belong to the MPM host")
 
 
 @pytest.mark.parametrize("tie", [True, False], ids=["seam-row", "free-FE-DOF"])

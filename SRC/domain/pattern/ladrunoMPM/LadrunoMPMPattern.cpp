@@ -487,8 +487,8 @@ LadrunoMPMPattern::applyLoad(double pseudoTime)
           // #1614: a driver fault, never a user's. The elements read failNow in the update that follows, so the
           // step fails before its commit instead of going on without the load
           if (!loadLost)
-            opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- internal: the traction gives grid node "
-                   << tl.first << " " << (int)tl.second.size() << " force components, but the node "
+            opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- internal: the traction has "
+                   << (int)tl.second.size() << " force components for grid node " << tl.first << ", but that node "
                    << (n == 0 ? "is not in the Domain" : "has another number of DOFs")
                    << ": the step fails, and the particles keep the last accepted step\n";
           loadLost = true;
