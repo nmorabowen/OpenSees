@@ -83,6 +83,10 @@ Journal of Structural Engineering, Approved for publication, February 2007.
 #include <ElementIter.h>
 #include <map>
 
+// Ladruno #1697: unbalance energy of the sections over the energy of their forces; 1e-8 is about
+// 1e-4 of a section force. A higher value lets wrong states in, a lower one changes healthy runs.
+static const double ladrunoBalanceTol = 1.0e-8;
+
 thread_local Matrix ForceBeamColumn2d::theMatrix(6,6); // Ladruno
 thread_local Vector ForceBeamColumn2d::theVector(6); // Ladruno
 thread_local double ForceBeamColumn2d::workArea[200]; // Ladruno
@@ -1378,8 +1382,9 @@ ForceBeamColumn2d::update()
 
   dv = crdTransf->getBasicIncrDeltaDisp();    
 
-  if (initialFlag == 1 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0)
+  if (initialFlag == 1 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0 && !ladrunoSolveAgain)   // Ladruno #1697
     return 0;
+  ladrunoSolveAgain = true;   // Ladruno #1697: until this update ends well
 
   static thread_local Vector vin(NEBD);
   vin = v;
@@ -1430,7 +1435,31 @@ ForceBeamColumn2d::update()
   //   and deformations. if they work and we have subdivided we apply
   //   the remaining dV.
 
+  // Ladruno #1697: |dW| < tol alone does not see a section whose forces are not those of the
+  // element, so the energy of that unbalance has to vanish too. And a subdivision takes the same
+  // part of the change of the element loads as of dV: with dV = 0 there is nothing else to cut.
+  const int maxParts = 100;   // each part that succeeds tries the whole rest again
+  int numParts = 0;
+  double loadToDo = 1.0;
+  double loadTrial = 1.0;
+  bool haveLoadStep = false;
+  static thread_local Vector loadStep[maxNumSections];
+
   while (converged == false && numSubdivide <= maxSubdivisions) {
+    // Ladruno #1697: what the sections lack at the start; no part is done yet
+    if (numSubdivide > 1 && !haveLoadStep) {
+      for (i = 0; i < numSections; i++) {
+        const ID &code = sections[i]->getType();
+        Matrix b(sections[i]->getOrder(), NEBD);
+        this->getForceInterpolatMatrix(xi[i], b, code);
+        loadStep[i] = b*Se;
+        if (numEleLoads > 0)
+          this->computeSectionForces(loadStep[i], i);
+        loadStep[i] -= Ssr[i];
+      }
+      haveLoadStep = true;
+    }
+    const double loadRest = loadToDo - loadTrial;
    
     // try regular newton (if l==0), or
     // initial tangent on first iteration then regular newton (if l==1), or 
@@ -1462,6 +1491,8 @@ ForceBeamColumn2d::update()
 	  // initialize f and vr for integration
 	  f.Zero();
 	  vr.Zero();
+	  double dWs = 0.0;     // Ladruno #1697: energy of the section unbalance Ss - Ssr
+	  double WsRef = 0.0;   //   and of the section forces themselves
 
 	  for (i=0; i<numSections; i++) {
 
@@ -1515,6 +1546,8 @@ ForceBeamColumn2d::update()
 	    // s = b*q + sp
 	    if (numEleLoads > 0) 
 	      this->computeSectionForces(Ss, i);
+	    if (loadRest != 0.0)   // Ladruno #1697
+	      Ss.addVector(1.0, loadStep[i], -loadRest);
 
 	    // dSs = Ss - Ssr[i];
 	    dSs = Ss;
@@ -1551,7 +1584,7 @@ ForceBeamColumn2d::update()
 	    }
 	    
 	    // set section deformations
-	    if (initialFlag != 0)
+	    if (initialFlag != 0 || j > 0)   // Ladruno #1697: else they never move in the first update after a revert
 	      vsSubdivide[i] += dvs;
 
 	    if (sections[i]->setTrialSectionDeformation(vsSubdivide[i]) < 0) {
@@ -1571,6 +1604,10 @@ ForceBeamColumn2d::update()
 	    dSs.addVector(1.0, SsrSubdivide[i], -1.0);  // dSs = Ss - Ssr[i];
 	    
 	    dvs.addMatrixVector(0.0, fsSubdivide[i], dSs, 1.0);
+	    for (ii = 0; ii < order; ii++) {   // Ladruno #1697
+	      dWs += fabs(dSs(ii)*dvs(ii)*wtL);
+	      WsRef += fabs(Ss(ii)*vsSubdivide[i](ii)*wtL);
+	    }
 	    
 	    // integrate element flexibility matrix
 	    // f = f + (b^ fs * b) * wtL;
@@ -1677,14 +1714,15 @@ ForceBeamColumn2d::update()
 	  SeTrial += dSe;
 	  
 	  // check for convergence of this interval
-	  if (fabs(dW) < tol) { 
+	  if (fabs(dW) < tol && (dWs < tol || dWs < ladrunoBalanceTol*WsRef)) {   // Ladruno #1697: dWs
 	    
 	    // set the target displacement
 	    dvToDo -= dvTrial;
 	    vin += dvTrial;
+	    loadToDo -= loadTrial;   // Ladruno #1697
 	    
 	    // check if we have got to where we wanted
-	    if (dvToDo.Norm() <= DBL_EPSILON) {
+	    if (dvToDo.Norm() <= DBL_EPSILON && loadToDo <= DBL_EPSILON) {   // Ladruno #1697: loadToDo
 	      converged = true;
 	      
 	    } else {  // we convreged but we have more to do
@@ -1692,6 +1730,9 @@ ForceBeamColumn2d::update()
 	      // reset variables for start of next subdivision
 	      dvTrial = dvToDo;
 	      numSubdivide = 1;  // NOTE setting subdivide to 1 again maybe too much
+	      loadTrial = loadToDo;   // Ladruno #1697
+	      if (++numParts > maxParts)   // Ladruno #1697: give up
+	        numSubdivide = maxSubdivisions + 1;
 	    }
 	    
 	    // set kv, vs and Se values
@@ -1715,6 +1756,7 @@ ForceBeamColumn2d::update()
 
 	    if (j == (numIters-1) && (l == 2)) {
 	      dvTrial /= factor;
+	      loadTrial /= factor;   // Ladruno #1697
 	      numSubdivide++;
 	    }
 	  }
@@ -1739,6 +1781,7 @@ ForceBeamColumn2d::update()
   }
 
   initialFlag = 1;
+  ladrunoSolveAgain = numEleLoads > 0;   // Ladruno #1697: once more when the loads have gone
 
   return 0;
 }

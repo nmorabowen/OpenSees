@@ -1,0 +1,11 @@
+---
+wp: WP-1697
+title: "ForceBeamColumn2d/3d accept a state only if each section carries the element forces"
+date: 2027-01-01
+files: ["`SRC/element/forceBeamColumn/ForceBeamColumn2d.cpp`", "`SRC/element/forceBeamColumn/ForceBeamColumn2d.h`", "`SRC/element/forceBeamColumn/ForceBeamColumn3d.cpp`", "`SRC/element/forceBeamColumn/ForceBeamColumn3d.h`"]
+table: "main"
+---
+| `SRC/element/forceBeamColumn/ForceBeamColumn2d.cpp` | `// Ladruno #1697` `update` accepts a state if `dW` is below `tol` and the energy of the section unbalance is below `tol` or below 1e-8 of the energy of the section forces. A subdivision cuts the change of the element loads with the displacement, and at most 100 parts are done. The sections move in the first update after a revert. The early return is skipped when the last state had element loads. | #1697 |
+| `SRC/element/forceBeamColumn/ForceBeamColumn3d.cpp` | `// Ladruno #1697` As in `ForceBeamColumn2d.cpp`. | #1697 |
+| `SRC/element/forceBeamColumn/ForceBeamColumn2d.h` | `// Ladruno #1697` One member of the element, `ladrunoSolveAgain`. | #1697 |
+| `SRC/element/forceBeamColumn/ForceBeamColumn3d.h` | `// Ladruno #1697` As in `ForceBeamColumn2d.h`. | #1697 |
