@@ -131,10 +131,12 @@ A value equal to the default is not a setting.
 ¹ These also depend on where the material is: next list.
 ² It has limits that no message reports: see "Multi-body contact in mode F". The run warns once per
 epoch only where a `fix` face takes the friction away.
-³ On single-phase bodies with no plate. Before #1614 (December 2026) an `mpm traction` switched the F-bar off without a
-message, also one of 0 Pa: run such a deck again, its answer changes by a lot. A database that such a run wrote says so
-at the first step after `restore`, but not always: a run that had used the F-bar before the traction came (earlier steps,
-also before an `mpm reset`) cannot be recognised.
+³ On single-phase bodies with no plate. Before #1614 an `mpm traction` switched the F-bar off without a message, also
+one of 0 Pa: run such a deck again, its answer changes by a lot. A database that such a run wrote says so at the first
+step after `restore`, but not always: a run that had used the F-bar before the traction came (earlier steps, also before
+an `mpm reset`) cannot be recognised. Since #1614 a step with a traction on such bodies, with or without the F-bar,
+refuses a load, a support, a constraint or an element of yours on a grid node, and its 3D GIMP results can change in the
+last digits.
 ⁴ On single-phase bodies: a two-phase particle takes no initial stress, in route S or implicit.
 ⁵ With `start`, `track`, `translate` or `profile` the box is accepted, and warned about once.
 ⁶ Damping changes a dynamic run, so a dynamic driver that lacks it refuses. A static step has no rates

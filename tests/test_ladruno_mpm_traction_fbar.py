@@ -10,7 +10,7 @@ that has none, without a message. Now a traction adds nodal forces and nothing e
 * the answer: a strip load on a nearly incompressible block against a numpy solution (T4), the tangent (T5);
 * a pack written by a build that left the F-bar off says so once (T10); what stays refused, and the words (T11).
 
-Most rows run in both drivers, in 2D and 3D, on the GIMP and the linear basis. The file takes about a minute.
+Most rows run in both drivers, in 2D and 3D, on the GIMP and the linear basis. The file takes about 20 seconds.
 """
 from __future__ import annotations
 
@@ -161,7 +161,7 @@ def test_t2_the_answer_is_linear_in_a_small_traction(ops, mode, nd, basis):
     d1, d2 = s[1][0] - s[0][0], s[2][0] - s[0][0]
     assert d1[:, 0].mean() > 0.0
     assert abs(d2 - 2 * d1).max() < 1e-5 * abs(d2).max()
-    assert abs(s[1][1] - s[0][1]).max() < 1e-3 * abs(s[0][1]).max()          # the old jump: 0.54 to 0.78
+    assert abs(s[1][1] - s[0][1]).max() < 1e-3 * abs(s[0][1]).max()          # the old jump: 0.86 to 2.04
 
 
 @pytest.mark.parametrize("fbar", [False, True], ids=["off", "fbar"])
@@ -428,10 +428,13 @@ def fbar_on_in_the_pack(folder):
     assert hits == 1
 
 
-def pack(ops, folder, mode, fbar, t, old=False, version=None, late=False):
+def pack(ops, folder, mode, fbar, t, old=False, version=None, late=False, step=True):
     force = [0.] * (2 * 64 - 1) + [ODD]
     build(ops, mode, 2, "gimp", fbar=fbar, t=t, more=[("particleBodyForce", *force)] if old else [])
-    go(ops, mode, 3)
+    if step:
+        go(ops, mode, 3)
+    else:                                                 # the hook makes the elements that a save needs, and no flags
+        ops.mpm("debug", "tangentCheck", 1e-4, 1e-7)
     if late:
         traction(ops, 2, 2000.)
         go(ops, mode, 1)
@@ -470,14 +473,17 @@ def test_t10_debug_assemble_first_warns_too(ops, capfd, tmp_path):
 
 QUIET = {"both": dict(fbar=True, t=2000.), "fbar-only": dict(fbar=True, t=None), "traction-only": dict(fbar=False, t=2000.),
          "traction-late": dict(fbar=True, t=None, late=True), "version-6": dict(fbar=True, t=2000., version=6),
-         "version-5": dict(fbar=True, t=2000., version=5)}         # 5: such a pack has no flags, so nothing is said
+         "version-5": dict(fbar=True, t=2000., version=5),         # 5: such a pack has no flags, so nothing is said
+         "no-step": dict(fbar=True, t=2000., step=False),          # no flags either, and nothing was wrong
+         "no-step-implicit": dict(fbar=True, t=2000., step=False, mode="implicit")}
 
 
 @pytest.mark.parametrize("case", list(QUIET))
 def test_t10_no_warning_for_the_packs_of_this_build(ops, capfd, tmp_path, case):
-    pack(ops, tmp_path, "quasiStatic", **QUIET[case])
-    reopen(ops, tmp_path / "db", 2, "quasiStatic")
-    go(ops, "quasiStatic", 2)
+    k = {"mode": "quasiStatic", **QUIET[case]}
+    pack(ops, tmp_path, **k)
+    reopen(ops, tmp_path / "db", 2, k["mode"])
+    go(ops, k["mode"], 2)
     assert warned(capfd) == 0
 
 
