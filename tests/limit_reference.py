@@ -308,8 +308,8 @@ class Geometry:
     def _boundary(self):
         problem, arrays = self.problem, self.arrays
         facets = np.asarray(arrays["facets"], dtype=np.int64).reshape(-1, 2)
-        listed = facets[:, 0] * 4 + facets[:, 1]
-        if len(listed) != len(self.exterior_ids) or np.any(listed != self.exterior_ids):
+        exterior = np.stack([self.exterior_ids // 4, self.exterior_ids % 4], axis=1)
+        if not np.array_equal(facets, exterior):  # by columns: (e + 1, f - 4) has the same number 4 e + f
             fail("facets_mismatch", "facets is not the sorted exterior facet list")
         self.facets = facets
         self.facet_set = np.asarray(arrays["facet_set"], dtype=np.int64)
@@ -372,6 +372,15 @@ class Geometry:
         """Affine coordinates of every global node (mid-edge nodes from their element's vertices)."""
         out = np.zeros((self.N, 3))
         out[self.tets.reshape(-1)] = self.xn.reshape(-1, 3)
+        return out
+
+    def arms(self, x_ref):
+        """``x_a - x_ref`` at the ten nodes of every element, shape (E, 10, 3). Interface 6, amendment 7: at a mid-edge node
+        the mean of its two vertex arms. ``midpoint - x_ref`` loses digits when the body lies far from the origin."""
+        out = np.empty((self.E, 10, 3))
+        out[:, :4] = self.xv - np.asarray(x_ref, dtype=float)
+        for q, (a, b) in enumerate(EDGES):
+            out[:, 4 + q] = 0.5 * (out[:, a] + out[:, b])
         return out
 
 
@@ -516,25 +525,9 @@ def check_formulation(formulation, problem):
     contract.validate_formulation(bound, formulation, problem)
 
 
-def check_query(problem, query):
-    """Refuse query content that the programs would otherwise ignore (beyond ``validate_problem``)."""
-    if query["form"] != "fixed_components":
-        return
-    restrained = {tuple(item) for item in query["restrained"]}
-    seen = set()
-    for f, c, _ in query["fixed"]:
-        if (f, c) in seen:
-            fail("query_fixed", f"duplicate fixed component {[f, c]}")
-        seen.add((f, c))
-        if (f, c) in restrained:
-            fail("query_restrained_load", f"fixed component {[f, c]} is restrained and has no load row")
-
-
 def validate(problem, arrays):
-    """The contract's problem validator, then the query rules of :func:`check_query`."""
+    """The contract's problem validator. It alone decides what is refused (amendment 7)."""
     contract.validate_problem(problem, arrays)
-    for query in problem["queries"]:
-        check_query(problem, query)
 
 
 def assemble(problem, arrays, formulation, query_id="q", geometry=None, validated=False):
@@ -728,12 +721,6 @@ def _assemble_upper(geo, query, broken):
             return vel(node[0], node[1])
         return 3 * node + np.arange(3)
 
-    def coords_of(node):
-        if broken:
-            return geo.xn[node[0], node[1]]
-        return xg[node]
-
-    xg = None if broken else geo.global_node_coordinates()
     for node in fixed:
         t.add(row + np.arange(3), cols_of(node), 1.0)
         rhs.append(np.zeros(3))
@@ -753,9 +740,12 @@ def _assemble_upper(geo, query, broken):
         for index, item in enumerate(geo.sets):
             if item["kind"] == "footing" and int(item["footing"]) == fi:
                 members |= set(nodes_of(index))
-        x_ref = np.asarray(problem["footings"][fi]["x_ref"], dtype=float)
+        arms = geo.arms(problem["footings"][fi]["x_ref"])
+        if not broken:  # one arm per global node; its elements agree, because each one reads the same two vertices
+            by_element, arms = arms, np.zeros((geo.N, 3))
+            arms[geo.tets.reshape(-1)] = by_element.reshape(-1, 3)
         for node in sorted(members):
-            r = coords_of(node) - x_ref
+            r = arms[node]
             rr = row + np.arange(3)
             t.add(rr, cols_of(node), 1.0)
             t.add(rr, V_off + 6 * fi + np.arange(3), -1.0)

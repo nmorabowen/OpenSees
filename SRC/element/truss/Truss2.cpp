@@ -811,8 +811,11 @@ int
 const Vector &
 	Truss2::getResistingForce()
 {	
+	// Ladruno #1756: the vector is shared by all trusses with this number of DOFs; a 2-D truss with 3 DOFs per
+	// node writes no rotation, so the force of an earlier 3-D truss stayed there as a moment
+	theVector->Zero();
+
 	if (L == 0.0) { // - problem in setDomain() no further warnings
-		theVector->Zero();
 		return *theVector;
 	}
 
@@ -1071,6 +1074,7 @@ void
         if (L != 0.0) {
             int numDOF2 = numDOF / 2;
             double temp;
+            theVector->Zero();   // Ladruno #1756
             for (int i = 0; i < dimension; i++) {
                 temp = cosX[i] * force;
                 (*theVector)(i) = -temp;
