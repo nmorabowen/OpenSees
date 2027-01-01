@@ -67,8 +67,9 @@ MPIDiagonalSolver::setLinearSOE(MPIDiagonalSOE &theSetSOE)
 int 
 MPIDiagonalSolver::setSize(void)
 {
-  //int size = theSOE->size;
-  //int processID = theSOE->processID;
+  // Ladruno (#950, #1161): mark neighbour exchange and diagonal inversion as
+  // pending so the next solve() runs the setup pass for the resized SOE.
+  notSet = true;
   return 0;
 }
 
@@ -85,8 +86,9 @@ MPIDiagonalSolver::solve(void)
   //MPI_Request requests[2*numNeighbours];
   //MPI_Status statuses[2*numNeighbours];
   bool debug_on = false;
-  static int size = theSOE->size;
-  static int numShared = theSOE->numShared;
+  // Ladruno (#950, #1161): read live SOE sizes every call (no function-local statics).
+  int size = theSOE->size;
+  int numShared = theSOE->numShared;
   bool isAfactored = theSOE->isAfactored;
   ID &myDOFs = theSOE->myDOFs;
   ID &myDOFsShared = theSOE->myDOFsShared;
@@ -153,6 +155,10 @@ MPIDiagonalSolver::solve(void)
       notSet = false;
       theSOE->isAfactored = true;
     }
+    // Ladruno (#950, #1161): free per-call scratch buffers on the setup return path too.
+    delete [] theRequests;
+    delete [] theStatuses;
+    delete [] tmpnumShared;
     return 0;
   }
   else {
@@ -215,6 +221,7 @@ MPIDiagonalSolver::solve(void)
     
 	delete []theRequests;
 	delete []theStatuses;
+	delete []tmpnumShared;   // Ladruno (#950, #1161): free scratch on steady return path
 
     //if we get here we are done and return
     return 0;
