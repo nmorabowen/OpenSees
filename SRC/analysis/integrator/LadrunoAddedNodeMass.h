@@ -31,7 +31,8 @@
 // object keeps, for each node, the mass that it found (bare), the diagonal that it added, and the sum that it wrote (written).
 // - Off: only where the node has `written`, bit for bit. `bare` is copied back, so nothing is rounded. Any other mass is
 //   somebody else's: it stays, and it is the bare mass of the next set-up.
-// - On again, for a run that goes on: also where the bare mass is another one by now.
+// - On again, for a run that goes on: also where the bare mass is another one by now. Only a restore can bring `written` itself
+//   (see on()).
 //
 // Who reads the mass of a node, changes it and writes it back needs hide() before and show() after (RemoveRecorder,
 // LadrunoRigidBody). A script that does it with nodeMass gets the added part into the new bare mass.
@@ -89,7 +90,7 @@ public:
     {
         for (size_t i = 0; i < nodes.size(); ++i) {
             if (nodes[i].hidden)
-                this->on(nodes[i]);
+                this->on(nodes[i], false);
             nodes[i].hidden = false;
         }
     }
@@ -98,7 +99,7 @@ public:
     void putBack()
     {
         for (size_t i = 0; i < nodes.size(); ++i)
-            this->on(nodes[i]);
+            this->on(nodes[i], true);
     }
 
 private:
@@ -141,15 +142,16 @@ private:
         return node != 0 && same(node->getMass(), n.written, 0.0) && node->setMass(n.bare) == 0;
     }
 
-    // The node gets `written`. A mass that is neither `bare` nor `written` is the new bare one. The tolerance is for a database
-    // of a build before #1648: such a build added and subtracted, and saved the last digits that this left.
-    void on(NodeMass &n)
+    // The node gets `written`. Any mass but `bare` is the new bare one. Only after a restore (`restored`) a mass that is `written`
+    // is the old one too, and both are compared but for rounding: a build before #1648 saved the added part, and the last digits
+    // that its adding and subtracting left. After hide() the mass is a bare one, also where it has the value of `written`.
+    void on(NodeMass &n, bool restored)
     {
         Node *node = theDomain->getNode(n.tag);
         if (node == 0 || node->getMass().noRows() != n.bare.noRows())
             return;
         const Matrix &m = node->getMass();
-        if (!same(m, n.bare, 1.0e-12) && !same(m, n.written, 1.0e-12))
+        if (!same(m, n.bare, restored ? 1.0e-12 : 0.0) && !(restored && same(m, n.written, 1.0e-12)))
             n.setBare(m);
         node->setMass(n.written);
     }

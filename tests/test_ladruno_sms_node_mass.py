@@ -1028,15 +1028,16 @@ def test_recorder_collapse_takes_mass_from_the_model(name, tmp_path):
 BODY_NODES = {1: (0.0, 0.0), 2: (1.0, 0.0), 3: (1.0, 1.0), 4: (0.0, 1.0)}
 
 
-def deck_rigid_body(ops, tmp, name):
-    """Four nodes with mass 0.5 on twelve bars. A LadrunoRigidBody of the four nodes is made in the run and removed again."""
+def deck_rigid_body(ops, tmp, name, own):
+    """Four nodes with mass `own` on twelve bars. A LadrunoRigidBody of the four nodes is made in the run and removed again.
+    `own` None: as much as the mass scaling adds to each of them."""
     def model():
         ops.wipe()
         ops.model("basic", "-ndm", 3, "-ndf", 3)
         ops.uniaxialMaterial("Elastic", 1, 1.0e4)
         for q, (x, y) in BODY_NODES.items():
             ops.node(q, x, y, 1.0)
-            ops.mass(q, 0.5, 0.5, 0.5)
+            ops.mass(q, own, own, own)
             ops.node(10 + q, x, y, 0.0)
             ops.fix(10 + q, 1, 1, 1)
         e = 0
@@ -1071,10 +1072,18 @@ def deck_rigid_body(ops, tmp, name):
     def body():
         ops.element("LadrunoRigidBody", 100, 4, *BODY_NODES)
 
+    if own is None:
+        own = 0.0
+        model()
+        analysis()
+        go(1)
+        own = masses()[0]
+    out = {"own": own}
+
     model()
     analysis()
     go(10)
-    out = {"before": masses()}
+    out["before"] = masses()
     body()
     out["made"] = masses()
     out["run"] = go(20)
@@ -1109,19 +1118,25 @@ def deck_rigid_body(ops, tmp, name):
     return out
 
 
+@pytest.mark.parametrize("own", [0.5, None], ids=["0.5", "the added part"])
 @pytest.mark.parametrize("name", INTEGRATORS)
-def test_a_rigid_body_made_and_removed_in_the_run(name, tmp_path):
+def test_a_rigid_body_made_and_removed_in_the_run(name, own, tmp_path):
     """The body takes the masses of its nodes and gives them back at its end: the bare ones. The added part stays on the nodes until
-    the next set-up, which adds nothing at the nodes of a body. Before: 16.7 for 2.0 in the body, -3.68 for 0 at its nodes after
-    the next set-up, and 4.18 for 0.5 at the end."""
-    r, _ = _child("rigid_body", tmp_path, name=name)
-    scaled = r["before"][0]
-    assert scaled > 4.0 and r["before"] == [scaled] * 4
-    assert r["made"][4] == 2.0 and r["made"][:4] == pytest.approx([scaled - 0.5] * 4, rel=1.0e-12)
-    assert r["with the body"] == r["body, end"] == [0.0] * 4 + [2.0]
+    the next set-up, which adds nothing at the nodes of a body. Before, for 0.5: 16.7 for 2.0 in the body, -3.68 for 0 at its nodes
+    after the next set-up, and 4.18 for 0.5 at the end.
+    A node mass equal to the added part: with the body the scaled mass of a node is the added part alone, and the body gives back
+    the same number. That is the bare mass, and not the scaled one: 7.36, not 3.68, where the body is removed at once."""
+    r, _ = _child("rigid_body", tmp_path, name=name, own=own)
+    bare, scaled, body = r["own"], r["before"][0], r["body, end"][4]
+    if own is None:
+        assert scaled == 2.0 * bare, "the deck shows nothing"
+    assert scaled - bare > 3.0 and r["before"] == [scaled] * 4
+    assert body == 4.0 * bare
+    assert r["made"][4] == body and r["made"][:4] == pytest.approx([scaled - bare] * 4, rel=1.0e-12)
+    assert r["with the body"] == r["body, end"] == [0.0] * 4 + [body]
     assert r["run"] == r["want"] and max(map(abs, r["run"][-1])) > 1.0e-5
-    assert r["removed"] == r["end"] == r["body, end, removed"] == r["at once, end"] == [0.5] * 4
     assert r["without the body"] == r["at once"] == r["before"]
+    assert r["removed"] == r["end"] == r["body, end, removed"] == r["at once, end"] == [bare] * 4
 
 
 # --------------------------------------------------------------------------- #
