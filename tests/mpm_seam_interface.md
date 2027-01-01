@@ -929,4 +929,4 @@ A correction of the text. The seam block, its version (8) and the messages' firs
 
 The refusals of `mpm traction` with a tie row, with a free FE DOF and in `mpm debug seamCheck` stay. Their reason changed:
 a traction is on the single-phase step path now, and what is missing is a test of the seam with a traction. The first two
-messages say `runs on the single-phase step path only, and no test holds it with a traction`.
+messages say `no test holds it with a traction`.

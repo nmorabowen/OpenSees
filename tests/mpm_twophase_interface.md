@@ -121,7 +121,8 @@ D1.9) adds P5's update of p, ṗ, p̈.
   phase 6), = FE's q·h/2 per strip node on B4's one-cell strip.
   *Amended (2026-12-28, #1614): in mode A a traction alone no longer takes the general step path. `prepareStep` and
   `prepareStepUP` both call `assembleTractions` for these forces; only a two-phase body or a plate takes the general
-  path. The forces are the same. A force that does not fit its grid node (which would be a fault of the driver) is an
+  path. The forces are the same. With a traction too, a step now refuses a load, a support, a constraint or an element of
+  the user on a grid node (232n N-K4). A force that does not fit its grid node (which would be a fault of the driver) is an
   ERROR and the step fails; it used to be left out without a message.*
 - **Ramp for T6:** T_r ≥ 20 L/c_u, c_u = √((M_d + α²Q̄)/ρ). The Terzaghi deck
   (`test_ladruno_up_element_analytic.py:216-219`: E 1e4, ν 0.2, ρ 2, K_f 4444, n 0.4, k̄ 1e-4, L 10)

@@ -133,7 +133,8 @@ A value equal to the default is not a setting.
 epoch only where a `fix` face takes the friction away.
 ³ On single-phase bodies with no plate. Before #1614 (December 2026) an `mpm traction` switched the F-bar off without a
 message, also one of 0 Pa: run such a deck again, its answer changes by a lot. A database that such a run wrote says so
-at the first step after `restore`, unless the traction came in the middle of the run.
+at the first step after `restore`, but not always: a run that had used the F-bar before the traction came (earlier steps,
+also before an `mpm reset`) cannot be recognised.
 ⁴ On single-phase bodies: a two-phase particle takes no initial stress, in route S or implicit.
 ⁵ With `start`, `track`, `translate` or `profile` the box is accepted, and warned about once.
 ⁶ Damping changes a dynamic run, so a dynamic driver that lacks it refuses. A static step has no rates
