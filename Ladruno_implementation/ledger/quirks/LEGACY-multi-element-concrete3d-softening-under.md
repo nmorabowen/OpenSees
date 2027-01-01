@@ -18,6 +18,10 @@ formations (nodal reactions, other recorders) compounds it. The ADR-69 leak publ
 RECOMPUTES `R_inj = getDamp()*v_gnd` in `commitState` instead of reading the member, so E_inject is
 immune. Upstream-origin behavior — left unfixed (vanilla change budget); avoid stage 3 + per-step
 force recorders in the same model, or accept the drift.
+#### Follow-up (WP-1646)
+Fixed: `getResistingForce()` computes the force from the state and changes nothing, so recorders and
+`reactions` do not change a run any more (gate `tests/test_wp1646_lysmer_triangle.py`).
+
 **Tcl `eleLoad` SILENTLY ACCEPTS unknown `-type` flags (returns TCL_OK, no warning) — a
 no-op that looks like success (2026-07-06, ADR-69 P0.5).** The eleLoad handler's tail falls
 through to `return 0` when no `-type` branch matches, so `eleLoad -type -fooBarBazNotALoad`
@@ -31,10 +35,17 @@ TclModelBuilder.cpp before debugging the physics.
 `getResistingForceIncInertia` uses `0*v_node + gnd_velocity` — the node-velocity damping
 force C*v NEVER enters the element residual; under Newmark damping then acts only through the
 a1*C term in the effective tangent, giving an energy-inconsistent solve (the recorder's
-DW = int v'Cv dt books the full ideal dashpot power and RES exposes the ~0.5*W gap). EXPLICIT
-integrators assemble the damping force from getDamp() directly and are consistent. For
-implicit absorbing runs prefer ASDAbsorbingBoundary; for Lysmer prefer explicit. NOT a
+DW = int v'Cv dt books the full ideal dashpot power and RES exposes the ~0.5*W gap). Explicit
+integrators are no way out (corrected 2026-12-28): no integrator makes LysmerTriangle absorb as
+coded, a shear pulse comes back whole. See #1646 and section 4.6 of
+[[lysmer_asd_absorbing_boundaries_guide]]; use ASDAbsorbingBoundary in both kinds of run. NOT a
 recorder bug — the recorder is the instrument that surfaced it.
+#### Follow-up (WP-1646)
+Two statements above were wrong. The half came from `algorithm Linear`, where the tangent acts once; a
+converged Newton run cancelled the tangent term and absorbed nothing. And no explicit integrator of the
+fork takes `getDamp()` into the residual for an element, so the explicit runs absorbed nothing either.
+Fixed: `C v` is in `getResistingForceIncInertia()`, with the trial velocity, and every integrator counts
+it once. See `WP-1646-damping-must-be-in-the-residual.md`.
 
 **`UniformExcitation` input work HIDES INSIDE the EnergyBalance recorder's IE column (IE = -DW
 exactly, RES accidentally closed; 2026-07-06, ADR-69 P1.6).** Elements that implement

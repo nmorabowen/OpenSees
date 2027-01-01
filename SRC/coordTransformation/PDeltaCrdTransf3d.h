@@ -46,7 +46,8 @@ public:
     PDeltaCrdTransf3d(int tag, const Vector &vecInLocXZPlane);
     PDeltaCrdTransf3d(int tag, const Vector &vecInLocXZPlane,
         const Vector &rigJntOffsetI,
-        const Vector &rigJntOffsetJ);
+        const Vector &rigJntOffsetJ,
+        bool fullTangent = false);   // Ladruno #1652
     
     PDeltaCrdTransf3d();
     ~PDeltaCrdTransf3d();
@@ -109,6 +110,7 @@ private:
 
     double *nodeIInitialDisp, *nodeJInitialDisp;
     bool initialDispChecked;
+    bool fullTangent;  // Ladruno #1652: keep (ul17/L) dN and (ul28/L) dN in the tangent, which makes it unsymmetric
 };
 
 #endif

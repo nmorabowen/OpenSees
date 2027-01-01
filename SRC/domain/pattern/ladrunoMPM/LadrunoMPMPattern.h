@@ -65,6 +65,7 @@
 #define LadrunoMPMPattern_h
 
 #include <LoadPattern.h>
+#include <TimeSeries.h>
 #include "LadrunoMPMCore.h"
 #include "LadrunoMPMIO.h"
 #include "../../../element/ladrunoMPMPoint/LadrunoMPMPoint.h"
@@ -79,7 +80,6 @@
 #include <vector>
 
 class NDMaterial;
-class TimeSeries;
 class Channel;
 class FEM_ObjectBroker;
 class OPS_Stream;
@@ -160,6 +160,12 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // between any two `mpm analyze` calls; the velocity only before the first step.
   int setParticleBodyForce(const std::vector<double> &b, std::string &err);
   int setParticleVelocity(const std::vector<double> &v, std::string &err);
+  // #1639 `mpm baseAcceleration <x|y|z> <tsTag> [-factor f] [-start t0] | off`: the acceleration of the base along an
+  // axis, a = f s(t - t0). Takes over ts; between any two `mpm analyze` calls
+  void setBaseAcceleration(int axis, TimeSeries *ts, double factor, double t0);
+  void clearBaseAcceleration(void);
+  // `mpm info baseAcceleration`: a per axis, then the base velocity per axis, both at the committed time
+  void baseInfo(std::vector<double> &out) const;
   // WP-232i: a B-spline grid face with both `fix` and `wall` is refused (B5); a
   // gridvel box reaching the ghost layer behind a `fix` face too (B10). "" = fine.
   std::string bsplineFaceConflict() const;
@@ -398,6 +404,26 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   Mats                   *adapter;
   TimeSeries             *series;     // owned by LoadPattern; non-owning view
   double                  lambda;
+  // #1639: the rows of `mpm baseAcceleration`, one per axis at most, each with its own copy of the series
+  struct BaseRow {
+    int    axis = 0;
+    double factor = 1.0, t0 = 0.0;
+    std::unique_ptr<TimeSeries> ts;
+    bool   entered = false;                 // a step was accepted with it in this epoch
+  };
+  std::vector<BaseRow>    baseRows;
+  // A restore reads the rows from the pack (unpackState) and then their series from the database, through the broker
+  // (recvSelfBody). A row enters baseRows with its series, so no command meets one without
+  struct BaseRowIn { BaseRow row; int seriesClass = 0, seriesDb = 0; };
+  std::vector<BaseRowIn>  baseRowsIn;
+  double                  baseVel[3] = {0.0, 0.0, 0.0};   // of the base, by the trapezoidal rule over the accepted parts
+  const BaseRow          *baseRow(int axis) const;        // or 0
+  bool                    baseMoves(void) const;          // a row, or the velocity that one left behind
+  std::string             baseAxes(void) const;
+  static std::string      baseKey(const char *what, int axis) { return std::string("base ") + what + " " + "xyz"[axis]; }
+  void                    baseAccelerationAt(double t, double a[3]) const;
+  void                    advanceBase(double t0, double t1);
+  void                    baseMessages(double t, double h);   // LadrunoMPMAdmission.cpp: lines and warnings
   bool                    inStep;
   bool                    stepped;
   int64_t                 nextLatticeId;
@@ -421,6 +447,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::vector<std::string> outGridVels;    // gridvelForce: these gridvels, in this order
   bool                    outContact = false;   // contactCounts / Impulse / Work
   bool                    outLateWarned = false;   // a row / gridvel added after the stage opened
+  bool                    outBase = false;      // #1639: baseAcceleration / baseVelocity
+  bool                    outBaseWarned = false;
   bool                    heldFrictionSaid = false;   // WP-319 (A4.5): the friction warning of this epoch
 
   bool                    aborted;         // a commit refusal aborted the run (W17); `mpm reset` clears it

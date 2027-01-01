@@ -37,16 +37,15 @@ import sys
 import numpy as np
 import pytest
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_DIST = os.path.normpath(os.path.join(_HERE, "..", "dist", "bin"))
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir
+from _tcl_exe import tcl_exe
 
 h5py = pytest.importorskip("h5py")
-if not os.path.exists(os.path.join(_DIST, "opensees.pyd")):
-    pytest.skip("worktree dist/bin/opensees.pyd not built", allow_module_level=True)
-os.add_dll_directory(_DIST)
-sys.path.insert(0, _DIST)
+_DIST = engine_dir()
+if _DIST is None:
+    pytest.skip(NOT_BUILT, allow_module_level=True)
 os.environ.setdefault("LADRUNO_OPENSEES_QUIET", "1")
-import opensees as ops  # noqa: E402
+ops = bind_worktree_engine(_DIST)
 
 # --- fixture geometry (ShakerMaker frame, km) --------------------------------
 H_KM = 0.01                      # 10 m station spacing
@@ -213,10 +212,10 @@ def test_h5drm_vertical_sign_openseespy(tmp_path, vertical):
     np.testing.assert_allclose(u_hold, expected(vertical, r_hold), rtol=1e-6, atol=1e-9)
 
 
-_EXE = os.path.join(_DIST, "OpenSees.exe")
+_EXE = tcl_exe()
 
 
-@pytest.mark.skipif(not os.path.exists(_EXE), reason="dist/bin/OpenSees.exe not built")
+@pytest.mark.skipif(_EXE is None, reason="classic OpenSees exe not found")
 @pytest.mark.parametrize("vertical", ["down", "up"])
 def test_h5drm_vertical_sign_tcl(tmp_path, vertical):
     """Same model through classic OpenSees.exe and the deck's pattern syntax."""

@@ -556,6 +556,7 @@
 
 #include "absorbentBoundaries/ASDAbsorbingBoundary2D.h"
 #include "absorbentBoundaries/ASDAbsorbingBoundary3D.h"
+#include "absorbentBoundaries/LysmerTriangle.h"   // Ladruno #1646
 #include "absorbentBoundaries/FSIFluidElement2D.h"
 #include "absorbentBoundaries/FSIInterfaceElement2D.h"
 #include "absorbentBoundaries/FSIFluidBoundaryElement2D.h"
@@ -660,6 +661,7 @@
 #include "BrickSelfWeight.h"
 #include "SelfWeight.h"
 #include "SurfaceLoader.h"
+#include "LysmerVelocityLoader.h"   // Ladruno #1646
 
 // matrix, vector & id header files
 #include "Matrix.h"
@@ -809,6 +811,8 @@
 #include "TrigSeries.h"
 #include "TriangleSeries.h"
 #include "MPAccSeries.h"   //Tang.S
+#include "PulseSeries.h"   // Ladruno #1639
+#include "RampSeries.h"    // Ladruno #1639
 
 // time series integrators
 #include "TrapezoidalTimeSeriesIntegrator.h"
@@ -1404,6 +1408,9 @@ FEM_ObjectBrokerAllClasses::getNewElement(int classTag)
     case ELE_TAG_ASDAbsorbingBoundary3D:
       return new ASDAbsorbingBoundary3D();
 
+    case ELE_TAG_LysmerTriangle:   // Ladruno #1646: no restore and no other process could make it
+      return new LysmerTriangle();
+
     case ELE_TAG_FSIFluidElement2D:
       return new FSIFluidElement2D();
 
@@ -1567,6 +1574,9 @@ FEM_ObjectBrokerAllClasses::getNewElementalLoad(int classTag)
 	     
     case LOAD_TAG_SurfaceLoader:
       return new SurfaceLoader();     	     
+
+    case LOAD_TAG_LysmerVelocityLoader:   // Ladruno #1646
+      return new LysmerVelocityLoader();
         
   default:
     opserr << "FEM_ObjectBrokerAllClasses::getNewNodalLoad - ";
@@ -2898,6 +2908,13 @@ FEM_ObjectBrokerAllClasses::getNewTimeSeries(int classTag)
 	  //Tang.S
 		case TSERIES_TAG_MPAccSeries:
 	  return new MPAccSeries;
+
+	// Ladruno #1639: both send and receive themselves, but no restore could make them
+	case TSERIES_TAG_PulseSeries:
+	  return new PulseSeries;
+
+	case TSERIES_TAG_RampSeries:
+	  return new RampSeries;
 
 	default:
 	     opserr << "FEM_ObjectBrokerAllClasses::getPtrTimeSeries - ";

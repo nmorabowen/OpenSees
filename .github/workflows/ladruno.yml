@@ -353,7 +353,10 @@ jobs:
           # reproducible subsample, not a weaker gate) on every push; run with --runslow /
           # LADRUNO_RUN_SLOW=1 and this unset for the full-trial nightly/manual coverage.
           LADRUNO_FUZZ_TRIALS: "200"
+          # #1653: the classic Tcl tests look in dist/bin, which this job does not make; without this they all skip.
+          LADRUNO_TCL_EXE: ${{ github.workspace }}/build/Release/OpenSees
         run: |
+          test -x "$LADRUNO_TCL_EXE"
           export TCL_LIBRARY="$(dirname "$(find ~/.conan2 -name init.tcl -path '*/tcl8.6/*' | head -1)")"
           cp build/Release/opensees.so tests/
           cd tests

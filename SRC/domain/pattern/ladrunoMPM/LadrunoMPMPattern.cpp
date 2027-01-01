@@ -43,6 +43,7 @@
 #include <Information.h>
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
+#include <FE_Datastore.h>           // #1639: which series can a restore make
 #include <ID.h>
 #include <classTags.h>
 #include <elementAPI.h>
@@ -103,6 +104,11 @@ static_assert(ladruno_mpm::MUT_MCUTLOCAL == LADRUNO_MUT_MCUTLOCAL, "MPM mutation
 static_assert(ladruno_mpm::MUT_C_OLDNORMAL == LADRUNO_MUT_OLDNORMAL, "MPM mutation code OLDNORMAL drifted");
 static_assert(ladruno_mpm::MUT_C_NOFALLBACK == LADRUNO_MUT_NOFALLBACK, "MPM mutation code NOFALLBACK drifted");
 static_assert(ladruno_mpm::MUT_C_HELDNOISE == LADRUNO_MUT_HELDNOISE, "MPM mutation code HELDNOISE drifted");
+// #1639: the base acceleration's mutants
+static_assert(ladruno_mpm::MUT_B_SIGN == LADRUNO_MUT_BASESIGN, "MPM mutation code BASESIGN drifted");
+static_assert(ladruno_mpm::MUT_B_LAMBDA == LADRUNO_MUT_BASELAMBDA, "MPM mutation code BASELAMBDA drifted");
+static_assert(ladruno_mpm::MUT_B_START == LADRUNO_MUT_BASESTART, "MPM mutation code BASESTART drifted");
+static_assert(ladruno_mpm::MUT_B_NOFLUID == LADRUNO_MUT_BASENOFLUID, "MPM mutation code BASENOFLUID drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -462,6 +468,17 @@ LadrunoMPMPattern::applyLoad(double pseudoTime)
   if (!inStep) return;
   if (isConstant != 0)                  // `loadConst` freezes the factor, as for any pattern
     lambda = (series != 0) ? series->getFactor(pseudoTime) : 1.0;
+  // #1639: the base acceleration at the same time, so it follows every integrator, cut and retry. `loadConst` does
+  // NOT freeze it (outside the test on isConstant), unlike stock UniformExcitation: the usual deck is ramp,
+  // loadConst, shake
+  if (!baseRows.empty()) {
+    const bool atStart = LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_B_START;
+    baseAccelerationAt(atStart ? pseudoTime - this->getDomain()->getDT() : pseudoTime, eng.par.baseAcc);
+    if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_B_SIGN)
+      for (double &a : eng.par.baseAcc) a = -a;
+    if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_B_LAMBDA)
+      for (double &a : eng.par.baseAcc) a *= lambda;
+  }
   // Mode A: a prescribed-velocity grid condition prescribes du = v (t - t0) on
   // the reset grid (interface section 5): valueC = (t - t0) v through applyConstraint.
   if (theMode != MODE_EXPLICIT) {
@@ -516,6 +533,94 @@ LadrunoMPMPattern::getLoadFactor(void)
   return lambda;
 }
 
+// ---------------------------------------------------------------------------
+//  #1639: `mpm baseAcceleration` (what the drivers refuse and warn about: LadrunoMPMAdmission.cpp)
+// ---------------------------------------------------------------------------
+const LadrunoMPMPattern::BaseRow *
+LadrunoMPMPattern::baseRow(int axis) const
+{
+  for (const BaseRow &r : baseRows)
+    if (r.axis == axis) return &r;
+  return 0;
+}
+
+// After `mpm baseAcceleration off` the base goes on with its velocity: the file and the restart pack still need it
+bool
+LadrunoMPMPattern::baseMoves(void) const
+{
+  return !baseRows.empty() || baseVel[0] != 0.0 || baseVel[1] != 0.0 || baseVel[2] != 0.0;
+}
+
+// The axes that carry a row, for a message: "x, z"
+std::string
+LadrunoMPMPattern::baseAxes(void) const
+{
+  std::string s;
+  for (int d = 0; d < 3; d++)
+    if (baseRow(d) != 0) s += std::string(s.empty() ? "" : ", ") + "xyz"[d];
+  return s;
+}
+
+// One row per axis; the axis given again replaces its row. The host owns ts
+void
+LadrunoMPMPattern::setBaseAcceleration(int axis, TimeSeries *ts, double factor, double t0)
+{
+  BaseRow row;
+  row.axis = axis;
+  row.factor = factor;
+  row.t0 = t0;
+  row.ts.reset(ts);
+  warnedOnce.erase(baseKey("time", axis));                // another record
+  for (BaseRow &r : baseRows)
+    if (r.axis == axis) { r = std::move(row); return; }
+  baseRows.push_back(std::move(row));
+}
+
+// The base keeps the velocity it has: only its acceleration ends
+void
+LadrunoMPMPattern::clearBaseAcceleration(void)
+{
+  baseRows.clear();
+  for (double &a : eng.par.baseAcc) a = 0.0;
+}
+
+// a_d(t) = f s(t - t0), 0 before t0 and on an axis with no row. The time is a sum of steps, which can end a round-off
+// short of t0 (the sum of 400,000 steps of 1e-4 by 5e-12 of itself): that is t0, as in GridVel::presentAt. A series
+// is never read before its 0, where a Path gives 0
+void
+LadrunoMPMPattern::baseAccelerationAt(double t, double a[3]) const
+{
+  for (int d = 0; d < 3; d++) a[d] = 0.0;
+  for (const BaseRow &r : baseRows) {
+    const double s = t - r.t0;
+    if (s >= -1e-9 * std::max(1.0, std::fabs(r.t0))) a[r.axis] = r.factor * r.ts->getFactor(std::max(s, 0.0));
+  }
+}
+
+// One accepted part of a step, from the committed time t0 to the committed time t1. The rows are read again: under
+// HHT and GeneralizedAlpha eng.par.baseAcc holds the value of the alpha time
+void
+LadrunoMPMPattern::advanceBase(double t0, double t1)
+{
+  if (baseRows.empty()) return;
+  double a0[3], a1[3];
+  baseAccelerationAt(t0, a0);
+  baseAccelerationAt(t1, a1);
+  for (int d = 0; d < 3; d++) baseVel[d] += 0.5 * (t1 - t0) * (a0[d] + a1[d]);
+  for (BaseRow &r : baseRows) r.entered = true;
+}
+
+// `mpm info baseAcceleration`: a per axis, then the velocity of the base per axis, at the committed time
+void
+LadrunoMPMPattern::baseInfo(std::vector<double> &out) const
+{
+  double a[3];
+  baseAccelerationAt(this->getDomain()->getCurrentTime(), a);
+  const int nd = eng.ndm();
+  out.assign(a, a + nd);
+  out.insert(out.end(), baseVel, baseVel + nd);
+}
+
 // Database save / restore (WP-232f, interface §6; WP-301, interface §6.9). Mode A between
 // `mpm analyze` calls, once the first mode-A step has made the particle elements (they carry
 // the materials). Mode F between `mpm analyze` calls once particles exist, before the first step
@@ -531,7 +636,9 @@ LadrunoMPMPattern::getLoadFactor(void)
 //         type and size, `.IDs.` vs `.Vects.`) -- then each mats[p]->sendSelf on the material's
 //         own dbTag, drawn once and kept with setDbTag so a second save reuses it. A null mats[p]
 //         sends classTag -1 and nothing else;
-//   the time series on its own kept dbTag.
+//   the time series on its own kept dbTag;
+//   #1639: the series of the rows of `mpm baseAcceleration`, in the order of the rows, each on its own kept
+//         dbTag. The payload names their classes and dbTags, so these are drawn before packState.
 // WP-303 (#1299): a matrix-free mode-A host (WP-298) never creates particle elements, so its
 // materials live in the host as mode F's do: it sends them the same way (hostSendsMaterials), and
 // saves before its first step too. Pack version 7 carries its solver flag and configuration.
@@ -558,7 +665,24 @@ LadrunoMPMPattern::sendSelf(int commitTag, Channel &theChannel)
               " `mpm analyze` step (interface §6). Mode F saves before its first step too.\n";
     return -1;
   }
-  if (restoredSinceStep && !modeF) warnOldBackStress();   // the new pack has version 11: no later restore says it
+  // #1639: a restore makes the series through the broker of the database, which does not know every class. Asked for
+  // here, because a database that no restore can read is found out too late
+  FE_Datastore *store = dynamic_cast<FE_Datastore *>(&theChannel);
+  auto restorable = [&](TimeSeries *ts, const std::string &whose) {
+    if (store == 0 || ts == 0) return true;
+    const std::unique_ptr<TimeSeries> made(store->restoreBroker().getNewTimeSeries(ts->getClassTag()));
+    if (!made)
+      opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- database save refused: the time series of `"
+             << whose.c_str() << "` (class " << ts->getClassTag() << ") cannot be restored from a database. Give it as"
+                " a Path series\n";
+    return bool(made);
+  };
+  if (!restorable(series, "mpm timeSeries")) return -1;
+  for (const BaseRow &r : baseRows) {
+    if (!restorable(r.ts.get(), std::string("mpm baseAcceleration ") + "xyz"[r.axis])) return -1;
+    if (r.ts->getDbTag() == 0) r.ts->setDbTag(theChannel.getDbTag());        // now: packState writes it
+  }
+  if (restoredSinceStep && !modeF) warnOldBackStress();   // the new pack is not below 11: no later restore says it
   const int N = modeF ? eng.P.size() : 0;
   if (modeF && (int)mats.size() != N) {
     opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- internal: " << (int)mats.size()
@@ -623,6 +747,11 @@ LadrunoMPMPattern::sendSelf(int commitTag, Channel &theChannel)
     opserr << "ERROR LadrunoMPMPattern::sendSelf -- the time series failed to send itself\n";
     return -1;
   }
+  for (const BaseRow &r : baseRows)                                   // #1639
+    if (r.ts->sendSelf(commitTag, theChannel) < 0) {
+      opserr << "ERROR LadrunoMPMPattern::sendSelf -- the time series of `mpm baseAcceleration` failed to send itself\n";
+      return -1;
+    }
   return 0;
 }
 
@@ -823,6 +952,20 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
   } else if (series != 0) {
     this->setTimeSeries(0);            // #1539: the saved host had none; a live one got it after the save
   }
+  for (BaseRowIn &q : baseRowsIn) {    // #1639: all the rows of the pack come back, or none
+    q.row.ts.reset(theBroker.getNewTimeSeries(q.seriesClass));
+    if (q.row.ts) q.row.ts->setDbTag(q.seriesDb);
+    if (!q.row.ts || q.row.ts->recvSelf(commitTag, theChannel, theBroker) < 0) {
+      opserr << "ERROR LadrunoMPMPattern::recvSelf -- the time series of `mpm baseAcceleration "
+             << std::string(1, "xyz"[q.row.axis]).c_str() << "` (class " << q.seriesClass
+             << (q.row.ts ? ") failed to receive itself\n" : ") is not known to the broker\n");
+      clearBaseAcceleration();
+      baseRowsIn.clear();
+      return -1;
+    }
+    baseRows.push_back(std::move(q.row));
+  }
+  baseRowsIn.clear();
   closeOutput();          // the writer is not restored: re-issue `mpm output` (D4, both modes)
   linkRestored();         // #1578: a live Domain; one made anew comes with setDomain
   return 0;
@@ -1673,6 +1816,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         rc = -1;
         break;
       } }
+    advanceBase(t0, dom->getCurrentTime());          // #1639
     // WP-319 (A4.5, A5.4): the friction the `fix` takes away, said once per epoch, at the first
     // step that has a node where friction is lost. Here on the calling thread after an accepted
     // step; accepted == 1: ctLast can also hold an older, refused attempt.
@@ -2078,6 +2222,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
           break;
         }
       }
+      advanceBase(t0, dom->getCurrentTime());        // #1639
       OPS_PROFILE_STEP(dom->getCommitTag(), dom->getCurrentTime(), hActual, 1);
       if (writeAfterStep(err) < 0) {
         opserr << "ERROR mpm analyze (matrixFree) -- particle output: " << err.c_str() << "\n";
@@ -2184,6 +2329,10 @@ LadrunoMPMPattern::reset(void)
     if (m != 0) m->revertToStart();   // review item 6: a hand-removed particle element took its material
   lambda = 1.0;
   eng.bodyForce.clear();            // WP-232i B11: a loading, re-set by the caller
+  // #1639: the rows stay, as gravity and the series do; the base is at rest again
+  for (double &q : baseVel) q = 0.0;
+  for (double &a : eng.par.baseAcc) a = 0.0;
+  for (BaseRow &r : baseRows) r.entered = false;
   // Before any accepted step the particles ARE the initial state, bodies and
   // initial conditions included: keep them (c2 review 3).
   if (!stepped || !haveSnapshot) return 0;
@@ -2435,8 +2584,21 @@ LadrunoMPMPattern::openOutputStage(std::string &err)
                            "from the centroids; cumulative node-steps without a hull normal (not a count of "
                            "overlaps)", 0});
     }
+    outBase = baseMoves();                          // #1639
+    if (outBase) {
+      std::string acc, vel;
+      for (int d = 0; d < nd; d++) {
+        acc += std::string(d ? ",a" : "a") + xyz[d];
+        vel += std::string(d ? ",vb" : "vb") + xyz[d];
+      }
+      m.globals.push_back({"baseAcceleration", "Base acceleration", acc, "L/t^2",
+                           "mpm info baseAcceleration, first values: the acceleration of the base", 1});
+      m.globals.push_back({"baseVelocity", "Base velocity", vel, "L/t",
+                           "mpm info baseAcceleration, last values: the integral of baseAcceleration by the "
+                           "trapezoidal rule over the accepted steps; particle velocities are relative to it", 1});
+    }
   }
-  outLateWarned = false;
+  outLateWarned = outBaseWarned = false;
   if (unitL == "unspecified" || unitF == "unspecified" || unitT == "unspecified")
     opserr << "WARNING mpm output -- no units declared, so the file says \"unspecified\" and a "
               "viewer cannot convert: call `mpm units <L> <F> <T> -system <id>` (e.g. `mpm units "
@@ -2495,6 +2657,12 @@ LadrunoMPMPattern::writeOutputNow(std::string &err)
               "opened, so its global series (contact tallies / gridvelForce) is not in the file "
               "until the next stage (`mpm reset` or a new `mpm output`)\n";
   }
+  if (!outBaseWarned && !outBase && !baseRows.empty()) {              // #1639
+    outBaseWarned = true;
+    opserr << "WARNING mpm output -- `mpm baseAcceleration` was given after this output stage opened, so "
+              "baseAcceleration and baseVelocity are not in the file until the next stage (`mpm reset` or a "
+              "new `mpm output`)\n";
+  }
   std::vector<std::vector<double> > grows;
   {
     std::vector<double> sm;
@@ -2523,6 +2691,12 @@ LadrunoMPMPattern::writeOutputNow(std::string &err)
       grows.push_back({t[9], t[13]});
       grows.push_back({t[16], t[17]});             // WP-319: contactDissipation, contactFallback
       grows.push_back({t[18], t[19], t[20]});
+    }
+    if (outBase) {                                 // #1639: baseAcceleration, baseVelocity
+      std::vector<double> b;
+      baseInfo(b);
+      grows.push_back(std::vector<double>(b.begin(), b.begin() + nd));
+      grows.push_back(std::vector<double>(b.begin() + nd, b.end()));
     }
   }
   if (writer->writeOutput(dom->getCommitTag(), dom->getCurrentTime(), ids, rows, grows, err) < 0) return -1;

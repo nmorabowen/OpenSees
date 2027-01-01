@@ -41,6 +41,8 @@
 #define LadrunoSymmetryGuard_h
 
 #include <Matrix.h>
+#include <math.h>
+#include <LadrunoUnsymmetricTangent.h>
 
 struct LadrunoSymmetryGuard
 {
@@ -87,6 +89,21 @@ struct LadrunoSymmetryGuard
                 if (d < 0.0) d = -d;
                 if (d > dev) dev = d;
             }
+        // #1652: with an option in use that makes the tangent unsymmetric, measure
+        // a pair against its own diagonal entries as well. In N and mm the
+        // rotational stiffness is 1e6 times the axial one, and the largest entry
+        // hides what the option adds. Not done without the option: an old model
+        // must not begin to warn.
+        if (Ladruno::unsymmetricTangentSeen() && !(dev > tolerance() * sc))
+            for (int i = 0; i < n; i++)
+                for (int j = 0; j < i; j++) {
+                    const double d = fabs(m(i, j) - m(j, i));
+                    const double own = sqrt(fabs(m(i, i) * m(j, j)));
+                    if (own > 0.0 && d * sc > dev * own) {
+                        dev = d;
+                        sc = own;
+                    }
+                }
         checks++;
         if (atPass != lastCheckedPass) {
             checkedPasses++;

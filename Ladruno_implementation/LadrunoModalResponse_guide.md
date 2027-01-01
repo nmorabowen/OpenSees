@@ -181,14 +181,62 @@ ops.responseSpectrumAnalysis('-revert')              # back to the gravity state
   `-increment` call first reverts to the committed state; `-revert` (same call)
   reverts before returning; `responseSpectrumAnalysis -revert` alone reverts.
   **Revert before any `eigen`/`analyze`**: both work from the trial state.
-- `-sign -1` imposes `committed − u_k` (default `+1`). `-sign` and `-revert`
-  require `-increment`; `-increment` and `-combine` are mutually exclusive.
+- `-sign -1` imposes `committed − u_k` (default `+1`); `-sign both` imposes and
+  records both, see below. `-sign` and `-revert` require `-increment`; `-increment` and `-combine` are mutually exclusive.
 - `nodeDisp` returns the **committed** displacement (the gravity state); read
   the modal part with `nodeResponse(node, dof, 4)` (IncrDisp) or a Node recorder
   (which records the trial displacement).
 - Without `-mode k` (full loop), every mode is imposed and recorded in turn;
   the last mode is left as the trial state.
 - `-increment` absent ⇒ **byte-identical** to the stock per-mode behavior.
+
+### The force of a mode with P-Delta members: `-sign both` (#1651)
+
+What `-increment` records is a right state of the model, but its forces less
+the committed ones are the forces of mode k only if the members are linear.
+`geomTransf PDelta` adds `dP·dΔ/L`, the mode's axial force times its own drift.
+That part grows with the square of the spectrum and keeps its sign when the mode
+turns, so no CQC, SRSS or rigid term can hold it: on a portal whose two equal
+columns carry 588.60 each, the difference reads 592.43 and 584.77.
+
+`-sign both` records **two rows per mode, at `+u_k` and then at `−u_k`**. Half
+their difference is the odd part: `dP·dΔ` is gone, and `P₀·dΔ` and `dP·Δ₀`, the
+first-order P-Delta terms, stay. It holds for whatever a recorder reads, and the
+committed state cancels, so it needs no row of its own.
+
+```python
+ops.recorder('Element', '-file', 'f.out', '-precision', 12, '-ele', *cols, 'globalForce')
+ops.responseSpectrumAnalysis(dir, '-Tn', *Tn, '-Sa', *Sa, '-increment', '-sign', 'both', '-revert')
+ops.remove('recorders')
+rows = np.loadtxt('f.out', ndmin=2)
+f = (rows[0::2] - rows[1::2]) / 2        # f[k-1] = forces of mode k, with their signs
+```
+
+- The rows are bit for bit those of a call with `-sign 1` and one with `-sign -1`,
+  and cost the same updates. Without `-sign both` nothing changes. With Linear
+  members one row less the committed state is the same number, at half the cost.
+- Both rows carry the committed time, as all the rows of `-increment` do. Only
+  their order tells them apart. **A recorder with `-dT` keeps only the first row**
+  (it drops a row whose time has not moved): leave it out.
+- The call leaves the state of its last row, `committed − u` of the last mode;
+  `-revert` returns to the committed state.
+- If a mode fails, the call returns an error and the model goes back to the
+  committed state. The rows already written stay in the files; a last row at `+u`
+  without its pair is possible, and the message says so.
+- **What it does not remove:** cubic and higher odd terms (Corotational members,
+  members that yield under the mode), and a member with another
+  stiffness each way from the committed state, such as one held past yield, for
+  which the odd part is the mean of the two. The command does not check this. The
+  rows can: `(row₊ + row₋)/2` less the committed state (`ops.record()` before the
+  call writes it) falls to 1/4 with half the spectrum for the P-Delta term, and to
+  1/2 for a kink.
+- **Corotational columns are off at ordinary drifts.** The mode moves the ends along
+  straight lines, so a column that sways by the drift ratio θ also stretches, and
+  that tension pulls back on the drift. In a column with both ends fixed against
+  rotation the odd shear gains about `θ²·(L/r)²/24` of itself: at 1 % drift 0.4 %
+  with L/r = 30 and 1.5 % with L/r = 60, four times that at 2 %. On portals with
+  600 kN per column the command gave 0.4 to 0.5 % and 1.8 %. PDelta members have no
+  such term.
 
 ## Frequency response & steady-state dynamics — `frequencyResponse` / `steadyStateDynamics` (P2)
 

@@ -194,6 +194,38 @@ def test_small_steps_after_sliding():
     assert all(two <= off for two, off in zip(per_newton["twoLevel"], per_newton["node blocks"])), per_newton
 
 
+def test_coarse_after_can_change_between_two_steps():
+    """#1625: 0 for the weight, 80 for the shaking, in one run of `mode implicit`: the new number holds from the next
+    step on, and so does going back."""
+    _slope3d(*TWO, "-coarseAfter", 0)
+    ops.mpm("gravity", 0.0, 0.0, -30.0)
+    assert ops.mpm("analyze", 1, 0.5) == 0
+    c = [_info()["mfCoarseBuilds"]]
+    for n in (80, 0):
+        ops.mpm("solver", "matrixFree", "-coarseAfter", n)
+        assert ops.mpm("analyze", 2, 0.005) == 0
+        c.append(_info()["mfCoarseBuilds"])
+    assert c[0] > 0 and c[1] == c[0] and c[2] >= c[1] + 2, c
+
+
+def test_a_restored_run_keeps_coarse_after(tmp_path):
+    """#1625: the pack carries the number, so the restored run does the same work bit for bit."""
+    _slope(*TWO, "-coarseAfter", 7)
+    assert ops.mpm("analyze", 2, 50.0) == 0
+    ops.database("File", str(tmp_path / "after"))
+    assert ops.save(1) in (0, None)
+    assert ops.mpm("analyze", 1, 25.0) == 0
+    ref = (_state(), _info())
+    assert ref[1]["mfCoarseBuilds"] > 0
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.database("File", str(tmp_path / "after"))
+    assert ops.restore(1) in (0, None)
+    assert ops.mpm("analyze", 1, 25.0) == 0
+    assert (_state(), _info()) == ref
+    ops.wipe()
+
+
 def test_an_easy_step_never_builds_it():
     """The default leaves a step alone until one solve has spent -coarseAfter iterations: bit for bit the same run."""
     _footing3d()
@@ -204,8 +236,25 @@ def test_an_easy_step_never_builds_it():
     assert _state() == ref and _info() == c0 and c0["mfCoarseBuilds"] == 0
 
 
-@pytest.mark.parametrize("model, dt", [(_slope, 50.0), (_footing3d, 0.02)])
-def test_bit_identical_across_threads(model, dt):
+def test_a_gmres_restart_does_not_condemn_a_build():
+    """#1625: the first direction after a restart often amplifies in a sound cycle. Counted, two restarts gave an aged
+    build up (15 builds here at 6 vectors), and ten a fresh one, until the solves ran on node blocks (48 of them, and
+    14,800 iterations in place of 580, at 3 vectors)."""
+    got = {}
+    for m in (150, 6, 3):
+        _slope(*FROM_START)
+        ops.mpm("solver", "matrixFree", "-krylov", m, "-restarts", 100, "-maxIter", 60)
+        for dt in (50.0, 50.0, 25.0, 10.0, 4.0):         # close to collapse: solves of up to 40 iterations
+            assert ops.mpm("analyze", 1, dt) == 0
+        got[m] = _info()
+    print(f"[#1625 restarts] {got}")
+    assert got[6]["mfCoarseBuilds"] <= got[150]["mfCoarseBuilds"] + 1, got
+    assert got[3]["mfCoarseFallbacks"] == 0 and got[3]["mfKrylovIters"] < 2 * got[150]["mfKrylovIters"], got
+
+
+@pytest.mark.parametrize("model, steps, krylov", [(_slope, (50.0,) * 3, 150), (_footing3d, (0.02,) * 3, 40),
+                                                  (_slope, (50.0, 50.0, 25.0, 10.0), 6)])    # with restarts (#1625)
+def test_bit_identical_across_threads(model, steps, krylov):
     hw = int(ops.ladrunoThreads(1024))
     ops.ladrunoThreads(1)
     if hw < 2:
@@ -215,7 +264,9 @@ def test_bit_identical_across_threads(model, dt):
         for nt in sorted({1, 2, min(5, hw), min(12, hw)}):
             ops.ladrunoThreads(nt)
             model(*FROM_START)
-            assert ops.mpm("analyze", 3, dt) == 0
+            ops.mpm("solver", "matrixFree", "-krylov", krylov, "-restarts", 100)
+            for dt in steps:
+                assert ops.mpm("analyze", 1, dt) == 0
             out[nt] = (_state(), _info())
     finally:
         ops.ladrunoThreads(1)

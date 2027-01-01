@@ -316,6 +316,7 @@ LadrunoMPMPattern::mpmFluidDrive(int p)
     double b = eng.par.gravity[d];
     if (it != twoPhase.end() && it->second.fluidBodyGiven) b = it->second.fluidBody[d];
     fdBuf[d] = lambda * b;
+    if (LADRUNO_MUTATE_MPM != ladruno_mpm::MUT_B_NOFLUID) fdBuf[d] -= eng.par.baseAcc[d];    // #1639
   }
   return fdBuf.data();
 }
@@ -1169,7 +1170,9 @@ LadrunoMPMPattern::routeSAdmission(void) const
       for (int f = 0; f < 2 * nd; f++) {
         const int d = f / 2;
         const double drv = t.fluidBodyGiven ? t.fluidBody[d] : eng.par.gravity[d];
-        if (ladruno_mpm::foldsU(eng.fc, f) && !eng.fc.pfixOn[f] && drv != 0.0)
+        // #1639: a base acceleration drives the fluid too. settingsAdmission refuses it on every B-spline basis with
+        // a two-phase body before this line; route S must refuse here on its own once mode A can carry the pair
+        if (ladruno_mpm::foldsU(eng.fc, f) && !eng.fc.pfixOn[f] && (drv != 0.0 || this->baseRow(d) != 0))
           return std::string("an impervious B-spline face (") + faceName(f) + ") with a normal fluid drive"
                  " needs fix 2's affine image term pi (interface 7b), which route S does not carry in this"
                  " build: refused. Use mode A (route E), gimp / linear, or drain the face";

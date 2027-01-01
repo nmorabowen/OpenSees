@@ -41,10 +41,10 @@
 //     recorder reads, so it pollutes RES.
 //   * ATTRIBUTION gaps — energy that IS read but lands in the wrong column.
 //     The absorbing-boundary incident injection is the driving case: a
-//     LysmerTriangle's stage-0 getResistingForce() returns the stale
-//     internalForces member (= C*v_gnd, the incident forcing), so the
-//     recorder's IE integral silently absorbs the injection work with
-//     resisting-force sign. RES may then ACCIDENTALLY CLOSE while IE lies.
+//     LysmerTriangle's getResistingForce() holds the incident forcing as an
+//     element load (-C*v_gnd since #1646), so the recorder's IE integral
+//     silently absorbs the injection work with resisting-force sign. RES may
+//     then ACCIDENTALLY CLOSE while IE lies.
 //
 // THE SEAM. Same seam as the consistent-SMS registry
 // (LadrunoMassScalingEnergy.h): the recorder holds only a Domain* and has no

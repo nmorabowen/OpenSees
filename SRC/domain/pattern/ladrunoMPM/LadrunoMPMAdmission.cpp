@@ -208,21 +208,48 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
         : " is refused with a two-phase body or a plate (no tested composition with the u-p coupling; interface"
           " P7 (5))",
       "every driver but route S honours it on single-phase bodies with no plate");
-  std::string quake;
+  std::string quake, h5drm, oldDrm;
   if (Domain *dom = this->getDomain()) {
     LoadPatternIter &pats = dom->getLoadPatterns();
     while (LoadPattern *pat = pats()) {
       const int ct = pat->getClassTag();
-      if (quake.empty() && (ct == PATTERN_TAG_UniformExcitation || ct == PATTERN_TAG_MultiSupportPattern))
-        quake = std::string(ct == PATTERN_TAG_UniformExcitation ? "`pattern UniformExcitation " :
-                                                                  "`pattern MultipleSupport ") +
-                std::to_string(pat->getTag()) + "`";
+      const std::string tag = " " + std::to_string(pat->getTag()) + "`";
+      if (quake.empty() && ct == PATTERN_TAG_UniformExcitation) quake = "`pattern UniformExcitation" + tag;
+      if (quake.empty() && ct == PATTERN_TAG_MultiSupportPattern) quake = "`pattern MultipleSupport" + tag;
+      if (ct == PATTERN_TAG_H5DRM) h5drm = "`pattern H5DRM" + tag;
+      if (ct == PATTERN_TAG_DRMLoadPattern) oldDrm = "`pattern DRMLoadPattern" + tag;
     }
   }
+  const std::string useBase = "use `mpm baseAcceleration <x|y|z> <tsTag>`";
+  // #1639: a `-free` row of `mpm seam` ties nothing
+  bool tied = false;
+  for (const auto &r : seamRows) tied = tied || r->kind == 0;
+  const std::string drmNeeds = "a tie row of `mpm seam` in mode implicit with the assembled solver";
   row(quake.c_str(), !quake.empty(), 0u, 0u, " does not act on the particles",
-      "no MPM driver honours a ground-motion pattern; work in the frame of the base: before every step give"
-      " `mpm gravity` the base acceleration with its sign reversed and the weight, both, because it replaces the whole"
-      " vector (`mpm gravity <-a> 0 -g`), with the factor of `mpm timeSeries` at 1");
+      "no MPM driver honours a ground-motion pattern; " +
+          (seamRows.empty() ? useBase : "beside finite elements use `pattern H5DRM`, which needs " + drmNeeds));
+  // The domain reduction patterns load the nodes of finite elements. With a tie row (assembled drivers only: the row of
+  // the seam above) these nodes are solved with the particles, so H5DRM shakes both. The older pattern was never tried
+  const std::string feOnly = " loads the nodes of finite elements only, and nothing ties the particles to them";
+  row(h5drm.c_str(), !h5drm.empty(), tied ? DRV_A : 0u, 0u,
+      tied ? std::string(" is a motion in time, and a quasi-static step has no inertia") : feOnly,
+      "it needs " + drmNeeds + ". Without finite elements " + useBase);
+  row(oldDrm.c_str(), !oldDrm.empty(), 0u, 0u, tied ? std::string(" was never tested with `mpm seam`") : feOnly,
+      "no MPM driver honours it; use `pattern H5DRM` with `mpm seam`, or `mpm baseAcceleration <x|y|z> <tsTag>`");
+  // #1639: the base acceleration. The next two depend on the model, not on the driver
+  row("`mpm baseAcceleration`", !baseRows.empty(), ALL & ~QS, 0u,
+      " has no meaning in mode quasiStatic: its pseudo time would run through the record. For a pseudo-static force"
+      " use `mpm gravity`");
+  if (out.empty() && !baseRows.empty()) {
+    std::string fe;
+    if (!seamRows.empty()) fe = "seam row '" + seam + "'";
+    else if (this->domainHasFreeDOF(fe)) fe = "free FE DOF: " + fe;
+    if (!fe.empty())
+      out = "`mpm baseAcceleration` acts on the particles only; the FE nodes would not be shaken (" + fe + ")";
+    else if (tp && ladruno_mpm::isBSpline(eng.par.basis))   // pi is stored per unit load factor (buildPSup)
+      out = "`mpm baseAcceleration`: the image pressure of a B-spline face does not follow the base motion; use"
+            " gimp or linear";
+  }
   bool anyForce = false;
   for (double f : pforce) anyForce = anyForce || f != 0.0;
   row("`mpm pforce`", anyForce, ASSEMBLED | FREE, 0u,
@@ -320,6 +347,68 @@ LadrunoMPMPattern::stepMassCutoff(unsigned drv) const
   return ghostGamma >= 0.0 ? 0.0 : modeAMassCutoff();
 }
 
+// #1639: what a base acceleration means in this model, said at the step [t, t + h] that is about to run: how the
+// record is read (one line per axis), then the models that are valid and probably not meant. Once per epoch each.
+void
+LadrunoMPMPattern::baseMessages(double t, double h)
+{
+  const int nd = eng.ndm();
+  // The base of the model is the face that gravity points to; none without gravity. The sides are the faces that are
+  // not across the vertical, which is the last axis then
+  int up = nd - 1, base = -1;
+  for (int d = nd - 1; d >= 0; d--)
+    if (std::fabs(eng.par.gravity[d]) > std::fabs(eng.par.gravity[up])) up = d;
+  if (eng.par.gravity[up] != 0.0) base = 2 * up + (eng.par.gravity[up] > 0.0 ? 1 : 0);
+
+  for (const BaseRow &r : baseRows) {
+    const int a = r.axis;
+    const unsigned bit = 1u << a;
+    const std::string x(1, "xyz"[a]);
+    // A face holds the axis when it fixes it, when it is a wall with friction, and as a wall across it
+    auto wallHolds = [&](int f) { return eng.fc.wallMu[f] > 0.0 || (eng.fc.wallMu[f] >= 0.0 && f / 2 == a); };
+    // Only the base decides, never a side: a fixed base with sides that are free to move is a WITHIN record. An
+    // absorbing base (#1326) will make it an OUTCROP record
+    if (warnedOnce.insert(baseKey("record", a)).second) {
+      std::string line = "mpm baseAcceleration " + x + ": ";
+      const bool fixes = base >= 0 && (eng.fc.fixMask[base] & bit);
+      if (fixes || (base >= 0 && wallHolds(base)))
+        line += std::string("read as the motion of the base (WITHIN record), because ") + faceName(base) +
+                (fixes ? " fixes " + x : std::string(" is a wall"));
+      else
+        line += "cannot tell whether the record is an outcrop or a within motion";
+      opserr << line.c_str() << "\n";
+    }
+    // A step earlier than the row's start is not in the record yet, and the round-off of a sum of steps is not a time
+    if (!r.entered && t - r.t0 > 1e-6 * h)
+      warnOnce(baseKey("time", a), "at t = " + num(t) + " the series on " + x + " is read from its time " +
+                                       num(t - r.t0) + " on. If the record begins at 0 of its series, give -start"
+                                       " <t>; if the series has a start time of its own, this is right");
+    bool held = false;
+    for (int f = 0; f < 2 * nd; f++) {
+      const bool holds = (eng.fc.fixMask[f] & bit) || wallHolds(f);
+      held = held || holds;
+      if (holds && f / 2 == a && a != up)
+        warnOnce(baseKey(faceName(f), a),
+                 std::string(faceName(f)) + " holds the shaking direction " + x + ", so it moves with the base: right for"
+                 " a rigid box. If the soil goes on beyond it, the motion near it is wrong, and for motion near the"
+                 " frequency of the site also at the centre of a model 10 heights long");
+    }
+    for (const GridVel &g : gridVels) {
+      if (!g.affine && (g.freeMask & bit)) continue;
+      held = true;
+      bool moves = !g.affine && g.v[a] != 0.0;
+      for (int j = 0; j < nd; j++) moves = moves || (g.affine && g.L[nd * a + j] != 0.0);
+      if (moves)
+        warnOnce(baseKey("gridvel", a) + " " + g.name,
+                 "gridvel '" + g.name + "' moves " + x + " and so does mpm baseAcceleration: its velocity is relative"
+                 " to the moving base");
+    }
+    if (!held)
+      warnOnce(baseKey("held", a), "nothing holds component " + x + ": the model falls as a rigid body relative to the"
+                                   " base");
+  }
+}
+
 // The step [t, t + h] that starts now. 0, or -1 with the refusal in err; nothing is changed.
 int
 LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &err)
@@ -329,6 +418,8 @@ LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &
   const double hg = G.h, farGap = FAR_GAP * hg * GAP_TOL;
   const double cut = stepMassCutoff(drv);
   const bool weights = (drv & (DRV_F | DRV_FC | DRV_S)) == 0u;
+
+  if (!baseRows.empty()) baseMessages(t, h);               // #1639
 
   // R4: a gridvel box, at its first step
   for (GridVel &g : gridVels) {

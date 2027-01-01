@@ -503,3 +503,27 @@ and a running workflow.
   under `gdb -batch -ex run -ex bt`, and the backtrace named the root cause
   (BUILD_GOTCHAS §16). Delete such a workflow at closeout — a dead one in
   `.github/workflows/` is clutter that a future agent will wonder about.
+
+---
+
+## 11. A classic Tcl test looks for `OpenSees` in `dist/bin`, and Zone-A has it in `build/Release` (#1653)
+
+- **Bites:** the test skips, the job is green, and nobody sees it. On 2026-12-28 Zone-A skipped 300 cases in 53
+  files this way, on a run that had built the program. `pytest -v` cuts the reason of a skip to a few letters
+  (`SKIPPED (clas...)`), so the log does not show it either; `-rs` prints the reasons in full.
+- **Fix:** the pytest step sets `LADRUNO_TCL_EXE` to `build/Release/OpenSees`, and `build.sh test` does the same.
+  A new test takes the path from `tests/_tcl_exe.py` (`tcl_exe()`), never from a path of its own. Setting the
+  variable to a file that is not there turns the classic Tcl tests off.
+- **Guard:** `tests/conftest.py` turns a skip into a failure when its reason names `OpenSees` and `tcl_exe()` finds
+  the program. It reads the reason, so write one that names `OpenSees` (`classic OpenSees exe not found`). It cannot
+  see `if exe.exists():` around a block of a test: that passes without running, so call `pytest.skip` instead, or put
+  the Tcl part in a test of its own.
+- **The same for the Python engine (#1675):** 26 files looked for `dist/bin/opensees.pyd`, its Windows name, and were
+  skipped whole on Linux; others skipped single cases. A test takes the folder from `tests/_engine.py`
+  (`engine_dir()`, and `bind_worktree_engine()` to import from it), also for a child process. It looks at
+  `LADRUNO_DIST_BIN` and `LADRUNO_BIN`, then in `dist/bin`, `tests/` and `build/Release`. The guard fails a case, or a
+  whole file skipped at import, whose reason says that the engine is missing or not
+  importable while `engine_dir()` finds it.
+- **A file that no job runs rots:** of these, `test_wp133`, `test_wp135` and `test_ladruno_up_hypo_pdmy` had been
+  failing unseen on a PC with AVX2 (quirk `WP-1675-pdmy-quad-decks-amplify-round-off.md`). In a skip, a true reason
+  counts too: `test_wp305` said "has no `system UmfPack`" when it had not found the engine.

@@ -89,8 +89,9 @@ instructions ask). At boot, confirm the Agent tool still exposes `effort`; if it
 - The matrix-free solver (WP-298, 1478, 1483, 1500, 1590) has no brief in wp-briefs.md. Read
   `Ladruno_implementation/298_mpm_matrix_free_implicit.md`, the section "Mode A, matrix-free" of
   [references/architecture.md](references/architecture.md) and the ledger fragments. Open points are on the board
-  (#937); at the time of WP-1590: #1496 (a coarse grid that stays off without a message), #1625 (the default of
-  `-coarseAfter`) and #1635 (`mpm info dtHistory` is not cleared by `mpm reset`).
+  (#937); at the time of WP-1625: #1496 (a coarse grid that stays off without a message) and #1635 (`mpm info
+  dtHistory` is not cleared by `mpm reset`). The default of `-coarseAfter` is settled (#1625, 298 §3.1): 80 stays, and
+  the guide says when 0 is faster. Do not advise 0 for every model.
 - Send independent workers in one message (parallel Agent calls). Subagents run in the background
   and notify you when done; never poll them.
 - Add `in-flight` to the WP's PR or issue.

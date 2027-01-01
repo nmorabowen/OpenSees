@@ -19,6 +19,10 @@ writeup of why each flag is load-bearing:
   * `encoding="utf-8", errors="replace"` -- a banner or `opserr` line with a
     non-ASCII byte otherwise raises `UnicodeDecodeError` inside the capture
     on a cp1252 console, which again looks exactly like the child crashing.
+    The child must also WRITE utf-8: on Windows Python encodes a pipe with the
+    ANSI code page, so a "§" in an engine message arrived as U+FFFD and a test
+    that compares the message failed; `PYTHONIOENCODING` in the child's
+    environment makes both ends agree (it changes only the three streams).
 """
 import os
 import subprocess
@@ -88,6 +92,7 @@ def run_python_script(script, cwd=None, timeout=300, argv=(), merge_stderr=False
         timeout=timeout,
         encoding="utf-8",
         errors="replace",
+        env=dict(os.environ, PYTHONIOENCODING="utf-8"),
     )
     if cwd is not None:
         kwargs["cwd"] = cwd
