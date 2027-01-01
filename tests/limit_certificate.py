@@ -47,6 +47,13 @@ field of a repair, which ``InteriorSolver`` projects and the residuals judge. A 
 is tried once more, with another routine (``_svd``). The proved smallest singular value of a sparse route leaves room for the
 rounding of its reader.
 
+Version 0.3.3 takes no problem that ``validate_problem`` refuses, and follows contract amendment 7 (interface 19.7). A row of
+``facets`` is compared as a pair: as the number 4 e + f, the row (e + 1, f - 4) passed for (e, f), another facet was read, and
+a false bound could be certified. A node is a vertex or the mid-edge node of one edge, and ``b1`` counts as a reference load
+only in a region that has elements. What is computed for a problem that it takes is unchanged. So a record of 0.3.1 or 0.3.2
+still counts, but only together with its problem, which ``gate_failures`` and ``bracket`` then hold to the rules of this version:
+the record itself does not show whether its problem has such a fault.
+
 Uses the standard library, numpy and scipy. ``tests/test_limit_certificate.py`` cross-checks every table held
 here against the contract test.
 """
@@ -62,9 +69,12 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 CHECKER_NAME = "ladruno-limit-checker"
-CHECKER_VERSION = "0.3.2"
-# The versions that share the rules of this file: a record of any of them counts for a gate, and in a bracket beside any other.
-VERSIONS_WITH_THESE_RULES = ("0.3.1", CHECKER_VERSION)
+CHECKER_VERSION = "0.3.3"
+# The versions that compute what this file computes, for every problem that this file takes: their records can count for a gate,
+# and in a bracket beside one another.
+VERSIONS_WITH_THESE_RULES = ("0.3.1", "0.3.2", CHECKER_VERSION)
+# Those of them that took problems which this file refuses (#1719): their records count only together with their problem.
+VERSIONS_THAT_NEED_THE_PROBLEM = ("0.3.1", "0.3.2")
 # Interface 15.6, amendment 6 item K: every record that names one of these is invalid.
 WITHDRAWN_CHECKERS = (("ladruno-limit-checker", "0.1.0"), ("ladruno-limit-checker", "0.2.0"), ("ladruno-limit-checker", "0.3.0"))
 SCHEMA_FIXTURE_CHECKER = "schema-fixture"
@@ -444,7 +454,10 @@ def problem_format(problem, arrays):
     _require(isinstance(queries, list) and len(queries) > 0, "queries")
     ids = [query.get("id") for query in queries]
     _require(all(isinstance(item, str) and item for item in ids) and len(set(ids)) == len(ids), "query_id", "missing or duplicate")
-    referenced = bool(np.any(np.asarray(arrays["t1"]) != 0.0)) or any(any(v != 0.0 for v in region["b1"]) for region in regions)
+    # A region without elements carries no load (amendment 7, item F). An index out of range is refused by ``Model``.
+    used = set(np.asarray(arrays["element_region"]).reshape(-1).tolist())
+    referenced = bool(np.any(np.asarray(arrays["t1"]) != 0.0)) or any(any(v != 0.0 for v in region["b1"])
+                                                                      for index, region in enumerate(regions) if index in used)
     for query in queries:
         _query_format(query, len(footings), referenced)
 
@@ -725,9 +738,11 @@ class Model:
         paired = np.zeros(4 * n_e, dtype=bool)
         paired[low] = paired[high] = True
         exterior = np.nonzero(~paired)[0]
+        exterior = np.stack([exterior // 4, exterior % 4], axis=1)
         listed = np.asarray(arrays["facets"])
         _require(listed.ndim == 2 and listed.shape[1] == 2, "array_shape", "facets")
-        _require(np.array_equal(listed[:, 0] * 4 + listed[:, 1], exterior), "facets_mismatch",
+        # As pairs (amendment 7, item I): 4 e + f is the same number for (e, f) and (e + 1, f - 4), and -1 is a valid numpy index.
+        _require(np.array_equal(listed, exterior), "facets_mismatch",
                  "the facet list is not the sorted list of exterior facets")
         self.ext = listed.astype(np.int64)
 
@@ -735,11 +750,12 @@ class Model:
         edge = np.array(EDGES)
         pairs = np.sort(tets[:, edge], axis=2).reshape(-1, 2)
         mids = tets[:, 4:].reshape(-1)
-        key = pairs[:, 0] * (self.n_nodes + 1) + pairs[:, 1]
+        key = pairs[:, 0] * (self.n_nodes + 1) + pairs[:, 1]          # one number per pair: both lie in [0, n_nodes), tested above
         rank = np.argsort(key, kind="stable")
         key, mids = key[rank], mids[rank]
         _require(not np.any((key[1:] == key[:-1]) & (mids[1:] != mids[:-1])), "mesh_nonconforming", "mid-edge node")
         _require(len(np.unique(key)) == len(np.unique(mids)), "mesh_nonconforming", "mid-edge node reused")
+        _require(len(np.intersect1d(tets[:, :4], tets[:, 4:])) == 0, "mesh_nonconforming", "a vertex is also a mid-edge node")
 
         # Local nodes of e+ that match the six facet nodes of e-, in the facet-node order of e-.
         fn = np.array(FACET_NODES)
@@ -3808,14 +3824,36 @@ def result_arrays_failure(record, result, result_arrays):
     return None
 
 
-def gate_failures(record, query_form="ray", method=None, result_arrays=None, result=None):
+def problem_failure(record, problem):
+    """None when ``problem``, (problem document, problem arrays), is the problem that the record names, by the 15.1 hash, and
+    this version would take it; else a code. These are all the tests that ``check`` makes of a problem by itself."""
+    try:
+        document, arrays = problem
+        if document.get("problem_sha256") != record["problem_sha256"] or \
+                document_hash(document, arrays, "problem_sha256") != record["problem_sha256"]:
+            return "hash_mismatch"
+        model = Model(document, arrays)
+    except Refusal as error:
+        return error.code
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError, OverflowError):
+        return "malformed_document"
+    if model.degenerate:
+        return "degenerate_element"
+    return None if model.straightness <= TOLERANCES["TOL_GEOM_STRAIGHT"] else "curved_element"
+
+
+def gate_failures(record, query_form="ray", method=None, result_arrays=None, result=None, problem=None):
     """Why a record cannot satisfy a gate (interface 15.6). Empty means it can.
 
     Only a real checker's certified bound with a valid method report, or its feasible verdict with an accepted witness,
     counts. The record first passes every rule it can be tested on by itself (amendment 6, item H). A report naming result
     arrays (a ``result`` interior field, or a face Z) counts only when the result document and its arrays are supplied,
     hash to the result the certificate binds (15.1), and match the report; supplied arrays are always hash-checked
-    (amendment 2, m1). Its domain claim against the problem is the caller's to check: the record does not hold the problem."""
+    (amendment 2, m1). Its domain claim against the problem is the caller's to check: the record does not hold the problem.
+
+    ``problem`` is (problem document, problem arrays). A record of VERSIONS_THAT_NEED_THE_PROBLEM counts only with it, and only
+    when this version would take that problem (``problem_failure``); without it the code is ``problem_missing``. For a record
+    of this version it is optional, and tested in the same way when it is supplied."""
     if isinstance(record, dict) and record.get("format") == FORMAT_FEASIBILITY:
         failures = feasibility_form_failures(record)
         if not failures and record["status"] != "formulation_feasible":
@@ -3828,8 +3866,12 @@ def gate_failures(record, query_form="ray", method=None, result_arrays=None, res
         return failures
     if record["checker"]["name"] in (SCHEMA_FIXTURE_CHECKER, PROCEDURE_DEMO_CHECKER):
         return ["checker_reserved"]
-    if record["format"] == FORMAT_FEASIBILITY:
-        return []
+    if problem is not None:
+        failure = problem_failure(record, problem)
+    else:
+        failure = "problem_missing" if record["checker"]["version"] in VERSIONS_THAT_NEED_THE_PROBLEM else None
+    if failure or record["format"] == FORMAT_FEASIBILITY:
+        return [failure] if failure else []
     if method is None:
         return ["method_report_missing"]
     failure = None if result_arrays is None else result_arrays_failure(record, result, result_arrays)
@@ -3839,9 +3881,9 @@ def gate_failures(record, query_form="ray", method=None, result_arrays=None, res
     return failures
 
 
-def gate_admissible(record, query_form="ray", method=None, result_arrays=None, result=None):
+def gate_admissible(record, query_form="ray", method=None, result_arrays=None, result=None, problem=None):
     """Whether a record can satisfy a gate: ``gate_failures`` names the reasons when it cannot."""
-    return not gate_failures(record, query_form, method, result_arrays, result)
+    return not gate_failures(record, query_form, method, result_arrays, result, problem)
 
 
 def _identity(problem, arrays, result, result_arrays):
@@ -4254,13 +4296,14 @@ def _upper_interior(conditioning, state, system, zero, arrays, name, repair):
 # Brackets (interface 15.6 and 17.9)
 # ---------------------------------------------------------------------------------------------
 
-def bracket(lower, upper, lower_method=None, upper_method=None, query_form="ray", lower_result=None, upper_result=None):
+def bracket(lower, upper, lower_method=None, upper_method=None, query_form="ray", lower_result=None, upper_result=None, problem=None):
     """The bracket record of two gate-admissible bounds of one problem and query.
 
     Each certificate comes with its method report: an estimate, a certificate under a reserved checker name, or one
     without a valid report forms no bracket. ``query_form`` is the form of the query both bounds answer.
     ``lower_result`` and ``upper_result`` are ``(result document, result arrays)``: a report that names result arrays
     (an interior field from the result, or a declared face Z) counts only with them, hash-checked (amendment 2, m1).
+    ``problem`` is ``(problem document, problem arrays)``, needed when a bound was written by an older version (``gate_failures``).
 
     Amendment 6: the Lower has to bound the mechanism of this Upper and the Upper the stress of this Lower, so each floor
     grows with what its partner needs beyond the cap of its claim (interface 15.6). A pair that only a floor wider than
@@ -4270,7 +4313,7 @@ def bracket(lower, upper, lower_method=None, upper_method=None, query_form="ray"
     _require(lower["classification"] == upper["classification"] == "certified_bound", "bracket_uncertified")
     for certificate, method, supplied in ((lower, lower_method, lower_result), (upper, upper_method, upper_result)):
         doc, arrays = supplied if supplied is not None else (None, None)
-        failures = gate_failures(certificate, query_form, method, arrays, doc)
+        failures = gate_failures(certificate, query_form, method, arrays, doc, problem)
         _require(not failures, failures[0] if failures else "", ", ".join(failures))
     _require(lower["problem_sha256"] == upper["problem_sha256"], "hash_mismatch")
     _require(lower["query_id"] == upper["query_id"], "query_mismatch")
@@ -4323,13 +4366,14 @@ def read_certificate(path):
     return certificate, (load_document(beside)[0] if beside.exists() else None)
 
 
-def read_gate_certificate(path, query_form="ray", result=None, result_arrays=None):
+def read_gate_certificate(path, query_form="ray", result=None, result_arrays=None, problem=None):
     """A certificate for a gate: refused unless it is certified, real, and comes with a valid method report. A report
-    that names result arrays needs the result and its arrays, which must hash to the bound result (amendment 2, m1)."""
+    that names result arrays needs the result and its arrays, which must hash to the bound result (amendment 2, m1). One of an
+    older version needs ``problem``, (problem document, problem arrays), as ``gate_failures`` says."""
     path = Path(path)
     _require(not path.with_name(path.name[: -len(".certificate.json")] + ".refusal.json").exists(), "refusal_conflict", path.name)
     certificate, method = read_certificate(path)
-    failures = gate_failures(certificate, query_form, method, result_arrays, result)
+    failures = gate_failures(certificate, query_form, method, result_arrays, result, problem)
     _require(not failures, failures[0] if failures else "", f"{path.name}: {', '.join(failures)}")
     return certificate, method
 

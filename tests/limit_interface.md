@@ -3304,9 +3304,18 @@ from a review of #1696 by another model family and a comparison of the validator
   the program.
 - ADR 237 §13 gives a `support` direction in the scaled coordinates `d_hat`. The `direction` of section 7 is `d` itself.
 
-**What stays open: the checker.** Version 0.3.2 is not changed by this amendment. It measures the final field with the arms of
-item A already (19.6.2), and it has the rule of item G and the second half of item E. It lacks the first half of E, F and I.
-Without F it refuses a valid `support` problem with `query_support_reference_load`, which costs a certificate and no truth.
-**Because of I it can certify a false bound**: it accepts the facet row `(e + 1, f - 4)` for `(e, f)` and then reads another
-facet (#1719). Until the next version, a certificate counts only for a problem that `validate_problem` accepts. All 4,140
-stored problem files were searched on 2027-01-01: none has such a row, such a node or a shared mid-edge node.
+**What stays open: the checker.** Nothing of this amendment, since checker version 0.3.3 (#1719). Version 0.3.2 measured the
+final field with the arms of item A already (19.6.2), and it had the rule of item G and the second half of item E. It lacked
+the first half of E, F and I. Without F it refused a valid `support` problem with `query_support_reference_load`, which cost a
+certificate and no truth. **Because of I it could certify a false bound**: it accepted the facet row `(e + 1, f - 4)` for
+`(e, f)` and then read another facet. Version 0.3.3 closes the three: it compares a row of `facets` as a pair, refuses a vertex
+that is also a mid-edge node, and counts `b1` only in a region that has elements. It takes none of 72,000 altered problems that
+`validate_problem` refuses (`tests/limit_altered_problems.py`).
+
+*Records of versions 0.3.1 and 0.3.2.* For a problem that 0.3.3 takes it computes what they computed, so they are not
+withdrawn. But a record does not show whether its problem has such a fault. The checker's gate and its `bracket` therefore
+count one only together with its problem, which must have the hash that the record names and pass the rules of 0.3.3; without it
+the code is `problem_missing`. `evaluate_case` needs no such step, because it holds every record against the problem that it
+builds from the case. Who calls `gate_admissible` or `validate_bracket` of the contract test alone with such a record runs
+`validate_problem` first. All 4,140 stored problem files were searched on 2027-01-01: none has such a row, such a node or a
+shared mid-edge node.
