@@ -525,7 +525,7 @@ right length.
 >   There are no new process statics.
 > - **Threads:** serial; no threaded two-phase path.
 > - **Stage walks:** these reach two-phase particles unchanged (232k). Route S also refreshes its
->   cached drained pencil after each one.
+>   cached drained pencil after each one, with the elastic tangents of the new stage (§7c, amended 2027-01-01).
 
 ---
 

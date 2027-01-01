@@ -396,7 +396,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   counters that LadrunoSANISAND keeps (`ladrunoSubsteps`, `implexGuards`, `avgImplexError`: they start again); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the
-  drained pencil is recomputed, and route S computes its limit once more after the first complete step, WP-1505); Parameters (a database holds none, WP-1505, #1252: `Domain` sends 0 of them to a
+  drained pencil is recomputed, from the elastic tangents of the restored particles: the same one as in the run, WP-1615); Parameters (a database holds none, WP-1505, #1252: `Domain` sends 0 of them to a
   datastore and reads none, whatever an old database says; after `wipe`, a restore in a new process or one that rebuilt
   the Domain, re-issue `parameter … loadPattern <tag> …`; on the live path they stay, above, and need not be removed
   before a save). `ladrunoThreads` is a process knob: set it after a
@@ -429,8 +429,8 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
     which read 0.
 
   `particleData sigZZ` is NaN in plane strain for DruckerPrager, LadrunoJ2 and that LadrunoHS. `criticalTimeStep
-  drainedPencil` and `undrainedPencil` are refused for every material but `ElasticIsotropic`; route S's own step limit
-  is not, or it could take no first step. A save that was made before the first step gives none of these messages.
+  drainedPencil` and `undrainedPencil` answer at once: they use the elastic tangent of the restored stress, as in the run
+  (WP-1615; before, they refused for every material but `ElasticIsotropic`, and route S took its first step with another limit). A save that was made before the first step gives none of these messages.
   `eleForce`, `reactions` and `eigen` on particle elements are not usable there, the first two without a message. `mpm reset` after a restore returns to the state at the first
   `mpm analyze` (the snapshot is in the pack); the Domain clock is the user's (`setTime`).
 
