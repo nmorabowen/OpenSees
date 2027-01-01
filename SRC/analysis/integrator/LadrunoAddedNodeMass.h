@@ -26,16 +26,17 @@
 
 // Ladruno #1648: the mass that a lumped mass scaling has on the nodes (CentralDifferenceSMS, ExplicitBathe -sms).
 //
-// The integrator is not the only one that writes a node mass. `restore` does it, `mass` does it, and a node that was removed and
-// made again has a new one; nobody tells the integrator. To subtract what was added once made negative masses there. So this
-// object keeps, for each node, the mass that it found (bare), the diagonal that it added, and the sum that it wrote (written).
-// - Off: only where the node has `written`, bit for bit. `bare` is copied back, so nothing is rounded. Any other mass is
-//   somebody else's: it stays, and it is the bare mass of the next set-up.
-// - On again, for a run that goes on: also where the bare mass is another one by now. Only a restore can bring `written` itself
-//   (see on()).
+// The integrator is not the only one that writes a node mass. `restore`, `mass` and `parameter` do it, and a node that was removed
+// and made again has a new one; nobody tells the integrator. To subtract what was added once made negative masses there. So this
+// object keeps the mass that it found (bare), the part that it added, and the sum that it wrote (written). It does so for each
+// direction of each node: `parameter 1 node 3 mass 3` changes one direction, and the others still have their added part.
+// - Off: only where the direction has `written`, bit for bit. `bare` is copied back, so nothing is rounded. Any other mass is
+//   somebody else's: it stays, and it is the bare mass of the next set-up. A number of somebody else with the same bits cannot
+//   be told from `written`.
+// - On again, for a run that goes on: also where the bare mass is another one by now (see on()).
 //
 // Who reads the mass of a node, changes it and writes it back needs hide() before and show() after (RemoveRecorder,
-// LadrunoRigidBody). A script that does it with nodeMass gets the added part into the new bare mass.
+// LadrunoRigidBody). A script that does it with nodeMass gets the added part into the new bare mass of the directions it changes.
 
 #ifndef LadrunoAddedNodeMass_h
 #define LadrunoAddedNodeMass_h
@@ -79,20 +80,17 @@ public:
         theDomain = 0;
     }
 
-    // Around a save, which gets the bare masses, and around a change of them. A node that had another mass than `written`
+    // Around a save, which gets the bare masses, and around a change of them. A direction that had another mass than `written`
     // before hide() keeps it: it has no added part, and show() gives it none.
     void hide()
     {
         for (size_t i = 0; i < nodes.size(); ++i)
-            nodes[i].hidden = this->off(nodes[i]);
+            this->off(nodes[i]);
     }
     void show()
     {
-        for (size_t i = 0; i < nodes.size(); ++i) {
-            if (nodes[i].hidden)
-                this->on(nodes[i], false);
-            nodes[i].hidden = false;
-        }
+        for (size_t i = 0; i < nodes.size(); ++i)
+            this->on(nodes[i], false);
     }
 
     // After a restore, which can have written every node mass.
@@ -107,53 +105,68 @@ private:
     AddedNodeMass &operator=(const AddedNodeMass &);
 
     struct NodeMass {
-        NodeMass(int t, const Vector &a, const Matrix &m) : tag(t), added(a), hidden(false) { this->setBare(m); }
-        void setBare(const Matrix &m)
+        NodeMass(int t, const Vector &a, const Matrix &m)
+            : tag(t), added(m.noRows()), bare(m.noRows()), written(m), hidden(m.noRows(), false)
         {
-            bare = m;
-            written = m;
-            for (int k = 0; k < m.noRows() && k < added.Size(); ++k)
+            for (int k = 0; k < m.noRows(); ++k) {
+                added(k) = k < a.Size() ? a(k) : 0.0;
+                bare(k) = m(k, k);
                 written(k, k) += added(k);
+            }
         }
         int tag;
         Vector added;
-        Matrix bare;
-        Matrix written;
-        bool hidden;
+        Vector bare;
+        Matrix written;                // only its diagonal is compared and written again
+        std::vector<bool> hidden;      // off() put `bare` there
     };
 
-    static bool same(const Matrix &a, const Matrix &b, double tol)       // relative, for each entry
+    static bool same(double x, double y, double tol)       // relative; 0: bit for bit
     {
-        if (a.noRows() != b.noRows() || a.noCols() != b.noCols())
-            return false;
-        for (int i = 0; i < a.noRows(); ++i)
-            for (int j = 0; j < a.noCols(); ++j) {
-                const double x = a(i, j), y = b(i, j);
-                if (!(std::fabs(x - y) <= tol * std::fmax(std::fabs(x), std::fabs(y))))
-                    return false;
-            }
-        return true;
+        return std::fabs(x - y) <= tol * std::fmax(std::fabs(x), std::fabs(y));
     }
 
-    // True when the node had `written`.
-    bool off(const NodeMass &n)
+    // Each direction that has `written`, bit for bit, gets `bare`. The others, and a node that is gone or has another number of
+    // DOFs, are left alone.
+    void off(NodeMass &n)
     {
         Node *node = theDomain->getNode(n.tag);
-        return node != 0 && same(node->getMass(), n.written, 0.0) && node->setMass(n.bare) == 0;
+        if (node == 0 || node->getMass().noRows() != n.bare.Size()) {
+            n.hidden.assign(n.hidden.size(), false);
+            return;
+        }
+        Matrix m = node->getMass();
+        for (int k = 0; k < m.noRows(); ++k) {
+            n.hidden[k] = same(m(k, k), n.written(k, k), 0.0);
+            if (n.hidden[k])
+                m(k, k) = n.bare(k);
+        }
+        node->setMass(m);
     }
 
-    // The node gets `written`. Any mass but `bare` is the new bare one. Only after a restore (`restored`) a mass that is `written`
-    // is the old one too, and both are compared but for rounding: a build before #1648 saved the added part, and the last digits
-    // that its adding and subtracting left. After hide() the mass is a bare one, also where it has the value of `written`.
+    // A direction gets `written`: after off() (show()) only where that took the added part off, after a restore (`restored`) in
+    // every case. Any mass but `bare` is the new bare one. Only after a restore a mass that is `written` is the old one too, and
+    // both are compared to 1e-12, relative: a build before #1648 saved the added part, and the last digits that its adding and
+    // subtracting left. After off() the mass is a bare one, also where it has the value of `written`.
     void on(NodeMass &n, bool restored)
     {
         Node *node = theDomain->getNode(n.tag);
-        if (node == 0 || node->getMass().noRows() != n.bare.noRows())
+        if (node == 0 || node->getMass().noRows() != n.bare.Size())
             return;
-        const Matrix &m = node->getMass();
-        if (!same(m, n.bare, restored ? 1.0e-12 : 0.0) && !(restored && same(m, n.written, 1.0e-12)))
-            n.setBare(m);
-        node->setMass(n.written);
+        Matrix m = node->getMass();
+        for (int k = 0; k < m.noRows(); ++k) {
+            if (!restored && !n.hidden[k])
+                continue;
+            n.hidden[k] = false;
+            const double x = m(k, k);
+            const bool old = restored ? same(x, n.bare(k), 1.0e-12) || same(x, n.written(k, k), 1.0e-12) : same(x, n.bare(k), 0.0);
+            if (!old) {
+                n.bare(k) = x;
+                n.written(k, k) = x + n.added(k);
+            }
+            m(k, k) = n.written(k, k);
+        }
+        node->setMass(m);
     }
 
     Domain *theDomain;             // 0: nothing is on the nodes

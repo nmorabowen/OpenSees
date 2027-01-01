@@ -5,9 +5,9 @@ off at the next set-up or at their end. `restore`, `mass` and a node that is mad
 the repair the integrator subtracted what it had added once: the added mass was missing, there twice, or the node mass
 was negative, with return code 0. And `save` wrote the added part into the database.
 
-Now the integrator keeps the mass it found and the one it wrote, and puts the first one back only where the node has the
-second one, bit for bit. After a restore every node of a run that goes on gets its added part again, also where the save has
-another bare mass. A database holds the bare masses.
+Now the integrator keeps the mass it found and the one it wrote, for each direction of each node, and puts the first one back
+only where the node has the second one, bit for bit. After a restore every node of a run that goes on gets its added part again,
+also where the save has another bare mass. A database holds the bare masses.
 
 "Before" in a test says what the build before the repair (67b580bc7) gives there, for nodes with `mass` 0.05. A chain without
 `mass` gives the same with 0 for 0.05. "The last digits" is 0.04999999999999982 for 0.05: 0.05 + 3.4 - 3.4.
@@ -39,6 +39,11 @@ INTEGRATORS = {
     "CentralDifferenceSMS": ("CentralDifferenceSMS", 0.02, "-maxAddedMass", 0.0),
     "ExplicitBatheSMS": ("ExplicitBatheSMS", 0.54, 0.02, "-maxAddedMass", 0.0),
     "ExplicitBatheLNVDSMS": ("ExplicitBatheLNVDSMS", 0.54, 0.1, 0.02, "-maxAddedMass", 0.0),
+}
+PLAIN = {                                                  # the same without mass scaling
+    "CentralDifferenceSMS": ("CentralDifferenceLadruno",),
+    "ExplicitBatheSMS": ("ExplicitBathe", 0.54),
+    "ExplicitBatheLNVDSMS": ("ExplicitBathe", 0.54, "-lnvd", 0.1),
 }
 CONSISTENT = {                                             # no mass on the nodes
     "CentralDifferenceSMSConsistent": ("CentralDifferenceSMSConsistent", 0.02, "-maxAddedMass", 0.0),
@@ -1025,6 +1030,93 @@ def test_recorder_collapse_takes_mass_from_the_model(name, tmp_path):
     assert e["KE_nod"] == pytest.approx(e["KE_ms"] + sum(0.5 * a * b * b for a, b in zip(end, v)), rel=1.0e-12, abs=0.0)
 
 
+def deck_one_direction(ops, tmp, name, how, nodes):
+    """A cantilever of 6 beams, 3 DOFs in a node. Only the two translations get an added part. In the run the rotational mass of
+    `nodes` becomes 0.03. Then the same without mass scaling, with bare and added mass given by hand."""
+    def start(integrator, mass):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        for q in NODES:
+            ops.node(q, float(q), 0.0)
+            ops.mass(q, *mass)
+        ops.fix(0, 1, 1, 1)
+        ops.geomTransf("Linear", 1)
+        for q in NODES[1:]:
+            ops.element("elasticBeamColumn", q, q - 1, q, 0.5, 1.0e4, 0.02, 1, "-mass", 0.6)
+        ops.timeSeries("Trig", 1, 0.0, 1.0e9, 0.1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(6, 5.0, 10.0, 0.0)
+        ops.constraints("Plain")
+        ops.numberer("Plain")
+        ops.system("BandGeneral")
+        ops.algorithm("Linear")
+        ops.integrator(*(0.012 if x == 0.02 else x for x in integrator))
+        ops.analysis("Transient")
+
+    def go(n):
+        out = []
+        for _ in range(n):
+            if ops.analyze(1, 0.002) != 0:
+                raise RuntimeError("analyze failed")
+            out += ops.nodeDisp(6)
+        return out
+
+    def masses():
+        return [[ops.nodeMass(q, k) for k in (1, 2, 3)] for q in NODES]
+
+    start(INTEGRATORS[name], (0.2, 0.2, 0.01))
+    ops.database("File", str(tmp / "a"))
+    for q in nodes:
+        ops.parameter(q, "node", q, "mass", 3)
+    run = go(20)
+    out = {"run": masses()}
+    for q in nodes:
+        if how == "parameter":
+            ops.updateParameter(q, 0.03)
+        else:
+            ops.mass(q, ops.nodeMass(q, 1), ops.nodeMass(q, 2), 0.03)
+    out["changed"] = masses()
+    ops.save(1)
+    out["after the save"] = masses()
+    ops.domainChange()
+    run += go(40)
+    out["next set-up"] = masses()
+    ops.wipeAnalysis()
+    out["end"] = masses()
+    ops.restore(1)
+    out["in the database"] = masses()
+
+    start(PLAIN[name], (0.2, 0.2, 0.01))
+    for q, m in zip(NODES, out["run"]):
+        ops.mass(q, *m)
+    want = go(20)
+    for q in nodes:
+        ops.mass(q, *out["run"][q][:2], 0.03)
+    ops.domainChange()
+    return out, run, want + go(40)
+
+
+@pytest.mark.parametrize("nodes", [[3], [1, 2, 3, 4, 5, 6]], ids=["one node", "all nodes"])
+@pytest.mark.parametrize("how", ["parameter", "mass"])
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_one_direction_of_a_node_mass_changed_in_the_run(name, how, nodes, tmp_path):
+    """Each direction stands for itself. `parameter` writes one of them; `mass` writes the other two as `nodeMass` gives them, with
+    the added part. Before: right, but the database had the added part. With one comparison for the whole node the added part of
+    the other two stayed in the model: 0.44 for 0.32 in the run, 0.32 for 0.2 at the end, and for all nodes the displacement at
+    the tip was 10 % off."""
+    (m, run, want), _ = _child("one_direction", tmp_path, name=name, how=how, nodes=nodes)
+
+    def with_rotation(mass):
+        return [[*row[:2], 0.03 if q in nodes else 0.01] for q, row in zip(NODES, mass)]
+
+    bare = [[0.2, 0.2, 0.01]] * len(NODES)
+    assert all(row[0] == row[1] > 0.25 and row[2] == 0.01 for row in m["run"]), m["run"]
+    assert m["changed"] == m["after the save"] == m["next set-up"] == with_rotation(m["run"])
+    assert m["end"] == m["in the database"] == with_rotation(bare)
+    assert max(map(abs, want)) > 1.0e-3
+    assert H.off(run, want) <= CLOSE
+
+
 BODY_NODES = {1: (0.0, 0.0), 2: (1.0, 0.0), 3: (1.0, 1.0), 4: (0.0, 1.0)}
 
 
@@ -1386,3 +1478,58 @@ def test_classic_tcl_an_integrator_that_nobody_deletes(name, tmp_path):
     assert v["S2"] == v["S4"] == v["I1"] == v["I3"] == v["R2"] == v["N2"] == [0.05]
     assert v["N1"][0] == 0 and abs(v["N1"][1]) > 1.0e-4
     assert v["N3"] == v["N1"] and v["N1"][4] == 0.05
+
+
+TCL_ONE_DIRECTION = """
+proc start {m} {
+    wipe
+    model basic -ndm 2 -ndf 3
+    for {set q 0} {$q < 7} {incr q} {node $q [expr double($q)] 0.0; eval mass $q $m 0.01}
+    fix 0 1 1 1
+    geomTransf Linear 1
+    for {set q 1} {$q < 7} {incr q} {element elasticBeamColumn $q [expr $q - 1] $q 0.5 1.0e4 0.02 1 -mass 0.6}
+    timeSeries Trig 1 0.0 1.0e9 0.1
+    pattern Plain 1 1 {load 6 5.0 10.0 0.0}
+    for {set q 1} {$q < 7} {incr q} {parameter $q node $q mass 3}
+    constraints Plain; numberer Plain; system BandGeneral; algorithm Linear
+}
+proc run {name} {
+    global m
+    analysis Transient
+    puts "$name-rc [analyze 20 0.002]"
+    set m "[nodeMass 3 1] [nodeMass 3 2]"
+    puts "$name-run $m [nodeMass 3 3]"
+    for {set q 1} {$q < 7} {incr q} {updateParameter $q 0.03}
+    domainChange
+    puts "$name-rc2 [analyze 40 0.002]"
+    puts "$name-next [nodeMass 3 1] [nodeMass 3 2] [nodeMass 3 3]"
+    puts "$name-tip [nodeDisp 6 2]"
+    wipeAnalysis
+    puts "$name-end [nodeMass 3 1] [nodeMass 3 2] [nodeMass 3 3]"
+}
+start "0.2 0.2"
+integrator SCALED
+run scaled
+start $m
+# nodes 0 and 6 have half of the added part of the others, and 0 is fixed
+mass 6 [expr 0.5*([lindex $m 0] + 0.2)] [expr 0.5*([lindex $m 1] + 0.2)] 0.01
+integrator PLAIN
+run plain
+puts DECK-END
+"""
+
+
+@H.needs_tcl
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_classic_tcl_one_direction_of_a_node_mass(name, tmp_path):
+    """As `test_one_direction_of_a_node_mass_changed_in_the_run`, for all nodes and `parameter`. Right before the repair too."""
+    scaled = " ".join(str(0.012 if x == 0.02 else x) for x in INTEGRATORS[name])
+    out = H.tcl(TCL_ONE_DIRECTION.replace("SCALED", scaled).replace("PLAIN", " ".join(map(str, PLAIN[name]))), tmp_path)
+    v = {(k, j): H.tcl_values(out, "%s-%s" % (k, j))
+         for k in ("scaled", "plain") for j in ("rc", "rc2", "run", "next", "tip", "end")}
+    assert v["scaled", "rc"] == v["scaled", "rc2"] == v["plain", "rc"] == v["plain", "rc2"] == [0.0]
+    assert v["scaled", "run"][0] > 0.25 and v["scaled", "run"][2] == 0.01
+    assert v["scaled", "next"] == v["plain", "next"] == v["scaled", "run"][:2] + [0.03]
+    assert v["scaled", "end"] == [0.2, 0.2, 0.03]
+    assert abs(v["plain", "tip"][0]) > 1.0e-3
+    assert v["scaled", "tip"] == pytest.approx(v["plain", "tip"], rel=1.0e-10)
