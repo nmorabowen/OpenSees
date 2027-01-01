@@ -13,7 +13,7 @@ status: "fixed-by WP-1690"
 
 | Model (constrained nodes) | Before | Right |
 |---|---|---|
-| `LadrunoRigidBody` over a 3- and a 6-DOF node, static, displacement | 0.00238 in 37 of 42 processes, 0.00201 to 0.00354 in the others | 0.00189167 |
+| `LadrunoRigidBody` over a 3- and a 6-DOF node, static, displacement | 0.00238 in 62 of 82 processes, -0.0051 to 0.0466 or nan in the others | 0.00189167 |
 | the same body, 20 steps of `CentralDifferenceLadruno` | 6.266e-5 | 6.104e-5 |
 | the same body, 20 steps of `Newmark` | 1.02e-4, 1.66e-4, 0.88e-4 | 5.618e-5 |
 | `9_4_QuadUP` (3 and 2 DOFs), 3 steps of `Newmark`, `algorithm Linear` | 2.802e-4 | 1.860e-4 |
