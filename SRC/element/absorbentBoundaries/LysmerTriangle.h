@@ -115,6 +115,7 @@ class LysmerTriangle : public Element
     double Vs;                // shear (S) wave-speed
     double A;                 // Area of the element
     double element_length;    // Used to assign a penalty stiffness.
+    bool wrongNodes;          // Ladruno #1646: a node does not have 3 DOF; update() fails
     Node *theNodes[SL_NUM_NODE];
     
     Vector g1;                // tangent vector  = d(x_Xi)/d_xi

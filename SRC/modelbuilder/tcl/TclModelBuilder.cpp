@@ -2301,8 +2301,9 @@ TclCommand_addElementalLoad(ClientData clientData, Tcl_Interp *interp, int argc,
   // was unreachable (P0.5 finding: eleLoad's tail silently returns TCL_OK
   // for unknown -type flags, so decks that "used" it were no-ops). Usage:
   //   pattern Plain pt seriesTag { eleLoad -ele <tags> -type -lysmerVelocityLoader <dir> }
-  // dir = 1|2|3 (global x|y|z); the pattern's time-series value at t is the
-  // incident velocity amplitude (the element forms R_inj = C * v_gnd).
+  // dir = 1|2|3 (global x|y|z); the pattern's time-series value at t is the velocity
+  // v_g of the far end of the dashpots, so the soil receives C (v_g - v). An incident
+  // wave v_in needs v_g = 2 v_in (Ladruno #1646, see LysmerVelocityLoader.h).
   else if ((strcmp(argv[count],"-lysmerVelocityLoader") == 0) ||
            (strcmp(argv[count],"-LysmerVelocityLoader") == 0)) {
       count++;

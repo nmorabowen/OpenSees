@@ -18,6 +18,10 @@ a third at each node. An incident wave v_in needs v_g = 2 v_in.
                 the damped oscillator of stage 2, reactions that do not change the run
   database      stages 0, 2 and 3 with a running input, into a new and into a live model
   energy        the EnergyBalance recorder closes and books input and radiation once
+  initial state 'InitialStateAnalysis off' keeps the force of stage 3 with the stress of the soil,
+                reset drops it
+  input checks  nodes with a pressure DOF stop the run, and 3-DOF nodes tied to them work;
+                impossible values and a triangle without area give a warning
 
 Measured wall time: about 15 s.
 """
@@ -91,10 +95,11 @@ def _triangle(R=LEVEL, m=10.0, xyz=((0, 0, 0), (2, 0, 0), (0.5, 2, 0)), order=(1
 def _input(vg, series=("Constant", 1)):
     """A velocity vector of the far end: one pattern per global direction."""
     ops.timeSeries(*series)
+    tags = ops.getEleTags()
+    facets = [1001, 1002] if not isinstance(tags, int) and 1001 in tags else [1]
     for c in range(3):
         ops.pattern("Plain", c + 1, 1, "-fact", float(vg[c]))
-        ops.eleLoad("-ele", *[t for t in ops.getEleTags() if t in (1, 1001, 1002)],
-                    "-type", "-lysmerVelocityLoader", c + 1)
+        ops.eleLoad("-ele", *facets, "-type", "-lysmerVelocityLoader", c + 1)
 
 
 TRIANGLES = {
@@ -175,11 +180,14 @@ def test_rigid_mass_follows_the_far_end(name):
 
 
 # ---------------------------------------------------------------------- a column
-def _column(n, R=LEVEL, lysmer=(), tied=(1, 2, 3)):
-    """n bricks of 1 m, each layer tied, so the column carries a plane wave along its axis."""
+def _column(n, R=LEVEL, lysmer=(), tied=(1, 2, 3), keep=False):
+    """n bricks of 1 m, each layer tied, so the column carries a plane wave along its axis.
+    keep: the soil keeps its stress at 'InitialStateAnalysis off'."""
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
-    ops.nDMaterial("ElasticIsotropic", 1, E, NU, 0.0)
+    ops.nDMaterial("ElasticIsotropic", 2 if keep else 1, E, NU, 0.0)
+    if keep:
+        ops.nDMaterial("InitialStateAnalysisWrapper", 1, 2, 3)
     for k in range(n + 1):
         m = RHO / 4 * (0.5 if k in (0, n) else 1.0)
         for i, (x, y) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
@@ -260,10 +268,10 @@ def test_incident_pulse_arrives_with_its_sign_and_size(wave, R, name):
 LENGTH = 30.0
 
 
-def _gravity_column():
+def _gravity_column(keep=False):
     """Stage 1 under the weight of the column; x and y are fixed, the spring has no x and y.
     Only z is tied: a fix on a retained node breaks the ties of the Transformation handler (#1474)."""
-    _column(N, lysmer=(LENGTH, 1), tied=(3,))
+    _column(N, lysmer=(LENGTH, 1), tied=(3,), keep=keep)
     for tag in ops.getNodeTags():
         ops.fix(tag, 1, 1, 0)
     ops.timeSeries("Linear", 1)
@@ -321,6 +329,39 @@ def test_stage_3_rests_after_gravity_and_then_absorbs(name):
     assert max(map(abs, v[down:])) < 0.05
 
 
+def _held():
+    return sum(ops.eleForce(t, d) for t in (1001, 1002) for d in (3, 6, 9))
+
+
+def test_initial_state_analysis_keeps_the_held_force():
+    """'InitialStateAnalysis off' zeroes the displacements with Domain::revertToStart, and the soil keeps
+    its stress. The base must keep the force that carries the weight, or the column falls."""
+    weight = 9.81 * RHO * N
+    ops.InitialStateAnalysis("on")
+    try:
+        _gravity_column(keep=True)
+        stress = ops.eleResponse(1, "stresses")[2]
+        _stage(3)
+    finally:
+        ops.InitialStateAnalysis("off")
+    assert ops.nodeDisp(1, 3) == 0.0
+    assert ops.eleResponse(1, "stresses")[2] == pytest.approx(stress, rel=1e-9) and stress < -0.9 * weight
+    assert _held() == pytest.approx(-weight, rel=1e-9)
+    _analysis(tol=1e-5)
+    for _ in range(100):
+        assert ops.analyze(1, DT) == 0
+    assert max(abs(ops.nodeVel(t, 3)) for t in ops.getNodeTags()) < 1e-9
+
+
+def test_reset_drops_the_held_force():
+    _gravity_column()
+    _stage(3)
+    assert _held() == pytest.approx(-9.81 * RHO * N, rel=1e-9)
+    ops.reset()
+    assert ops.nodeDisp(1, 3) == 0.0
+    assert _held() == 0.0
+
+
 def test_stage_2_is_a_damped_oscillator():
     c, M, L = _coefficient(2), 30.0, 0.5
     modulus = ONE["rho"] * ONE["vs"] ** 2 * (3 * ONE["vp"] ** 2 - 4 * ONE["vs"] ** 2) / (
@@ -376,6 +417,89 @@ def test_unknown_stage_is_refused(stage):
     except Exception:
         pass
     assert ops.eleForce(1) == force and any(force)
+
+
+# ------------------------------------------------------------------- input checks
+SQUARE = ((0, 0), (1, 0), (1, 1), (0, 1))
+
+
+def _saturated_column(own_nodes, n=8):
+    """brickUP, 4 DOF per node, drained; S pulse from below with v_in = 1."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 4)
+    ops.nDMaterial("ElasticIsotropic", 1, E, NU, RHO)
+    for k in range(n + 1):
+        for i, (x, y) in enumerate(SQUARE):
+            ops.node(4 * k + i + 1, float(x), float(y), float(k))
+            ops.fix(4 * k + i + 1, 0, 1, 1, 1)
+        for i in (2, 3, 4):
+            ops.equalDOF(4 * k + 1, 4 * k + i, 1)
+    for k in range(n):
+        ops.element("brickUP", k + 1, *range(4 * k + 1, 4 * k + 9), 1, 2.2e6, 1.0, 1e-5, 1e-5, 1e-5)
+    base = (1, 2, 3, 4)
+    if own_nodes:
+        ops.model("basic", "-ndm", 3, "-ndf", 3)
+        base = (901, 902, 903, 904)
+        for tag, (x, y) in zip(base, SQUARE):
+            ops.node(tag, float(x), float(y), 0.0)
+            ops.fix(tag, 0, 1, 1)
+            ops.equalDOF(1, tag, 1)
+    ops.element("LysmerTriangle", 1001, base[0], base[1], base[2], RHO, VP, VS)
+    ops.element("LysmerTriangle", 1002, base[0], base[2], base[3], RHO, VP, VS)
+    values, T = _pulse(VS, 2.0)
+    _input((1.0, 0.0, 0.0), ("Path", 1, "-dt", DT, "-values", *values))
+    return int((T + 2 * n / VS) / DT)
+
+
+@pytest.mark.parametrize("name", ["Newmark-Newton", "CentralDifferenceLadruno", "ExplicitBathe"])
+def test_nodes_with_a_pressure_stop_the_run(name, capfd):
+    """Before, the forces of the second and third node went to other DOF and the run went on."""
+    _saturated_column(own_nodes=False)
+    message = "".join(capfd.readouterr())
+    assert "node 2 has 4 DOF" in message and "equalDOF 2 $newNode" in message
+    _analysis(name, 1e-3)
+    assert ops.analyze(1, 1e-4) != 0
+
+
+def test_tied_nodes_of_its_own_carry_a_saturated_column(capfd):
+    steps = _saturated_column(own_nodes=True)
+    assert "WARNING" not in "".join(capfd.readouterr())
+    _analysis(tol=1e-3)
+    top = []
+    for _ in range(steps + 60):
+        assert ops.analyze(1, DT) == 0
+        top.append(ops.nodeVel(33, 1))
+    assert max(top, key=abs) == pytest.approx(2.0, abs=0.1)
+    assert max(map(abs, top[-20:])) < 0.06
+
+
+@pytest.mark.parametrize("values, warns", [
+    ((2.0, 3.0, 1.0), False), ((2.0, 3.0, 1.0, 0.5, 1), False), ((2.0, 1.156, 1.0), False),
+    ((2.0, 1.0, 3.0), True), ((2.0, 1.154, 1.0), True), ((0.0, 3.0, 1.0), True), ((-2.0, 3.0, 1.0), True),
+    ((2.0, 3.0, 0.0), True), ((2.0, 3.0, 1.0, -0.5), True)],
+    ids=["good", "good, stage 1", "nu just above -1", "Vp and Vs exchanged", "E below zero", "no density",
+         "negative density", "no Vs", "negative length"])
+def test_impossible_values_give_a_warning(values, warns, capfd):
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for i, p in enumerate(((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.5, 2.0, 0.0))):
+        ops.node(i + 1, *p)
+    capfd.readouterr()
+    ops.element("LysmerTriangle", 7, 1, 2, 3, *values)
+    message = "".join(capfd.readouterr())
+    assert ("WARNING element LysmerTriangle 7" in message and "rho Vp Vs" in message) == warns
+    assert ops.getEleTags() in (7, [7])          # a warning, not a refusal
+
+
+def test_a_triangle_without_area_gives_a_warning(capfd):
+    for third, warns in (((2.0, 2.0, 2.0), True), ((2.0, 2.0, 2.001), False)):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 3)
+        for i, p in enumerate(((0.0, 0.0, 0.0), (1.0, 1.0, 1.0), third)):
+            ops.node(i + 1, *p)
+        capfd.readouterr()
+        ops.element("LysmerTriangle", 7, 1, 2, 3, 2.0, 3.0, 1.0)
+        assert ("has no area" in "".join(capfd.readouterr())) == warns
 
 
 # ------------------------------------------------------------------ save and restore

@@ -39,6 +39,7 @@
 #include <ErrorHandler.h>
 #include <NDMaterial.h>
 #include <ElementalLoad.h>
+#include <OPS_Globals.h>          // Ladruno #1646: ops_InitialStateAnalysis
 
 #include <math.h>
 #include <stdlib.h>
@@ -106,6 +107,13 @@ OPS_LysmerTriangle(void)
     }
   }
 
+  // Ladruno #1646: values no soil has, most often Vp and Vs in the wrong order. They were taken without a word.
+  // At Vp = Vs sqrt(4/3) the E modulus is zero, below it the spring of stages 1 and 2 pushes the wrong way.
+  if (dData[0] <= 0.0 || dData[2] <= 0.0 || 3.0*dData[1]*dData[1] <= 4.0*dData[2]*dData[2] || eleLength < 0.0)
+    opserr << "WARNING element LysmerTriangle " << iData[0] << ": the order is rho Vp Vs <length> <stage>, and rho = "
+           << dData[0] << ", Vp = " << dData[1] << ", Vs = " << dData[2] << ", length = " << eleLength
+           << " are not those of a soil (needed: rho > 0, Vs > 0, Vp > 1.155 Vs, length >= 0)" << endln;
+
   // Parsing was successful, allocate the material
   theElement = new LysmerTriangle(iData[0], iData[1], iData[2], iData[3], dData[0], dData[1], dData[2], eleLength, stage );
 
@@ -150,6 +158,8 @@ LysmerTriangle::LysmerTriangle(int tag, int Nd1, int Nd2, int Nd3, double rho_, 
   lkPrevRate = 0.0;
   lkLastTime = 0.0;
   lkSeeded = false;
+  A = 0.0;                                       // Ladruno #1646
+  wrongNodes = false;                            // Ladruno #1646
   theNodes[0] = theNodes[1] = theNodes[2] = 0;   // Ladruno #1646
 
   // if(stage != 0)
@@ -181,6 +191,7 @@ LysmerTriangle::LysmerTriangle()
   lkLastTime = 0.0;
   lkSeeded = false;
   A = 0.0;                                       // Ladruno #1646
+  wrongNodes = false;                            // Ladruno #1646
   theNodes[0] = theNodes[1] = theNodes[2] = 0;   // Ladruno #1646
 }
 
@@ -225,6 +236,23 @@ LysmerTriangle::setDomain(Domain *theDomain)
         	return;  // don't go any further - otherwise segmentation fault
     }
 
+    // Ladruno #1646: the nine forces go to x, y and z of three nodes. On nodes with a pressure or with
+    // rotations they went to other DOF, and under the Transformation handler nothing said so. update()
+    // fails then, so no analysis runs with such an element.
+    wrongNodes = false;
+    for (int i = 0; i < SL_NUM_NODE; i++)
+      if (theNodes[i]->getNumberDOF() != SL_NUM_NDF) {
+        opserr << "WARNING LysmerTriangle " << this->getTag() << ": node " << myExternalNodes(i) << " has "
+               << theNodes[i]->getNumberDOF() << " DOF, the element needs 3, so no analysis will run. Give the "
+               << "element nodes of its own with 3 DOF at the same places and tie them: equalDOF "
+               << myExternalNodes(i) << " $newNode 1 2 3" << endln;
+        wrongNodes = true;
+      }
+    if (wrongNodes) {
+      this->DomainComponent::setDomain(theDomain);   // FE_Element ends the process for an element without a domain
+      return;
+    }
+
     dcrd1 = theNodes[0]->getCrds();
     dcrd2 = theNodes[1]->getCrds();
     dcrd3 = theNodes[2]->getCrds();
@@ -241,6 +269,12 @@ LysmerTriangle::setDomain(Domain *theDomain)
     lkSeeded = false;
 
     UpdateBase(GsPts[0][0], GsPts[0][0]);
+
+    // Ladruno #1646
+    if (A <= 1.0e-12 * (g1.Norm() + g2.Norm()) * (g1.Norm() + g2.Norm()))
+      opserr << "WARNING LysmerTriangle " << this->getTag() << ": the nodes " << myExternalNodes(0) << ", "
+             << myExternalNodes(1) << " and " << myExternalNodes(2)
+             << " lie on one line, so the element has no area and absorbs nothing" << endln;
 }
 
 int
@@ -310,14 +344,17 @@ LysmerTriangle::revertToLastCommit()
 int
 LysmerTriangle::revertToStart()
 {
-	springForces.Zero();   // Ladruno #1646: the force held at stage 3 came from the run that is undone
+	// Ladruno #1646: the force held at stage 3 came from the run that is undone. 'InitialStateAnalysis off'
+	// comes here too, with the flag still set: there the soil keeps its stress, so the force stays as well.
+	if (!ops_InitialStateAnalysis)
+	  springForces.Zero();
 	return 0;
 }
 
 int
 LysmerTriangle::update(void)
 {
-	return 0;
+	return wrongNodes ? -1 : 0;   // Ladruno #1646: see setDomain
 }
 
 int
