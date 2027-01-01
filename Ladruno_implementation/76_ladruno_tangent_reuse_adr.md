@@ -464,6 +464,10 @@ some fork model can actually opt in, which §3 makes unlikely.
   invalidators — Δt change, staged construction, `updateMaterialStage`,
   `region -rayleigh` and modal damping never reach it (§4.1) — so the
   [[LEDGER_quirks]] warning survives the fix and must keep saying so.
+  *(Follow-up, WP-1528 / #1589: `ModifiedNewton` and `ExpressNewton` now override
+  `domainChanged()` alongside WP-1505's `ladrunoDomainRestored()` to re-arm
+  `factorOnce` from `2` to `1` on every domain change, `reset`, `InitialStateAnalysis off`,
+  and `restore`; the non-topology scope limit above still applies.)*
 - Pair it with an **additive one-time warning** on the vanilla `-factoronce` path: R4
   widened the population that can reach the staleness trap, and a fork class does not
   help users who do not know it exists. Note the failure mode is solver-dependent and
@@ -551,6 +555,7 @@ Tcl `specifyAlgorithm` (`SRC/tcl/commands.cpp:4467`) and the Python/interpreter 
 (`SRC/CMakeLists.txt:8-30`) and is dead in this build — left untouched.
 
 > [!warning] `-initial -factoronce` inherits an existing trap
+> Since WP-1528 (#1589) `ModifiedNewton` and `ExpressNewton` have this reset; the box describes the state before.
 > `factorOnce` has **no `domainChanged` reset** —
 > `SolutionAlgorithm::domainChanged()` is virtual but `ModifiedNewton` does not
 > override it, and the latch only ever resets on a convergence *failure*

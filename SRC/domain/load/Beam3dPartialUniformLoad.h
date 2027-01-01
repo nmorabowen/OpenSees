@@ -39,6 +39,8 @@ class Beam3dPartialUniformLoad : public ElementalLoad
   ~Beam3dPartialUniformLoad();
 
   const Vector &getData(int &type, double loadFactor);
+  using ElementalLoad::applyLoad;
+  void applyLoad(double loadFactor);   // Ladruno #1650
 
   int sendSelf(int commitTag, Channel &theChannel);  
   int recvSelf(int commitTag, Channel &theChannel,  FEM_ObjectBroker &theBroker);
@@ -61,7 +63,7 @@ class Beam3dPartialUniformLoad : public ElementalLoad
   double wTransyb;
   double wTranszb;
   double wAxialb;
-  static Vector data;
+  static thread_local Vector data;   // Ladruno #1672
   
   int parameterID;
 };

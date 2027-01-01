@@ -29,7 +29,7 @@
 //       <-reactionSet $name $node.. <-about ..>> ...
 //       <-eleGroup $name -ele $ele.. <-cut $node..> <-about ..>> ...
 //       <-inertia $name $node.. <-about ..>> ...
-//       <-linear <-linearTol $tol> <-linearCheck ($m1 $m2 .. | all)>>
+//       <-linear <-linearTol $tol> <-linearCheck ($m1 $m2 .. | all)>> <-oneSided>
 //
 // Per mode k and direction d the amplitude is the one responseSpectrumAnalysis
 // -mode k -increment imposes (ADR 213 D3b Sa-period override included):
@@ -44,25 +44,40 @@
 //     ele:<name>       sum of the resisting forces (eleForce) of the group's
 //                      elements at its cut nodes (all nodes without -cut)
 //     inertia:<name>   sum of the modal inertia forces M phi s Gamma Sa
-// each by component (Fx Fy Fz Mx My Mz in 3D, Fx Fy Mz in 2D), as the
-// INCREMENT over the committed state, flat [dir][mode][component]. -about adds
-// r x F about the point to the moments of the group it follows.
-// The domain is left at its committed state.
+// each by component (Fx Fy Fz Mx My Mz in 3D, Fx Fy Mz in 2D), flat
+// [dir][mode][component]. -about adds r x F about the point to the moments of
+// the group it follows. The domain is left at its committed state.
+//
+// Ladruno #1621 (ADR 214 D11): a force F of mode k is the ODD part of the
+// response about the committed state c,
+//     dF = ( F(c + u_k,d) - F(c - u_k,d) ) / 2
+// A mode has no sign, so its force has to change sign with it. The one-sided
+// increment F(c + u) - F(c) also holds the even terms, e.g. the dP x dDelta of
+// geomTransf PDelta members, which no signed combination can use. The odd part
+// keeps every first-order term (P0 x dDelta, dP x Delta0). Cubic and higher odd
+// terms stay: a Corotational or yielding member still does not scale. A member
+// with another stiffness each way from c (committed past yield, a no-tension
+// spring at zero force) gives the mean of the two. It takes two element passes
+// per (direction, mode). -oneSided returns F(c + u) - F(c), one pass, the
+// quantity of -mode k -increment.
 //
 // Ladruno WP-223 (ADR 214 D10): -linear evaluates each mode ONCE, at the
 // direction of largest |Gamma_k,d|, and scales the element-based outputs to
 // the other directions by Gamma_k,d / Gamma_k,ref (exact zeros where
-// Gamma_k,d = 0): 2 element updates per mode instead of 2 per (direction,
-// mode). That is valid only if the touched elements respond linearly about
+// Gamma_k,d = 0): the passes of one direction, whatever their number. That is
+// valid only if the touched elements respond linearly about
 // the committed state, so the command checks it: for the -linearCheck modes
 // (default the first mode with a non-zero amplitude) it also evaluates the
 // mode at -1/2 of the reference amplitude, and refuses the call when -2 x
 // that response differs from the reference response by more than
 // -linearTol (default 1e-6) of the summed magnitude of that output
 // component's terms (floored at 1e-6 of the terms of the total forces, the
-// round-off floor over a preload). -1/2 catches both even (P-Delta, corotational) and odd
-// (symmetric yielding) nonlinearity. Inertias are exact either way. Without
-// -linear the per-(direction, mode) loop is unchanged.
+// round-off floor over a preload). On the odd part this catches the cubic terms
+// (corotational, yielding under the mode) but not a kink at c, whose odd part
+// does scale. So the even part E(u) = (F(c + u) + F(c - u))/2 - F(c) is checked
+// too, against 4 E(u/2): equal for the quadratic P-Delta term, which passes, and
+// off by E(u) for a kink (#1621). With -oneSided only the first check runs, as
+// before; it sees even terms and kinks too. Inertias are exact either way.
 
 #include <ResponseSpectrumAnalysis.h>
 #include <LadrunoRitzKernel.h>
@@ -265,6 +280,7 @@ OPS_LadrunoResponseSpectrumPerMode(void)
     double linTol = 1.0e-6;
     std::vector<int> linCheck;
     bool linCheckAll = false, haveLinCheck = false, haveLinTol = false;
+    bool oneSided = false;                // #1621: F(c + u) - F(c), not the odd part
 
     while (OPS_GetNumRemainingInputArgs() > 0) {
         const char* opt = OPS_GetStringFromAll(tok, sizeof(tok));
@@ -380,6 +396,9 @@ OPS_LadrunoResponseSpectrumPerMode(void)
         }
         else if (o == "-linear") {
             linear = true;
+        }
+        else if (o == "-oneSided") {
+            oneSided = true;
         }
         else if (o == "-linearTol") {
             int one = 1;
@@ -685,20 +704,40 @@ OPS_LadrunoResponseSpectrumPerMode(void)
         opserr << CMD << ": revertDomainToLastCommit failed\n";
         return -1;
     }
-    // (the revert updated the whole domain once: F0 is the committed force)
-    std::vector<Vector> F0(touched.size()), Ft(touched.size());
-    for (size_t i = 0; i < touched.size(); ++i)
-        F0[i] = touched[i]->getResistingForce();
-    std::vector<double> R0(sup.size() * 6, 0.0), Rt(sup.size() * 6, 0.0);
-    for (size_t c = 0; c < supContrib.size(); ++c) {
-        const Contrib& b = supContrib[c];
-        for (int i = 0; i < b.ndf && i < 6; ++i)
-            R0[supOf[c] * 6 + i] += F0[b.ele](b.off + i);
+    // Every output is wDiff x (value of Ft - value of Fb): Ft at c + u and Fb at
+    // c - u, halved (#1621), or with -oneSided at c for the whole call (the
+    // revert above updated the whole domain once).
+    const double wDiff = oneSided ? 1.0 : 0.5;
+    std::vector<Vector> Ft(touched.size()), Fb(touched.size());
+    std::vector<double> Rb(sup.size() * 6, 0.0), Rt(sup.size() * 6, 0.0);
+    std::vector<std::vector<double>> Gb(eleGroups.size(), std::vector<double>(ncomp, 0.0));
+    auto sumSupports = [&](const std::vector<Vector>& F, std::vector<double>& R) {
+        std::fill(R.begin(), R.end(), 0.0);
+        for (size_t c = 0; c < supContrib.size(); ++c) {
+            const Contrib& b = supContrib[c];
+            for (int i = 0; i < b.ndf && i < 6; ++i)
+                R[supOf[c] * 6 + i] += F[b.ele](b.off + i);
+        }
+    };
+    auto sumBase = [&]() {
+        sumSupports(Fb, Rb);
+        for (size_t gi = 0; gi < eleGroups.size(); ++gi) {
+            std::fill(Gb[gi].begin(), Gb[gi].end(), 0.0);
+            for (const Contrib& b : eleContrib[gi])
+                addBlock(Gb[gi].data(), ncomp, &Fb[b.ele](b.off), b.ndf, b.node, eleGroups[gi]);
+        }
+    };
+    if (oneSided) {
+        for (size_t i = 0; i < touched.size(); ++i)
+            Fb[i] = touched[i]->getResistingForce();
+        sumBase();
     }
-    std::vector<std::vector<double>> G0(eleGroups.size(), std::vector<double>(ncomp, 0.0));
-    for (size_t gi = 0; gi < eleGroups.size(); ++gi)
-        for (const Contrib& b : eleContrib[gi])
-            addBlock(G0[gi].data(), ncomp, &F0[b.ele](b.off), b.ndf, b.node, eleGroups[gi]);
+    // the -linear check of the even part needs F(c), and F(c + u) + F(c - u) of
+    // the reference pass
+    const bool checkEven = linear && !oneSided;
+    std::vector<Vector> Fc(checkEven ? touched.size() : 0), Fsum(Fc.size());
+    for (size_t i = 0; i < Fc.size(); ++i)
+        Fc[i] = touched[i]->getResistingForce();
 
     // ---- outputs, flat [dir][mode][comp] -----------------------------------
     const size_t blk = (size_t)ndir * nm * ncomp;
@@ -720,9 +759,8 @@ OPS_LadrunoResponseSpectrumPerMode(void)
         for (size_t gi = 0; gi < eleGroups.size(); ++gi) dst[j++] = &outEle[gi][o];
     };
 
-    // one element pass of mode a at participation factor MPF, accumulated
-    // into the zeroed blocks dst[]
-    auto elemPass = [&](int a, double MPF) -> int {
+    // the element forces F at committed + u of mode a, participation factor MPF
+    auto trialPass = [&](int a, double MPF, std::vector<Vector>& F) -> int {
         const int k = modes[a] - 1;
         const double lambda = mp.eigenvalues()(k);
         const double mga = SaV[a];                  // the same in every direction
@@ -761,23 +799,29 @@ OPS_LadrunoResponseSpectrumPerMode(void)
                        << modes[a] << "\n";
                 return -1;
             }
-            Ft[i] = touched[i]->getResistingForce();
+            F[i] = touched[i]->getResistingForce();
+        }
+        return 0;
+    };
+
+    // the element-based outputs of mode a at participation factor MPF,
+    // accumulated into the zeroed blocks dst[]
+    auto elemPass = [&](int a, double MPF) -> int {
+        if (trialPass(a, MPF, Ft) < 0) return -1;
+        if (!oneSided) {
+            if (trialPass(a, -MPF, Fb) < 0) return -1;
+            sumBase();
         }
 
         int j = 0;
         if (needReactions) {
-            std::fill(Rt.begin(), Rt.end(), 0.0);
-            for (size_t c = 0; c < supContrib.size(); ++c) {
-                const Contrib& b = supContrib[c];
-                for (int i = 0; i < b.ndf && i < 6; ++i)
-                    Rt[supOf[c] * 6 + i] += Ft[b.ele](b.off + i);
-            }
+            sumSupports(Ft, Rt);
             auto addNode = [&](double* r, int s, const Group& g) {
                 const int nd = std::min(sup[s]->getNumberDOF(), 6);
                 // a reaction exists only on an SP-constrained DOF; at a free
                 // DOF the element sum is the mode's out-of-balance force
                 for (int i = 0; i < nd; ++i)
-                    fblk[i] = supMask[s * 6 + i] ? Rt[s * 6 + i] - R0[s * 6 + i] : 0.0;
+                    fblk[i] = supMask[s * 6 + i] ? wDiff * (Rt[s * 6 + i] - Rb[s * 6 + i]) : 0.0;
                 addBlock(r, ncomp, fblk.data(), nd, sup[s], g);
             };
             if (total) {
@@ -792,7 +836,7 @@ OPS_LadrunoResponseSpectrumPerMode(void)
             double* r = dst[j];
             for (const Contrib& b : eleContrib[gi])
                 addBlock(r, ncomp, &Ft[b.ele](b.off), b.ndf, b.node, eleGroups[gi]);
-            for (int i = 0; i < ncomp; ++i) r[i] -= G0[gi][i];
+            for (int i = 0; i < ncomp; ++i) r[i] = wDiff * (r[i] - Gb[gi][i]);
         }
         return 0;
     };
@@ -830,7 +874,7 @@ OPS_LadrunoResponseSpectrumPerMode(void)
     std::vector<double> linModes;
 
     if (!linear) {
-        // exact: one pass per (direction, mode)
+        // exact: every (direction, mode) at its own amplitude
         for (int d = 0; d < ndir && rc == 0; ++d) {
             for (int a = 0; a < nm && rc == 0; ++a) {
                 dstAt(((size_t)d * nm + a) * ncomp);
@@ -841,11 +885,18 @@ OPS_LadrunoResponseSpectrumPerMode(void)
         }
     }
     else {
-        // WP-223: one pass per mode at the direction of largest |Gamma|,
+        // WP-223: each mode once, at the direction of largest |Gamma|,
         // scaled to the others by Gamma_d / Gamma_ref
         std::vector<double> chk((size_t)nOut * ncomp);
-        std::vector<double> sInc(chk.size()), sTot(chk.size());   // check term scales
-        std::vector<double> aInc(sup.size() * 6), aTot(sup.size() * 6);
+        // summed term magnitudes, per output component (tSum) and per support DOF
+        // (tSup): the odd part, the total force, the even part E(u), and
+        // 4 E(u/2) - E(u)
+        enum { ODD, TOT, EVEN, GAP, NTERM };
+        std::vector<double> tSum[NTERM], tSup[NTERM];
+        for (int t = 0; t < NTERM; ++t) {
+            tSum[t].resize(chk.size());
+            tSup[t].resize(sup.size() * 6);
+        }
         std::vector<double*> refs(nOut);
         auto refDir = [&](int a) {
             int dRef = -1;
@@ -854,73 +905,88 @@ OPS_LadrunoResponseSpectrumPerMode(void)
                 if (std::fabs(gamma[d * nm + a]) > gmax) { gmax = std::fabs(gamma[d * nm + a]); dRef = d; }
             return dRef;
         };
-        // the self-check of mode a: the pass at -1/2 the reference amplitude,
+        // the self-check of mode a: the response at -1/2 the reference amplitude,
         // x -2, against the reference outputs, per output component, relative
         // to the summed magnitude of its terms (a resultant that cancels by
         // equilibrium is round-off of its terms, not of itself), floored at
         // 1e-6 of the terms of the total (committed + increment) forces, the
-        // round-off floor of an increment over a preloaded state
+        // round-off floor of an increment over a preloaded state. The even part
+        // is compared term by term, so two members that yielded in opposite
+        // senses do not cancel, and its scale includes itself: a component with
+        // no odd part (the shortening of a leaning column) is judged by E. Its
+        // floor is 1e-5: three states, weighted up to 4, carry more round-off
+        auto termOf = [&](int t, const Contrib& b, int i) -> double {
+            const int q = b.off + i;
+            const double ft = Ft[b.ele](q), fb = Fb[b.ele](q);
+            if (t == ODD) return wDiff * std::fabs(ft - fb);
+            if (t == TOT) return std::fabs(ft);
+            if (!checkEven) return 0.0;
+            const double fs = Fsum[b.ele](q), fc = Fc[b.ele](q);
+            return t == EVEN ? std::fabs(0.5 * fs - fc)
+                             : std::fabs(2.0 * (ft + fb) - 0.5 * fs - 3.0 * fc);
+        };
         auto checkMode = [&](int a, int dRef) -> int {
             std::fill(chk.begin(), chk.end(), 0.0);
             for (int j = 0; j < nOut; ++j) dst[j] = &chk[(size_t)j * ncomp];
             if (elemPass(a, -0.5 * gamma[dRef * nm + a]) < 0) return -1;
             linModes.push_back(modes[a]);
             // term magnitudes of the check pass (Ft is its force)
-            std::fill(sInc.begin(), sInc.end(), 0.0);
-            std::fill(sTot.begin(), sTot.end(), 0.0);
-            int j = 0;
-            if (needReactions) {
-                std::fill(aInc.begin(), aInc.end(), 0.0);
-                std::fill(aTot.begin(), aTot.end(), 0.0);
-                for (size_t c = 0; c < supContrib.size(); ++c) {
-                    const Contrib& b = supContrib[c];
-                    for (int i = 0; i < b.ndf && i < 6; ++i) {
-                        aInc[supOf[c] * 6 + i] += std::fabs(Ft[b.ele](b.off + i) - F0[b.ele](b.off + i));
-                        aTot[supOf[c] * 6 + i] += std::fabs(Ft[b.ele](b.off + i));
+            for (int t = 0; t < NTERM; ++t) {
+                std::vector<double>& S = tSum[t];
+                std::vector<double>& A = tSup[t];
+                std::fill(S.begin(), S.end(), 0.0);
+                int j = 0;
+                if (needReactions) {
+                    std::fill(A.begin(), A.end(), 0.0);
+                    for (size_t c = 0; c < supContrib.size(); ++c) {
+                        const Contrib& b = supContrib[c];
+                        for (int i = 0; i < b.ndf && i < 6; ++i)
+                            A[supOf[c] * 6 + i] += termOf(t, b, i);
                     }
+                    auto absNode = [&](int jj, int s, const Group& g) {
+                        const int nd = std::min(sup[s]->getNumberDOF(), 6);
+                        for (int i = 0; i < nd; ++i) fblk[i] = supMask[s * 6 + i] ? A[s * 6 + i] : 0.0;
+                        addBlockAbs(&S[(size_t)jj * ncomp], ncomp, fblk.data(), nd, sup[s], g);
+                    };
+                    if (total) {
+                        for (size_t s = 0; s < sup.size(); ++s) absNode(j, (int)s, totalGroup);
+                        ++j;
+                    }
+                    for (size_t gi = 0; gi < reactionSets.size(); ++gi, ++j)
+                        for (int nt : reactionSets[gi].nodes) absNode(j, supIdx[nt], reactionSets[gi]);
                 }
-                auto absNode = [&](int jj, int s, const Group& g) {
-                    const int nd = std::min(sup[s]->getNumberDOF(), 6);
-                    for (int i = 0; i < nd; ++i) fblk[i] = supMask[s * 6 + i] ? aInc[s * 6 + i] : 0.0;
-                    addBlockAbs(&sInc[(size_t)jj * ncomp], ncomp, fblk.data(), nd, sup[s], g);
-                    for (int i = 0; i < nd; ++i) fblk[i] = supMask[s * 6 + i] ? aTot[s * 6 + i] : 0.0;
-                    addBlockAbs(&sTot[(size_t)jj * ncomp], ncomp, fblk.data(), nd, sup[s], g);
-                };
-                if (total) {
-                    for (size_t s = 0; s < sup.size(); ++s) absNode(j, (int)s, totalGroup);
-                    ++j;
-                }
-                for (size_t gi = 0; gi < reactionSets.size(); ++gi, ++j)
-                    for (int nt : reactionSets[gi].nodes) absNode(j, supIdx[nt], reactionSets[gi]);
+                for (size_t gi = 0; gi < eleGroups.size(); ++gi, ++j)
+                    for (const Contrib& b : eleContrib[gi]) {
+                        for (int i = 0; i < b.ndf && i < 6; ++i) fblk[i] = termOf(t, b, i);
+                        addBlockAbs(&S[(size_t)j * ncomp], ncomp, fblk.data(), std::min(b.ndf, 6), b.node, eleGroups[gi]);
+                    }
             }
-            for (size_t gi = 0; gi < eleGroups.size(); ++gi, ++j)
-                for (const Contrib& b : eleContrib[gi]) {
-                    for (int i = 0; i < b.ndf && i < 6; ++i)
-                        fblk[i] = std::fabs(Ft[b.ele](b.off + i) - F0[b.ele](b.off + i));
-                    addBlockAbs(&sInc[(size_t)j * ncomp], ncomp, fblk.data(), std::min(b.ndf, 6), b.node, eleGroups[gi]);
-                    for (int i = 0; i < b.ndf && i < 6; ++i)
-                        fblk[i] = std::fabs(Ft[b.ele](b.off + i));
-                    addBlockAbs(&sTot[(size_t)j * ncomp], ncomp, fblk.data(), std::min(b.ndf, 6), b.node, eleGroups[gi]);
-                }
             dstAt(((size_t)dRef * nm + a) * ncomp);
-            for (j = 0; j < nOut; ++j) {
+            for (int j = 0; j < nOut; ++j) {
                 const double* ref = dst[j];
                 const double* c = &chk[(size_t)j * ncomp];
                 for (int i = 0; i < ncomp; ++i) {
                     const size_t q = (size_t)j * ncomp + i;
-                    const double scl = std::max(2.0 * sInc[q], 1.0e-6 * sTot[q]);
+                    const double scl = std::max(2.0 * tSum[ODD][q], 1.0e-6 * tSum[TOT][q]);
                     if (scl == 0.0) continue;
-                    const double err = std::fabs(-2.0 * c[i] - ref[i]) / scl;
+                    const double odd = std::fabs(-2.0 * c[i] - ref[i]) / scl;
+                    const double even = tSum[GAP][q]
+                        / std::max(std::max(scl, tSum[EVEN][q]), 1.0e-5 * tSum[TOT][q]);
+                    const double err = std::max(odd, even);
                     linErr = std::max(linErr, err);
                     if (err > linTol) {
                         const int g = j - (total ? 1 : 0);
                         const std::string& key = g < 0 ? totalGroup.key
                             : g < (int)reactionSets.size() ? reactionSets[g].key
                             : eleGroups[g - reactionSets.size()].key;
-                        opserr << CMD << " -linear: the touched elements are not linear about the committed state"
-                               << " (mode " << modes[a] << ", " << key.c_str() << " component " << i + 1
-                               << "): the response at -1/2 the amplitude, x -2, differs from it by " << err
-                               << " of the component's terms, over -linearTol " << linTol
+                        opserr << CMD << " -linear: the response does not scale with the mode's amplitude"
+                               << " (mode " << modes[a] << ", " << key.c_str() << " component " << i + 1 << "): ";
+                        if (odd > linTol)
+                            opserr << "the response at -1/2 the amplitude, x -2, differs from it by ";
+                        else
+                            opserr << "the two signs of the mode do not meet the same stiffness"
+                                   << " (e.g. a member committed past yield or at the edge of a gap), by ";
+                        opserr << err << " of the component's terms, over -linearTol " << linTol
                                << ". Drop -linear (the exact per-direction loop) or raise -linearTol\n";
                         return -1;
                     }
@@ -939,6 +1005,11 @@ OPS_LadrunoResponseSpectrumPerMode(void)
             dstAt(oRef);
             rc = elemPass(a, gamma[dRef * nm + a]);
             if (rc) break;
+            if (checkEven && (isCheck[a] || a == firstLive))
+                for (size_t i = 0; i < touched.size(); ++i) {
+                    Fsum[i] = Ft[i];
+                    Fsum[i] += Fb[i];
+                }
             refs = dst;
             for (int d = 0; d < ndir; ++d) {
                 if (d == dRef) continue;
@@ -966,7 +1037,15 @@ OPS_LadrunoResponseSpectrumPerMode(void)
 
     // ---- publish --------------------------------------------------------------
     std::map<const char*, std::vector<double>> data;
-    std::deque<std::string> names;    // stable storage for the dynamic keys
+    // the map orders its keys by address, so the names sit in one buffer that
+    // never reallocates: the key order is the same in every call (#1621)
+    std::vector<char> names;
+    {
+        size_t len = 0;
+        for (const auto* gs : {&reactionSets, &eleGroups, &inertias})
+            for (const Group& g : *gs) len += g.key.size() + 1;
+        names.reserve(len);
+    }
     data["shape"] = {(double)ndir, (double)nm, (double)ncomp};
     for (int dd : dirs) data["dirs"].push_back(dd);
     for (int k : modes) data["modes"].push_back(k);
@@ -986,8 +1065,9 @@ OPS_LadrunoResponseSpectrumPerMode(void)
         data["linearTol"] = {linTol};
     }
     auto put = [&](const Group& g, std::vector<double>& v) {
-        names.push_back(g.key);
-        data[names.back().c_str()] = v;
+        const size_t at = names.size();
+        names.insert(names.end(), g.key.c_str(), g.key.c_str() + g.key.size() + 1);
+        data[names.data() + at] = v;
     };
     for (size_t gi = 0; gi < reactionSets.size(); ++gi) put(reactionSets[gi], outSet[gi]);
     for (size_t gi = 0; gi < eleGroups.size(); ++gi) put(eleGroups[gi], outEle[gi]);

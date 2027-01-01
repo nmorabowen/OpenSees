@@ -41,6 +41,7 @@
 #include <Domain.h>
 #include <ConvergenceTest.h>
 #include <float.h>
+#include <math.h>   // Ladruno #1673: fabs
 #include <AnalysisModel.h>
 
 // Constructor
@@ -81,6 +82,8 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
   double totalTimeIncr = numSteps * dT;
   double currentTimeIncr = 0.0;
   double currentDt = dT;
+  int numFailed = 0;             // Ladruno #1673: failed steps, and the time reached 1000 failures ago
+  double lastTimeIncr = 0.0;
 
   // loop until analysis has performed the total time incr requested
   while (currentTimeIncr < totalTimeIncr) {
@@ -104,7 +107,8 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
     // if a failure - we stop the analysis & resize time step if failure
     //
 
-    if (theIntegratr->newStep(currentDt) < 0) {
+    // Ladruno #1673: a step that is zero, negative or NaN never reaches the end; some integrators accept it
+    if (!(currentDt > 0.0) || theIntegratr->newStep(currentDt) < 0) {
       result = -2;
     }
 
@@ -120,7 +124,8 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
 
     TransientIntegrator* theIntegrator = this->getIntegrator();
 
-    if (theIntegrator->shouldComputeAtEachStep()) {
+    // Ladruno #1673: not after a failed step; the result was overwritten and the failed step was committed
+    if (result >= 0 && theIntegrator->shouldComputeAtEachStep()) {
 	
       result = theIntegrator->computeSensitivities();
       if (result < 0) {
@@ -146,9 +151,11 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
     // if the time step was successful increment delta T for the analysis
     // otherwise revert the Domain to last committed state & see if can go on
 
+    const bool stepFailed = result < 0;   // Ladruno #1673
     if (result >= 0) 
       currentTimeIncr += currentDt;
     else {
+      const bool loadMissing = theDom->ladrunoIsLoadMissing();   // Ladruno #1650: the revert applies the loads again
 
       // invoke the revertToLastCommit
       { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
@@ -156,19 +163,47 @@ VariableTimeStepDirectIntegrationAnalysis::analyze(int numSteps, double dT, doub
       theIntegratr->revertToLastStep();
 
       // if last dT was <= min specified the analysis FAILS - return FAILURE
-      if (currentDt <= dtMin) {
+      // Ladruno #1650: a load that cannot be applied stops it too, a shorter step does not repair the load
+      if (!(currentDt > dtMin) || loadMissing) {
 	opserr << "VariableTimeStepDirectIntegrationAnalysis::analyze() - ";
 	opserr << " failed at time " << theDom->getCurrentTime() << endln;
 	return result;
       }
-
-      
-      // if still here reset result for next loop
-      result = 0;
     }
 
     // now we determine a new delta T for next loop
-    currentDt = this->determineDt(currentDt, dtMin, dtMax, Jd, theTest);
+    double newDt = this->determineDt(currentDt, dtMin, dtMax, Jd, theTest);
+
+    if (stepFailed) {
+      // Ladruno #1673: the number of iterations says nothing when the element or the integrator failed, and
+      // Jd/iterations may be 1 or more. The step after a failed one must be shorter, or dtMin is never reached.
+      if (!(newDt < currentDt)) {
+	newDt = 0.5*currentDt;
+	if (newDt < dtMin)
+	  newDt = dtMin;
+      }
+
+      // Ladruno #1673: dtMin at or near 0 is no limit. A step too short to change the state "converges", the next
+      // ones grow and fail again. So it also ends when the next step is below the round-off of the domain time or
+      // of the time asked for, and when 1000 failures have gained less than a millionth of a step.
+      const double domainTime = fabs(theDom->getCurrentTime());
+      const double largeTime = domainTime > totalTimeIncr ? domainTime : totalTimeIncr;
+      bool noProgress = !(largeTime + newDt > largeTime);
+      if (++numFailed % 1000 == 0) {
+	if (!(currentTimeIncr - lastTimeIncr > 1.0e-6*(dtMax < dT ? dtMax : dT)))
+	  noProgress = true;
+	lastTimeIncr = currentTimeIncr;
+      }
+      if (noProgress) {
+	opserr << "VariableTimeStepDirectIntegrationAnalysis::analyze() - ";
+	opserr << " failed at time " << theDom->getCurrentTime() << ", shorter steps make no progress" << endln;
+	return result;
+      }
+
+      // reset result for next loop
+      result = 0;
+    }
+    currentDt = newDt;
   }
 
   if (theDom != 0 && flush) {

@@ -126,6 +126,12 @@ const int    MUT_MCUTLOCAL = 25;
 const int    MUT_C_OLDNORMAL = 26;
 const int    MUT_C_NOFALLBACK = 27;
 const int    MUT_C_HELDNOISE = 28;
+// #1639 (`mpm baseAcceleration`): 29 flips the sign of the base acceleration, 30 multiplies it by the load factor of
+// `mpm timeSeries`, 31 takes the record at the start of the step, 32 leaves it out of the pore fluid's drive.
+const int    MUT_B_SIGN = 29;
+const int    MUT_B_LAMBDA = 30;
+const int    MUT_B_START = 31;
+const int    MUT_B_NOFLUID = 32;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,
@@ -416,6 +422,12 @@ struct Params {
   double masscut = 1.0e-10;    // c_m
   double safety = 0.5;         // s
   double gravity[3] = {0.0, 0.0, 0.0};
+  // #1639 (`mpm baseAcceleration`): the acceleration a(t) of the base at the load time of the step in hand, set by
+  // the host (LadrunoMPMPattern::applyLoad). The model is solved in the frame of the base, so every particle
+  // takes the body force -m a. NOT scaled by the load factor; 0 without the command, and x - 0.0 is x bit for bit
+  double baseAcc[3] = {0.0, 0.0, 0.0};
+  // The body force per unit mass that every engine site starts from: lambda g - a
+  double bodyAcc(double lambda, int d) const { return lambda * gravity[d] - baseAcc[d]; }
   // WP-232j (tests/mpm_antilocking_interface.md J1, K3): 0 off (default, the shipped
   // arithmetic bit for bit), 1 fbar (the cell-centre F-bar on the step increment)
   int    antiLocking = 0;
@@ -1400,7 +1412,7 @@ class Engine {
       }
     }
     double b[3];
-    for (int d = 0; d < 3; d++) b[d] = lambda * par.gravity[d];
+    for (int d = 0; d < 3; d++) b[d] = par.bodyAcc(lambda, d);
     for (int p = 0; p < N; p++) {
       const double mp = P.m[p], Vp = P.V[p];
       const double *bfp = bodyForce.empty() ? nullptr : &bodyForce[nd * p];

@@ -205,7 +205,7 @@ inline int Engine::advanceUP(double dt, double lambda, MaterialPoints &mats, UPS
   std::vector<double> mc(nd * nl, 0.0);
   double mU[6] = {0, 0, 0, 0, 0, 0}, pU[6] = {0, 0, 0, 0, 0, 0}, fU[6] = {0, 0, 0, 0, 0, 0};
   double b[3];
-  for (int d = 0; d < 3; d++) b[d] = lambda * par.gravity[d];
+  for (int d = 0; d < 3; d++) b[d] = par.bodyAcc(lambda, d);
   for (int p = 0; p < N; p++) {
     const double mp = P.m[p], Vp = P.V[p];
     const double *bfp = bodyForce.empty() ? nullptr : &bodyForce[nd * p];
@@ -388,7 +388,10 @@ inline int Engine::advanceUP(double dt, double lambda, MaterialPoints &mats, UPS
       if (tp == 0) continue;
       const double V = P.V[p], iQ = tp->oneOverQbar(), ast = u.alphaSt[p];
       double drv[3] = {0.0, 0.0, 0.0};
-      for (int d = 0; d < nd; d++) drv[d] = lambda * (tp->fluidBodyGiven ? tp->fluidBody[d] : par.gravity[d]);
+      for (int d = 0; d < nd; d++) {
+        drv[d] = lambda * (tp->fluidBodyGiven ? tp->fluidBody[d] : par.gravity[d]);
+        if (LADRUNO_MUTATE_MPM != MUT_B_NOFLUID) drv[d] -= par.baseAcc[d];     // #1639: the fluid rides on the base too
+      }
       for (long k = sS[p]; k < sS[p + 1]; k++) {
         if (SpF[k] == 0.0) continue;
         const int a = pidx[eIdx[k]];

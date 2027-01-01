@@ -214,7 +214,8 @@ ArpackSOE::addA(const Matrix &m, const ID &id, double fact)
               "UNSYMMETRIC (max deviation " << symGuard.worstDev << " vs scale "
            << symGuard.scale << "). The eigen solver is symmetric (ARPACK "
               "dsaupd), so the modes are NOT reliable under any `system` "
-              "storage, full or half.\n";
+              "storage, full or half. `eigen -fullGenLapack` takes an "
+              "unsymmetric stiffness.\n";   // Ladruno #1652: the way out
     if (theSOE->getStrictSymmetry())
       opserr << "     -strictSymmetry is set on the system: this eigen is "
                 "REFUSED.\n";

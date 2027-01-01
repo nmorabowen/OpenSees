@@ -431,13 +431,15 @@ ladrunoSayHalfStepLost(const TransientIntegrator &integrator)
 
 // Ladruno #1540. See StaticAnalysis::ladrunoDomainRestored. A transient integrator holds the last response too: also after a restore in
 // place it is set up again, and what it keeps through a domainChanged() is told that the past of the run is another one now.
+// Ladruno (WP-1528 R2): `reset` and `InitialStateAnalysis off` also call this with what == 1 and fromRestore == false.
 void
-DirectIntegrationAnalysis::ladrunoDomainRestored(int what)
+DirectIntegrationAnalysis::ladrunoDomainRestored(int what, bool fromRestore)
 {
     if (what == 0)
 	return;
 
-    ladrunoSayHalfStepLost(*theIntegrator);
+    if (fromRestore)
+	ladrunoSayHalfStepLost(*theIntegrator);
 
     if (what == 2) {
 	theAnalysisModel->clearAll();

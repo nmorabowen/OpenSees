@@ -434,7 +434,24 @@ FAMILIES = {
                           # three new ones (i1, i2, j2) in must_kill too; the other thirty are the 22nd
                           # tally and the friction warning. Of the 23 survivors 13 are oracle tests and 6
                           # the restart warning. With LADRUNO_MPM_GATES=1 87/210 = 0.414.
-                          "HELDNOISE": ["test_ladruno_mpm_contact_held.py"]},
+                          "HELDNOISE": ["test_ladruno_mpm_contact_held.py"],
+                          # #1639: `mpm baseAcceleration`. BASESIGN: +m a instead of -m a; BASELAMBDA: the
+                          # record times the factor of `mpm timeSeries`; BASESTART: the record at the start of
+                          # the step, or of the part of a cut step; BASENOFLUID: the pore fluid does not feel
+                          # it. Measured 2026-12-28 on MSVC mutants of fee3c1813, module by PYTHONPATH,
+                          # LADRUNO_TCL_EXE pointing nowhere, baseline 93 passing, 2 skips (the Tcl deck; route S
+                          # on a B-spline basis, which is refused):
+                          #   BASESIGN    34/93 = 0.366. Survivors: the messages, refusals and saves (38), and the
+                          #     rows that compare the command with itself (A3, A7, A10: 21).
+                          #   BASELAMBDA   5/93 = 0.054: A3's ramping factor, one row a driver. Every other deck
+                          #     has a factor of 1, or shakes after the ramp.
+                          #   BASESTART   28/93 = 0.301: A2, A4, A5, A6 and the series that starts late.
+                          #   BASENOFLUID  5/93 = 0.054: every row with a two-phase body whose pressure is
+                          #     compared (A2 x3, A8 x2).
+                          "BASESIGN": ["test_ladruno_mpm_base_acceleration.py"],
+                          "BASELAMBDA": ["test_ladruno_mpm_base_acceleration.py"],
+                          "BASESTART": ["test_ladruno_mpm_base_acceleration.py"],
+                          "BASENOFLUID": ["test_ladruno_mpm_base_acceleration.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
@@ -530,7 +547,18 @@ FAMILIES = {
                                     "test_ladruno_mpm_contact_held::test_n17f_quarter_pile[",
                                     "test_ladruno_mpm_contact_held::test_n17i_graded_half_sheet[i1-gimp]",
                                     "test_ladruno_mpm_contact_held::test_n17i_graded_half_sheet[i2-bspline2]",
-                                    "test_ladruno_mpm_contact_held::test_n17j_graded_quarter_pile[j2-gimp]"]},
+                                    "test_ladruno_mpm_contact_held::test_n17j_graded_quarter_pile[j2-gimp]"],
+                      # #1639
+                      "BASESIGN": ["test_ladruno_mpm_base_acceleration::test_a1_",
+                                   "test_ladruno_mpm_base_acceleration::test_a2_",
+                                   "test_ladruno_mpm_base_acceleration::test_a5_",
+                                   "test_ladruno_mpm_base_acceleration::test_a9_"],
+                      "BASELAMBDA": ["test_ladruno_mpm_base_acceleration::test_a3_the_load_factor_"],
+                      "BASESTART": ["test_ladruno_mpm_base_acceleration::test_a2_",
+                                    "test_ladruno_mpm_base_acceleration::test_a4_",
+                                    "test_ladruno_mpm_base_acceleration::test_a5_"],
+                      "BASENOFLUID": ["test_ladruno_mpm_base_acceleration::test_a2_two_phase_",
+                                      "test_ladruno_mpm_base_acceleration::test_a8_"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.38, "NORMALFLIP": 0.52, "NOFRICTION": 0.48,
                       "RSTFRESH": 0.46, "RSTNOTALLY": 0.23, "RSTNOROWS": 0.29,   # whole file, see paths_by_mode
@@ -543,7 +571,9 @@ FAMILIES = {
                       # WP-318: measured, see paths_by_mode
                       "MATGEO": 0.52, "MCUTGLOBAL": 0.22, "MATMID": 0.47, "MATFBAR": 0.22, "MCUTLOCAL": 0.10,
                       "OLDNORMAL": 0.59, "NOFALLBACK": 0.15,   # WP-319: measured, see paths_by_mode
-                      "HELDNOISE": 0.62},   # WP-319 (N17): measured, see paths_by_mode
+                      "HELDNOISE": 0.62,   # WP-319 (N17): measured, see paths_by_mode
+                      # #1639: measured, see paths_by_mode
+                      "BASESIGN": 0.36, "BASELAMBDA": 0.05, "BASESTART": 0.29, "BASENOFLUID": 0.05},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

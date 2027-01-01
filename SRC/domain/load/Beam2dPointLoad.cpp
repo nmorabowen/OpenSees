@@ -32,8 +32,9 @@
 #include <FEM_ObjectBroker.h>
 #include <Information.h>
 #include <Parameter.h>
+#include <LadrunoElementLoadSupport.h>   // Ladruno #1650
 
-Vector Beam2dPointLoad::data(3);
+thread_local Vector Beam2dPointLoad::data(3);   // Ladruno #1672: read by elements on worker threads
 
 Beam2dPointLoad::Beam2dPointLoad(int tag, double Pt, double dist,
 				 int theElementTag, double Pa)
@@ -61,7 +62,9 @@ Beam2dPointLoad::getData(int &type, double loadFactor)
   type = LOAD_TAG_Beam2dPointLoad;
   data(0) = Ptrans;
   data(1) = Paxial;
-  data(2) = x;
+  double a = x, b = x;   // Ladruno #1650: the elements drop a load that passes the end by round-off
+  ladrunoSpanOnMember(a, b);
+  data(2) = a;
   return data;
 }
 
@@ -151,8 +154,7 @@ Beam2dPointLoad::updateParameter(int parameterID, Information &info)
     Paxial = info.theDouble;
     return 0;
   case 3:
-    x = info.theDouble;
-    return 0;
+    return ladrunoMoveLoad(*this, "x", x, info.theDouble);   // Ladruno #1650
   default:
     return -1;
   }
@@ -163,7 +165,7 @@ Beam2dPointLoad::activateParameter(int paramID)
 {
   parameterID = paramID;
 
-  return 0;
+  return this->ladrunoActivate(paramID);   // Ladruno #1674
 }
 
 const Vector&
@@ -171,7 +173,8 @@ Beam2dPointLoad::getSensitivityData(int gradNumber)
 {
   data.Zero();
 
-  switch(parameterID) {
+  // Ladruno #1674: one parameter may hold several quantities of the load
+  for (int id = 1; id <= 3; id++) if (this->ladrunoIsActive(id)) switch(id) {
   case 1:
     data(0) = 1.0;
     break;

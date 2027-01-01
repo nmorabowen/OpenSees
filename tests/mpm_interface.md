@@ -295,10 +295,11 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
 - **The record** (`LadrunoMPMPattern::sendSelf`). `ID(8)` under the host's dbTag: tag,
   isConstant, payload size, payload dbTag, series class tag and dbTag, 232, and N = the number of
   particle materials that follow (0 in mode A and in every header before WP-301). The payload
-  Vector (pack version 11) under its own dbTag. Mode F, or a matrix-free mode-A host (WP-303), N > 0: an `ID(2N)` of (classTag, dbTag)
+  Vector (pack version 12) under its own dbTag. Mode F, or a matrix-free mode-A host (WP-303), N > 0: an `ID(2N)` of (classTag, dbTag)
   per particle in particle order, under the payload's dbTag (an `ID`, filed apart from the
   Vector), then each material's own `sendSelf` on its dbTag, drawn once and kept (a second save
-  reuses it); a particle with no material sends classTag −1. Then the series.
+  reuses it); a particle with no material sends classTag −1. Then the series, and the series of the rows of
+  `mpm baseAcceleration` (#1639), in the order of the rows; the payload names their classTags and dbTags.
 - **Restore** (`recvSelf`). The header, the payload (its version, and a version below 6 naming
   mode F, are checked before anything of the host is written), the payload (`unpackState`; the
   contact rows are read into a local map and moved in only when all are valid), then N must equal the
@@ -387,7 +388,16 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   with (1 - theta) H not 0, one WARNING says that its back stress has the wrong sign (#1457) and that the run
   must be done again from the start: at the restore in mode F and matrix-free; in assembled mode A at the first
   step after it, at `mpm debug assemble`, and at a save before that step, whose new pack has version 11 and
-  would hide it (WP-1505). `mpm debug packVersion` takes 1 to 11.
+  would hide it (WP-1505).
+- **Pack version 12** (both modes; #1639) = version 11 + the rows of `mpm baseAcceleration` (their number; per row the axis,
+  the factor, the start, whether a step was accepted with it, the classTag and dbTag of its series), then the three
+  components of the velocity of the base. A pack below 12 restores with no rows and the base at rest. A restore in place
+  replaces the rows of the live host by those of the pack; if the pack has none, one WARNING names the axes that lose
+  theirs. A series whose class the broker of the database cannot make (`SimulatedRandomProcess`, …) is refused at the save,
+  the one of `mpm timeSeries` too: `ERROR LadrunoMPMPattern <tag> -- database save refused: the time series of `mpm
+  baseAcceleration <axis>` | `mpm timeSeries` (class <n>) cannot be restored from a database …`. `mpm debug packVersion`
+  takes 1 to 12; below 12 it is refused while there is a row or the base has a velocity, and a row that comes after it makes
+  the save write the current version with a WARNING.
 - **The end of a pack** (WP-1505, #1505). Every version is read to its last number and no further, and a stored length
   has to fit into what is left: `ERROR mpm restart pack -- version <v>, <n> numbers: it ends early | it has numbers
   left over (<k> read): refused as corrupt`. A version that adds fields must raise the number.
@@ -402,7 +412,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   before a save). `ladrunoThreads` is a process knob: set it after a
   restore in a fresh process (the threaded engine keeps no state between steps).
 - **The two-level preconditioner's record** (WP-1483, #1483; it has no version of its own, and follows the
-  blocks of whatever version from 7 on is written, today 11). With `mpm solver
+  blocks of whatever version from 7 on is written, today 12). With `mpm solver
   matrixFree -precond twoLevel` the preconditioner field reads 2 (0 = diag, 1 = block) and one more record
   closes the payload: `-coarseIncrements`, `-coarseAfter`, the displacement increments of the last accepted
   steps (at most three, by grid node) and the coarse counters of `mpm info`. The increments ARE saved: they
@@ -433,6 +443,26 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   (WP-1615; before, they refused for every material but `ElasticIsotropic`, and route S took its first step with another limit). A save that was made before the first step gives none of these messages.
   `eleForce`, `reactions` and `eigen` on particle elements are not usable there, the first two without a message. `mpm reset` after a restore returns to the state at the first
   `mpm analyze` (the snapshot is in the pack); the Domain clock is the user's (`setTime`).
+
+### 6.10 The motion of the base (#1639)
+
+`mpm baseAcceleration <x|y|z> <tsTag> [-factor f] [-start t0]` gives one row per axis, in every driver that has rates
+(explicit, contact, route S, implicit, matrix-free implicit). The model is solved in the frame of the base:
+
+- **The force.** `a_d(t) = f s(t − t0)`, and 0 for t < t0. A clock that ends less than 1e-9 max(1, |t0|) short of t0, the
+  round-off of a sum of steps, stands at t0, and no series is read before its 0. Every particle takes `−m a(t)`; the pore fluid of a two-phase
+  body is driven by `b_f − a` too. `t` is the time at which the driver evaluates its loads: the end of the step or of the
+  part of a step that is cut, the alpha time of `HHT` and `GeneralizedAlpha`. The factor of §6.2 does not scale it and
+  `loadConst` does not freeze it.
+- **The velocity of the base** advances once per accepted step or part, from the committed time t_n to t_(n+1), by
+  `(t_(n+1) − t_n) (a(t_n) + a(t_(n+1))) / 2`. No step reads it.
+- **What is relative to the base:** positions, velocities, accelerations, momentum, kinetic energy, and the velocity on which
+  `mpm rayleigh`, `mpm damping local` and `mpm flip` act. The absolute acceleration is `mpm particleData a` plus the first
+  values of `mpm info baseAcceleration`.
+- **`mpm reset`** keeps the rows, as it keeps gravity and the series; the velocity of the base is 0 again.
+  `mpm baseAcceleration off` removes the rows and keeps the velocity.
+- **Queries:** `mpm info baseAcceleration` returns `a` per axis, then the velocity per axis, at the committed time; the
+  output file has both (`232a_mpm_contracts.md` §2.5a). The restart: pack version 12, §6.9.
 
 ## 7. Grid conditions
 

@@ -81,7 +81,9 @@ mislabel, the `:155`→`:166` citation, both ledger contradictions.
    a known-good sibling. Every `Linear -factorOnce` profile ever taken overstates
    assemblies. **Not in any ledger.**
 2. **PR2 — `factorOnce` has no `domainChanged` reset** in `Linear`,
-   `ModifiedNewton`, `ExpressNewton`. Designed but unstarted; see §8.3 + the
+   `ModifiedNewton`, `ExpressNewton` (since WP-1528 / `#1589`, `ModifiedNewton`
+   and `ExpressNewton` have `domainChanged()`; this bullet describes the state
+   before). Designed but unstarted; see §8.3 + the
    quirks entry. The correct shape is an `invalidateTangent()` helper called from
    `domainChanged()` **and** every negative return (the early-return holes are
    not accompanied by a domain change). Also harden `sendSelf` — all three

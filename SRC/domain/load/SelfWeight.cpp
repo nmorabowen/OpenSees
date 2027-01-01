@@ -30,7 +30,7 @@
 #include <Information.h>
 #include <Parameter.h>
 
-Vector SelfWeight::data(3);
+thread_local Vector SelfWeight::data(3);   // Ladruno #1672: read by elements on worker threads
 
 SelfWeight::SelfWeight(int tag, double xf, double yf, double zf, int theElementTag)
   : ElementalLoad(tag, LOAD_TAG_SelfWeight, theElementTag),

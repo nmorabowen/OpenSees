@@ -473,6 +473,14 @@ when done)*
     ≥5×); `_verify_explicit.py` 20/22 — the two failures (`dt_cr = −1`)
     reproduce EXACTLY on the pre-change main-checkout pyd → pre-existing
     environment issue, not this change.
+- **2026-12-31 WP-1646: the element these runs used did not absorb.** F2 above is
+  wrong in its second half: explicit integrators took no damping from `getDamp()`
+  either, and a converged implicit run absorbed nothing. `LysmerTriangle` now has
+  `C v` in `getResistingForceIncInertia()` and the input in `getResistingForce()`
+  as `R_inj = −C·v_gnd` (the sign was + before). The channel keeps its meaning:
+  `L = ∫R_inj·v dt`, `IE = IE_raw − L`, `E_inject = −L`. RES now closes with a
+  Lysmer base under Newmark and under explicit integrators, so the P1 gate may
+  test RES as well (`tests/test_wp1646_lysmer_triangle.py`).
 - **2026-07-06 adversarial review (Opus 4.8, pre-push): NO CRITICAL/HIGH.**
   Verified independently: legacy byte-identity PASS (accumulation order,
   sizing, XML tags, echo, region offset algebra); RES algebra PASS (L cancels

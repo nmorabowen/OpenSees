@@ -38,6 +38,7 @@ import tempfile
 import numpy as np
 import pytest
 
+from _tcl_exe import tcl_exe
 from _testbed import ops
 from _testbed.roundtrip import database_roundtrip, setresponse_smoke
 
@@ -534,10 +535,9 @@ def test_drained_triaxial_compression_mc_equals_mn_and_tcl_parity():
     assert e_mc[-1] >= 0.653 - 1e-4
     assert abs(ev_mc[-1] - ev_mc[-2]) < 1.5e-4
 
-    # 4. Tcl parity check via dist/bin/OpenSees.exe subprocess
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    exe_path = os.path.join(repo_root, "dist", "bin", "OpenSees.exe")
-    if os.path.isfile(exe_path):
+    # 4. Tcl parity check through the classic Tcl program
+    exe_path = tcl_exe()
+    if exe_path:
         tcl_script = """
 model basic -ndm 3 -ndf 3
 node 1 0.0 0.0 0.0; node 2 1.0 0.0 0.0; node 3 1.0 1.0 0.0; node 4 0.0 1.0 0.0

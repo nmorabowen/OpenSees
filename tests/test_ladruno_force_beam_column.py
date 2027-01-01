@@ -20,6 +20,7 @@ if str(BIN) not in sys.path:
     sys.path.insert(0, str(BIN))
 
 import opensees as ops  # noqa: E402
+from _tcl_exe import tcl_exe  # noqa: E402
 
 
 # ===========================================================================
@@ -656,8 +657,8 @@ def test_ladruno_force_beam_column_recorder_db_tcl_and_openmp(tmp_path):
     assert Path(h5_2d).stat().st_size > 0
 
     # 2. Classic-Tcl subprocess smoke via OpenSees.exe
-    opensees_exe = BIN / "OpenSees.exe"
-    if opensees_exe.exists():
+    opensees_exe = tcl_exe()
+    if opensees_exe:
         tcl_script = tmp_path / "fbc_smoke.tcl"
         tcl_script.write_text(
             """
@@ -687,7 +688,7 @@ def test_ladruno_force_beam_column_recorder_db_tcl_and_openmp(tmp_path):
             """,
             encoding="utf-8",
         )
-        res = subprocess.run([str(opensees_exe), str(tcl_script)], capture_output=True, text=True, timeout=30)
+        res = subprocess.run([opensees_exe, str(tcl_script)], capture_output=True, text=True, timeout=30)
         assert res.returncode == 0, f"OpenSees.exe failed: {res.stderr}\n{res.stdout}"
         assert "DISP2=" in (res.stdout + res.stderr)
 

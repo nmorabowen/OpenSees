@@ -110,6 +110,7 @@ case ${1:-} in
     rm -rf "$DIST"   # Zone-A has no dist/, and some tests bind to dist/bin/opensees.so when it exists
     mkdir -p "$ROOT/build/Release"
     ln -sfn "$BUILD/OpenSees" "$ROOT/build/Release/OpenSees"
+    export LADRUNO_TCL_EXE=$ROOT/build/Release/OpenSees
     ln -sfn "$BUILD/OpenSeesPy.so" "$ROOT/build/Release/opensees.so"
     cp "$BUILD/OpenSeesPy.so" "$ROOT/tests/opensees.so"
     cd "$ROOT/tests"

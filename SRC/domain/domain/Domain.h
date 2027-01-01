@@ -196,6 +196,11 @@ class Domain
     virtual  void setLoadConstant(void);
     virtual void  unsetLoadConstant(void);
     bool isLoadConstant(void) const { return m_loadConstActive; }   // Ladruno WP-209
+    // Ladruno #1650: for a load that cannot be applied, because Load::applyLoad() is void. The step then fails: update()
+    // returns an error, and commit() refuses before it changes anything, for the integrators that ignore update()'s code.
+    // false when the revert after the failed step applies the same loads again: the load has already said why.
+    bool ladrunoLoadNotApplied(void) { ladrunoLoadMissing = true; return !ladrunoLoadReported; }
+    bool ladrunoIsLoadMissing(void) const { return ladrunoLoadMissing; }   // before the revert: true if the step failed for this
     virtual  int  initialize(void);    
     virtual  int  setRayleighDampingFactors(double alphaM, double betaK, double betaK0, double betaKc);
     // Ladruno ADR46: the factors are cascaded to elements/nodes and were never
@@ -277,6 +282,8 @@ class Domain
     virtual bool getDomainChangeFlag(void);    
     virtual void domainChange(void);    
     virtual void setDomainChangeStamp(int newStamp);
+    // Ladruno (WP-1528 R4): monotonic object-addition serial counter (survives wipe/restore)
+    unsigned long long getLadrunoNextSerial(void) const { return ladrunoNextSerial; }
 
     // Ladruno #1540: what the last restore did to the things an analysis holds. 0: nothing. 1: the components are the same objects and have
     // another state. 2: components were deleted and made anew. Asked once by the `restore` command, which tells the analyses; 0 after that.
@@ -340,6 +347,11 @@ class Domain
     virtual int buildEleGraph(Graph *theEleGraph);
     virtual int buildNodeGraph(Graph *theNodeGraph);
 
+    // Ladruno (WP-1528 R4): stamp added objects from Domain, PartitionedDomain, Subdomain
+    void ladrunoStamp(Element *e);
+    void ladrunoStamp(Node *n);
+    void ladrunoStamp(Pressure_Constraint *p);
+
     Recorder **theRecorders;
     int numRecorders;    
 
@@ -368,6 +380,7 @@ class Domain
     double committedTime;             // the committed pseudo time
     double dT;                        // difference between committed and current time
     int	   currentGeoTag;             // an integer used to mark if domain has changed
+    unsigned long long ladrunoNextSerial = 1ULL; // Ladruno (WP-1528 R4): monotonic serial across wipe/restore (0 = never added)
     bool   hasDomainChangedFlag;      // a bool flag used to indicate if GeoTag needs to be ++
     int    theDbTag;                   // the Domains unique database tag == 0
     int    lastGeoSendTag;            // the value of currentGeoTag when sendSelf was last invoked
@@ -438,6 +451,8 @@ class Domain
     bool contactAugmenting = false;           // Ladruno: ADR-41 D1 (held-load augmentation suppression; the
                                               // in-class init is a safety net — every ctor also sets it false)
     bool m_loadConstActive = false;           // Ladruno WP-209: true after setLoadConstant() until unset/reset/wipe
+    bool ladrunoLoadMissing = false;          // Ladruno #1650: a load of the last applyLoad() could not be applied
+    bool ladrunoLoadReported = false;         // Ladruno #1650: see ladrunoLoadNotApplied
 };
 
 #endif

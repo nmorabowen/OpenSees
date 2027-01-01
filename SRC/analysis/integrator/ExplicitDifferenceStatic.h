@@ -63,6 +63,7 @@ public:
     
     // Methods to update mesh and define state
     int domainChanged(void);
+    void ladrunoDomainRestored(void) override;   // Ladruno (WP-1528 R2): clear local damping memory
     int newStep(double deltaT);
     int update(const Vector &U);
     int commit(void);

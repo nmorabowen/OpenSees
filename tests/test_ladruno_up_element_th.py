@@ -87,20 +87,19 @@ RUN MECHANICS (worktree, per project memory "OpenSees Python test env"):
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir
+
 # --------------------------------------------------------------------------
 # bootstrap: THIS worktree's engine (evict any boot-.pth preloaded stale pyd)
 # --------------------------------------------------------------------------
-_DIST = str(Path(__file__).resolve().parents[1] / "dist" / "bin")
-if not (os.path.isfile(os.path.join(_DIST, "opensees.pyd"))
-        or os.path.isfile(os.path.join(_DIST, "opensees.so"))):
-    pytest.skip(f"worktree engine not built: {_DIST}", allow_module_level=True)
+_DIST = engine_dir()
+if _DIST is None:
+    pytest.skip(NOT_BUILT, allow_module_level=True)
 
-from _engine import bind_worktree_engine  # noqa: E402
 ops = bind_worktree_engine(_DIST)
 
 pytestmark = [pytest.mark.zone_b]
@@ -512,7 +511,8 @@ def test_iv_equaldof_mixed_ndf_interface():
 _WINDING_DRIVER = r'''
 import os, sys
 DIST = sys.argv[1]
-os.add_dll_directory(DIST); sys.path.insert(0, DIST)
+getattr(os, "add_dll_directory", str)(DIST)  # Windows only
+sys.path.insert(0, DIST)
 os.environ["PATH"] = DIST + os.pathsep + os.environ.get("PATH", "")
 import opensees as ops
 assert os.path.normcase(DIST) in os.path.normcase(ops.__file__), ops.__file__
