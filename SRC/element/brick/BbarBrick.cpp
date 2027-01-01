@@ -680,6 +680,8 @@ void   BbarBrick::formInertiaTerms( int tangFlag )
 
   double temp, rho, massJK ;
 
+  double lumpedMass[numberNodes] = {0.0} ;   // Ladruno #1753: one per node, used with -lumped
+
 
   //zero mass
   mass.Zero( ) ;
@@ -751,8 +753,11 @@ void   BbarBrick::formInertiaTerms( int tangFlag )
 
       temp = shp[massIndex][j] * dvol[i] ;
 
-      for ( p = 0; p < ndf; p++ )
-        resid( jj+p ) += ( temp * momentum(p) )  ;
+      if (massType == 0) {
+        for ( p = 0; p < ndf; p++ )
+          resid( jj+p ) += ( temp * momentum(p) )  ;
+      } else
+        lumpedMass[j] += temp * rho ;   // Ladruno #1753
 
 
       if ( tangFlag == 1 ) {
@@ -786,6 +791,15 @@ void   BbarBrick::formInertiaTerms( int tangFlag )
 
 
   } //end for i gauss loop
+
+  // Ladruno #1753: the residual takes the mass that getMass returns. It kept the consistent one with -lumped.
+  if (massType != 0) {
+    for ( j = 0; j < numberNodes; j++ ) {
+      const Vector &accel = nodePointers[j]->getTrialAccel() ;
+      for ( p = 0; p < ndf; p++ )
+        resid( ndf*j+p ) += lumpedMass[j] * accel(p) ;
+    }
+  }
 
 }
 
