@@ -57,7 +57,6 @@ using namespace std;
 // initialize the class wide variables
 Matrix FPBearingPTV::theMatrix(12,12);
 Vector FPBearingPTV::theVector(12);
-Vector FPBearingPTV::theLoad(12);
 
 static int numMyBearing = 0;
 void *OPS_FPBearingPTV()
@@ -341,7 +340,8 @@ FPBearingPTV::FPBearingPTV(int tag, int Nd1, int Nd2, double MuReference, int Is
     L(0.0), ub(6), ubPlastic(2), qb(6), kb(6,6), ul(12),
     Tgl(12,12), Tlb(6,12), ubPlasticC(2), kbInit(6,6), DomainTime(1), DomainHeatFlux(1), 
 	DomainTimeTemp(0), DomainHeatFluxTemp(0), iCountTime(0), kpFTemp(1), kTFTemp(1), kvFTemp(1),
-	DomainDisp(2,3), TemperatureCenter(1), MuFactors(3), MuAdjusted(1), HeatFluxCenter(1)
+	DomainDisp(2,3), TemperatureCenter(1), MuFactors(3), MuAdjusted(1), HeatFluxCenter(1),
+    theLoad(12)   // Ladruno #1760
 {
 	// get a copy of the material object for our own use
 	theMaterials[0] = theMatA.getCopy();
@@ -419,7 +419,8 @@ FPBearingPTV::FPBearingPTV()
     L(0.0), ub(6), ubPlastic(2), qb(6), kb(6,6), ul(12),
     Tgl(12,12), Tlb(6,12), ubPlasticC(2), kbInit(6,6), DomainTime(1), DomainHeatFlux(1), 
 	DomainTimeTemp(0), DomainHeatFluxTemp(0), iCountTime(0), kpFTemp(1), kTFTemp(1), kvFTemp(1),
-	DomainDisp(2,3), TemperatureCenter(1), MuFactors(3), MuAdjusted(1), HeatFluxCenter(1)
+	DomainDisp(2,3), TemperatureCenter(1), MuFactors(3), MuAdjusted(1), HeatFluxCenter(1),
+    theLoad(12)   // Ladruno #1760
 {    
 
 	// ensure the connectedExternalNode ID is of correct size & set values

@@ -260,7 +260,7 @@ class KikuchiBearing : public Element
 
   static Matrix theMatrix;
   static Vector theVector;
-  static Vector theLoad;
+  Vector theLoad;   // Ladruno #1760: of this element, was static (all elements got the ground load of all)
 };
 
 #endif
