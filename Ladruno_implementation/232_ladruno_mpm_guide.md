@@ -135,9 +135,12 @@ A value equal to the default is not a setting.
 ¹ These also depend on where the material is: next list.
 ² It has limits that no message reports: see "Multi-body contact in mode F". The run warns once per
 epoch only where a `fix` face takes the friction away.
-³ On single-phase bodies with no plate and no traction. A plate is refused; with one `mpm traction` the F-bar is off
-without a message (#1614). `mpm info antiLockingCounts` is no sure sign of it: it stops counting, but when the traction
-comes in the middle of a run it goes on.
+³ On single-phase bodies with no plate. Before #1614 an `mpm traction` switched the F-bar off without a message, also
+one of 0 Pa: run such a deck again, its answer changes by a lot. A database that such a run wrote says so at the first
+step after `restore`, but not always: a run that had used the F-bar before the traction came (earlier steps, also before
+an `mpm reset`) cannot be recognised. Since #1614 a step with a traction on such bodies, with or without the F-bar,
+refuses a load, a support, a constraint or an element of yours on a grid node, and its 3D GIMP results can change in the
+last digits.
 ⁴ On single-phase bodies: a two-phase particle takes no initial stress, in route S or implicit.
 ⁵ With `start`, `track`, `translate` or `profile` the box is accepted, and warned about once.
 ⁶ Damping changes a dynamic run, so a dynamic driver that lacks it refuses. A static step has no rates
@@ -160,7 +163,7 @@ solved with the particles, so there it is honoured: the elements around the mate
 ties nothing and does not count. Particles that fill a hole in the ground followed the free field to 1.2 %, with one tied
 node per grid cell. A database cannot take the pattern: remove it before `save`, not after a save that failed, which has
 already destroyed an older one of the same number, and give it again after the save or the restore. Use `LadrunoBrick` for
-ground that will be restarted: `stdBrick` can come back with another mass matrix (#1464). `pattern DRMLoadPattern` (classic
+ground that will be restarted if the build that writes the database, or the one that reads it, is older than the repair of #1464: `stdBrick` can come back with another mass matrix. `pattern DRMLoadPattern` (classic
 Tcl) is refused, with a seam too: nobody has tried it there.
 
 **Checks on where the material is.** They warn once per epoch, except where the list says refused:
@@ -552,6 +555,7 @@ mpm rayleigh 5.0 0.0                     ;# only to settle
 mpm analyze 200 0.05                     ;# gravity, and settle
 loadConst -time 0.0                      ;# holds gravity, not the record
 mpm rayleigh [expr {4*3.14159*$xi*$f1}] 0.0      ;# the damping of the soil: the ratio xi at its first frequency f1
+# mpm solver matrixFree -coarseAfter 80  ;# here, if the weight was given with -coarseAfter 0 (above)
 mpm baseAcceleration x 2                 ;# one line per axis
 mpm output shake.ladruno -every 20       ;# after the row, so that the motion of the base is in it
 mpm analyze 8000 0.005
@@ -583,6 +587,10 @@ mpm analyze 8000 0.005
   `mpm fix` cannot be released later. A sand layer of 60 × 10 m (φ = 33°, c = 1 kPa) stopped in the gravity ramp without that
   pressure. With it the layer finished gravity and 3 s of 0.3 g, but the first 5 m beside a side still moved outward by up to
   9 cm, against 0.2 cm in the middle. Read results away from the sides, or hold the shaken direction and keep them far away.
+- **A load on a face** (`mpm traction`) is a force without mass, so the record does not shake what stands on the soil. Model
+  a building or a fill whose inertia matters as a body. The load also keeps its place in the grid, which moves with the base:
+  after a block had slid 0.19 m below it, the load was still above the same point of the floor. The run ended with an error
+  before the block had slid one cell, because less than 99 % of the load was over material.
 - **The pore fluid** of a two-phase body is driven by the record too. Its seepage law leaves out the acceleration a of the soil
   relative to the base. Where soil slides or falls, the seepage velocity is therefore off by k̄ρ_F a: in a block 1 m long that
   falls at 1.5 m/s² the pressures were wrong by up to 570 Pa at k̄ = 10⁻⁶ m⁴/(N·s), and by 2 Pa at 10⁻⁹.
@@ -615,7 +623,7 @@ mpm analyze 8000 0.005
 | `mpm mode explicit\|implicit\|quasiStatic [-matrixFree]` | the engine mode |
 | `mpm solver direct` / `mpm solver matrixFree [options]` | the mode-A solver: above |
 | `mpm particleAcceleration <ndm·N values>` | the initial acceleration of every particle, before the first step (Newmark's start; mode implicit only) |
-| `mpm gridvel <name> box <lo..> <hi..> v <value\|free ..> [start <t0>] [track x\|y\|z]` | prescribed grid velocity on every grid node in the closed box: Δu = v·dt per step; absent before `start`; `track` moves the box's lower bound with v. A moving `track` (or `translate`) component, neither `free` nor 0, needs `start <t0>` or `profile <t0> <Tr> <t1>` (an explicit start is finite, > −1e299): without them the box would move by v × 1e300, so `mpm gridvel` refuses it (WP-306, #1128), and `mpm analyze` refuses one restored from an older pack. For a rigid footing pushed into soil, start the lower bound half a cell below the footing base (`lo = −h/2`): a bound at the base loses the soil before each node row joins (WP-244, #1112). A non-zero value needs `constraints Transformation`, `Penalty` or `Lagrange` (Plain assumes homogeneous: refused) |
+| `mpm gridvel <name> box <lo..> <hi..> v <value\|free ..> [start <t0>] [track x\|y\|z]` | prescribed grid velocity on every grid node in the closed box: Δu = v·dt per step; absent before `start`; `track` moves the box's lower bound with v. A moving `track` (or `translate`) component, neither `free` nor 0, needs `start <t0>` or `profile <t0> <Tr> <t1>` (an explicit start is finite, > −1e299): without them the box would move by v × 1e300, so `mpm gridvel` refuses it (WP-306, #1128), and `mpm analyze` refuses one restored from an older pack. For a rigid footing pushed into soil, start the lower bound half a cell below the footing base (`lo = −h/2`): a bound at the base loses the soil before each node row joins (WP-244, #1112). A non-zero value needs `constraints Transformation`, `Auto`, `Penalty` or `Lagrange` (Plain assumes homogeneous: refused). For particles alone `Auto` gives the same bits as `Transformation`; with finite elements beside them read first the three cases in the quirk `WP-1725-transformation-loses-memory-above-64-dofs`. In builds before WP-1725 take `Auto`: with `Transformation` a 3D run on `gimp`, `bspline2` or `bspline3` loses memory while it runs (#1725) |
 | `mpm condForce <name>` | the grid internal force Σ V σ·∇S over the gridvel's nodes at the last accepted step (resisting-force sign). Mode A only. It is **not** the full reaction: the weight and the inertia of the material those nodes carry are missing. With gravity it is off by about ρgh/2 per unit width: a held floor under a column of weight 20000 reads 18750 at h = 1/4 and 19375 at h = 1/8, and a footing pressed into heavy soil reads high by the same amount |
 | `mpm pforce <body> box <lo..> <hi..> <f..>` | a constant force per particle (centre in the box when the command is given), given before the first step and scaled by the time series, like gravity; returns the number of particles loaded, and refuses a box that holds none |
 | `mpm rayleigh <alphaM> <betaK>` | Rayleigh damping on the particle elements (applied at once to live ones; `0 0` clears it) |
@@ -635,8 +643,9 @@ kinematics, and under every setting with a DruckerPrager particle whose `rhoBar`
 `DisplacementControl` (WP-232n: never on a grid node, never with a moving gridvel) — every
 arc-length; a prescribed velocity under the Plain handler; `betaK0` / `betaKc` Rayleigh on particles
 (they name the stiffness of an earlier support); free FE DOFs with a two-phase body, a plate or a
-traction; element loads on particles. Free FE DOFs on the single-phase path are admitted since WP-232n
-and checked at each step (the FE–MPM seam section below).
+traction (the traction only because no test holds the two together yet); element loads on particles.
+Free FE DOFs on the single-phase path are admitted since WP-232n and checked at each step (the FE–MPM
+seam section below).
 
 **Recorders.** No stock recorder and no `recorder ladruno` may watch grid nodes or particle
 elements: their tags start above yours and churn every step (ADR W4, amendment 232f), and
@@ -860,9 +869,9 @@ averaging). `mpm particleData antiLocking` (0 off / 1 averaged / 2 fallback, las
 `mpm info antiLockingCounts` (averaged, fallback particle-steps this epoch) report it.
 
 **Mode A.** The corners of a particle's cell always lie in its own support, so the particle
-elements keep their node sets, sizes and memory (about 0.4 kB more per element, on or off). The
-tangent gains the anti-locking terms: their exact derivative under `mpm tangent full`, WP-232j's
-first-order ones under `reduced`. Both are **unsymmetric in general** (`reduced` is symmetric for
+elements keep their node sets, sizes and memory (about 0.4 kB more per element, on or off). A surface
+load (`mpm traction`) adds nodal forces and leaves the F-bar on. The tangent gains the anti-locking
+terms: their exact derivative under `mpm tangent full`, WP-232j's first-order ones under `reduced`. Both are **unsymmetric in general** (`reduced` is symmetric for
 small-strain elasticity), so `mpm tangent reduced` does not lift the refusal below: use an unsymmetric system (UmfPack,
 SparseGEN, FullGeneral, `system Pardiso` with matType 0).
 `mpm analyze` refuses every symmetric-storage system with `fbar`: `BandSPD`, `ProfileSPD`,
@@ -1311,7 +1320,8 @@ mpm seam pile -remove
   `fix`, an MP or a nodal load). The step changes nothing; `mpm debug seam` counts the refusal.
   Fully fixed FE nodes are never refused.
 - **Refused at `mpm analyze`:** a seam row in mode F or with the matrix-free solver; a tie row
-  with a two-phase body, a plate, a traction or `mpm emptyNodes exclude|ghost`. The tie itself is
+  with a two-phase body, a plate, a traction (no test holds the two together yet) or
+  `mpm emptyNodes exclude|ghost`. The tie itself is
   symmetric, but `mpm tangent full` (the default) is not, so a seam deck needs an unsymmetric system
   as any other hypo deck does.
   `DisplacementControl` on an FE node runs exactly `nSteps` steps of your increment and never

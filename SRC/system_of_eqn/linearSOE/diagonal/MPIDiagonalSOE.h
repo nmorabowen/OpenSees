@@ -65,6 +65,8 @@ class MPIDiagonalSOE : public LinearSOE
     double globalReduceSum(double localVal) const;
     // Ladruno (WP-260b): packed 2-double MPI_Allreduce for consistent-SMS PCG.
     void globalReduceSum2(double a, double b, double &ga, double &gb) const;
+    // Ladruno (WP-1528): one-shot rank agreement after a common setSize().
+    bool ladrunoAllAgree(bool mine) override;
 
     int setDiagonalSolver(MPIDiagonalSolver &newSolver);    
     
@@ -103,6 +105,7 @@ class MPIDiagonalSOE : public LinearSOE
     Vector* vectB;
     Vector* vectA;
     bool isAfactored;
+    bool sizeIsNew;   // Ladruno (WP-1528): armed by setSize(), cleared by ladrunoAllAgree()
 
     int *myDOFsArray, *myDOFsSharedArray, *maxDOFsSharedArray;
 

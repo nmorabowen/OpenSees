@@ -177,11 +177,21 @@ It does **not** solve for `a₀` — Δt is unset and the SOE is unfactored ther
   start anew via the starter — even when restored `(u, v)` match the prior commit or
   `initialize` sits between `restore` and `analyze`. Any other mismatch (`setNodeVel`, new node,
   removed `fix`, or a prior failed step) likewise starts anew via the starter.
-  **Limits:** (a) parallel systems of equations (`MumpsParallel`, `MPIDiagonal`, `Distributed*`,
-  `Petsc`) always start anew so ranks never diverge on the collective starter solve. So a run in
-  `OpenSeesMP` and the same run in one process differ a little after a change of the model: by
-  first order in the step when forces or masses jump there, and with damping at every change.
-  Before WP-1528 both started anew and agreed to rounding; (b)
+  **Limits:** (a) with `system MPIDiagonal`, `CentralDifferenceLadruno` (and its two SMS
+  subclasses) keeps its half-step velocity across a model change too: directly before the first
+  solve after a common `setSize()`, the ranks agree once (`LinearSOE::ladrunoAllAgree`) so all
+  keep or all start anew together. This is for equal digits with one process, not higher accuracy
+  (when a load comes with the change, keeping has the larger error, as in one process since
+  WP-1528). What stays different with `MPIDiagonal`: a node that is old in the model and becomes
+  new in one rank makes all ranks start anew (give the ranks their copies of a node at the
+  start); rounding stays a few `1e-15` over some hundred steps of a linear net (more in a long
+  run with impacts, up to `5e-5` without damping); `-cflAbort`, the critical step (`#1640`), and
+  `-divergence` look at one rank, and `-recompute` counts from the last set-up (in one process it
+  goes on counting). All other parallel systems of equations (`MumpsParallel`, `Distributed*`,
+  `Petsc`) always start anew so ranks never diverge on the collective starter solve, so a run in
+  `OpenSeesMP` with those systems and the same run in one process differ a little after a change
+  of the model: by first order in the step when forces or masses jump there, and with damping at
+  every change (before WP-1528 both started anew and agreed to rounding); (b)
   `-projectICs` starts the model anew with `rigidLink beam` and with any tie added during the
   run, and adding/removing a partial tie under `Transformation` also starts anew; (c) when
   forces or masses jump at a kept change, the velocity misses `dt/2` times the jump of the

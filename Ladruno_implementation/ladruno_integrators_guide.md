@@ -236,17 +236,26 @@ Files: `SRC/analysis/integrator/CentralDifferenceLadruno.{h,cpp}` + shared
 `Aprev` ($\mathbf{a}_n$), `Vfull` (output), `Azero` (persistent zero accel to
 suppress inertia in the residual).
 
-- `domainChanged()` — allocate/seed state, preserve `(Vhalf, Aprev, dtOld, prevKE, cflStepCount)`
-  across mid-run model changes on serial systems of equations when every free direction's
+- `domainChanged()` — allocate/seed state, preserve `(Vhalf, Aprev, dtOld)` (and in one process
+  also `prevKE` and `cflStepCount`) across mid-run model changes on serial systems of equations
+  and on `system MPIDiagonal` (where ranks agree once in `newStep()` before the first solve after
+  a common `setSize()` so all keep or all start anew together, giving equal digits with one
+  process — not higher accuracy: when a load comes with the change, keeping has the larger error
+  as in one process; what stays different with `MPIDiagonal`: a node that becomes new in one rank
+  makes all ranks start anew, so give the ranks their copies of a node at the start; rounding
+  stays a few `1e-15` over some hundred steps of a linear net and up to `5e-5` in long undamped
+  impact runs; `-cflAbort`, the critical step `#1640`, and `-divergence` look at one rank, and
+  `-recompute` counts from the last set-up) when every free direction's
   committed `(u, v)` matches the last committed step bit for bit (defaulting to fresh start
   before `seedFromCommitted()`/`enforceIC()`, overriding `ladrunoDomainRestored()` — inherited
   by the two SMS subclasses — so `reset`, `InitialStateAnalysis off`, and `restore` (when the
   restored state differs from the one the model is in; if nothing was committed since that save
   or restore, nothing is told and the run goes on with its digits) start anew including across
-  `restore -> initialize -> analyze`, and starting anew on parallel SOEs — so a run in
-  `OpenSeesMP` and the same run in one process differ a little after a change of the model: by
-  first order in the step when forces or masses jump there, and with damping at every change;
-  before WP-1528 both started anew and agreed to rounding — as well as on `setNodeVel`, new
+  `restore -> initialize -> analyze`, and starting anew on parallel SOEs other than `MPIDiagonal`
+  — so a run in `OpenSeesMP` with those systems and the same run in one process differ a little
+  after a change of the model: by first order in the step when forces or masses jump there, and
+  with damping at every change; before WP-1528 both started anew and agreed to rounding — as well
+  as on `setNodeVel`, new
   free DOFs, `-projectICs` with `rigidLink beam` or any tie added during the run, partial-tie
   add/remove under `Transformation`, or a failed step — WP-1528 R1, `#1591`; note that when
   forces or masses jump at a kept change the velocity misses `dt/2` times the acceleration jump
