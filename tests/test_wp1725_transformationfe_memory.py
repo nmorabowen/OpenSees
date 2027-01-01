@@ -12,7 +12,8 @@ number read is the memory that belongs to the process alone (Windows: private by
 in memory and in swap). It does not fall when the system moves pages out, as the resident memory does.
 
 `constraints Auto` makes no such matrix, so it is the handler to take in an older build. With a moving
-`mpm gridvel` it gives the same bits as Transformation, and the message that refuses Plain names it.
+`mpm gridvel` it gives the same bits as Transformation for particles alone, and the message that refuses
+Plain names it.
 """
 import json
 import os
