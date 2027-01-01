@@ -33,15 +33,22 @@ status: "fixed-by WP-1690"
     (3 DOFs) and beam or shell nodes (6 DOFs)** (`LadrunoEmbeddedNode`, `ASDEmbeddedNodeElement`, `LadrunoKinematicCoupling`,
     `LadrunoDistributingCoupling`, `zeroLength`): `constraints Lagrange` with a general solver (`UmfPack`, `FullGeneral`). In 8 of 8
     processes it gave the number of the repaired build or the one by hand for each of these elements. `Penalty` and `Auto` are only as
-    exact as their penalty; for `Auto` on Linux see also #1729.
+    exact as their penalty; for `Auto` on Linux see also #1729. **With a support that moves** (an `sp` or `imposedMotion` other than
+    zero) Lagrange and Penalty are wrong with return code 0 in two cases (#1737): in an explicit run the support does not follow (take
+    `Auto` there), and `imposedMotion` with `algorithm Linear` and a consistent mass is off (take `algorithm Newton`).
   - **`LadrunoRigidBody`** over nodes with 3 and 6 DOFs: no workaround with this element, in no kind of run (#1726, #1730).
   - **`system Diagonal`**: no workaround.
   - **Sensitivities (DDM)**: take the difference of two runs. With an MP constraint, Lagrange, Penalty and Auto end with an access
     violation in the sensitivity pass (#1200).
 - **Never give the nodes of a solid element 6 DOFs** to make the numbers equal: wrong numbers or nan, return code 0.
-- **Still wrong with WP-1690, return code 0:** sensitivities with Transformation under `Newmark`, for a `rigidLink beam` or a
-  `rigidDiaphragm` whose constrained node has the higher tag (0.7 % off in one model, 5 to 17,000 times the right value in three small
-  frames; a separate issue), and under `LadrunoHHT` and `LadrunoGeneralizedAlpha` (#1196).
+- **Still wrong with WP-1690, Transformation, return code 0:**
+  - a chain of ties: the retained node of one tie is the constrained node of another (#1738);
+  - sensitivities (DDM) under `Newmark` for a `rigidLink beam` or a `rigidDiaphragm` whose constrained node has the higher tag (0.7 % off
+    in one model, 5 to 17,000 times the right value in three small frames), and at a DOF of a constrained node that is fixed, in static
+    runs too (#1735);
+  - sensitivities under `Newmark` with a nodal mass at a constrained node, if that mass is the parameter or if there is
+    mass-proportional Rayleigh damping (#1736);
+  - sensitivities under `LadrunoHHT` and `LadrunoGeneralizedAlpha` (#1196).
 - **Why:** the handler forms `T(i)' K(i,j) T(j)`. `Matrix::addMatrixTripleProduct` counted the columns of `K(i,j)` to its number of
   rows. With fewer rows than columns it left columns out and took the rest of `T(j)` from the wrong place. With more rows it also
   read behind the two matrices in the memory, so the answer depends on what the process did before.

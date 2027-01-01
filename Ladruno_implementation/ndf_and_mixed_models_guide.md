@@ -389,7 +389,10 @@ past the earlier checks become fatal in `LagrangeMP_FE`/`PenaltyMP_FE::getResidu
 >   between solid nodes (3 DOFs) and beam or shell nodes (6 DOFs)** (`LadrunoEmbeddedNode`,
 >   `ASDEmbeddedNodeElement`, `LadrunoKinematicCoupling`, `LadrunoDistributingCoupling`, `zeroLength`):
 >   `constraints Lagrange` with a general solver (`UmfPack`, `FullGeneral`). `Penalty` and `Auto` are only as
->   exact as their penalty; for `Auto` on Linux see also #1729.
+>   exact as their penalty; for `Auto` on Linux see also #1729. With a support that moves (an `sp` or
+>   `imposedMotion` other than zero), `Lagrange` and `Penalty` are wrong with return code 0 in two cases (#1737):
+>   in an explicit run the support does not follow (take `Auto` there), and `imposedMotion` with
+>   `algorithm Linear` and a consistent mass is off (take `algorithm Newton`).
 > - **`LadrunoRigidBody`**: no workaround with this element (#1726, #1730).
 > - **`system Diagonal`**: no workaround.
 > - **Sensitivities (DDM)**: take the difference of two runs (#1200).
