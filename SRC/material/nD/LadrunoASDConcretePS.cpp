@@ -59,54 +59,6 @@ static const int EC_IMPLEX_ERROR_CONTROL = -10;   // the code of the 3D law
 // ---------------------------------------------------------------------------------------------
 // Shared data
 // ---------------------------------------------------------------------------------------------
-struct LadrunoASDConcretePS::Options {
-  int tag = 0;
-  // the numbers of the 3D material, in wire order
-  enum { E0, V0, ETA, KC, TOL, TLIM, ALPHA, LCHREF, SMOOTH, CDF, SR0, SREPS0, FCFT, ND };
-  double d[ND] = {};
-  int nct = 0, ncc = 0;
-  bool control = false, clockStep = false, autoReg = false;
-  // Before regularization. They never go through the storage of the 3D law, which keeps one law per tag for the whole
-  // process: after a restore that can be another concrete's.
-  ASD::HardeningLaw ht, hc;
-  ASD::CrackPlanes pt, pc;           // the planes of the 3D law, for the outputs
-
-  bool same(const Options& o) const
-  {
-    const auto law = [](const ASD::HardeningLaw& a, const ASD::HardeningLaw& b) {
-      if (a.points().size() != b.points().size() || a.strainTolerance() != b.strainTolerance()
-          || a.stressTolerance() != b.stressTolerance()) return false;
-      for (std::size_t i = 0; i < a.points().size(); ++i) {
-        const auto& p = a.points()[i];
-        const auto& q = b.points()[i];
-        if (p.x != q.x || p.y != q.y || p.d != q.d || p.q != q.q) return false;
-      }
-      return true;
-    };
-    return tag == o.tag && std::equal(d, d + ND, o.d) && nct == o.nct && ncc == o.ncc && control == o.control
-        && clockStep == o.clockStep && autoReg == o.autoReg && law(ht, o.ht) && law(hc, o.hc);
-  }
-};
-
-struct LadrunoASDConcretePS::Model {
-  std::shared_ptr<const Options> opt;
-  double E = 0.0, v = 0.0, lch = 0.0;   // lch = 0: the laws as given
-  ASD::HardeningLaw ht, hc;
-  std::vector<PS::LawPoint> lawT, lawC;
-  std::vector<double> normal[4];
-  PS::Params P;
-  int nT = 1, nC = 1;                   // crack-plane strains per law
-
-  Model() = default;
-  Model(const Model&) = delete;         // P points into the vectors
-  Model& operator=(const Model&) = delete;
-
-  // The one model for these options, elastic constants and characteristic length. Thread safe: the first trial of a
-  // point, which finds its characteristic length, can run in a threaded element loop.
-  static std::shared_ptr<const Model> get(const std::shared_ptr<const Options>& o, double E, double v, double lch);
-  static std::shared_ptr<const Model> make(const std::shared_ptr<const Options>& o, double E, double v, double lch);
-};
-
 namespace {
 
 // The shared data in use. The registry does not keep them alive: they go with their last point, so nothing outlives a
@@ -607,17 +559,23 @@ int LadrunoASDConcretePS::recvSelf(int commitTag, Channel& theChannel, FEM_Objec
 // ---------------------------------------------------------------------------------------------
 // Parameters: the names and numbers of the 3D law
 // ---------------------------------------------------------------------------------------------
+int LadrunoASDConcretePS::parameterNumber(const char* name)
+{
+  const struct { const char* name; int id; } table[] = {
+    { "E", 1000 }, { "v", 1001 }, { "rho", 1002 }, { "dTime", 2000 }, { "dTimeCommit", 2001 }, { "dTimeInitial", 2002 } };
+  for (const auto& t : table)
+    if (strcmp(name, t.name) == 0) return t.id;
+  return -1;
+}
+
 int LadrunoASDConcretePS::setParameter(const char** argv, int argc, Parameter& param)
 {
   if (argc < 1) return -1;
-  const struct { const char* name; int id; double value; } table[] = {
-    { "E", 1000, model->E }, { "v", 1001, model->v }, { "rho", 1002, rho },
-    { "dTime", 2000, dtime }, { "dTimeCommit", 2001, dtimeCommit }, { "dTimeInitial", 2002, dtime0 } };
-  for (const auto& t : table)
-    if (strcmp(argv[0], t.name) == 0) {
-      param.setValue(t.value);
-      return param.addObject(t.id, this);
-    }
+  const int id = parameterNumber(argv[0]);
+  if (id > 0) {
+    param.setValue(id == 1000 ? model->E : id == 1001 ? model->v : id == 1002 ? rho : id == 2000 ? dtime : id == 2001 ? dtimeCommit : dtime0);
+    return param.addObject(id, this);
+  }
   const bool worst = strcmp(argv[0], "implexError") == 0 || strcmp(argv[0], "ImplexError") == 0;
   if (worst || strcmp(argv[0], "avgImplexError") == 0 || strcmp(argv[0], "AvgImplexError") == 0) {
     param.setValue(ASD::ladrunoImplexError(!worst));

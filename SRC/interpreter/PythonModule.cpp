@@ -718,6 +718,7 @@ initopensees(void)
 "        • ASDConcrete3D/1D, ASDSteel1D — -implexClock step, fixed IMPL-EX ratio (WP-260r)\n"
 "        • LadrunoRCConcrete/FiniteStrain — -implexClock step, fixed IMPL-EX ratio (WP-260r2)\n"
 "        • ASDConcrete3D — -implex -nativePlaneStress, plane stress without iterations (WP-260s)\n"
+"        • section LadrunoLayeredShell — strict layered shell, concrete in one block (#1765)\n"
 "        • LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)\n"
 "        • geomTransf PDelta -fullTangent — exact P-Delta tangent, unsymmetric (#1652)\n"
 "\n";

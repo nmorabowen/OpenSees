@@ -31,6 +31,7 @@ target_sources(OPS_Material
     GenericSection1d.cpp
     Isolator2spring.cpp
     ASDCoupledHinge3D.cpp
+    LadrunoLayeredShell.cpp
     LadrunoShellModifierSection.cpp
     LadrunoNDFiberSection3d.cpp
     LayeredShellFiberSection.cpp
@@ -71,6 +72,8 @@ target_sources(OPS_Material
     GenericSection1d.h
     Isolator2spring.h
     ASDCoupledHinge3D.h
+    LadrunoLayeredShell.h
+    LadrunoLayerKernel.h
     LadrunoShellModifierSection.h
     LadrunoNDFiberSection3d.h
     LadrunoFiberShearKernel.h

@@ -155,6 +155,8 @@ GLOBS = [
     "SRC/domain/pattern/ladrunoAEM/*.cpp", "SRC/domain/pattern/ladrunoAEM/*.h",   # Ladruno AEM Mode-F host
     "SRC/domain/aem/*.cpp", "SRC/domain/aem/*.h",                                 # Ladruno AEM contact kernels + P4b block-stress pass
     "SRC/material/section/LadrunoShellModifierSection.*",
+    "SRC/material/section/LadrunoLayeredShell.*", "SRC/material/section/LadrunoLayerKernel.h",   # 1765
+    "SRC/material/nD/LadrunoPlateLayer.h",   # 1765
     "SRC/material/section/LadrunoNDFiberSection3d.*", "SRC/material/section/LadrunoFiberShearKernel.h",
     "SRC/material/nD/LadrunoUniaxialFiber.*",
     "SRC/material/nD/LadrunoMCFTStrip.*", "SRC/material/nD/LadrunoMCFTKernel.h",   # WP-254

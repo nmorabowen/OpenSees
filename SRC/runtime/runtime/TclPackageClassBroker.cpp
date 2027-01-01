@@ -139,6 +139,7 @@ using namespace OpenSees::Hash::literals;
 #include "FiberSectionAsym3d.h" //Xinlong Du
 #include "ElasticMembranePlateSection.h"
 #include "LadrunoShellModifierSection.h" // N. Mora-Bowen (Ladruno) — ADR 91
+#include "LadrunoLayeredShell.h"         // Ladruno #1765
 #include "MembranePlateFiberSection.h"
 #include "Bidirectional.h"
 #include "LayeredShellFiberSection.h" // Yuli Huang & Xinzheng Lu
@@ -1194,6 +1195,9 @@ TclPackageClassBroker::getNewSection(int classTag)
 
   case SEC_TAG_LadrunoShellModifier: // N. Mora-Bowen (Ladruno) — ADR 91
     return new LadrunoShellModifierSection();
+
+  case SEC_TAG_LadrunoLayeredShell: // Ladruno #1765
+    return new LadrunoLayeredShell();
 
   case SEC_TAG_MembranePlateFiberSection:
     return new MembranePlateFiberSection();

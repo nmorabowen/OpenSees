@@ -39,10 +39,11 @@ Earthquake Engineering & Structural Dynamics, 2013, 42(5): 705-723*/
 #include <ID.h> 
 #include <UniaxialMaterial.h>
 #include <NDMaterial.h>
+#include <LadrunoPlateLayer.h>   // Ladruno #1765
 
 
 
-class PlateRebarMaterial: public NDMaterial{
+class PlateRebarMaterial: public NDMaterial, public LadrunoPlateLayer{   // Ladruno #1765
   public : 
     PlateRebarMaterial( ) ;
     PlateRebarMaterial( int tag,
@@ -58,6 +59,7 @@ class PlateRebarMaterial: public NDMaterial{
     bool ladrunoThreadSafeForm(void) const { return theMat != 0 && theMat->ladrunoThreadSafeForm(); }
     bool ladrunoResponseStored(void) const { return theMat != 0 && theMat->ladrunoResponseStored(); }   // Ladruno WP-308
     NDMaterial *getCopy( const char *type ) ;
+    Inside ladrunoInside(void) ;   // Ladruno #1765
 
     //send back order of strain in vector form
     int getOrder( ) const ;

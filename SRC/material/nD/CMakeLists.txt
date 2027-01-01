@@ -174,6 +174,7 @@ target_sources(OPS_Material
     LadrunoRCConcrete.h
     LadrunoASDConcretePS.h
     LadrunoASDConcretePSKernel.h
+    LadrunoPlateLayer.h
     LadrunoRCFiniteStrain.h
     LadrunoUniaxialFiber.h
     LadrunoMCFTStrip.h

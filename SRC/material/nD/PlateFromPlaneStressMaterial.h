@@ -39,10 +39,11 @@ Earthquake Engineering & Structural Dynamics, 2013, 42(5): 705-723*/
 #include <Matrix.h>
 #include <ID.h> 
 #include <NDMaterial.h>
+#include <LadrunoPlateLayer.h>   // Ladruno #1765
 
 
 
-class PlateFromPlaneStressMaterial: public NDMaterial{
+class PlateFromPlaneStressMaterial: public NDMaterial, public LadrunoPlateLayer{   // Ladruno #1765
   public : 
     PlateFromPlaneStressMaterial( ) ;
     PlateFromPlaneStressMaterial(int tag, 
@@ -57,6 +58,7 @@ class PlateFromPlaneStressMaterial: public NDMaterial{
     bool ladrunoThreadSafeForm(void) const { return theMat != 0 && theMat->ladrunoThreadSafeForm(); }
     bool ladrunoResponseStored(void) const { return theMat != 0 && theMat->ladrunoResponseStored(); }   // Ladruno WP-308
     NDMaterial *getCopy( const char *type ) ;
+    Inside ladrunoInside(void) { Inside in; in.plane = theMat; in.shear = gmod; in.strain = &strain; return in; }   // Ladruno #1765
 
     //send back order of strain in vector form
     int getOrder( ) const ;

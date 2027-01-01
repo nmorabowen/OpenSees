@@ -392,6 +392,7 @@
 
 #define SEC_TAG_LadrunoNDFiberSection3d 33001 // N. Mora-Bowen (Ladruno) — WP-245 (program #1131, rcbf-3): NDFiber 3D section with a chosen shear-strain profile (-shearProfile uniform|parabolic, Model C / Petrangeli parabola) and resultant rule (-shearResultant modelC|conjugate); thin subclass of NDFiberSection3d. SEC registry; ladruno private band >=33000. 33001 is independently reused in other registries (MAT_TAG_LadrunoRebarBuckling, ELE_TAG_BezierTet10, ...) — per-registry, not a collision
 #define SEC_TAG_LadrunoShellModifier 33000 // N. Mora-Bowen (Ladruno) — ETABS-style shell section stiffness-modifier decorator: an SPD-preserving congruence D'=S*D*S (S=diag(sqrt(f11,f22,f12,m11,m22,m12,v13,v23))) wrapped over ANY order-8 plate/shell SectionForceDeformation, plus an independent mass modifier scaling getRho() only; ADR 91 (see Ladruno_implementation/91_ladruno_shell_stiffness_modifiers_adr.md). ladruno private band >=33000. 33000 is independently reused in the NUMBERER_TAG, RECORDER_TAGS and INTEGRATOR_TAGS registries (and elsewhere) — different registries, not a collision.
+#define SEC_TAG_LadrunoLayeredShell 33002 // N. Mora-Bowen (Ladruno) — #1765: strict layered shell section (ASDConcrete3D -implex -nativePlaneStress, bars, elastic; the concrete in one block). SEC registry, private band >=33000; 33002 is reused in other registries, not a collision
 
 #define SECTION_INTEGRATION_TAG_WideFlange 1
 #define SECTION_INTEGRATION_TAG_RC 2

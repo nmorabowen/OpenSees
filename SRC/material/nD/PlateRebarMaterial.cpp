@@ -145,6 +145,26 @@ PlateRebarMaterial::getCopy( const char *type )
 }
 
 
+// Ladruno #1765: the direction factors of setTrialStrain, getStress and getTangent, with their two special angles
+LadrunoPlateLayer::Inside
+PlateRebarMaterial::ladrunoInside( )
+{
+  Inside in ;
+  in.bar = theMat ;
+  in.strain = &strain ;
+  if (angle == 0)
+    in.m[0] = 1.0 ;
+  else if (angle == 90)
+    in.m[1] = 1.0 ;
+  else {
+    in.m[0] = c * c ;
+    in.m[1] = s * s ;
+    in.m[2] = c * s ;
+  }
+  return in ;
+}
+
+
 //send back order of strain in vector form
 int 
 PlateRebarMaterial::getOrder( ) const

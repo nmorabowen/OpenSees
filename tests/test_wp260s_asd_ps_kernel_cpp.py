@@ -41,7 +41,7 @@ MUTANTS = {
     # the mixed term of the split goes half to tension, half to compression
     "shear_all_compressive": ("const double d0 = 1.0 - D.c - 0.5 * dif;", "const double d0 = 1.0 - D.c;"),
     # the extrapolation reads the plane's own value one commit earlier
-    "no_extrapolation": ("P.ht.at(st.xt + factor * (st.xt - st.xtOld))", "P.ht.at(st.xt)"),
+    "no_extrapolation": ("ht.at(st.xt + factor * (st.xt - st.xtOld))", "ht.at(st.xt)"),
     "old_value_after_update": ("  st.xt = planesT[o.nextT];\n", "  st.xt = planesT[o.nextT];\n  st.xtOld = st.xt;\n"),
     "no_smoothing": ("    if (v > planes[i + 1])", "    if (false && v > planes[i + 1])"),
     "no_viscosity": ("if (dtime > 0.0 && P.eta > 0.0)", "if (false)"),
@@ -52,7 +52,7 @@ MUTANTS = {
     # and without one in the equivalent strains too
     "zero_in_the_strains": ("double si[3] = { da, db, 0.0 }", "double si[3] = { za, zb, 0.0 }"),
     # the equivalent strain on the plane that the next step follows
-    "zero_moves_the_plane": ("  Law::Value pt = P.ht.at(planesT[o.locT]);", "  o.locT = o.nextT;\n  o.locC = o.nextC;\n  Law::Value pt = P.ht.at(planesT[o.locT]);"),
+    "zero_moves_the_plane": ("  Law::Value pt = ht(o.locT).at(planesT[o.locT]);", "  o.locT = o.nextT;\n  o.locC = o.nextC;\n  Law::Value pt = ht(o.locT).at(planesT[o.locT]);"),
     # the damage of the step against that of another plane
     "error_of_another_plane": ("    o.dtNext = N.t;\n    o.dcNext = N.c;\n", ""),
     # a tension along a crushed direction, and no stress at all
