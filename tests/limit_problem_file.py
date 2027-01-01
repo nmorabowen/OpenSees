@@ -63,6 +63,7 @@ def _text(node, name, optional=False):
         value.encode("utf-8")  # h5py hides bytes that are not UTF-8 in a variable-length text as surrogates
     except UnicodeError:
         fail("h5_dtype", f"{node.name}@{name}: not UTF-8")
+    require("\0" not in value, "h5_dtype", f"{node.name}@{name}: a zero byte inside the text")
     return value
 
 
@@ -89,6 +90,9 @@ def _dataset(group, name, dtype, trailing, rows=None):
     require(data.shape is not None and data.ndim == 1 + len(trailing) and data.shape[1:] == trailing, "h5_shape", data.name)
     require(rows is None or data.shape[0] == rows, "h5_shape", data.name)
     require(data.shape[0] > 0, "h5_shape", f"{data.name}: a dataset without rows is left out")
+    layout = data.id.get_create_plist()
+    require(layout.get_nfilters() == 0 and layout.get_external_count() == 0 and not data.is_virtual
+            and data.id.get_space_status() == h5py.h5d.SPACE_STATUS_ALLOCATED, "h5_storage", data.name)
     return data[()]
 
 
@@ -113,9 +117,18 @@ def _write_text(node, name, value):
 
 # --- problem ---------------------------------------------------------------------------------------------------------
 
+def _check_texts(doc):
+    """What the file cannot hold is refused before it is opened."""
+    texts = [doc["name"], doc["arrays"], *doc["units"].values(), *(item["id"] for item in doc["queries"])]
+    texts += [item["name"] for key in ("regions", "footings", "boundary_sets") for item in doc[key]]
+    for text in texts:
+        require(isinstance(text, str) and "\0" not in text, "h5_dtype", repr(text))
+
+
 def write_problem(path, doc, arrays):
     """Write a valid version-0 problem record as ``.la.h5``."""
     contract.validate_problem(doc, arrays)
+    _check_texts(doc)
     n_f = len(doc["footings"])
     set_index = {item["name"]: i for i, item in enumerate(doc["boundary_sets"])}
     with h5py.File(path, "w") as root:
@@ -321,8 +334,9 @@ def read_program(path):
 
 
 def write_record(folder, stem, doc, arrays):
-    """Write ``<stem>.json`` and the NPZ it names in ``folder``."""
-    folder = Path(folder)
+    """Write ``<stem>.json`` and the NPZ it names in ``folder``. The name comes from the file, so it may not lead elsewhere."""
+    folder, name = Path(folder), doc["arrays"]
+    require(name.endswith(".npz") and not set(name) & set('/\\:*?"<>|'), "array_names", repr(name))
     np.savez(folder / doc["arrays"], **arrays)
     target = folder / f"{stem}.json"
     target.write_text(json.dumps(doc, indent=1, allow_nan=False) + "\n", encoding="utf-8")

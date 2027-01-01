@@ -308,8 +308,8 @@ class Geometry:
     def _boundary(self):
         problem, arrays = self.problem, self.arrays
         facets = np.asarray(arrays["facets"], dtype=np.int64).reshape(-1, 2)
-        listed = facets[:, 0] * 4 + facets[:, 1]
-        if len(listed) != len(self.exterior_ids) or np.any(listed != self.exterior_ids):
+        exterior = np.stack([self.exterior_ids // 4, self.exterior_ids % 4], axis=1)
+        if not np.array_equal(facets, exterior):  # by columns: (e + 1, f - 4) has the same number 4 e + f
             fail("facets_mismatch", "facets is not the sorted exterior facet list")
         self.facets = facets
         self.facet_set = np.asarray(arrays["facet_set"], dtype=np.int64)
@@ -525,25 +525,9 @@ def check_formulation(formulation, problem):
     contract.validate_formulation(bound, formulation, problem)
 
 
-def check_query(problem, query):
-    """Refuse query content that the programs would otherwise ignore (beyond ``validate_problem``)."""
-    if query["form"] != "fixed_components":
-        return
-    restrained = {tuple(item) for item in query["restrained"]}
-    seen = set()
-    for f, c, _ in query["fixed"]:
-        if (f, c) in seen:
-            fail("query_fixed", f"duplicate fixed component {[f, c]}")
-        seen.add((f, c))
-        if (f, c) in restrained:
-            fail("query_restrained_load", f"fixed component {[f, c]} is restrained and has no load row")
-
-
 def validate(problem, arrays):
-    """The contract's problem validator, then the query rules of :func:`check_query`."""
+    """The contract's problem validator. It alone decides what is refused (amendment 7)."""
     contract.validate_problem(problem, arrays)
-    for query in problem["queries"]:
-        check_query(problem, query)
 
 
 def assemble(problem, arrays, formulation, query_id="q", geometry=None, validated=False):

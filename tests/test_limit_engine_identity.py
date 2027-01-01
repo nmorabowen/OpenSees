@@ -4,6 +4,9 @@ The engine and ``limit_reference.py`` have separate authors and one contract (``
 for "the same program" and its tolerance are in ``Ladruno_implementation/237f_limit_files.md`` 3.1. The engine's author does
 not read this file's imports; a difference is reported to them as a case, a formulation, a row and two values.
 
+Meshes 2 and finer are slow (``--runslow``; 57 to 81 s on a shared 24-thread PC). No CI job runs them: run them before merging a change of
+``SRC/analysis/limit``, ``limit_reference.py`` or contract 15.4.
+
 Any other problem, for instance a full-size footing:
 
     python tests/test_limit_engine_identity.py <stem>.problem.json [<formulation-id> ...]
@@ -24,6 +27,9 @@ from scipy.spatial.transform import Rotation
 import limit_problem_file as files
 import limit_reference as reference
 import test_limit_contract as contract
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir
+
+pytestmark = pytest.mark.zone_a
 
 TOLERANCE = 2.0 ** -40  # 237f_limit_files.md 3.1, set before the engine exported anything
 CASES = {name: case for name, case in contract.parse_cases().items() if case["status"] == "active" and case["boundaries"]}
@@ -210,14 +216,22 @@ def test_the_footing_arms_keep_their_digits_far_from_the_origin(name, formulatio
 
 # --- the engine ------------------------------------------------------------------------------------------------------
 
-@pytest.fixture(scope="session")
-def ops():
-    module = pytest.importorskip("opensees", reason="opensees.pyd not built")
-    assert hasattr(module, "limitAnalysis"), f"{module.__file__} has no limitAnalysis: another build is on the path"
+def this_checkouts_engine():
+    folder = engine_dir()
+    if folder is None:
+        return None
+    module = bind_worktree_engine(folder)
+    assert hasattr(module, "limitAnalysis"), f"{module.__file__} has no limitAnalysis"
     return module
 
 
-@pytest.mark.parametrize("name, mesh, formulation", RUNS, ids=lambda item: str(item))
+@pytest.fixture(scope="session")
+def ops():
+    return this_checkouts_engine() or pytest.skip(NOT_BUILT)
+
+
+@pytest.mark.parametrize("name, mesh, formulation", [pytest.param(*run, marks=pytest.mark.slow if run[1] >= 2 else ()) for run in RUNS],
+                         ids=lambda item: str(item))
 def test_the_engine_exports_the_references_program(ops, name, mesh, formulation, tmp_path):
     compare(ops, *contract.case_problem_cached(CASES[name], mesh), formulation, tmp_path, f"{name}, mesh {mesh}")
 
@@ -239,7 +253,9 @@ def compare(ops, doc, arrays, formulation, tmp_path, where):
 
 
 def main(argv):
-    import opensees as ops
+    ops = this_checkouts_engine()
+    if ops is None:
+        raise SystemExit(NOT_BUILT)
     doc, arrays = contract.load_document(argv[0])
     formulations = argv[1:] or [contract.LOWER_ID, contract.CONTROL_ID, contract.JUMP_ID]
     failed = False

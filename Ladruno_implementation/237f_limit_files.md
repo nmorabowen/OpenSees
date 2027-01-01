@@ -42,8 +42,11 @@ below. Where this page and that code disagree, the code is the bug. Fix both in 
   zeros. That number is the index the other fields use, so the order is numeric, not the alphabetical order in which HDF5 lists names.
 - **An unknown name is refused**, attribute or item, as the contract refuses an unknown key. This holds for attributes of datasets too. A link that
   leads nowhere is a missing item.
-- **No compression filter.** A writer stores datasets contiguous, or chunked without a filter. A reader may accept a filtered one, because the
-  values and the hash are the same.
+- **No text holds a zero byte.** A fixed-length string may end in zeros, which are padding. Both interpreters cut a text at its first zero, so
+  two ids could look the same.
+- **Every value is stored in the file.** A dataset is contiguous, compact or chunked, without a filter, not virtual and not external, and the
+  writer writes all of it, zeros included. A reader checks this after type and shape and before it reads, so a small file cannot make it take
+  more memory than its own size.
 
 ## 2. The problem, `<stem>.la.h5`
 
@@ -55,7 +58,7 @@ below. Where this page and that code disagree, the code is the bug. Fix both in 
 | `FORMAT_VERSION` | int32 | none: the version of this page, 1 |
 | `RECORD_VERSION` | int32 | `format_version`, 0 |
 | `NAME` | string | `name` |
-| `RECORD_ARRAYS` | string | `arrays`, the NPZ name of the record. It is part of the hash, so it is kept |
+| `RECORD_ARRAYS` | string | `arrays`, the NPZ name of the record. It is part of the hash, so it is kept. The converter refuses a name that leads to another folder |
 | `UNITS_LENGTH` | string | `units.length` |
 | `UNITS_FORCE` | string | `units.force` |
 | `LENGTH_SCALE` | float64 | `length_scale` |
@@ -142,7 +145,8 @@ are the seven of contract §15.2 under their record names. Negative zero hashes 
 
 ### 2.8 Refusals
 
-A reader refuses every problem that the contract's `validate_problem` refuses, with the same code. The codes of the file itself are:
+A reader refuses every problem that the contract's `validate_problem` refuses, with the same code. Two readers may differ within rounding of a
+tolerance, below about 1e-6 of it for `TOL_GEOM_VOLUME`. The codes of the file itself are:
 
 | Code | When |
 |---|---|
@@ -150,8 +154,9 @@ A reader refuses every problem that the contract's `validate_problem` refuses, w
 | `h5_version` | `FORMAT_VERSION` is not 1 |
 | `h5_missing` | a required attribute, group or dataset is absent |
 | `h5_unknown` | a name this page does not list |
-| `h5_dtype` | another type than the listed one |
+| `h5_dtype` | another type than the listed one, or a zero byte inside a text |
 | `h5_shape` | another shape, rows that do not match between arrays, or a dataset without rows |
+| `h5_storage` | a dataset with a filter, virtual, external, or not written completely |
 | `h5_index` | the children of an indexed group are not `0` to `n-1`, or a set index is out of range |
 | `hash_mismatch` | the rebuilt hash is not `PROBLEM_SHA256` |
 
