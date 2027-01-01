@@ -18,8 +18,8 @@ updated: 2027-01-01
 
 > [!warning] Not released for design (2027-01-01)
 > "Shipped" below means that the code is there and tested as code. Against structural tests the material is good where cracking
-> governs, and **too strong where concrete crushes or is confined**: by 9 to 25 % in most cases, and by up to 72 % in panels that crush
-> beside open cracks. That is the unsafe side. Read §1.1 first.
+> governs, and **too strong where concrete crushes or is confined**: by 9 to 25 % in most cases (columns: small slices only), and by up to
+> 72 % in one-element panels that crush beside open cracks. That is the unsafe side. Read §1.1 first.
 
 > [!success] Build status (2026-06-19) — SHIPPED
 > `nDMaterial LadrunoConcrete3D` (classTag 33017) is **callable from Tcl and Python** on `ladruno`. The
@@ -46,7 +46,7 @@ a compression cap) + **dual scalar damage** (tension/compression). It is the mod
 
 | Need | Use |
 |---|---|
-| Solid continuum with varying triaxiality. Confined columns, joints and deep beams are what it was written for, but there it is too strong so far (§1.1) | **`LadrunoConcrete3D`** (this) |
+| Solid continuum with varying triaxiality. Confined columns, joints and deep beams are what it was written for. Small slices of columns come out too strong so far (§1.1); joints and deep beams have not been compared with tests | **`LadrunoConcrete3D`** (this) |
 | In-plane RC walls / shells, MCFT membrane shear | `LadrunoRCConcrete` (33015) — the shell sibling, with its own limits ([[LadrunoRCConcrete_guide]] §17.1) |
 | Robust general 3D concrete, calibrated-band confinement (`p/fc ≲ 0.2`), already good | `ASDConcrete3D` (upstream) |
 
@@ -77,12 +77,13 @@ it may come from the model of the beams. The full columns have not been run yet 
 
 **Known errors**
 
-- **A strut beside an open crack does not crush.** While the crack stays open or keeps opening, the strut carried 1.3 to 6 times `fc`
-  in one-element checks. The elastic stress across the open crack keeps the compressive damage from starting. If the crack is
-  released, the strut crushes at `fc`.
+- **A strut beside an open crack crushes too late or not at all.** While the crack stays open or keeps opening, the strut peaked at
+  1.3 to 6 times `fc` in one-element checks, and in the worst of them it had not crushed at a strain of 8e-3. The elastic stress
+  across the open crack delays or prevents the compressive damage. If the crack is released, the strut crushes at `fc`.
 - **Cracking does not weaken a compression strut** with the default `-tcTemper proj`. With `none`, the literal CDPM2, it
   weakens it far too much: PV20 loses nearly all its load.
-- **Confined columns are too strong.** The excess is there before the cover spalls. Its cause is not known.
+- **Slices of confined columns are too strong.** With the stiffness taken from a code formula, the excess is there before the cover
+  spalls. Its cause is not known.
 - **A lower `ft` makes confined concrete stronger,** because the friction of the surface follows `fc/ft`. Against the triaxial tests of
   Imran & Pantazopoulou (`fc` 47.4 MPa) at pressures of 2 to 9 MPa, the strength is 3 to 4 % high with `ft` = 0.10 `fc` and 9 to 15 %
   high with `ft` = 0.074 `fc`. So a cautious `ft` is not on the safe side here.
