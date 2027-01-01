@@ -1122,14 +1122,15 @@ int cmdDebug(LadrunoMPMPattern *h)
     //  ghostGamma, massCutoff, tol, absTol, maxNewton, gmresRestart, maxRestarts, linTol,
     //  useExactTangent, useBlockJacobi, useOpenMP, runTaylorTest] -- the packed order (v7);
     //  useExactTangent reads 0 = fd, 1 = tangent by default, 2 = `-jvp tangent` (WP-1478);
-    //  useBlockJacobi reads 0 = diag, 1 = block, 2 = twoLevel (WP-1483)
+    //  useBlockJacobi reads 0 = diag, 1 = block, 2 = twoLevel (WP-1483) --
+    // and after them the `-coarseAfter` in force, given or by the mode (#1625)
     const ladruno_mpm::MFConfig &c = h->matrixFreeConfig();
     std::vector<double> out = {
         h->matrixFreeSolver() ? 1.0 : 0.0, c.quasiStatic ? 1.0 : 0.0, c.newmarkGamma, c.newmarkBeta,
         c.newmarkExplicit ? 1.0 : 0.0, c.rayAlphaM, c.ghostGamma, c.massCutoff, c.tol, c.absTol,
         (double)c.maxNewton, (double)c.gmresRestart, (double)c.maxRestarts, c.linTol,
         c.useExactTangent ? (c.tangentPinned ? 2.0 : 1.0) : 0.0, c.twoLevel ? 2.0 : (c.useBlockJacobi ? 1.0 : 0.0), c.useOpenMP ? 1.0 : 0.0,
-        c.runTaylorTest ? 1.0 : 0.0};
+        c.runTaylorTest ? 1.0 : 0.0, (double)h->coarseAfterInForce()};
     return outDoubles(out);
   }
   if (what == "coarseCheck") {                                         // WP-1483 test hook

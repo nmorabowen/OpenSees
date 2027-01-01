@@ -194,8 +194,57 @@ def test_small_steps_after_sliding():
     assert all(two <= off for two, off in zip(per_newton["twoLevel"], per_newton["node blocks"])), per_newton
 
 
+def test_the_mode_decides_when_nothing_is_given():
+    """#1625: at once in `quasiStatic`, after 80 iterations in `implicit`, bit for bit the run with that number. A given
+    number holds in both modes, also when it is set again between two steps."""
+    after = lambda: ops.mpm("debug", "matrixFreeConfig")[18]
+    for model, dt, default, other in ((_slope, 50.0, 0, 80), (_slope3d, 0.5, 80, 0)):
+        got = {}
+        for name, opts in (("default", TWO), ("same", (*TWO, "-coarseAfter", default)), ("other", (*TWO, "-coarseAfter", other))):
+            model(*opts)
+            if model is _slope3d:
+                ops.mpm("gravity", 0.0, 0.0, -30.0)
+            assert after() == (other if name == "other" else default)
+            assert ops.mpm("analyze", 1, dt) == 0
+            got[name] = (_state(), _info())
+        assert got["default"] == got["same"] and got["default"][1] != got["other"][1], (model.__name__, got["default"][1], got["other"][1])
+    # still the 3D slope, dynamic, at 0: one build a step at least; at 80 again, short steps make none
+    c0 = _info()["mfCoarseBuilds"]
+    ops.mpm("solver", "matrixFree", "-coarseAfter", 80)
+    assert after() == 80
+    assert ops.mpm("analyze", 2, 0.005) == 0
+    c1 = _info()["mfCoarseBuilds"]
+    ops.mpm("solver", "matrixFree", "-coarseAfter", 0)
+    assert ops.mpm("analyze", 2, 0.005) == 0
+    assert c0 > 0 and c1 == c0 and _info()["mfCoarseBuilds"] >= c1 + 2
+
+
+@pytest.mark.parametrize("given", [None, 80, 7])
+def test_a_restored_run_keeps_what_was_given(tmp_path, given):
+    """#1625: a pack carries the number that was given, or that none was. A build from before the split by mode always
+    wrote a number, 80 for its default, so its pack is the one of `-coarseAfter 80` here and goes on with 80."""
+    _slope(*TWO, *(() if given is None else ("-coarseAfter", given)))
+    assert ops.mpm("analyze", 2, 50.0) == 0
+    ops.database("File", str(tmp_path / "after"))
+    assert ops.save(1) in (0, None)
+    assert ops.mpm("analyze", 1, 25.0) == 0
+    ref = (_state(), _info(), tuple(ops.mpm("debug", "matrixFreeConfig")))
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.database("File", str(tmp_path / "after"))
+    assert ops.restore(1) in (0, None)
+    assert ops.mpm("debug", "matrixFreeConfig")[18] == (0 if given is None else given)
+    assert ops.mpm("analyze", 1, 25.0) == 0
+    assert (_state(), _info(), tuple(ops.mpm("debug", "matrixFreeConfig"))) == ref
+    # not the number in force: `mpm reset` frees the mode, and then the default is the one of the new mode
+    ops.mpm("reset")
+    ops.mpm("mode", "implicit")
+    assert ops.mpm("debug", "matrixFreeConfig")[18] == (80 if given is None else given)
+    ops.wipe()
+
+
 def test_an_easy_step_never_builds_it():
-    """The default leaves a step alone until one solve has spent -coarseAfter iterations: bit for bit the same run."""
+    """In `implicit` the default leaves a step alone until one solve has spent 80 iterations: bit for bit the same run."""
     _footing3d()
     assert ops.mpm("analyze", 2, 0.02) == 0
     ref, c0 = _state(), _info()

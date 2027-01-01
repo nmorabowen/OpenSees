@@ -1986,6 +1986,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       cfgRun.ghostGamma = ghostGamma;
       cfgRun.massCutoff = modeAMassCutoff();
       cfgRun.tangentFull = tangentFull;         // WP-318
+      cfgRun.coarseAfter = coarseAfterInForce();
 
       if (cfgRun.twoLevel) {                              // WP-1483
         if (!mfCoarseSolver) mfCoarseSolver = ladruno_newMPMCoarseSolver();
