@@ -1004,22 +1004,43 @@ def check_sequence(root, rel, used_waivers=None):
 # --------------------------------------------------------------------------
 # argument-order
 # --------------------------------------------------------------------------
-_OPERAND = r"(?:\(\s*\*?\s*\w+\s*\)|[A-Za-z_]\w*(?:(?:\.|->)\w+|\[(?:[^][]|\[[^][]*\])*\])*)"
+_OPERAND = r"(?:\(\s*\*?\s*[A-Za-z_]\w*\s*\)|[A-Za-z_]\w*(?:(?:\.|->)\w+|\[(?:[^][]|\[[^][]*\])*\])*)"
 STEPPED = re.compile(rf"(?:\+\+|--)\s*(\*\s*\w+|{_OPERAND})|({_OPERAND})\s*(?:\+\+|--|[-+]=(?!=))")
 CALL_OPEN = re.compile(r"(?:([A-Za-z_]\w*)\s*(?:<[^;(){}]*>\s*)?|[\])]\s*)\(")
-NO_CALL = CONTROL | {"static_cast", "dynamic_cast", "const_cast", "reinterpret_cast", "decltype", "alignof", "typeid"}
-CAST = re.compile(r"\s*(?:const\s+)?[A-Za-z_][\w:]*\s*[*&]*\s*")
-COMMENT_OR_TEXT = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.S)
+NO_CALL = CONTROL | {"static_cast", "dynamic_cast", "const_cast", "reinterpret_cast", "decltype", "alignof", "typeid", "noexcept"}
+_BUILT_IN = r"(?:(?:unsigned|signed|long|short|int|char|double|float|bool|void)\b\s*)+"
+CAST = re.compile(rf"\s*(?:const\s+)?(?:{_BUILT_IN}[*&\s]*|(?:\w+::)*\w+_t\s*[*&\s]*|[A-Za-z_][\w:]*\s*[*&][*&\s]*)")   # not (fn)
+COMMENT_OR_TEXT = re.compile(r'''//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.[^'\n]*|[^'\\\n])[']''', re.S)
+LAMBDA = re.compile(r"(?<![\w)\]])\[[^][]*\]\s*(?:\([^()]*\)\s*)?(?:mutable\b\s*)?(?:->\s*[\w:&*\s]+)?\{")
+
+
+def _two_steps(text):
+    return text.count("++") + text.count("--") + text.count("+=") + text.count("-=") > 1
 
 
 def _stepped(text):
-    """The counters that `text` steps. Not `pos` of `a(0).pos++`: a(1).pos is another one."""
+    """The counters that `text` steps. Not those of what a call returns, `a(0).pos++`, `a(i)++`, `++v(0)`:
+    a(1).pos is another one."""
     names = []
     for s in STEPPED.finditer(text):
-        if not text[:s.start()].rstrip().endswith((".", "->")):
-            name = re.sub(r"\s+", "", s.group(1) or s.group(2))
-            names.append(re.sub(r"^\((\w+)\)$", r"\1", re.sub(r"^\(?(\*\w+)\)?$", r"(\1)", name)))
+        before = text[:s.start()].rstrip()
+        if before.endswith((".", "->")) or (s.group(1) and text[s.end():].lstrip().startswith("(")) or (
+                s.group(2) and s.group(2).startswith("(") and re.search(r"[\w)\]]$", before)):
+            continue
+        name = re.sub(r"\s+", "", s.group(1) or s.group(2))
+        names.append(re.sub(r"^\((\w+)\)$", r"\1", re.sub(r"^\(?(\*\w+)\)?$", r"(\1)", name)))
     return names
+
+
+def _without_lambdas(text):
+    """`text` without the bodies of its lambdas: they step nothing until they are called."""
+    while (m := LAMBDA.search(text)) is not None:
+        depth, k = 1, m.end()
+        while k < len(text) and depth:
+            depth += (text[k] == "{") - (text[k] == "}")
+            k += 1
+        text = text[:m.start()] + text[k:]
+    return text
 
 
 def _is_comma_operator(text, close):
@@ -1034,9 +1055,9 @@ def _is_comma_operator(text, close):
 
 
 def _steps_one_twice(text):
-    """Cheap prefilter: some piece between `;`, `{` and `}` steps one counter twice."""
-    for piece in re.split(r"[;{}]", COMMENT_OR_TEXT.sub(" ", text)):
-        if piece.count("++") + piece.count("--") + piece.count("+=") + piece.count("-=") > 1:
+    """Cheap prefilter: some piece between two `;` steps one counter twice."""
+    for piece in COMMENT_OR_TEXT.sub(" ", text).split(";"):
+        if _two_steps(piece):
             names = _stepped(piece)
             if len(names) > len(set(names)):
                 return True
@@ -1047,7 +1068,7 @@ def check_argument_order(root, rel):
     """One call whose arguments step the same counter more than once: f(v(pos++), v(pos++)), in a function body,
     an initializer list or at file scope. `for (i++, j++)` and the declarators of `int a = v(p++), b = v(p++);`
     are in order, and so are the values of a list in braces. Not found: macros, `pos = pos + 1`, `v(pos++) + v(pos++)`,
-    and one argument that steps what another one only reads."""
+    one argument that steps what another one only reads, and lambdas that are called at once."""
     findings = []
     for path, _raw, cl in _sources(root, stamped_only=False, needles=_steps_one_twice):
         text = "\n".join(cl)
@@ -1055,11 +1076,11 @@ def check_argument_order(root, rel):
             end = _balanced_end(text, m.end() - 1)
             if m.group(1) in NO_CALL or end < 0 or (text[m.start()] == ")" and _is_comma_operator(text, m.start())):
                 continue
+            if not _two_steps(text[m.end():end]):
+                continue
             seen = {}
             for k, arg in enumerate(_split_args(text[m.end():end])):
-                if arg.startswith("["):          # a lambda steps nothing until it is called
-                    continue
-                for name in _stepped(arg):
+                for name in _stepped(_without_lambdas(arg)):
                     seen.setdefault(name, set()).add(k)
             for name in sorted(n for n, ks in seen.items() if len(ks) > 1):
                 findings.append(

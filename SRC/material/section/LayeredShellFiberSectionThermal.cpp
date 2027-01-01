@@ -152,7 +152,8 @@ LayeredShellFiberSectionThermal::LayeredShellFiberSectionThermal( ) :
 SectionForceDeformation( 0, SEC_TAG_LayeredShellFiberSectionThermal ), 
 strainResultant(8), nLayers(0),countnGauss(0),AverageThermalMomentP(0), AverageThermalForceP(0),sT(2), ThermalElongation(0)
 {
-
+  sg = wg = 0;      // Ladruno WP-1571: recvSelf() asks for them
+  theFibers = 0;
 }
 
 //full constructor
@@ -194,8 +195,8 @@ strainResultant(8), countnGauss(0), AverageThermalMomentP(0), AverageThermalForc
 //destructor
 LayeredShellFiberSectionThermal::~LayeredShellFiberSectionThermal( ) 
 { 
-  if (sg != 0) delete sg;
-  if (wg != 0) delete wg;
+  if (sg != 0) delete [] sg;   // Ladruno WP-1571: arrays
+  if (wg != 0) delete [] wg;
   if (theFibers != 0)
   {
     for (int i = 0; i < nLayers; i++ )
@@ -837,6 +838,8 @@ LayeredShellFiberSectionThermal::recvSelf(int commitTag, Channel &theChannel, FE
     theFibers = new NDMaterial*[nLayers];
     for (i = 0; i < nLayers; ++i)   // Ladruno WP-1571
       theFibers[i] = nullptr;
+    delete [] ThermalElongation;    // one for each layer too
+    ThermalElongation = new double[nLayers]();
   }
 
   if (nLayers > 0)

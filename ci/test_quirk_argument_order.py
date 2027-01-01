@@ -29,6 +29,9 @@ def _run(tmp_path, statement):
     "set(v(pos += 1), v(pos += 1));",
     "m[i](pos++, pos++);",
     "(*m)(pos++, pos++);",
+    "(fn)(v(pos++), v(pos++));",                                             # no cast, a call
+    "(ns::fn)(v(pos++), v(pos++));",
+    "foo(v(pos++), Pair{1, 2}, v(pos++));",
 ])
 def test_flags_a_counter_stepped_in_several_arguments(tmp_path, statement):
     out = _run(tmp_path, statement)
@@ -79,11 +82,22 @@ def test_flags_counters_that_are_not_plain_names(tmp_path, name, statement):
     "if (more) (v(pos++), v(pos++));",
     "while (more(1)) (v(pos++), v(pos++));",
     "using T = decltype(pos++, pos++);",
+    "bool b = noexcept(pos++, pos++);",
+    "(unsigned int)(v(pos++), v(pos++));",
+    "(long long)(v(pos++), v(pos++));",
+    "(std::size_t)(v(pos++), v(pos++));",
+    "(const Real *)(v(pos++), v(pos++));",
     "set(a(0).pos++, a(1).pos++);",                                          # two objects
     "set(get(0)->pos++, get(1)->pos++);",
+    "set(++v(0), ++v(1));",                                                  # what v(0) returns is stepped
+    "set(++a(0).pos, ++a(1).pos);",
+    "set(++get(0)->pos, ++get(1)->pos);",
+    "set(a(0)++, b(0)++);",
+    "set(a(i)++, b(i)++);",
     "loop(n, [&](int i) { int a[3] = {0, 0, 0}, b[3] = {0, 0, 0}; for (int d = 0; d < 3; d++) a[d] = i;"
     " for (int d = 0; d < 3; d++) b[d] = i; });",
     "both([&]() { n++; }, [&]() { n++; });",
+    "run(std::move([&]{ n++; }), wrap([&](int i) mutable -> int { return n++; }));",
 ])
 def test_passes_what_is_in_order(tmp_path, statement):
     assert _run(tmp_path, statement) == []
@@ -93,6 +107,10 @@ def test_passes_what_is_in_order(tmp_path, statement):
     'foo("{", v(pos++), "}", v(pos++));',
     'foo("//", v(pos++), v(pos++));',
     'say("/*"); x = Pair(v(pos++), v(pos++)); /* end */',
+    "foo(v(pos++), ';', v(pos++));",
+    "foo('{', v(pos++), '}', v(pos++));",
+    """foo('"', v(pos++), '"', v(pos++));""",
+    r"foo('\'', v(pos++), '\\', v(pos++));",
 ])
 def test_text_in_quotes_hides_nothing(tmp_path, statement):
     assert len(_run(tmp_path, statement)) == 1
@@ -103,3 +121,4 @@ def test_a_file_is_not_judged_by_another_statement_in_it(tmp_path):
     text = ("int x = v(p++), y = v(p++);\nloop(n, [&](int i) { int a[3] = {0, 0}, b[2] = {0, 0}; for (int d = 0; d < 2; d++) a[d] = i;"
             " for (int d = 0; d < 2; d++) b[d] = i; });")
     assert _run(tmp_path, text) == []
+    assert _run(tmp_path, "int x = v(q++), y = v(q++); run(std::move([&]{ pos++; }), std::move([&]{ pos++; }));") == []

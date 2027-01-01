@@ -301,7 +301,7 @@ Element::getDamp(void)
 const Matrix &
 Element::getMass(void)
 {
-  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
+  if (index  == -1) {
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -594,7 +594,7 @@ Element::getResponseSensitivity(int responseID, int gradIndex,
 const Vector &
 Element::getResistingForceSensitivity(int gradIndex)
 {
-  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
+  if (index == -1) {
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -607,7 +607,7 @@ Element::getResistingForceSensitivity(int gradIndex)
 const Matrix &
 Element::getTangentStiffSensitivity(int gradIndex)
 {
-  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
+  if (index == -1) {
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -627,7 +627,7 @@ const Matrix &
 
 Element::getInitialStiffSensitivity(int gradIndex)
 {
-  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
+  if (index == -1) {
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -646,7 +646,7 @@ Element::getInitialStiffSensitivity(int gradIndex)
 const Matrix &
 Element::getCommittedStiffSensitivity(int gradIndex)
 {
-  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
+  if (index == -1) {
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -665,7 +665,7 @@ Element::getCommittedStiffSensitivity(int gradIndex)
 const Matrix &
 Element::getMassSensitivity(int gradIndex)
 {
-  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
+  if (index == -1) {
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -695,7 +695,7 @@ Element::addInertiaLoadSensitivityToUnbalance(const Vector &accel, bool tag)
 const Matrix &
 Element::getDampSensitivity(int gradIndex) 
 {
-  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
+  if (index  == -1) {
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -887,7 +887,7 @@ Element::displaySelf(Renderer &, int mode, float fact, const char **displayModes
 const Matrix &
 Element::getGeometricTangentStiff()
 {
-    if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
+    if (index == -1) {
 	this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
     }
     

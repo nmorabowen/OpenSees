@@ -229,11 +229,11 @@ def test_a_cracked_wall_comes_back_into_the_live_model(shell, tmp_path):
 
 # --- a live section gets a record that does not fit it -----------------------------
 
-def _layers(n):
+def _layers(n, kind='LayeredShell'):
     def section():
         ops.nDMaterial('ElasticIsotropic', 1, 3e4, 0.2)
         ops.nDMaterial('PlateFiber', 2, 1)
-        ops.section('LayeredShell', 1, n, *[x for k in range(n) for x in (2, 0.03 + 0.01 * k)])
+        ops.section(kind, 1, n, *[x for k in range(n) for x in (2, 0.03 + 0.01 * k)])
     return section
 
 
@@ -267,6 +267,9 @@ def _parallel_bars(n):
 SECTIONS = {        # the sections of the save, and those of the model it comes into
     '5 layers into 3': ((_layers(5),), (_layers(3),)),
     '3 layers into 5': ((_layers(3),), (_layers(5),)),
+    '5 thermal layers into 3': ((_layers(5, 'LayeredShellThermal'),), (_layers(3, 'LayeredShellThermal'),)),
+    '3 thermal layers into 9': ((_layers(3, 'LayeredShellThermal'),), (_layers(9, 'LayeredShellThermal'),)),
+    '9 thermal layers into 3': ((_layers(9, 'LayeredShellThermal'),), (_layers(3, 'LayeredShellThermal'),)),
     'modified section, moved record': ((_modified, _first_layered), (_modified, _first_plain)),
     'parallel bars, moved record': ((_parallel_bars(2), _first_layered), (_parallel_bars(2), _first_plain)),
     '4 parallel bars into 2': ((_parallel_bars(4),), (_parallel_bars(2),)),
@@ -384,7 +387,8 @@ def test_parameters_go_on_after_a_restore_in_place(shell, what, tmp_path):
 @pytest.mark.parametrize('damp, words, value', [
     (('SecStif', 0.002), ('damp', 'dampingFactor'), 0.01),               # as the frame elements have it
     (('SecStif', 0.002), ('dampingFactor', 'x'), 0.01),                  # all that was heard before WP-1571
-    (('Uniform', 0.05, 0.5, 50.0), ('dampingRatio',), 0.2)], ids=['SecStif', 'SecStif-and-a-word', 'Uniform'])
+    (('Uniform', 0.05, 0.5, 50.0), ('damping', 'dampingRatio'), 0.2),
+    (('Uniform', 0.05, 0.5, 50.0), ('dampingRatio',), 0.2)], ids=['SecStif', 'SecStif-and-a-word', 'Uniform-damping', 'Uniform'])
 @pytest.mark.parametrize('shell', SHELLS)
 def test_a_damping_parameter_goes_on_after_a_restore_in_place(shell, damp, words, value, tmp_path):
     def run(live, change=True):
@@ -408,6 +412,19 @@ def test_a_damping_parameter_goes_on_after_a_restore_in_place(shell, damp, words
     want = run(False)
     assert abs(run(True, change=False) - want).max() > 1e-3 * abs(want).max()
     assert abs(run(True) - want).max() < 1e-9 * abs(want).max()
+
+
+def _parameter_without_a_name(shell):
+    _strip(shell)
+    try:
+        ops.parameter(1, 'element', 1)
+    except ops.OpenSeesError:
+        pass
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_a_parameter_without_a_name_is_refused(shell):
+    _own_process(f'_parameter_without_a_name({shell!r})')         # it ended the process
 
 
 @pytest.mark.parametrize('live', [False, True], ids=['wipe', 'live'])
@@ -533,7 +550,7 @@ def test_a_damping_without_a_factor_into_one_that_has_it(shell, damp, tmp_path):
 @pytest.mark.parametrize('shell', [*SHELLS, 'ShellMITC4'])
 def test_rayleigh_with_the_committed_stiffness_after_it_was_off(shell, tmp_path):
     """`rayleigh 0 0 0 0` deletes the stiffness of the last commit, and the restored factor asks for it: the end
-    of the process in the next step, in any element."""
+    of the process in the next step. In every element that leaves its damping to Element; eight do not (#1667)."""
     paths = []
     for live in (False, True):
         folder = tmp_path / str(live)

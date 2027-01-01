@@ -1675,6 +1675,8 @@ ASDShellT3::getResponse(int responseID, Information& eleInfo)
 int ASDShellT3::setParameter(const char** argv, int argc, Parameter& param)
 {
     int res = -1;
+    if (argc < 1)   // Ladruno WP-1571: `parameter 1 element 1` ended the process
+        return res;
 
     // damping
     if (strstr(argv[0], "damp") != 0) {
@@ -1684,7 +1686,7 @@ int ASDShellT3::setParameter(const char** argv, int argc, Parameter& param)
 
         // Ladruno WP-1571: `damp dampingRatio`, as the frame elements have it, or the name alone. Only the name and
         // some other word behind it was heard
-        int skip = (argc > 1 && strcmp(argv[0], "damp") == 0) ? 1 : 0;
+        int skip = (argc > 1 && (strcmp(argv[0], "damp") == 0 || strcmp(argv[0], "damping") == 0)) ? 1 : 0;
         for (int i=0; i<3; i++) {
             int dmpRes =  m_damping[i]->setParameter(&argv[skip], argc - skip, param);
             if (dmpRes != -1)
