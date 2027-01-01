@@ -446,7 +446,9 @@ public:
 
         // 7*3 -> 7 3d vectors +
         auto lamv = [&v, &pos](Vector3Type& x) {
-            x = Vector3Type(v(pos++), v(pos++), v(pos++));
+            // Ladruno WP-1571 (#1572): not three pos++ in one call, the order of the arguments is not defined
+            x = Vector3Type(v(pos), v(pos + 1), v(pos + 2));
+            pos += 3;
         };
         lamv(m_C0);
         for (int i = 0; i < 3; i++)

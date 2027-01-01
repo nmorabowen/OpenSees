@@ -718,6 +718,16 @@ void ASDShellT3::setDomain(Domain* theDomain)
         // initialized
         m_initialized = true;
     }
+    // Ladruno WP-1571: the damping of a received element has no domain and no size yet
+    else if (m_damping_received) {
+        for (int i = 0; i < 3; i++) {
+            if (m_damping[i] && m_damping[i]->setDomain(theDomain, 8)) {
+                opserr << "ASDShellT3::setDomain -- Error initializing damping\n";
+                exit(-1);
+            }
+        }
+    }
+    m_damping_received = false;
 
     // call base class implementation
     DomainComponent::setDomain(theDomain);
@@ -1174,6 +1184,7 @@ int  ASDShellT3::sendSelf(int commitTag, Channel& theChannel)
             vectData(counter++) = (*m_load)(i);
     }
     m_transformation->saveInternalData(vectData, counter);
+    counter += NT;   // Ladruno WP-1571 (#1571): the call above takes the position by value
     if (m_pdelta) {
         vectData(counter++) = m_pdelta_frozen ? 1.0 : 0.0;
         for (int i = 0; i < 3; ++i)
@@ -1346,6 +1357,7 @@ int  ASDShellT3::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
             (*m_load)(i) = vectData(counter++);
     }
     m_transformation->restoreInternalData(vectData, counter);
+    counter += NT;   // Ladruno WP-1571 (#1571)
     if (m_pdelta) {
         m_pdelta_frozen = (vectData(counter++) != 0.0);
         for (int i = 0; i < 3; ++i)
@@ -1367,6 +1379,14 @@ int  ASDShellT3::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
             return res;
         }
     }
+
+    // Ladruno WP-1571: always new ones. Their filter values are not in the record, and in a live model
+    // those of the state that is left would stay
+    for (int i = 0; i < 3; i++) {
+        delete m_damping[i];
+        m_damping[i] = nullptr;
+    }
+    m_damping_received = dmpTag != 0;
 
     if (dmpTag) {
         for (int i = 0; i < 3; i++) {
@@ -1409,6 +1429,11 @@ int  ASDShellT3::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
             }
         }
     }
+
+    // Ladruno WP-1571 (#1581): a restore into a live model does not call setDomain() after this, and the
+    // new transformation has no nodes
+    if (this->getDomain() != nullptr)
+        this->setDomain(this->getDomain());
 
     // done
     return res;

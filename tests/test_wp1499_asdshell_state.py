@@ -298,9 +298,9 @@ def _save_wipe_restore(folder):
 
 
 @pytest.mark.parametrize('steps', STEPS)
-@pytest.mark.parametrize('shell', SHELLS)      # -corotational has a bug of its own there, #1572
+@pytest.mark.parametrize('shell', ALL)
 def test_restore_brings_back_the_saved_state(shell, steps, tmp_path):
-    top = _wall(SHELLS[shell])
+    top = _wall(ALL[shell])
     _push(top, steps)
     saved = _state()
     _save_wipe_restore(tmp_path)
@@ -308,11 +308,11 @@ def test_restore_brings_back_the_saved_state(shell, steps, tmp_path):
 
 
 @pytest.mark.parametrize('steps', STEPS)
-@pytest.mark.parametrize('shell', SHELLS)
+@pytest.mark.parametrize('shell', ALL)
 def test_path_after_a_restore(shell, steps, tmp_path):
     paths = []
     for restore in (False, True):
-        top = _wall(SHELLS[shell])
+        top = _wall(ALL[shell])
         a = _push(top, steps)
         if restore:
             _save_wipe_restore(tmp_path)

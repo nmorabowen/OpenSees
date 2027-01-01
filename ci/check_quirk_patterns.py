@@ -1002,6 +1002,39 @@ def check_sequence(root, rel, used_waivers=None):
 
 
 # --------------------------------------------------------------------------
+# argument-order
+# --------------------------------------------------------------------------
+STEPPED = re.compile(r"(?:\+\+|--)\s*([A-Za-z_]\w*)\b|\b([A-Za-z_]\w*)\s*(?:\+\+|--)")
+CALL_OPEN = re.compile(r"([A-Za-z_]\w*)\s*(?:<[^;(){}]*>\s*)?\(")
+
+
+def check_argument_order(root, rel):
+    """One call whose arguments step the same counter more than once: f(v(pos++), v(pos++)).
+    `for (i++, j++)` and the declarators of `int a = v(p++), b = v(p++);` are in order."""
+    findings = []
+    for path, _raw, cl in _sources(root, stamped_only=False, needles=("++", "--")):
+        for f in functions(cl):
+            for stmt, a, _b in statements(cl, f):
+                if stmt.count("++") + stmt.count("--") < 2:
+                    continue
+                for m in CALL_OPEN.finditer(stmt):
+                    end = _balanced_end(stmt, m.end() - 1)
+                    if m.group(1) in CONTROL or end < 0:
+                        continue
+                    seen = {}
+                    for k, arg in enumerate(_split_args(stmt[m.end():end])):
+                        for s in STEPPED.finditer(arg):
+                            seen.setdefault(s.group(1) or s.group(2), set()).add(k)
+                    for name in sorted(n for n, ks in seen.items() if len(ks) > 1):
+                        findings.append(
+                            f"argument-order {rel(path)}:{a + 1}: {f.name} steps `{name}` in several arguments of "
+                            f"{m.group(1)}(...) -- C++ does not define the order of the arguments, and GCC and MSVC "
+                            "went from right to left: the corotational shells read x, y, z as z, y, x after a "
+                            "restore (#1572). Step it in statements of their own")
+    return findings
+
+
+# --------------------------------------------------------------------------
 # L9
 # --------------------------------------------------------------------------
 DEAD_DECL = re.compile(
@@ -2166,6 +2199,9 @@ _RULE_LIST = [
     Rule("ground-index", None, check_ground_index, None, "all element files",
          "a ground-motion load that reads the node's R*a_g vector with the node index instead of the "
          "direction, or multiplies the mass by a vector it never fills (#1562)"),
+    Rule("argument-order", None, check_argument_order, None, "all SRC files",
+         "one call that steps the same counter in several arguments, `Vector3(v(pos++), v(pos++), v(pos++))`: "
+         "the order of the arguments is not defined, and a restore read x, y, z as z, y, x (#1572)"),
 ]
 RULES = {r.slug: r for r in _RULE_LIST}
 ALIASES = {r.alias: r.slug for r in _RULE_LIST if r.alias}
