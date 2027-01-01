@@ -763,7 +763,7 @@ LadrunoMPMPattern::seamAdmission(const LadrunoMPMAnalysisRefs &) const
              " the tie's weights follow the 232f rule";
     if (anyPlate() || !tractions.empty())
       return "a seam row ('" + r->name + "') with `mpm plate` or `mpm traction` is refused: the seam"
-             " runs on the single-phase step path only (232n)";
+             " runs on the single-phase step path only, and no test holds it with a traction (232n)";
   }
   return std::string();
 }
@@ -875,7 +875,7 @@ LadrunoMPMPattern::debugSeamCheck(double scale, std::vector<double> &out, std::s
   for (const auto &r : seamRows) anyTie = anyTie || r->kind == 0;
   if (!anyTie) { err = "seamCheck needs a tie row (`mpm seam <name> -nodes ...`)"; return -1; }
   if (anyTwoPhase() || anyPlate() || !tractions.empty()) {
-    err = "seamCheck runs on the single-phase step path only";
+    err = "seamCheck runs on the single-phase step path only, and without a traction";
     return -1;
   }
   if (elementsRestored && relinkElements(err) < 0) return -1;

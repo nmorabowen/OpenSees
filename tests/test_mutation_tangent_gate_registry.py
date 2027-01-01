@@ -7,7 +7,8 @@ so this file is what keeps the WP-265 registry from rotting between runs. It pin
   * the IDENT suite of CONTINUUM and SHELLMOD is the ordinary suite PLUS its
     tangent-vs-FD gate file, the gate file stays OUT of ZERO/SCALE, and the gate
     file holds real FD legs (not a stub that passes trivially);
-  * every gated family names must-kill tests for IDENT, and `score` FAILS when one
+  * every gated family names must-kill tests for IDENT (a family without a tangent, for
+    each of its own modes), and `score` FAILS when one
     of them survives or matches nothing, and warns about mutant-only tests (checked
     on synthetic result files);
   * the CPML suite still holds the K-vs-FD tests behind its must-kill patterns.
@@ -28,6 +29,10 @@ _GATE = os.path.normpath(os.path.join(_HERE, "..", "Ladruno_scripts", "mutation_
 
 # measured score -> floor (orchestrator, 2026-11-29; mutation_gate.py comment)
 MEASURED_FLOORS = {"CONTINUUM": 0.40, "SHELLMOD": 0.55, "CPML": 0.65, "MPM": 0.90}
+# WP-237f: LIMIT writes a matrix and has no tangent, so no IDENT mutant (CMake refuses the pair); these are all its modes
+# with their floors, just under the measured scores (mutation_gate.py comment)
+OWN_MODES = {"LIMIT": {"NOTRACTION": 0.05, "NOGRAVITY": 0.18, "RESULTANTFLIP": 0.06, "WEAKCONE": 0.40, "LAXSTORAGE": 0.002,
+                       "ZEROTEXT": 0.015, "SHAREDNODE": 0.006, "ONEVERTEX": 0.002, "IDLELOAD": 0.006}}
 GATE_FILES = {"CONTINUUM": ("test_continuum_tangent_gate.py", 14),   # min. passing legs
               "SHELLMOD": ("test_shellmod_tangent_gate.py", 1)}
 CPML_FD_TESTS = {"test_ladruno_cpml_waveguide_mms.py": "def test_group1_opensees_finite_difference_tangent",
@@ -43,14 +48,22 @@ def mg():
 
 
 def test_ident_floors_hold_the_measured_values(mg):
-    assert set(MEASURED_FLOORS) == set(mg.GATED_FAMILIES)
+    assert set(MEASURED_FLOORS) | set(OWN_MODES) == set(mg.GATED_FAMILIES)
+    assert not set(MEASURED_FLOORS) & set(OWN_MODES)
     for fam, floor in MEASURED_FLOORS.items():
         got = mg.FAMILIES[fam]["min_score"].get("IDENT", 0.0)
         assert got >= floor, f"{fam}: IDENT floor {got} is below the measured {floor} (ratchet)"
+    for fam, modes in OWN_MODES.items():
+        for mode, floor in modes.items():
+            got = mg.FAMILIES[fam]["min_score"].get(mode, 0.0)
+            assert got >= floor, f"{fam}: {mode} floor {got} is below {floor} (ratchet)"
 
 
 def test_every_gated_family_names_must_kill_tests(mg):
-    for fam in sorted(mg.GATED_FAMILIES):
+    for fam, modes in OWN_MODES.items():
+        named = mg.FAMILIES[fam]["must_kill"]
+        assert set(named) == set(modes) and all(named.values()), f"{fam}: a mode without a must-kill test"
+    for fam in sorted(MEASURED_FLOORS):
         pats = mg.FAMILIES[fam].get("must_kill", {}).get("IDENT", [])
         assert pats, f"{fam}: no IDENT must-kill tests; the floor alone can be met indirectly"
     for fam, (gate, _) in GATE_FILES.items():
@@ -96,6 +109,28 @@ def test_cpml_suite_keeps_its_fd_tangent_tests(mg):
         assert fname in paths
         with open(os.path.join(_HERE, fname), encoding="utf-8") as fh:
             assert marker in fh.read(), f"{fname}: '{marker}' is gone (CPML IDENT warrant)"
+
+
+@pytest.mark.parametrize("tests", [1, 0])
+def test_the_suite_runs_on_the_binary_that_was_probed(mg, tmp_path, monkeypatch, tests):
+    """_engine.py takes dist/bin first, so the run names the folder of the probed binary. A run without tests is refused."""
+    probed, seen = tmp_path / "mutant" / "opensees.pyd", {}
+
+    def pytest_run(cmd, cwd, env):
+        seen.update(env)
+        out = next(a for a in cmd if a.startswith("--junit-xml=")).split("=", 1)[1]
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write("<testsuite>" + '<testcase classname="a" name="b"/>' * tests + "</testsuite>")
+
+    monkeypatch.setattr(mg, "probe_binary", lambda *a: {"mutation": "LIMIT=WEAKCONE", "file": str(probed)})
+    monkeypatch.setattr(mg.subprocess, "run", pytest_run)
+    monkeypatch.setattr(sys, "argv", ["gate", "run", "--family", "LIMIT", "--expect", "LIMIT=WEAKCONE", "--out", str(tmp_path / "o.json")])
+    if tests:
+        assert mg.main() == 0
+    else:
+        with pytest.raises(SystemExit, match="found no test"):
+            mg.main()
+    assert seen["LADRUNO_DIST_BIN"] == str(probed.parent)
 
 
 def _score(tmp_path, base_results, mut_results):
