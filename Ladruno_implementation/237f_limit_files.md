@@ -41,12 +41,15 @@ below. Where this page and that code disagree, the code is the bug. Fix both in 
 - **Indexed groups** (`REGIONS`, `BOUNDARY_SETS`, `FOOTINGS`, `QUERIES`) have children named `0`, `1`, …, `n-1`, in decimal without leading
   zeros. That number is the index the other fields use, so the order is numeric, not the alphabetical order in which HDF5 lists names.
 - **An unknown name is refused**, attribute or item, as the contract refuses an unknown key. This holds for attributes of datasets too. A link that
-  leads nowhere is a missing item.
+  leads nowhere, or to itself, is a missing item.
 - **No text holds a zero byte.** A fixed-length string may end in zeros, which are padding. Both interpreters cut a text at its first zero, so
   two ids could look the same.
-- **Every value is stored in the file.** A dataset is contiguous, compact or chunked, without a filter, not virtual and not external, and the
-  writer writes all of it, zeros included. A reader checks this after type and shape and before it reads, so a small file cannot make it take
-  more memory than its own size.
+- **Every value is stored.** A dataset is contiguous (what `create_dataset(name, data=values)` writes) or compact, without external files, and
+  HDF5 stores exactly as many bytes for it as its shape needs. That excludes chunks, filters, virtual datasets and a dataset that was never
+  written. A reader checks this after type and shape and before it reads, so the memory for a dataset is never more than the bytes stored for it.
+  The writer writes all of it, zeros included: HDF5 reserves a contiguous dataset at the first write, so a reader cannot see rows that were left
+  out. Only the hash shows them.
+- **Links are followed**, soft, hard and into other HDF5 files. A dataset that several links lead to is read once for each of them.
 
 ## 2. The problem, `<stem>.la.h5`
 
@@ -156,7 +159,7 @@ tolerance, below about 1e-6 of it for `TOL_GEOM_VOLUME`. The codes of the file i
 | `h5_unknown` | a name this page does not list |
 | `h5_dtype` | another type than the listed one, or a zero byte inside a text |
 | `h5_shape` | another shape, rows that do not match between arrays, or a dataset without rows |
-| `h5_storage` | a dataset with a filter, virtual, external, or not written completely |
+| `h5_storage` | a dataset that is not contiguous or compact, has external files, or stores another number of bytes than its shape needs |
 | `h5_index` | the children of an indexed group are not `0` to `n-1`, or a set index is out of range |
 | `hash_mismatch` | the rebuilt hash is not `PROBLEM_SHA256` |
 

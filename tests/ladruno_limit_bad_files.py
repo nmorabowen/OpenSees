@@ -561,17 +561,17 @@ def fork_encoding(root):
                 node.attrs[name] = np.array([value])
 
 
-def chunked(root):
-    for name in ("/MESH/NODES", "/MESH/TETS", "/LOADS/T0"):
-        array = root[name][()]
-        del root[name]
-        root.create_dataset(name, data=array, chunks=(4, *array.shape[1:]))
+def linked_nodes(root):
+    with h5py.File(f"{root.filename}.nodes.h5", "w") as other:
+        other["x"] = root["/MESH/NODES"][()]
+    del root["/MESH/NODES"]
+    root["/MESH/NODES"] = h5py.ExternalLink(f"{root.filename}.nodes.h5", "/x")
 
 
 GOOD = [
     *((f"good_{name}", name, lambda root: None, "the base of other files") for name in BASES),
     ("good_fork_encoding", "half", fork_encoding, "as Ladruno_Hdf5.h writes attributes"),
-    ("good_chunked", "plate", chunked, "chunks without a filter"),
+    ("good_external_link", "plate", linked_nodes, "NODES is a link into another HDF5 file beside this one"),
     ("good_utf8", "plate", both(attr("/", "NAME", "zapata n\u00b01 \u03c6=30\u00b0 \U0001d11e"), attr("/", "UNITS_LENGTH", "\u00b5m")),
      "variable-length UTF-8 with 2, 3 and 4 byte characters"),
     ("good_utf8_fixed", "plate", raw_text("/", "NAME", "Ca\u00f1ar".encode()), "UTF-8 bytes under the ASCII character set"),
@@ -652,19 +652,55 @@ def gzip_nodes(root):
     root.create_dataset("/MESH/NODES", data=nodes, compression="gzip")
 
 
-def unwritten(where, rows=None, write=0, kind=None):
-    """A chunked dataset in place of `where`, of which only the first `write` rows are ever stored."""
+def unwritten(where, rows=None, kind=None):
+    """A contiguous dataset in place of `where` that was created and never written. HDF5 stores nothing for it."""
     def edit(root):
         old = root[where]
         shape = (rows or old.shape[0], *old.shape[1:])
         stored_type = old.id.get_type() if kind is None else h5t.py_create(np.dtype(kind))
-        first = old[:write]
         del root[where]
-        layout = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
-        layout.set_chunk((4, *shape[1:]))
-        h5d.create(root.id, where.encode(), stored_type, h5s.create_simple(shape), dcpl=layout)
-        if write:
-            root[where][:write] = first
+        h5d.create(root.id, where.encode(), stored_type, h5s.create_simple(shape))
+    return edit
+
+
+def chunked(where):
+    """The right values in chunks, without a filter."""
+    def edit(root):
+        values = root[where][()]
+        del root[where]
+        root.create_dataset(where, data=values, chunks=(4, *values.shape[1:]))
+    return edit
+
+
+def short_chunk(rows):
+    """NODES as one chunk that holds 8 bytes. HDF5 calls it allocated and does not look at its size."""
+    def edit(root):
+        del root["/MESH/NODES"]
+        nodes = root.create_dataset("/MESH/NODES", shape=(rows, 3), dtype="<f8", chunks=(rows, 3))
+        nodes.id.write_direct_chunk((0, 0), b"12345678")
+    return edit
+
+
+def wrapped_nodes(root):
+    """3 * 8 * rows is 16 in 64 bits. HDF5 stores 16 bytes and calls the dataset complete."""
+    del root["/MESH/NODES"]
+    space = h5s.create_simple((2**64 // 3 + 1, 3))
+    nodes = h5d.create(root.id, b"/MESH/NODES", h5t.IEEE_F64LE, space)
+    space.select_hyperslab((0, 0), (1, 1))
+    nodes.write(h5s.create_simple((1,)), space, np.zeros(1))
+
+
+def tagged():
+    kind = h5t.create(h5t.OPAQUE, 4)
+    kind.set_tag(b"colour")
+    return kind
+
+
+def strange_attribute(where, name, kind):
+    """An attribute of a type that h5py cannot convert, without a value."""
+    def edit(root):
+        del root[where].attrs[name]
+        h5a.create(root[where].id, name.encode(), kind, h5s.create(h5s.SCALAR))
     return edit
 
 
@@ -720,11 +756,11 @@ def load_nowhere(root):
     root["/REGIONS/1"].attrs["B1"] = np.array([0.0, -1.0, 0.0])
 
 
-def dangling(where):
+def dangling(where, target="/nowhere"):
     def edit(root):
         if where in root:
             del root[where]
-        root[where] = h5py.SoftLink("/nowhere")
+        root[where] = h5py.SoftLink(target)
     return edit
 
 
@@ -774,13 +810,25 @@ ODD = [  # accepted or not understood by the first version of limit_problem_file
     ("odd_dangling_dataset", "h5_missing", "plate", dangling("/MESH/NODES"), "a soft link to nothing"),
     ("odd_dangling_group", "h5_missing", "plate", dangling("/REGIONS"), ""),
     ("odd_dangling_optional", "h5_missing", "plate", dangling("/FOOTINGS"), ""),
+    ("odd_self_link", "h5_missing", "plate", dangling("/MESH/NODES", "/MESH/NODES"), "a soft link to itself"),
+    ("odd_self_link_group", "h5_missing", "plate", dangling("/REGIONS", "/REGIONS"), ""),
+    ("odd_self_link_optional", "h5_missing", "slip", dangling("/QUERIES/0/RESTRAINED", "/QUERIES/0/RESTRAINED"), ""),
+    ("odd_time_text", "h5_dtype", "plate", strange_attribute("/", "NAME", h5t.UNIX_D32LE), "the type before the value"),
+    ("odd_time_number", "h5_dtype", "plate", strange_attribute("/", "LENGTH_SCALE", h5t.UNIX_D32LE), ""),
+    ("odd_opaque_text", "h5_dtype", "plate", strange_attribute("/", "NAME", tagged()), ""),
+    ("odd_opaque_number", "h5_dtype", "plate", strange_attribute("/REGIONS/0", "K", tagged()), ""),
     # Amendment 7 and page 1, after the review by another model family: what a small file may make a reader do.
     ("odd_gzip", "h5_storage", "plate", gzip_nodes, "a filter: the values can be far larger than the file"),
+    ("odd_chunked", "h5_storage", "plate", chunked("/MESH/NODES"), "sound values, but the size of a chunk cannot be trusted"),
+    ("odd_chunked_load", "h5_storage", "plate", chunked("/LOADS/T1"), ""),
+    ("odd_short_chunk", "h5_storage", "plate", short_chunk(27), "the right shape with 8 of its 648 bytes"),
+    ("odd_short_chunk_crash", "h5_storage", "plate", short_chunk(43_000), "reading it ended the process"),
+    ("odd_short_chunk_memory", "h5_storage", "plate", short_chunk(100_000_000), "2.4 GB in 32 KB"),
+    ("odd_wraps_around", "h5_storage", "plate", wrapped_nodes, "the product of the shape has to be exact"),
     ("odd_never_written", "h5_storage", "plate", unwritten("/MESH/NODES", 120_000_000), "3 GB stated in 30 KB"),
     ("odd_never_written_lone", "h5_storage", "plate", unwritten("/MESH/ELEMENT_REGION", 2**50),
      "the storage of a dataset before its rows are compared with those of another"),
     ("odd_never_written_load", "h5_storage", "plate", unwritten("/LOADS/T0"), "the right shape, never written: a reader would see zeros"),
-    ("odd_half_written", "h5_storage", "plate", unwritten("/MESH/NODES", 40, write=4), "one chunk of ten"),
     ("odd_never_written_list", "h5_storage", "ground", unwritten("/DOMAIN/TRUNCATION_SETS", 300_000_000), "nothing else bounds this list"),
     ("odd_never_written_restrained", "h5_storage", "slip", unwritten("/QUERIES/0/RESTRAINED", 120_000_000), ""),
     ("odd_virtual", "h5_storage", "plate", virtual_nodes, "a virtual dataset reports its storage as allocated"),
