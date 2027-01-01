@@ -1072,6 +1072,7 @@ OpenSeesCommands::wipe()
     OPS_clearAllNDMaterial();
 
     // wipe sections
+    OPS_clearAllSectionTest();   // Ladruno WP-1764: what SectionTest holds
     OPS_clearAllSectionForceDeformation();
     OPS_clearAllSectionRepres();
 

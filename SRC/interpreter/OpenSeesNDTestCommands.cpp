@@ -457,3 +457,467 @@ OPS_NDTest()
     return 0;
 
 }
+
+// ============================================================================
+// Ladruno WP-1764 (#1764): SectionTest, one section alone, without element, Domain or analysis.
+//
+//   new secTag                         -> handle of a copy of that section          (every other verb takes the handle)
+//   strain h e1 .. en <-held>          -> code of the section, 0 = accepted. -held: no time passes, as in the update after a revert
+//   strain h | force h                 -> n numbers
+//   tangent h | initial h              -> n x n numbers, row by row
+//   commit h | revert h | start h      -> code of the section (start = revertToStart)
+//   copy h                             -> handle of the section's own getCopy()
+//   save h <r>                         -> record number: a new record, or beside what record r holds
+//   record r                           -> every number of the record, in the order it was written
+//   restore r <h>                      -> handle: a new object from the broker, or the live section h
+//   parameter h word ..                -> parameter number, or the code of the section if nothing took it
+//   update p value                     -> code of Parameter::update
+//   shared h g                         -> 4 flags: does the answer in the caller's hand move when another one is asked?
+//   threads h                          -> 1 if the section lets itself be run by several threads
+//   threads h copies n e1 .. em        -> forces and tangents of `copies` copies on n threads, over m/order steps
+//   clock dt                           -> the time step that the laws see here (1 until it is changed)
+//
+// A wrong call is a message and an error of the interpreter. A section that says no is not: its code, below zero, is the answer.
+// `wipe` frees everything and makes all numbers invalid. ops_Dt and the active element of a model are put back after each verb.
+// ============================================================================
+#include <cstdlib>
+#include <map>
+#include <string>
+#include <tuple>
+#include <Channel.h>
+#include <FEM_ObjectBrokerAllClasses.h>
+#include <ID.h>
+#include <LadrunoThreads.h>
+#include <OPS_Globals.h>
+#include <Parameter.h>
+#include <SectionForceDeformation.h>
+#include <classTags.h>
+
+namespace {
+
+// A record in memory with the rule of `database File`: an entry is found by kind, shape, dbTag and commitTag, and a second one overwrites it.
+class SectionRecord : public Channel
+{
+public:
+    std::vector<double> all;                    // what was written, in order
+    int family;                                 // the `new` that the saved section comes from
+    int dbTag, classTag;                        // of the section saved first
+
+    SectionRecord() : family(0), dbTag(0), classTag(0), lastTag(0) {}
+
+    char *addToProgram() { return 0; }
+    int setUpConnection() { return 0; }
+    int setNextAddress(const ChannelAddress &) { return 0; }
+    ChannelAddress *getLastSendersAddress() { return 0; }
+    int isDatastore() { return 1; }
+    int getDbTag() { return ++lastTag; }
+    int sendObj(int c, MovableObject &o, ChannelAddress *) { return o.sendSelf(c, *this); }
+    int recvObj(int c, MovableObject &o, FEM_ObjectBroker &b, ChannelAddress *) { return o.recvSelf(c, *this, b); }
+    int sendMsg(int, int, const Message &, ChannelAddress *) { return -1; }
+    int recvMsg(int, int, Message &, ChannelAddress *) { return -1; }
+
+    int sendVector(int d, int c, const Vector &x, ChannelAddress *) { return put('v', x, x.Size(), d, c); }
+    int recvVector(int d, int c, Vector &x, ChannelAddress *) { return get('v', x, x.Size(), d, c); }
+    int sendID(int d, int c, const ID &x, ChannelAddress *) { return put('i', x, x.Size(), d, c); }
+    int recvID(int d, int c, ID &x, ChannelAddress *) { return get('i', x, x.Size(), d, c); }
+    int sendMatrix(int d, int c, const Matrix &x, ChannelAddress *)
+    {
+        Vector row(x.noRows() * x.noCols());
+        for (int i = 0; i < row.Size(); i++) row(i) = x(i / x.noCols(), i % x.noCols());
+        return put('m', row, x.noRows(), d, c);
+    }
+    int recvMatrix(int d, int c, Matrix &x, ChannelAddress *)
+    {
+        Vector row(x.noRows() * x.noCols());
+        if (get('m', row, x.noRows(), d, c) < 0) return -1;
+        for (int i = 0; i < row.Size(); i++) x(i / x.noCols(), i % x.noCols()) = row(i);
+        return 0;
+    }
+
+private:
+    typedef std::tuple<char, int, int, int, int> Key;       // kind, size, rows, dbTag, commitTag
+    std::map<Key, std::vector<double> > entries;
+    int lastTag;
+
+    template <class T> int put(char kind, const T &x, int rows, int d, int c)
+    {
+        std::vector<double> y(x.Size());
+        for (int i = 0; i < x.Size(); i++) y[i] = x(i);
+        all.insert(all.end(), y.begin(), y.end());
+        entries[Key(kind, x.Size(), rows, d, c)] = y;
+        return 0;
+    }
+    template <class T> int get(char kind, T &x, int rows, int d, int c)
+    {
+        auto it = entries.find(Key(kind, x.Size(), rows, d, c));
+        if (it == entries.end()) return -1;
+        for (int i = 0; i < x.Size(); i++) x(i) = it->second[i];     // an ID gets back the int that it gave
+        return 0;
+    }
+};
+
+struct HeldSection { SectionForceDeformation *section; int family; };
+
+std::vector<HeldSection> heldSections;
+std::vector<SectionRecord *> heldRecords;
+std::vector<Parameter *> heldParameters;
+double heldClock = 1.0;
+
+// The section is asked outside a model: a clock of its own (an IMPL-EX law extrapolates with ops_Dt), and no element to ask for a length.
+// After `wipe` ops_TheActiveElement still points to the last element of the model that is gone.
+struct SectionAlone
+{
+    double dt;
+    Element *element;
+    LadrunoStepScope step;
+    explicit SectionAlone(bool held = false)
+        : dt(ops_Dt), element(ops_TheActiveElement), step(held ? LADRUNO_STEP_HELD : LADRUNO_STEP_OPEN)
+    {
+        ops_Dt = held ? 0.0 : heldClock;
+        ops_TheActiveElement = 0;
+    }
+    ~SectionAlone() { ops_Dt = dt; ops_TheActiveElement = element; }
+};
+
+int sectionTestError(const char *verb, const char *what)
+{
+    opserr << "WARNING SectionTest " << verb << ": " << what << endln;
+    return -1;
+}
+
+int keepSection(SectionForceDeformation *s, int family)
+{
+    HeldSection h = {s, family > 0 ? family : (int)heldSections.size() + 1};
+    heldSections.push_back(h);
+    return (int)heldSections.size();
+}
+
+bool readInt(int &value)
+{
+    int one = 1;
+    return OPS_GetNumRemainingInputArgs() > 0 && OPS_GetIntInput(&one, &value) >= 0;
+}
+
+// a number that `new`, `copy`, `save`, `restore` or `parameter` gave out; 0 if it is not one
+template <class T> int readHandle(const std::vector<T> &from)
+{
+    int h = 0;
+    return readInt(h) && h >= 1 && h <= (int)from.size() ? h : 0;
+}
+
+bool readDoubles(std::vector<double> &x)
+{
+    int n = (int)x.size();
+    return n == 0 || OPS_GetDoubleInput(&n, &x[0]) >= 0;
+}
+
+int give(int value)
+{
+    int one = 1;
+    return OPS_SetIntOutput(&one, &value, true);
+}
+
+int give(std::vector<double> &x)
+{
+    int n = (int)x.size();
+    double none = 0.0;
+    return OPS_SetDoubleOutput(&n, n > 0 ? &x[0] : &none, false);
+}
+
+bool sameBits(const std::vector<double> &a, const std::vector<double> &b)
+{
+    return a.size() == b.size() && (a.empty() || memcmp(&a[0], &b[0], a.size() * sizeof(double)) == 0);
+}
+
+// an answer that is smaller than the order of its section comes back short or empty, and is not read beyond its end
+void append(std::vector<double> &out, const Vector &v, int n)
+{
+    for (int i = 0; i < n && i < v.Size(); i++) out.push_back(v(i));
+}
+
+void append(std::vector<double> &out, const Matrix &m, int n)
+{
+    for (int i = 0; i < n * n && m.noRows() >= n && m.noCols() >= n; i++) out.push_back(m(i / n, i % n));
+}
+
+// A refusal that a law declares at the commit goes to a counter of the process, which Domain::commit() reads. It is taken out again
+// here, so that it cannot fail the next commit of a model, and is given back as the code.
+int commitAlone(SectionForceDeformation *s)
+{
+    const int before = ladrunoThreadCommitRefusals();
+    const int code = s->commitState();
+    const int refused = ladrunoThreadCommitRefusals() - before;
+    ladrunoCommitRefusalCounter() -= refused;
+    return refused > 0 ? LADRUNO_MATERIAL_REFUSED : code;
+}
+
+int saveIn(SectionRecord &r, SectionForceDeformation *s)
+{
+    if (s->getDbTag() == 0) s->setDbTag(r.getDbTag());
+    return s->sendSelf(0, r);
+}
+
+struct ThreadJob
+{
+    std::vector<SectionForceDeformation *> copies;
+    std::vector<double> path, out;
+    int order, steps;
+};
+
+// one copy over the whole path, scaled by 1 to 1/2 so that no two copies do the same
+int runCopy(int c, void *ctx)
+{
+    ThreadJob &job = *(ThreadJob *)ctx;
+    SectionForceDeformation *s = job.copies[c];
+    const int n = job.order, block = n + n * n;
+    const double scale = 1.0 - 0.5 * c / job.copies.size();
+    Vector e(n);
+    Element *element = ops_TheActiveElement;                        // one for each thread
+    ops_TheActiveElement = 0;
+    LadrunoProbeCommitScope probe;                                  // the copies are thrown away: a refusal at their commit is nobody's
+    for (int k = 0; k < job.steps; k++) {
+        for (int i = 0; i < n; i++) e(i) = scale * job.path[n * k + i];
+        s->setTrialSectionDeformation(e);
+        double *o = &job.out[(size_t)block * (job.steps * c + k)];
+        const Vector &f = s->getStressResultant();
+        for (int i = 0; i < n; i++) o[i] = f(i);
+        const Matrix &D = s->getSectionTangent();
+        for (int i = 0; i < n * n; i++) o[n + i] = D(i / n, i % n);
+        s->commitState();
+    }
+    ops_TheActiveElement = element;
+    return 0;
+}
+
+int sectionNew()
+{
+    int tag = 0;
+    if (!readInt(tag)) return sectionTestError("new", "want the tag of a section");
+    SectionForceDeformation *s = OPS_getSectionForceDeformation(tag);
+    if (s == 0) return sectionTestError("new", "there is no section with this tag");
+    s = s->getCopy();
+    if (s == 0) return sectionTestError("new", "the section gives no copy of itself");
+    return give(keepSection(s, 0));
+}
+
+int sectionStrain(SectionForceDeformation *s)
+{
+    const int n = s->getOrder();
+    const int given = OPS_GetNumRemainingInputArgs();
+    std::vector<double> x;
+    if (given == 0) {
+        append(x, s->getSectionDeformation(), n);
+        return give(x);
+    }
+    x.resize(n);
+    if (given < n || given > n + 1 || !readDoubles(x)) return sectionTestError("strain", "want as many strains as the order of the section, and <-held>");
+    bool held = false;
+    if (given == n + 1) {
+        const char *word = OPS_GetString();
+        held = word != 0 && strcmp(word, "-held") == 0;
+        if (!held) return sectionTestError("strain", "the only word after the strains is -held");
+    }
+    Vector e(n);
+    for (int i = 0; i < n; i++) e(i) = x[i];
+    SectionAlone alone(held);
+    return give(s->setTrialSectionDeformation(e));
+}
+
+int sectionSave(const HeldSection &h)
+{
+    int r = 0;
+    if (OPS_GetNumRemainingInputArgs() > 0 && (r = readHandle(heldRecords)) == 0) return sectionTestError("save", "there is no such record");
+    SectionAlone alone;
+    if (r > 0) {
+        const int code = saveIn(*heldRecords[r - 1], h.section);
+        return give(code < 0 ? code : r);
+    }
+    SectionRecord *record = new SectionRecord;
+    heldRecords.push_back(record);
+    const int code = saveIn(*record, h.section);
+    record->family = h.family;
+    record->dbTag = h.section->getDbTag();
+    record->classTag = h.section->getClassTag();
+    return give(code < 0 ? code : (int)heldRecords.size());
+}
+
+int sectionRestore()
+{
+    static FEM_ObjectBrokerAllClasses broker;
+    const int r = readHandle(heldRecords);
+    if (r == 0) return sectionTestError("restore", "there is no such record");
+    SectionRecord &record = *heldRecords[r - 1];
+    int h = 0;
+    if (OPS_GetNumRemainingInputArgs() > 0) {
+        if ((h = readHandle(heldSections)) == 0) return sectionTestError("restore", "there is no section with this handle");
+        // another layout would write outside the arrays of some sections (#1750)
+        if (heldSections[h - 1].family != record.family) return sectionTestError("restore", "the live section does not come from the same `new` as the saved one");
+    }
+    SectionAlone alone;
+    if (h == 0) {
+        // their empty constructor never sets the array that recvSelf deletes: a crash. Take this out when they do
+        if (record.classTag == SEC_TAG_LayeredMembraneSection || record.classTag == SEC_TAG_ReinforcedConcreteLayeredMembraneSection) {
+            opserr << "WARNING SectionTest restore: this class of section cannot be read into a new object, only into a live one" << endln;
+            return give(-1);
+        }
+        SectionForceDeformation *s = broker.getNewSection(record.classTag);
+        if (s == 0) { opserr << "WARNING SectionTest restore: the broker does not know this class of section" << endln; return give(-1); }
+        h = keepSection(s, record.family);
+    }
+    SectionForceDeformation *s = heldSections[h - 1].section;
+    s->setDbTag(record.dbTag);
+    const int code = s->recvSelf(0, record, broker);
+    return give(code < 0 ? code : h);
+}
+
+int sectionParameter(SectionForceDeformation *s)
+{
+    std::vector<std::string> words;
+    while (OPS_GetNumRemainingInputArgs() > 0) {
+        char buffer[128];
+        const char *word = OPS_GetStringFromAll(buffer, 128);       // the number of a layer comes as an int
+        if (word == 0) return sectionTestError("parameter", "the words are names and numbers");
+        words.push_back(word);
+    }
+    if (words.empty()) return sectionTestError("parameter", "want the words of the parameter");
+    std::vector<const char *> argv;
+    for (size_t i = 0; i < words.size(); i++) argv.push_back(words[i].c_str());
+    SectionAlone alone;
+    Parameter *p = new Parameter((int)heldParameters.size() + 1, 0, 0, 0);
+    heldParameters.push_back(p);
+    const int code = s->setParameter(&argv[0], (int)argv.size(), *p);
+    return give(code < 0 ? code : (int)heldParameters.size());
+}
+
+// 1 own tangent, by the own initial one; 2 tangent, 3 force, 4 initial tangent, by another section
+int sectionShared(SectionForceDeformation *a, SectionForceDeformation *b)
+{
+    const int n = a->getOrder();
+    SectionAlone alone;
+    std::vector<double> flags;
+    for (int k = 0; k < 4; k++) {
+        std::vector<double> before, after;
+        if (k == 2) {
+            const Vector &mine = a->getStressResultant();
+            append(before, mine, n);
+            b->getStressResultant();
+            append(after, mine, n);
+        } else {
+            const Matrix &mine = k == 3 ? a->getInitialTangent() : a->getSectionTangent();
+            append(before, mine, n);
+            if (k == 1) b->getSectionTangent();
+            else (k == 0 ? a : b)->getInitialTangent();
+            append(after, mine, n);
+        }
+        flags.push_back(sameBits(before, after) ? 0.0 : 1.0);
+    }
+    return give(flags);
+}
+
+int sectionThreads(SectionForceDeformation *s)
+{
+    if (OPS_GetNumRemainingInputArgs() == 0) return give(s->ladrunoThreadSafeUpdate() && s->ladrunoThreadSafeForm() ? 1 : 0);
+    int copies = 0, n = 0;
+    if (!readInt(copies) || !readInt(n) || copies < 1 || copies > 4096 || n < 1 || n > 256) return sectionTestError("threads", "want how many copies, up to 4096, and how many threads, up to 256");
+    ThreadJob job;
+    job.order = s->getOrder();
+    const int given = OPS_GetNumRemainingInputArgs();
+    if (given == 0 || given % job.order != 0) return sectionTestError("threads", "want the strains of whole steps");
+    job.steps = given / job.order;
+    job.path.resize(given);
+    if (!readDoubles(job.path)) return sectionTestError("threads", "the strains are numbers");
+    if (n > 1 && !(s->ladrunoThreadSafeUpdate() && s->ladrunoThreadSafeForm())) return sectionTestError("threads", "this section asks for one thread");
+    for (int c = 0; c < copies; c++) {
+        SectionForceDeformation *one = s->getCopy();
+        if (one == 0) {
+            for (size_t i = 0; i < job.copies.size(); i++) delete job.copies[i];
+            return sectionTestError("threads", "the section gives no copy of itself");
+        }
+        job.copies.push_back(one);
+    }
+    job.out.resize((size_t)(job.order + job.order * job.order) * job.steps * copies);
+    {
+        SectionAlone alone;
+        ladruno_parallelFor(copies, n, 1, runCopy, &job, 0);        // marks the threads, or Matrix::Solve gives all of them one work array
+    }
+    for (int c = 0; c < copies; c++) delete job.copies[c];
+    return give(job.out);
+}
+
+// the verbs that take one section and nothing else
+int sectionAsk(const std::string &verb, const HeldSection &h)
+{
+    SectionForceDeformation *s = h.section;
+    const int n = s->getOrder();
+    std::vector<double> x;
+    SectionAlone alone(verb == "revert" || verb == "start");
+    if (verb == "force") append(x, s->getStressResultant(), n);
+    else if (verb == "tangent") append(x, s->getSectionTangent(), n);
+    else if (verb == "initial") append(x, s->getInitialTangent(), n);
+    else if (verb == "commit") return give(commitAlone(s));
+    else if (verb == "revert") return give(s->revertToLastCommit());
+    else if (verb == "start") return give(s->revertToStart());
+    else {                                                          // copy
+        SectionForceDeformation *c = s->getCopy();
+        return c == 0 ? sectionTestError("copy", "the section gives no copy of itself") : give(keepSection(c, h.family));
+    }
+    return give(x);
+}
+
+}   // namespace
+
+void OPS_clearAllSectionTest()
+{
+    for (size_t i = 0; i < heldParameters.size(); i++) delete heldParameters[i];
+    for (size_t i = 0; i < heldSections.size(); i++) delete heldSections[i].section;
+    for (size_t i = 0; i < heldRecords.size(); i++) delete heldRecords[i];
+    heldParameters.clear();
+    heldSections.clear();
+    heldRecords.clear();
+    heldClock = 1.0;
+}
+
+int OPS_SectionTest()
+{
+    const char *want = "want new|strain|force|tangent|initial|commit|revert|start|copy|save|record|restore|parameter|update|shared|threads|clock";
+    if (OPS_GetNumRemainingInputArgs() < 1) return sectionTestError("", want);
+    const char *word = OPS_GetString();
+    const std::string verb = word != 0 ? word : "";
+
+    if (verb == "new") return sectionNew();
+    if (verb == "restore") return sectionRestore();
+    if (verb == "clock") {
+        std::vector<double> dt(1);
+        if (!readDoubles(dt) || !(dt[0] >= 0.0)) return sectionTestError("clock", "want a time step that is not negative");
+        heldClock = dt[0];
+        return 0;
+    }
+    if (verb == "record") {
+        const int r = readHandle(heldRecords);
+        return r == 0 ? sectionTestError("record", "there is no such record") : give(heldRecords[r - 1]->all);
+    }
+    if (verb == "update") {
+        const int p = readHandle(heldParameters);
+        std::vector<double> value(1);
+        if (p == 0 || !readDoubles(value)) return sectionTestError("update", "want the number of a parameter and its value");
+        SectionAlone alone;
+        return give(heldParameters[p - 1]->update(value[0]));
+    }
+
+    const bool plain = verb == "force" || verb == "tangent" || verb == "initial" || verb == "commit" || verb == "revert" || verb == "start" || verb == "copy";
+    if (!plain && verb != "strain" && verb != "save" && verb != "parameter" && verb != "shared" && verb != "threads") return sectionTestError(verb.c_str(), want);
+    const int h = readHandle(heldSections);
+    if (h == 0) return sectionTestError(verb.c_str(), "there is no section with this handle");
+    const HeldSection held = heldSections[h - 1];
+    if (verb == "strain") return sectionStrain(held.section);
+    if (verb == "save") return sectionSave(held);
+    if (verb == "parameter") return sectionParameter(held.section);
+    if (verb == "threads") return sectionThreads(held.section);
+    if (verb == "shared") {
+        const int g = readHandle(heldSections);
+        if (g == 0 || heldSections[g - 1].section->getOrder() != held.section->getOrder()) return sectionTestError("shared", "want two sections of one order");
+        return sectionShared(held.section, heldSections[g - 1].section);
+    }
+    if (OPS_GetNumRemainingInputArgs() > 0) return sectionTestError(verb.c_str(), "takes the handle and nothing else");
+    return sectionAsk(verb, held);
+}
