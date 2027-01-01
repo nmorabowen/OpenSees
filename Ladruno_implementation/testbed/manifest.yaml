@@ -1628,7 +1628,7 @@ features:
       - tests/test_limit_problem_file.py
     tcl: WAIVED(the classic Tcl program runs inside tests/test_limit_engine_command.py)
     zone_b: []
-    core_files: [CMakeLists.txt, SRC/Ladruno_mutation.h, SRC/analysis/CMakeLists.txt, SRC/interpreter/OpenSeesCommands.h, SRC/interpreter/OpenSeesOutputCommands.cpp, SRC/tcl/commands.cpp, SRC/material/nD/NDMaterial.cpp]
+    core_files: [CMakeLists.txt, SRC/Ladruno_mutation.h, SRC/analysis/CMakeLists.txt, SRC/interpreter/OpenSeesCommands.cpp, SRC/interpreter/OpenSeesCommands.h, SRC/interpreter/OpenSeesOutputCommands.cpp, SRC/tcl/commands.cpp]
     dispatch: {tcl: true, functionMap: true}
     status: active
     notes: >
