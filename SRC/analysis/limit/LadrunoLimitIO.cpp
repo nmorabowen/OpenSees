@@ -38,6 +38,8 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#else
+#  include <sys/stat.h>
 #endif
 
 #ifdef _HDF5
@@ -67,11 +69,11 @@ bool replaceFile(const std::string &from, const std::string &to)
   return MoveFileExW(wide(from).c_str(), wide(to).c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 #else
+// True also for a file that cannot be read and for a link to nothing.
 bool exists(const std::string &path)
 {
-  FILE *f = std::fopen(path.c_str(), "rb");
-  if (f) std::fclose(f);
-  return f != NULL;
+  struct stat s;
+  return lstat(path.c_str(), &s) == 0;
 }
 
 bool replaceFile(const std::string &from, const std::string &to) { return std::rename(from.c_str(), to.c_str()) == 0; }
@@ -79,12 +81,12 @@ bool replaceFile(const std::string &from, const std::string &to) { return std::r
 
 }  // namespace
 
-void removeFile(const std::string &path)
+bool removeFile(const std::string &path)
 {
 #ifdef _WIN32
-  _wremove(wide(path).c_str());
+  return _wremove(wide(path).c_str()) == 0;
 #else
-  std::remove(path.c_str());
+  return std::remove(path.c_str()) == 0;
 #endif
 }
 
@@ -136,7 +138,7 @@ public:
   ~Handle() { if (id >= 0) close(id); }
   operator hid_t() const { return id; }
   // Closes now and says whether that worked: a write error can appear as late as here.
-  bool closeNow() { const hid_t i = id; id = -1; return close(i) >= 0; }
+  bool closeNow() { const hid_t i = id; id = -1; return i >= 0 && close(i) >= 0; }
 
 private:
   Handle(const Handle &);
@@ -250,7 +252,8 @@ std::string text(const Group &group, const char *name, bool optional = false)
     const H5T_str_t padding = H5Tget_strpad(type);
     value.assign(bytes.data(), bytes.size());
     if (padding == H5T_STR_NULLTERM) value = value.substr(0, value.find('\0'));
-    else value.erase(value.find_last_not_of(padding == H5T_STR_SPACEPAD ? ' ' : '\0') + 1);
+    if (padding == H5T_STR_SPACEPAD) value.erase(value.find_last_not_of(' ') + 1);
+    value.erase(value.find_last_not_of('\0') + 1);   // padding, and with blanks the zeros before them, as h5py reads it
   }
   require(ok && validUtf8(value), "h5_dtype", group.attribute(name));
   return value;
@@ -511,14 +514,14 @@ void writeText(hid_t root, const char *name, const std::string &value)
   H5Tset_cset(type, H5T_CSET_UTF8);
   Handle space(H5Screate(H5S_SCALAR), H5Sclose);
   Handle a(H5Acreate2(root, name, type, space, H5P_DEFAULT, H5P_DEFAULT), H5Aclose);
-  mustWork(a >= 0 && H5Awrite(a, type, value.c_str()) >= 0, name);
+  mustWork(a >= 0 && H5Awrite(a, type, value.c_str()) >= 0 && a.closeNow(), name);
 }
 
 void writeInteger(hid_t root, const char *name, hid_t type, i64 value)
 {
   Handle space(H5Screate(H5S_SCALAR), H5Sclose);
   Handle a(H5Acreate2(root, name, type, space, H5P_DEFAULT, H5P_DEFAULT), H5Aclose);
-  mustWork(a >= 0 && H5Awrite(a, H5T_NATIVE_INT64, &value) >= 0, name);
+  mustWork(a >= 0 && H5Awrite(a, H5T_NATIVE_INT64, &value) >= 0 && a.closeNow(), name);
 }
 
 template <class T> void writeDataset(hid_t root, const char *name, const std::vector<T> &values, hsize_t columns = 0)
@@ -530,6 +533,7 @@ template <class T> void writeDataset(hid_t root, const char *name, const std::ve
   Handle space(H5Screate_simple(columns > 0 ? 2 : 1, dims, NULL), H5Sclose);
   Handle data(H5Dcreate2(root, name, fileType(tag), space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT), H5Dclose);
   mustWork(data >= 0 && H5Dwrite(data, memoryType(tag), H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) >= 0, name);
+  mustWork(data.closeNow(), name);   // a small dataset reaches the disk only here, and H5Fclose would not tell
 }
 
 void writeContents(hid_t root, const ConicProgram &P)
@@ -573,16 +577,16 @@ void readProblem(const std::string &path, Problem &problem)
 void writeProgram(const std::string &path, const ConicProgram &program)
 {
   const Quiet quiet;
-  const std::string partial = path + ".partial";
+  std::string partial = path + ".partial";
+  for (int i = 2; exists(partial); i++) partial = path + ".partial" + std::to_string(i);   // another file keeps its name
+  Handle file(H5Fcreate(partial.c_str(), H5F_ACC_EXCL, H5P_DEFAULT, H5P_DEFAULT), H5Fclose);
+  if (file < 0) throw std::runtime_error("cannot create '" + partial + "'");
   try {
-    {
-      Handle file(H5Fcreate(partial.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT), H5Fclose);
-      if (file < 0) throw std::runtime_error("cannot create '" + partial + "'");
-      writeContents(file, program);
-      mustWork(file.closeNow(), "'" + partial + "'");
-    }
+    writeContents(file, program);
+    mustWork(file.closeNow(), "'" + partial + "'");
     if (!replaceFile(partial, path)) throw std::runtime_error("cannot name the finished file '" + path + "'");
   } catch (...) {
+    file.closeNow();   // Windows does not delete an open file
     removeFile(partial);
     throw;
   }

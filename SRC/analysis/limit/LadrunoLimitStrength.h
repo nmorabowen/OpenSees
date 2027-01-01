@@ -78,7 +78,7 @@ inline ConeForm coneForm(double k, double alpha)
 }
 
 // The jump cone of contract 12.2: n . c = tau rho, |c_t| <= rho, dissipation density kJ rho. It exists for
-// alpha < 1/sqrt(12); at and above that the only admissible jump is zero and the formulation does not apply.
+// alpha < 1/sqrt(12); above that the only admissible jump is zero, and from that value on the formulation does not apply.
 struct JumpForm {
   double tau;   // 3 alpha / root, root = sqrt(1 - 12 alpha^2)
   double kJ;    // k / root

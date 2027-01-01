@@ -7,7 +7,7 @@
 # The limit-analysis engine (Ladruno fork, WP-237f, ADR 237): the `limitAnalysis` command (one LadrunoCommandTable.h
 # row). The kernel, the strength registry, the problem and the assembler have no OpenSees type; LadrunoLimitIO.cpp is the
 # only file that knows HDF5, and OPS_LadrunoLimit.cpp the only one that knows the interpreter.
-# See Ladruno_implementation/237f_limit_guide.md.
+# See Ladruno_implementation/237_ladruno_limit_analysis_guide.md.
 target_sources(OPS_Analysis
     PRIVATE
     LadrunoLimitProblem.cpp         # Ladruno (WP-237f): the record of contract 15.2, its refusals and its hash

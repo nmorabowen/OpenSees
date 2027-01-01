@@ -37,8 +37,8 @@
 //
 // The engine keeps one problem. A `problem` command that fails after its arguments were read leaves none, so that an
 // export can never use the problem of an earlier command. `wipe` clears it too, through ladrunoLimitReset().
-// A failed export leaves no program under its name, an older one included. A file that is not an exported program is
-// never replaced or deleted.
+// An export that fails after its arguments were read leaves no program under its name, an older one included; if that
+// one cannot be deleted, the message says so. A file that is not an exported program is never replaced or deleted.
 
 #include "LadrunoLimitAssembler.h"
 #include "LadrunoLimitIO.h"
@@ -146,11 +146,14 @@ int cmdExport()
   std::vector<Option> options = {{"-query", ""}, {"-formulation", ""}, {"-file", ""}};
   if (!readOptions("export", options)) return -1;
   const std::string &path = options[2].value;
+  if (!ladruno_limit::hdf5Available()) return fail("export -- no_hdf5: this build has no HDF5 library (1.12 or later)");
   try {
     const ladruno_limit::Occupant occupant = ladruno_limit::occupantOf(path);
     if (occupant == ladruno_limit::Occupant::Other)
       return fail("export -- '" + path + "' exists and is not an exported program; it is left as it is");
-    if (occupant == ladruno_limit::Occupant::Program) ladruno_limit::removeFile(path);
+    if (occupant == ladruno_limit::Occupant::Program && !ladruno_limit::removeFile(path))
+      return fail("export -- the older program '" + path +
+                  "' cannot be deleted, and it is still there: another program may have it open");
     if (!g_loaded) return fail("export -- no problem is loaded: run `limitAnalysis problem -file <path>` first");
     const ladruno_limit::Problem &problem = g_loaded->problem;
     const ladruno_limit::Query &query = problem.query(options[0].value);

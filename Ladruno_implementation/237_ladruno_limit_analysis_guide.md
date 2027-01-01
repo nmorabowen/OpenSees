@@ -40,7 +40,8 @@ limitAnalysis export -query q -formulation lower.p1d-vertex.v0 -file footing.q.l
 | `limitAnalysis info` | a dictionary: `formulations`, `hdf5`, `loaded` and, with a problem loaded, `file`, `name`, `problem_sha256`, `queries`, and the numbers of `nodes`, `elements`, `interiorFacets`, `exteriorFacets`, `regions`, `boundarySets` and `footings` |
 | `limitAnalysis reset` | forgets the problem. `wipe` does it too |
 
-The options of a command go in any order, each of them once.
+The options of a command go in any order, each of them once. Python removes blanks at both ends of every text argument, so a query id or a
+file name that starts or ends with a blank can only be used from Tcl.
 
 There is no `material` and no `query` sub-command, because the problem file already holds the strengths and the queries, and its hash
 covers them. A second way to give them would let the program and the hash disagree.
@@ -53,8 +54,8 @@ covers them. A second way to give them would let the program and the hash disagr
 | `upper.p2c-vertex.v0` | Upper | quadratic velocity, continuous | the control. It locks on some meshes, and then its program has no solution |
 | `upper.p2d-jump-bernstein.v0` | Upper | quadratic velocity in each element, with jumps between elements | the production Upper |
 
-The jump Upper is refused with `formulation_not_applicable` when any region has `ALPHA` of 1/√12 ≈ 0.2887 or more, where no velocity jump is
-admissible. The other two accept every `ALPHA` below 1/√3.
+The jump Upper is refused with `formulation_not_applicable` when any region has `ALPHA` of 1/√12 ≈ 0.2887 or more: above that
+value no velocity jump is admissible. The other two accept every `ALPHA` below 1/√3.
 
 Strength criteria are `von_mises` (`K`) and `drucker_prager` (`K`, `ALPHA`), and they belong to the problem file, not to `nDMaterial`. `tresca` and
 `mohr_coulomb` are refused with `criterion_reserved`.
@@ -69,7 +70,8 @@ Strength criteria are `von_mises` (`K`) and `drucker_prager` (`K`, `ALPHA`), and
 The same script turns an exported program into the JSON and NPZ record: `limit_problem_file.py program <file>.program.h5`.
 
 The program is `minimise cᵀx` subject to `A x + s = b`, with `s` zero on the first `N_ZERO` rows and in the listed second-order cones on
-the rest. `A` is stored by columns. Multiply the optimum by `OBJECTIVE_SIGN` to get the load factor.
+the rest. `A` is stored by columns. Multiply the optimum by `OBJECTIVE_SIGN` to get the bound: on the load
+factor for `ray` and `fixed_components`, and on the power `dᵀR` of the footing resultants in the given direction `d` for `support`.
 
 ## Refusals
 
@@ -79,9 +81,12 @@ A refusal is an error: an exception in Python, and a caught `1` in Tcl. The reas
 WARNING limitAnalysis problem -- element_curved: element 14
 ```
 
-The codes of a problem are in contract §15 and in §2.8 of the files page. A problem with two faults gets the code of the first check that fails.
+The codes of the file are in §2.8 of the files page, and those of the problem in `validate_problem` of `tests/test_limit_contract.py`, the
+executable form of the contract. A problem with two faults gets the code of the first check that fails.
 
 - **A failed export leaves no program** under its name. An older program there is deleted, because it could pass for the one that was refused.
+  If it cannot be deleted, the message says that it is still there; on Windows this happens while another program has it open. A command with
+  a missing or misspelled option changes no file.
 - **Another kind of file is never replaced.** If `<path>` exists and is not an exported program, the export is refused and the file stays as it was.
 - **OpenSeesSP, OpenSeesMP and `openseesmp` refuse the command.** One problem is one sequential assembly.
 - **A build without HDF5** refuses `problem` and `export` with `no_hdf5`. HDF5 1.12 or later is needed.
@@ -108,5 +113,5 @@ Time and memory grow linearly with the mesh, and the matrix is held once. Measur
 ## Tests
 
 `tests/test_limit_engine.py` puts known fields through every row of the three programs, puts the stored results of `tests/data/limit` into the
-exported rows, and validates every P0 case. `tests/test_limit_engine_command.py` has a malformed file for every refusal code, and compares
+exported rows, and validates every P0 case. `tests/test_limit_engine_command.py` has a malformed file for every refusal code that a file can reach, and compares
 Python with Tcl. The mutation family is `LIMIT`.

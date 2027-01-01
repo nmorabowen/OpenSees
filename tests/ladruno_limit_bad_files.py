@@ -238,6 +238,16 @@ def scale_nodes(factor):
     return data("/MESH/NODES", lambda a: a * factor)
 
 
+def alias_facet(root):
+    """A row (e, f) becomes (e - 1, f + 4): another pair, the same number 4 e + f, and still in order."""
+    rows = root["/MESH/FACETS"][()].tolist()
+    for i, (e, f) in enumerate(rows):
+        other = rows[:i] + [[e - 1, f + 4]] + rows[i + 1:]
+        if e > 0 and other == sorted(other):
+            return data("/MESH/FACETS", lambda _: np.array(other, dtype="<i8"))(root)
+    raise ValueError("no row to replace")
+
+
 NAN, INF = float("nan"), float("inf")
 I4, I8, F8 = np.int32, "<i8", "<f8"
 ZERO6 = np.zeros((1, 6))
@@ -429,6 +439,28 @@ BAD = [
     ("query_support_reference_load_t1", "query_support_reference_load", "support", cells("/LOADS/T1", ((0, 0, 1), 1.0)), ""),
     ("query_support_reference_load_b1", "query_support_reference_load", "support",
      attr("/REGIONS/0", "B1", np.array([0.0, -1.0, 0.0])), ""),
+
+    # codes that another file has already, from another place in the file
+    ("h5_missing_format", "h5_missing", "plate", drop("/", "FORMAT"), "a file of another program"),
+    ("h5_missing_mesh", "h5_missing", "plate", drop("/MESH"), ""),
+    ("h5_unknown_loads_item", "h5_unknown", "plate", new("/LOADS/T2", [1.0]), ""),
+    ("h5_missing_conventions", "h5_missing", "plate", drop("/CONVENTIONS"), ""),
+    ("h5_unknown_conventions_attr", "h5_unknown", "plate", attr("/CONVENTIONS", "UNITS", "SI"), ""),
+    ("h5_missing_voigt", "h5_missing", "plate", drop("/CONVENTIONS", "VOIGT"), ""),
+    ("h5_index_sets_gap", "h5_index", "plate", rename("/BOUNDARY_SETS/2", "/BOUNDARY_SETS/6"), ""),
+    ("h5_unknown_set_attr", "h5_unknown", "plate", attr("/BOUNDARY_SETS/0", "NORMAL", np.zeros(3)), ""),
+    ("h5_missing_domain", "h5_missing", "plate", drop("/DOMAIN"), ""),
+    ("h5_unknown_domain_attr", "h5_unknown", "plate", attr("/DOMAIN", "GROUND", "z"), ""),
+    ("h5_missing_target", "h5_missing", "plate", drop("/DOMAIN", "TARGET"), ""),
+    ("h5_missing_ground_axis", "h5_missing", "ground", drop("/DOMAIN", "GROUND_AXIS"), "the other half of the ground plane"),
+    ("h5_dtype_number_length_label", "h5_dtype", "plate", attr("/", "UNITS_LENGTH", 1.0), ""),
+    ("h5_dtype_number_force_label", "h5_dtype", "plate", attr("/", "UNITS_FORCE", 1.0), ""),
+    ("h5_missing_form", "h5_missing", "plate", drop("/QUERIES/0", "FORM"), ""),
+    ("query_shape_fixed", "query_shape", "fixed", cells("/QUERIES/0/DIRECTION", ((0, 2), INF)), ""),
+    ("query_restrained_load_direction", "query_restrained_load", "fixed", cells("/QUERIES/0/DIRECTION", ((0, 5), 1.0)), ""),
+    ("query_shape_support", "query_shape", "support", cells("/QUERIES/0/DIRECTION", ((0, 2), NAN)), ""),
+    ("query_restrained_load_support", "query_restrained_load", "support", cells("/QUERIES/0/DIRECTION", ((0, 5), 1.0)), ""),
+    ("facets_mismatch_alias", "facets_mismatch", "plate", alias_facet, "the same 4 e + f as the right row, with f above 3"),
 ]
 
 KEEP_HASH = [  # the edit IS the hash, so it is not rebuilt
@@ -543,6 +575,8 @@ GOOD = [
      "variable-length UTF-8 with 2, 3 and 4 byte characters"),
     ("good_utf8_fixed", "plate", raw_text("/", "NAME", "Ca\u00f1ar".encode()), "UTF-8 bytes under the ASCII character set"),
     ("good_space_padded", "plate", raw_text("/", "NAME", b"soil    ", pad=h5t.STR_SPACEPAD), "reads as 'soil'"),
+    ("good_space_padded_zero", "plate", raw_text("/", "NAME", b"soil\0  ", pad=h5t.STR_SPACEPAD),
+     "blanks go first, then the zeros before them: 'soil'"),
     ("good_trailing_blanks", "plate", raw_text("/", "NAME", b"soil  ", pad=h5t.STR_NULLPAD), "blanks are kept: 'soil  '"),
     ("good_null_inside_terminated", "plate", raw_text("/", "NAME", b"ab\0cd"), "NULLTERM: reads as 'ab'"),
     ("good_null_inside_padded", "plate", raw_text("/", "NAME", b"ab\0cd", pad=h5t.STR_NULLPAD),
@@ -627,6 +661,28 @@ def dangling(where):
     return edit
 
 
+def low_precision_tets(root):
+    tets = root["/MESH/TETS"][()]
+    del root["/MESH/TETS"]
+    h5d.create(root["/MESH"].id, b"TETS", low_precision(h5t.STD_I64LE, 40), h5s.create_simple(tets.shape)).write(h5s.ALL, h5s.ALL, tets)
+
+
+def low_precision(kind, bits):
+    kind = kind.copy()
+    kind.set_precision(bits)
+    return kind
+
+
+def sequence(where, name, values):
+    """One variable-length sequence (H5T_VLEN) in place of a number or a 3-vector."""
+    def edit(root):
+        kind = h5py.vlen_dtype(np.dtype("<f8"))
+        value = np.empty((), dtype=kind)
+        value[()] = np.array(values, dtype="<f8")
+        root[where].attrs.create(name, value, shape=(), dtype=kind)
+    return edit
+
+
 DIVERGENT = [
     # file, code proposed for C++, what the Python reader does, base, edit, note
     ("odd_attribute_on_dataset", "h5_unknown", "accepted", "plate", attr("/MESH/NODES", "UNITS", "m"),
@@ -639,6 +695,13 @@ DIVERGENT = [
     ("odd_enum_dataset", "h5_dtype", "accepted", "plate", enum_regions, "likewise over int64"),
     ("odd_array_type", "h5_dtype", "accepted", "plate", attr("/REGIONS/0", "B0", np.zeros(3), np.dtype((F8, (3,)))),
      "a scalar of type H5T_ARRAY[3] instead of three values"),
+    ("odd_sequence_vector", "h5_dtype", "accepted", "plate", sequence("/REGIONS/0", "B0", [0.0, 0.0, 0.0]),
+     "a scalar of type H5T_VLEN with three values, which h5py hands back as an array"),
+    ("odd_sequence_number", "h5_dtype", "accepted", "plate", sequence("/", "LENGTH_SCALE", [1.0]), "likewise with one value"),
+    ("odd_precision_attribute", "h5_dtype", "accepted", "plate",
+     low_level_type("/", "FORMAT_VERSION", low_precision(h5t.STD_I32LE, 24), np.array(1, dtype="<i4")),
+     "a 4-byte integer of 24 bits: h5py looks at the size, H5Tequal at the precision too"),
+    ("odd_precision_dataset", "h5_dtype", "accepted", "plate", low_precision_tets, "an 8-byte integer of 40 bits"),
     ("odd_float_layout", "h5_dtype", "ValueError", "plate", odd_float, "an 8-byte float with another exponent bias"),
     ("odd_bad_utf8_variable", "h5_dtype", "UnicodeEncodeError", "plate",
      attr("/", "NAME", b"caf\xe9", h5py.string_dtype("utf-8")), "the same bytes as h5_dtype_bad_utf8_fixed, variable length"),

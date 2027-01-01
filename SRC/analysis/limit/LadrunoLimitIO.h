@@ -50,7 +50,7 @@ enum class Occupant { Nothing, Program, Other };
 Occupant occupantOf(const std::string &path);
 
 // Deletes a file; paths are UTF-8 on every system.
-void removeFile(const std::string &path);
+bool removeFile(const std::string &path);
 
 }  // namespace ladruno_limit
 

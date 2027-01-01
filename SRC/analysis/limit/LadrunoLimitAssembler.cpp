@@ -559,7 +559,7 @@ const Formulation &findFormulation(const std::string &id, const Problem &problem
     if (formulation.kind == FormulationKind::UpperJump)
       for (const Region &region : problem.regions)
         require(jumpApplies(region.alpha), "formulation_not_applicable",
-                "region '" + region.name + "' has alpha >= 1/sqrt(12), where no velocity jump is admissible");
+                "region '" + region.name + "' has alpha >= 1/sqrt(12), where the jump cone does not exist");
     return formulation;
   }
   throw Refusal("formulation_not_admitted", "'" + id + "'");

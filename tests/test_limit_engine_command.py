@@ -59,7 +59,7 @@ def test_an_unusual_file_is_read_with_its_hash(item, tmp_path):
 
 
 def test_every_code_of_the_problem_has_a_file():
-    """No code that validate_problem or read_problem can give is left untested."""
+    """No code that a .la.h5 file can reach in validate_problem or read_problem is left untested."""
     sources = [(contract.__file__, r"^def (?:_validate_query|validate_problem|_validate_problem_arrays)\(.*?(?=^def )"),
                (files.__file__, r"^# --- problem -.*?(?=^# --- program -)")]
     codes = set()
@@ -69,7 +69,8 @@ def test_every_code_of_the_problem_has_a_file():
             codes |= set(re.findall(r"(?:require|fail)\((?:[^\"]*?, )?\"([a-z_0-9]+)\"", part))
     assert len(codes) > 30
     assert codes - {item.code for item in bad_files.refused()} <= {
-        "format", "array_names", "array_dtype"}  # of the JSON and NPZ record only: a .la.h5 file cannot hold them
+        # of the JSON and NPZ record only: in a .la.h5 file these are h5_format, h5_missing, h5_dtype, h5_shape and h5_index
+        "format", "array_names", "array_dtype", "array_shape", "footings"}
 
 
 def test_a_file_that_cannot_be_opened(tmp_path):
@@ -174,6 +175,25 @@ def test_export_never_replaces_another_file(tmp_path):
         before = path.read_bytes()
         assert "is not an exported program" in refusal(*export_args(path))[0]
         assert path.read_bytes() == before
+
+
+def test_export_keeps_a_file_under_its_temporary_name(tmp_path):
+    load(tmp_path, *plate())
+    path, notes = tmp_path / "x.program.h5", tmp_path / "x.program.h5.partial"
+    notes.write_text("my notes")
+    ops.limitAnalysis(*export_args(path))
+    assert files.read_program(path)[0]["formulation"] == LOWER
+    assert notes.read_text() == "my notes" and sorted(tmp_path.glob("x.*")) == [path, notes]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows keeps an open file from being deleted")
+def test_an_older_program_that_cannot_be_deleted_is_named(tmp_path):
+    load(tmp_path, *plate())
+    path = tmp_path / "x.program.h5"
+    ops.limitAnalysis(*export_args(path))
+    with h5py.File(path, "r"):
+        for query in ("q", "no such query"):
+            assert "cannot be deleted, and it is still there" in refusal(*export_args(path, query))[0]
 
 
 def test_export_replaces_an_older_program(tmp_path):

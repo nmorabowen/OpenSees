@@ -215,7 +215,7 @@ struct Tetrahedron {
 
 // --- the cone map Q (contract 4.2) ----------------------------------------------------------------------------------
 
-// |Q sigma|^2 = 2 J2 and Q (1,1,1,0,0,0)^T = 0. Row i of Q has coneCount(i) entries.
+// |Q sigma|^2 = 2 J2 and Q (1,1,1,0,0,0)^T = 0. RowSink::add drops the zeros.
 const double SQRT2 = 1.4142135623730950488;
 const double SQRT3 = 1.7320508075688772935;
 const double SQRT6 = 2.4494897427831780982;
