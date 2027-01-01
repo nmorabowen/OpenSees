@@ -59,6 +59,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include <NodalLoad.h>
 #include <AnalysisModel.h>
 #include <LadrunoRestored.h>               // Ladruno #1540
+#include <LadrunoMassScalingEnergy.h>      // Ladruno #1648
 #include <PlainHandler.h>
 #include <RCM.h>
 #include <AMDNumberer.h>
@@ -1018,6 +1019,7 @@ OpenSeesCommands::wipeAnalysis()
     	theTransientAnalysis->clearAll();
     	delete theTransientAnalysis;
     }
+    Ladruno::MassScalingEnergyRegistry::instance().endMassScaling();   // Ladruno #1648: a transient integrator that lost its analysis to `analysis Static` is not deleted above
 
     theAlgorithm = 0;
     theHandler = 0;

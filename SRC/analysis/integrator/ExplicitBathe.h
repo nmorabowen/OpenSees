@@ -136,8 +136,7 @@
 #include <TransientIntegrator.h>
 #include <CriticalTimeStep.h>   // CTSLumping, CTSResult, computeCriticalTimeStep()
 #include <LadrunoProjectionConsumer.h>   // Ladruno (ADR-30 P5): projection seam
-#include <Vector.h>             // Ladruno (W1-E2): SMS injected-mass map value type
-#include <map>                  // Ladruno (W1-E2): per-node injected diagonal ΔM
+#include <LadrunoAddedNodeMass.h>   // Ladruno (W1-E2, #1648): the lumped mass scaling
 #include <vector>               // Ladruno (W1-E2): consistent-scaling blocks
 
 // Published Noh-Bathe stability advantage over central difference (~2x at the
@@ -147,7 +146,6 @@
 
 class DOF_Group;
 class FE_Element;
-class Domain;                       // Ladruno (W1-E2): SMS nodal-mass injection target
 class LadrunoConstraintProjector;   // Ladruno (ADR-30 P5)
 namespace Ladruno { struct ConsistentBlock; struct ConsistentPCGScratch; }   // Ladruno (W1-E2, WP-260b)
 
@@ -272,7 +270,7 @@ private:
 
     // Ladruno (W1-E2, was ExplicitBatheSMS): apply / undo the additive nodal mass and
     // (re-)build the selective mass scaling for the current mesh. No-ops when !useSMS.
-    void removeScaling(void);     // undo lumped nodal injection (re-baseline)
+    void removeScaling(void);     // take the lumped added mass off the nodes
     int  applyMassScalingSMS(void);   // build + apply for the current domainChanged
 
     // Time step
@@ -375,9 +373,7 @@ private:
     double pcgTol;            // consistent PCG tolerance
     int    pcgMaxIt;          // consistent PCG max iterations
     // lumped path state (additive nodal injection)
-    std::map<int, Vector> injected;  // per-node-tag injected diagonal ΔM (re-baseline)
-    bool   scaled;                   // injection currently applied to appliedDomain
-    Domain *appliedDomain;           // the Domain the injection sits on
+    Ladruno::AddedNodeMass addedMass;  // the mass that this integrator has on the nodes
     // consistent path state (matrix-free PCG)
     std::vector<Ladruno::ConsistentBlock> *blocks;  // per-element M_bar blocks
     Ladruno::ConsistentPCGScratch *pcgScratch;      // Ladruno (WP-260b / ADR-67 P1.1)
