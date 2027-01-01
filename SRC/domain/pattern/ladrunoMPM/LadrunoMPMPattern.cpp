@@ -1673,7 +1673,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
           renew = dt > eng.par.safety * pencilDt / (r > 1.1 ? std::sqrt(r) : 1.0);
         }
         if (renew) {
-          pencilAge = 0;
+          pencilAge = limitSteps = 0;
           std::string perr;
           pencilDt = pencilTimeStep(false, perr);
           if (!perr.empty()) {
@@ -1698,12 +1698,13 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         routeSWarned = true;
       }
       if (!routeSLimitOff && dt > eng.par.safety * dtd) {
-        std::string why;                                  // #1615: the limit fell since the last step
+        std::string why;                                  // #1615: the limit fell since the one of the last step was made
         const double r = stepPencil > 1.01 * dtd ? stiffnessRise(pencilKG, stepKG) : 1.0;
         if (r > 1.01) {
-          char b[200];
-          snprintf(b, sizeof(b), "; the last step had %.4g, and since then the soil got up to %.3g times stiffer, by a"
-                   " load, an update or a stage", eng.par.safety * stepPencil, r);
+          char b[256];
+          snprintf(b, sizeof(b), "; the last step had the limit %.4g, made %d step%s ago, and since then the soil got up to"
+                   " %.3g times stiffer, by a load, an update or a stage", eng.par.safety * stepPencil, stepAge,
+                   stepAge == 1 ? "" : "s", r);
           why = b;
         }
         opserr << "ERROR mpm analyze -- dt = " << dt << " exceeds s * dt_pencil = " << eng.par.safety
@@ -1817,7 +1818,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
       break;
     }
     stepped = true;
-    if (routeS) { stepPencil = pencilDt; stepKG = pencilKG; } // #1615
+    if (routeS) { stepPencil = pencilDt; stepKG = pencilKG; stepAge = ++limitSteps; } // #1615
     noStepSinceRestore = false;                               // #1578
     // ---- 8. Domain::commit: committed time, commit tag, recorders ----------
     { OPS_PROFILE_SCOPE("commit");
