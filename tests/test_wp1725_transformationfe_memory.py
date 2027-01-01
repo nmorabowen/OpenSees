@@ -10,6 +10,9 @@ Two models that lose 27 and 55 MB or more between the two readings without the r
 Each model runs in a child process, so that memory freed by an earlier test cannot hide the growth. The
 number read is the memory that belongs to the process alone (Windows: private bytes; Linux: anonymous pages
 in memory and in swap). It does not fall when the system moves pages out, as the resident memory does.
+
+`constraints Auto` makes no such matrix, so it is the handler to take in an older build. With a moving
+`mpm gridvel` it gives the same bits as Transformation, and the message that refuses Plain names it.
 """
 import json
 import os
@@ -79,8 +82,8 @@ def mpm_block():
     return (lambda: ops.mpm("analyze", 1, 2.0**-9)), 20, 60, lambda: ops.mpm("particleData", "x")[-1] - 0.4375
 
 
-def analysis(iterations):
-    ops.constraints("Transformation")
+def analysis(iterations, handler="Transformation"):
+    ops.constraints(handler)
     ops.numberer("RCM")
     ops.system("UmfPack")
     ops.test("NormUnbalance", 1e-6, iterations)
@@ -121,6 +124,38 @@ def test_memory_stays_with_a_domain_change_at_every_step(model):
     assert result["settlement"] < 0.0
     first, last = result["read"]
     assert last - first < LIMIT, f"the memory grew by {last - first:.1f} MB (from {first:.1f} to {last:.1f})"
+
+
+def moving_base(handler):
+    """A block of 64 particles on a base that moves by `mpm gridvel`, 15 steps: every number of the answer."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    ops.nDMaterial("ElasticIsotropic", 1, 2e6, 0.3)
+    ops.mpm("grid", 1, "-origin", 0., 0., 0., "-h", 0.25, "-cells", 4, 3, 4, "-basis", "gimp")
+    ops.mpm("mode", "implicit")
+    ops.mpm("body", 1, "box", 0., 0., 0., 0.5, 0.5, 0.5, "-ppc", 2, "-mat", 1, "-rho", 1700.)
+    ops.mpm("gridvel", "base", "box", -9., -9., -9., 9., 9., 0.01, "v", 0.2, -0.1, 0.)
+    ops.mpm("gravity", 0., 0., -9.81)
+    analysis(40, handler)
+    try:
+        assert ops.mpm("analyze", 15, 2.0**-9) == 0
+        answer = [ops.mpm("particleData", field) for field in ("x", "v", "a", "F", "sig")]
+        return answer + [ops.mpm("condForce", "base")] + [ops.nodeVel(tag) for tag in ops.getNodeTags()]
+    finally:
+        ops.wipe()
+
+
+def test_auto_gives_the_bits_of_transformation_with_a_moving_gridvel(capfd):
+    if not hasattr(ops, "mpm"):
+        pytest.skip("this opensees build has no `mpm` command")
+    answer = moving_base("Transformation")
+    assert max(abs(v) for v in answer[4]) > 0.0 and max(answer[1]) > 0.1          # it has stresses, and it moves
+    assert moving_base("Auto") == answer
+    capfd.readouterr()
+    with pytest.raises(Exception):
+        moving_base("Plain")
+    said = capfd.readouterr()
+    assert "needs `constraints Transformation`, `Auto`, `Penalty` or `Lagrange`" in said.out + said.err
 
 
 if __name__ == "__main__":
