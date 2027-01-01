@@ -2,7 +2,7 @@
 wp: WP-1674
 title: "DDM leaves element loads to the element, and an element that does nothing gave a silent 0"
 date: 2026-12-31
-pr: "TBD"
+pr: "#1688"
 ---
 ### `sensNodeDisp` is 0 for a parameter of an element load
 
