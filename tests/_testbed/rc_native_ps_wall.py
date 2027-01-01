@@ -1,6 +1,6 @@
 """WP-1776: one wall that cracks, yields and passes its largest load, for the tangents of `-nativePlaneStress`.
 
-    python rc_native_ps_wall.py <dir with opensees> <view> <tangent> [implex] [n=8] [end=40.0] [step=0.25]
+    python rc_native_ps_wall.py <dir with opensees> <view> <tangent> [implex] [n=8] [end=40.0] [step=0.25] [tol=1.0] [maxit=30]
 
 view: search | plane | platefiber (LayeredShell on the material itself) | platefiber_plane (the same, with the option)
 tangent: default | dual
@@ -22,15 +22,15 @@ L, H, T = 2000.0, 4000.0, 200.0
 
 
 def concrete():
-    ce = [0.4 * FC / E, 1.1e-3, EC0, 8.0e-3, 2.0e-2]
-    cs = [0.4 * FC, 0.80 * FC, FC, 0.25 * FC, 0.2 * FC]
-    te, ts = [FT / E, 6.0e-4, 3.0e-3, 1.5e-2], [FT, 0.45 * FT, 0.12 * FT, 0.01 * FT]
-    dmg = lambda e, s: [max(0.0, 0.8 * (1.0 - y / (E * x))) for x, y in zip(e, s)]      # noqa: E731
+    ce = [0.0, 0.4 * FC / E, 1.1e-3, EC0, 8.0e-3, 2.0e-2]
+    cs = [0.0, 0.4 * FC, 0.80 * FC, FC, 0.25 * FC, 0.2 * FC]
+    te, ts = [0.0, FT / E, 6.0e-4, 3.0e-3, 1.5e-2], [0.0, FT, 0.45 * FT, 0.12 * FT, 0.01 * FT]
+    dmg = lambda e, s: [max(0.0, 0.8 * (1.0 - y / (E * max(x, 1.0e-9)))) if y else 0.0 for x, y in zip(e, s)]      # noqa: E731
     return ["-Ce", *ce, "-Cs", *cs, "-Cd", *dmg(ce, cs), "-Te", *te, "-Ts", *ts, "-Td", *dmg(te, ts),
             "-beta", "-betaC", 0.34 / EC0, "-lublinerReduced", "-crackedNu", 0.0, "-crackGate", "damage", "-autoRegularization", 250.0]
 
 
-def run(ops, view, tangent, implex=False, n=8, end=40.0, step=0.25, tol=1.0, threads=1):
+def run(ops, view, tangent, implex=False, n=8, end=40.0, step=0.25, tol=1.0, maxit=30, threads=1):
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
     plane = view in ("plane", "platefiber_plane")
@@ -63,17 +63,16 @@ def run(ops, view, tangent, implex=False, n=8, end=40.0, step=0.25, tol=1.0, thr
     for i in range(n + 1):
         if nid(i, m) != top:
             ops.rigidLink("beam", top, nid(i, m))
-    for k in range(1, m + 1):                                          # in its plane
+    for k in range(1, m):                                              # in its plane; not at the retained node of the links (#1474)
         for i in range(n + 1):
-            if k < m or nid(i, k) == top:
-                ops.fix(nid(i, k), 0, 1, 0, 1, 0, 1)
+            ops.fix(nid(i, k), 0, 1, 0, 1, 0, 1)
     ops.ladrunoThreads(threads)
 
     def solve(integrator):
         ops.constraints("Transformation")
         ops.numberer("RCM")
         ops.system("UmfPack")
-        ops.test("NormUnbalance", tol, 30, 0)
+        ops.test("NormUnbalance", tol, maxit, 0)
         ops.algorithm("Newton")
         ops.integrator(*integrator)
         ops.analysis("Static")
@@ -99,7 +98,7 @@ def run(ops, view, tangent, implex=False, n=8, end=40.0, step=0.25, tol=1.0, thr
             curve.append((ops.nodeDisp(top, 1), ops.getTime()))        # mm, kN
             h = min(step, h * 1.5)
         else:
-            lost += 30
+            lost += maxit
             cuts += 1
             h *= 0.6
             if h < 1.0e-4 * step:
@@ -117,8 +116,8 @@ if __name__ == "__main__":
 
     assert os.path.realpath(os.path.dirname(_ops.__file__)) == os.path.realpath(bindir), _ops.__file__
     kw = {k: float(v) for k, v in (r.split("=") for r in rest if "=" in r)}
-    if "n" in kw:
-        kw["n"] = int(kw["n"])
+    for key in {"n", "maxit"} & kw.keys():
+        kw[key] = int(kw[key])
     out = run(_ops, view_, tangent_, implex="implex" in rest, **kw)
     peak = max(out["curve"], key=lambda p: p[1])
     out["peak"], out["mean_secant"] = peak, bool(os.environ.get("RC_MEAN_SECANT"))
