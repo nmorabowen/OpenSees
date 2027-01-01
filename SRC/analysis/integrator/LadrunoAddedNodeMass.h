@@ -27,12 +27,13 @@
 // Ladruno #1648: the mass that a lumped mass scaling has on the nodes (CentralDifferenceSMS, ExplicitBathe -sms).
 //
 // The integrator is not the only one that writes a node mass. `restore`, `mass` and `parameter` do it, and a node that was removed
-// and made again has a new one; nobody tells the integrator. To subtract what was added once made negative masses there. So this
-// object keeps the mass that it found (bare), the part that it added, and the sum that it wrote (written). It does so for each
-// direction of each node: `parameter 1 node 3 mass 3` changes one direction, and the others still have their added part.
-// - Off: only where the direction has `written`, bit for bit. `bare` is copied back, so nothing is rounded. Any other mass is
-//   somebody else's: it stays, and it is the bare mass of the next set-up. A number of somebody else with the same bits cannot
-//   be told from `written`.
+// and made again has a new one; nobody tells the integrator. Subtracting the added part at the next set-up gave negative masses
+// there. So this object keeps the mass that it found (bare), the part that it added, and the sum that it wrote (written). It does
+// so for each direction of each node: `updateParameter` of `parameter 1 node 3 mass 3` changes one direction, and the others still
+// have their added part.
+// - Off: only where the direction has `written`, to 1e-20 (see off()). `bare` is copied back, so nothing is rounded. Any other
+//   mass is somebody else's: it stays, and it is the bare mass of the next set-up. A mass of somebody else that is the same number
+//   cannot be told from `written`.
 // - On again, for a run that goes on: also where the bare mass is another one by now (see on()).
 //
 // Who reads the mass of a node, changes it and writes it back needs hide() before and show() after (RemoveRecorder,
@@ -121,13 +122,14 @@ private:
         std::vector<bool> hidden;      // off() put `bare` there
     };
 
-    static bool same(double x, double y, double tol)       // relative; 0: bit for bit
+    static bool same(double x, double y, double tol)       // relative; 0: the same number
     {
         return std::fabs(x - y) <= tol * std::fmax(std::fabs(x), std::fabs(y));
     }
 
-    // Each direction that has `written`, bit for bit, gets `bare`. The others, and a node that is gone or has another number of
-    // DOFs, are left alone.
+    // Each direction that has `written` gets `bare`. The others, and a node that is gone or has another number of DOFs, are left
+    // alone. Compared to 1e-20, because classic Tcl prints nodeMass with 20 decimals: a mass below 6.1e-5 that a script writes back
+    // has other last digits. From 6.1e-5 up two neighbouring doubles are further apart, so only the same number will do.
     void off(NodeMass &n)
     {
         Node *node = theDomain->getNode(n.tag);
@@ -137,17 +139,17 @@ private:
         }
         Matrix m = node->getMass();
         for (int k = 0; k < m.noRows(); ++k) {
-            n.hidden[k] = same(m(k, k), n.written(k, k), 0.0);
+            n.hidden[k] = std::fabs(m(k, k) - n.written(k, k)) <= 1.0e-20;
             if (n.hidden[k])
                 m(k, k) = n.bare(k);
         }
         node->setMass(m);
     }
 
-    // A direction gets `written`: after off() (show()) only where that took the added part off, after a restore (`restored`) in
-    // every case. Any mass but `bare` is the new bare one. Only after a restore a mass that is `written` is the old one too, and
-    // both are compared to 1e-12, relative: a build before #1648 saved the added part, and the last digits that its adding and
-    // subtracting left. After off() the mass is a bare one, also where it has the value of `written`.
+    // Writes `written` into a direction. After off(): only where off() took the added part away. After a restore: everywhere.
+    // A mass other than `bare` becomes the new bare one.
+    // After a restore a mass equal to `written` has the added part in it already and stays: a build before #1648 saved it so. Both
+    // are compared to 1e-12, relative, for the last digits that its adding and subtracting left.
     void on(NodeMass &n, bool restored)
     {
         Node *node = theDomain->getNode(n.tag);

@@ -6,7 +6,7 @@ the repair the integrator subtracted what it had added once: the added mass was 
 was negative, with return code 0. And `save` wrote the added part into the database.
 
 Now the integrator keeps the mass it found and the one it wrote, for each direction of each node, and puts the first one back
-only where the node has the second one, bit for bit. After a restore every node of a run that goes on gets its added part again,
+only where the direction has the second one, to 1e-20. After a restore every node of a run that goes on gets its added part again,
 also where the save has another bare mass. A database holds the bare masses.
 
 "Before" in a test says what the build before the repair (67b580bc7) gives there, for nodes with `mass` 0.05. A chain without
@@ -534,8 +534,8 @@ def deck_rounding(ops, tmp, name, by):
 @pytest.mark.parametrize("name", INTEGRATORS)
 def test_rounding_is_not_another_mass(name, by, tmp_path):
     """Only a restore allows for rounding, 1e-12 relative for each entry, because of the databases of older builds: what it puts
-    on the node is exact. The added part is taken off only where the mass is there bit for bit; the last digits of a `mass` are
-    the user's. Before: 0.05000000000034 at the end, and the restored mass was what the file has, without the added part."""
+    on the node is exact. The added part is taken off only where the mass is the scaled one to 1e-20, for masses like these the
+    very same number; the last digits of a `mass` are the user's. Before: 0.05000000000034 at the end, and the restored mass was what the file has, without the added part."""
     r, _ = _child("rounding", tmp_path, name=name, by=by)
     bare, written = [0.05] * len(NODES), r["written"]
     added = _child("added", tmp_path, name=name)[0]
@@ -1531,5 +1531,78 @@ def test_classic_tcl_one_direction_of_a_node_mass(name, tmp_path):
     assert v["scaled", "run"][0] > 0.25 and v["scaled", "run"][2] == 0.01
     assert v["scaled", "next"] == v["plain", "next"] == v["scaled", "run"][:2] + [0.03]
     assert v["scaled", "end"] == [0.2, 0.2, 0.03]
+    assert abs(v["plain", "tip"][0]) > 1.0e-3
+    assert v["scaled", "tip"] == pytest.approx(v["plain", "tip"], rel=1.0e-10)
+
+
+TCL_SMALL_MASSES = """
+proc masses {q} {
+    set m {}
+    for {set k 1} {$k <= NDF} {incr k} {lappend m [nodeMass $q $k]}
+    return [join $m]
+}
+proc start {translations} {
+    wipe
+    model basic -ndm NDM -ndf NDF
+    for {set q 0} {$q < 7} {incr q} {node $q [expr double($q)] OFFSET; eval mass $q $translations ROTATIONS}
+    fix 0 FIXED
+    geomTransf Linear 1 AXIS
+    for {set q 1} {$q < 7} {incr q} {element elasticBeamColumn $q [expr $q - 1] $q SECTION 1 -mass 6.0e-7}
+    timeSeries Trig 1 0.0 1.0e9 0.1
+    pattern Plain 1 1 {load 6 FORCES}
+    constraints Plain; numberer Plain; system BandGeneral; algorithm Linear
+}
+proc run {name} {
+    global inner tip
+    analysis Transient
+    puts "$name-rc [analyze 20 0.002]"
+    puts "$name-run [masses 3]"
+    set inner [lrange [masses 3] 0 [expr NDM - 1]]
+    set tip [lrange [masses 6] 0 [expr NDM - 1]]
+    for {set q 1} {$q < 7} {incr q} {eval mass $q [lrange [masses $q] 0 end-1] 3.0e-8}
+    domainChange
+    puts "$name-rc2 [analyze 40 0.002]"
+    puts "$name-next [masses 3]"
+    puts "$name-tip [nodeDisp 6 2]"
+    wipeAnalysis
+    puts "$name-end [masses 3]"
+}
+start "BARE"
+integrator SCALED
+run scaled
+start $inner
+eval mass 6 $tip ROTATIONS
+integrator PLAIN
+run plain
+puts DECK-END
+"""
+SMALL_FRAMES = {                                           # the beams have mass in the translations only
+    "2D": {"NDM": "2", "NDF": "3", "OFFSET": "0.0", "FIXED": "1 1 1", "AXIS": "", "SECTION": "0.5 1.0e-2 0.02",
+           "BARE": "2.0e-7 2.0e-7", "ROTATIONS": "1.0e-8", "FORCES": "5.0e-6 1.0e-5 0.0"},
+    "3D": {"NDM": "3", "NDF": "6", "OFFSET": "0.0 0.0", "FIXED": "1 1 1 1 1 1", "AXIS": "0.0 0.0 1.0",
+           "SECTION": "0.5 1.0e-2 4.0e-3 0.03 0.02 0.01", "BARE": "2.0e-7 2.0e-7 2.0e-7",
+           "ROTATIONS": "1.0e-8 1.0e-8 1.0e-8", "FORCES": "5.0e-6 1.0e-5 0.0 0.0 0.0 0.0"},
+}
+
+
+@H.needs_tcl
+@pytest.mark.parametrize("frame", SMALL_FRAMES)
+@pytest.mark.parametrize("name", INTEGRATORS)
+def test_classic_tcl_small_masses_read_and_written_back(name, frame, tmp_path):
+    """As the test before, with masses times 1e-6 (N, mm, t), and `mass` with what `nodeMass` prints for all directions but the
+    last one. Classic Tcl prints 20 decimals, so 3.2e-7 comes back with other last digits; the added part has to be taken off all
+    the same. Before: right. Where only the very same number was taken for the scaled one, the added part was there twice:
+    4.4e-7 for 3.2e-7 in the run, 3.2e-7 for 2.0e-7 at the end, and the displacement at the tip was 10 % off."""
+    deck = TCL_SMALL_MASSES.replace("SCALED", " ".join(str(0.012 if x == 0.02 else x) for x in INTEGRATORS[name]))
+    for key, value in {**SMALL_FRAMES[frame], "PLAIN": " ".join(map(str, PLAIN[name]))}.items():
+        deck = deck.replace(key, value)
+    out = H.tcl(deck, tmp_path)
+    v = {(k, j): H.tcl_values(out, "%s-%s" % (k, j))
+         for k in ("scaled", "plain") for j in ("rc", "rc2", "run", "next", "tip", "end")}
+    n = int(SMALL_FRAMES[frame]["NDM"])
+    assert v["scaled", "rc"] == v["scaled", "rc2"] == v["plain", "rc"] == v["plain", "rc2"] == [0.0]
+    assert min(v["scaled", "run"][:n]) > 2.5e-7 and v["scaled", "run"][n:] == [1.0e-8] * (len(v["scaled", "run"]) - n)
+    assert v["scaled", "next"] == v["scaled", "run"][:-1] + [3.0e-8]
+    assert v["scaled", "end"] == [2.0e-7] * n + [1.0e-8] * (len(v["scaled", "run"]) - n - 1) + [3.0e-8]
     assert abs(v["plain", "tip"][0]) > 1.0e-3
     assert v["scaled", "tip"] == pytest.approx(v["plain", "tip"], rel=1.0e-10)
