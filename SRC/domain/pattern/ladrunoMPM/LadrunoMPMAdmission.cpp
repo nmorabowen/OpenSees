@@ -222,6 +222,10 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
       " is refused with `mpm seam`: the seam does not look for particles across a tied side", tieNeeds);
   row("`mpm tie`", tie && (drv & FREE) != 0u && mfCfg.twoLevel, 0u, 0u,
       " is not built for `-precond twoLevel`; use `-precond block`, with `-krylov 150` for the weight", tieNeeds);
+  // The spring is added once per node that a particle reaches, and on one cell these nodes are one
+  row("`mpm tie`", tie && (drv & (ASSEMBLED | FREE)) != 0u && ghostGamma >= 0.0 && eng.grid.oneCell() != 0u, 0u, 0u,
+      " on one cell is refused with `mpm emptyNodes ghost`: the springs would be weaker than in a longer model",
+      "use `mpm emptyNodes renormalize` (the default) or `exclude`");
   if (tie && out.empty())
     for (const GridVel &g : gridVels)
       for (int d = 0; d < eng.ndm(); d++) {
@@ -585,13 +589,13 @@ LadrunoMPMPattern::tieMessages(std::string &err)
     for (int s = 0; s < 2; s++) mass[s].resize((size_t)nb * nu);
     for (int p = 0; p < N; p++) {
       const double *x = &P.x[nd * p];
-      const int cb = (b >= 0) ? G.cellOf(b, x[b]) : 0, cu = G.cellOf(up, x[up]);
+      // a particle on a grid line belongs to the cell above it, whatever its last digits, and one on xmax to the first
+      const int ca = G.cellOf(a, x[a] + tol);
+      const int cb = (b >= 0) ? G.cellOf(b, x[b] + tol) : 0, cu = G.cellOf(up, x[up] + tol);
       const size_t k = (size_t)cb * nu + (down ? cu : nu - 1 - cu);
       const double la = half(p, a), lu = half(p, up), z = height(x[up]);
       first[k] = std::min(first[k], x[a] - la);
       last[k] = std::max(last[k], x[a] + la);
-      int ca = (int)std::floor((x[a] - G.x0[a]) / h);      // not cellOf: a particle at xmax is in the last cell
-      ca = std::max(0, std::min(G.n[a] - 1, ca));
       for (int s = 0; s < 2; s++) {
         if (ca != (s == 0 ? 0 : G.n[a] - 1)) continue;
         ground[s][cb] = std::max(ground[s][cb], z + lu);
@@ -601,32 +605,37 @@ LadrunoMPMPattern::tieMessages(std::string &err)
     }
 
     // ---- the ground: one step between the two sides ----
-    double step = 0.0, depth = 1.0, most = 0.0;            // most: the step in parts of the largest one allowed
-    int highSide = 1;
-    for (int c = 0; c < nb; c++) {
+    struct Step { double part = 0.0, d = 0.0, H = 1.0; int high = 1; } most, warn;
+    for (int c = 0; c < nb; c++) {                         // part: in parts of the limit, which depends on H
       if (!std::isfinite(ground[0][c]) || !std::isfinite(ground[1][c])) continue;
-      const double d = std::fabs(ground[1][c] - ground[0][c]);
-      const double H = std::max(ground[0][c] - bottom[0][c], ground[1][c] - bottom[1][c]);
-      const double part = d / std::min(h, TIE_STEP_MAX * H);
-      if (part > most) { most = part; step = d; depth = H; highSide = ground[1][c] > ground[0][c] ? 1 : 0; }
+      Step q;
+      q.d = std::fabs(ground[1][c] - ground[0][c]);
+      q.H = std::max(ground[0][c] - bottom[0][c], ground[1][c] - bottom[1][c]);
+      q.high = ground[1][c] > ground[0][c] ? 1 : 0;
+      q.part = q.d / (std::min(h, TIE_STEP_MAX * q.H) + tol);
+      if (q.part > most.part) most = q;
+      q.part = q.d / (TIE_STEP_SILENT * q.H + tol);
+      if (q.part > warn.part) warn = q;
     }
-    if (step > TIE_STEP_SILENT * depth + tol) {
-      const std::string who = std::string("the ground at ") + faceName(2 * a + highSide) + " is " + num(step) +
-                              " higher than at " + faceName(2 * a + 1 - highSide) + " (" + num(100.0 * step / depth) +
-                              " % of its thickness";
-      if (step > std::min(h, TIE_STEP_MAX * depth) + tol) {
-        err = "mpm tie " + axis(a) + ": " + who + ", " + num(step / h) + " cells), and they are one side: the step"
-              " would collapse. For an endless slope keep the surface level and incline mpm gravity";
-        return -1;
-      }
-      say("ground", a, who + "). They are one side, so this is a step in the ground, and it spoils the settlement (a"
-                       " step of 5 % more than doubles it beside the step). Let the ground come back to the same height");
+    auto stepText = [&](const Step &q) {
+      return std::string("the ground at ") + faceName(2 * a + q.high) + " is " + num(q.d) + " higher than at " +
+             faceName(2 * a + 1 - q.high) + " (" + num(100.0 * q.d / q.H) + " % of its thickness";
+    };
+    if (most.part > 1.0) {
+      err = "mpm tie " + axis(a) + ": " + stepText(most) + ", " + num(most.d / h) + " cells), and they are one side:"
+            " a step that high in the ground would collapse. Move a structure or a trench along " + axis(a) + " until"
+            " level ground is at both sides. For an endless slope keep the surface level and incline mpm gravity";
+      return -1;
     }
+    if (warn.part > 1.0)
+      say("ground", a, stepText(warn) + "). They are one side, so this is a step in the ground, and it spoils the"
+                       " settlement (a step of 5 % more than doubles it beside the step). Let the ground come back to"
+                       " the same height");
 
     // ---- the gap between the soil at one side and its copy at the other, in the lowest row of cells that holds soil
     //      and in every row below both grounds; and the layers in these rows ----
-    double gap = 0.0, odd = 0.0;
-    int oddRow = -1;
+    double gap = 0.0, other = TIE_LAYER * (1.0 + 1e-9), less = other;      // other material; less mass
+    int otherRow = -1, lessRow = -1, lessSide = 1;
     for (int c = 0; c < nb; c++) {
       const double low = std::min(ground[0][c], ground[1][c]);       // -inf where a side is empty
       bool lowest = true;
@@ -637,30 +646,38 @@ LadrunoMPMPattern::tieMessages(std::string &err)
         if (lowest || below) gap = std::max(gap, first[k] + L - last[k]);
         lowest = false;
         if (!below) continue;
-        double m[2] = {0.0, 0.0}, other = 0.0;
+        double m[2] = {0.0, 0.0}, part = 0.0, share = 0.0;
         for (int s = 0; s < 2; s++)
           for (const auto &q : mass[s][k]) m[s] += q.second;
-        const double heavy = std::max(m[0], m[1]);
-        if (heavy == 0.0) continue;
+        const double heavy = std::max(m[0], m[1]), lack = heavy > 0.0 ? std::fabs(m[1] - m[0]) / heavy : 0.0;
         for (int s = 0; s < 2; s++)                          // the part of a material that one side has over the other
           for (const auto &q : mass[s][k]) {
             const auto it = mass[1 - s][k].find(q.first);
-            other = std::max(other, q.second - (it == mass[1 - s][k].end() ? 0.0 : it->second));
+            const double there = it == mass[1 - s][k].end() ? 0.0 : it->second;
+            part = std::max(part, (q.second - there) / heavy);
+            if (m[1 - s] > 0.0) share = std::max(share, q.second / m[s] - there / m[1 - s]);
           }
-        const double part = std::max(std::fabs(m[1] - m[0]), other) / heavy;
-        if (part > odd + 1e-9) { odd = part; oddRow = r; }
+        // with the same materials in the same shares it is no layer, only less mass
+        if (lack > TIE_LAYER * (1.0 + 1e-9) && share <= TIE_LAYER) {
+          if (lack > less + 1e-9) { less = lack; lessRow = r; lessSide = m[1] < m[0] ? 1 : 0; }
+        } else if (part > other + 1e-9) { other = part; otherRow = r; }
       }
     }
     if (gap > TIE_GAP * h + tol)
       say("gap", a, "a gap of " + num(gap) + " (" + num(gap / h) + " h) stays between the soil at " +
                         faceName(2 * a + 1) + " and its copy at " + faceName(2 * a) + ", so the sides are free there and"
                         " a level site settles wrongly. Give the grid the length of the soil");
-    if (odd > TIE_LAYER * (1.0 + 1e-9)) {
-      const double z0 = face + (down ? oddRow * h : -(oddRow + 1) * h);
-      say("layers", a, "between heights " + num(z0) + " and " + num(z0 + h) + " the soil at " + faceName(2 * a) +
-                           " and " + faceName(2 * a + 1) + " is not the same. A layer that jumps by one cell makes the"
-                           " settlement wrong by half or more, and nothing else will show it");
-    }
+    auto between = [&](int r) {
+      const double z0 = face + (down ? r * h : -(r + 1) * h);
+      return "between heights " + num(z0) + " and " + num(z0 + h) + " the soil at ";
+    };
+    if (otherRow >= 0)
+      say("layers", a, between(otherRow) + faceName(2 * a) + " and " + faceName(2 * a + 1) + " is not the same. A layer"
+                       " that jumps by one cell makes the settlement wrong by half or more, and nothing else will show it");
+    if (lessRow >= 0)
+      say("mass", a, between(lessRow) + faceName(2 * a + lessSide) + " has " + num(100.0 * less) + " % less mass than at " +
+                     faceName(2 * a + 1 - lessSide) + ": a hole, another density, or particles that are unequal or do not"
+                     " fit the cells");
 
     // ---- 3D: the sides that are not tied ----
     if (b < 0 || G.isTied(b)) continue;
@@ -681,8 +698,9 @@ LadrunoMPMPattern::tieMessages(std::string &err)
     }
     if (!held[0] || !held[1]) {
       const std::string y0 = faceName(2 * b), y1 = faceName(2 * b + 1), y = axis(b);
-      say("open", a, "nothing holds " + (held[1] ? y0 : held[0] ? y1 : y0 + " and " + y1) + ", so the soil flows out"
-                     " there. Tie " + y + " too, or fix " + y0 + " " + y + " and " + y1 + " " + y);
+      say("open", a, "nothing holds " + (held[1] ? y0 : held[0] ? y1 : y0 + " and " + y1) + ", so level"
+                     " ground flows out there. Tie " + y + " too, or fix " + y0 + " " + y + " and " + y1 + " " + y +
+                     ". A dam that ends in its own slopes needs neither");
     }
   }
   return 0;
@@ -718,7 +736,11 @@ LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &
   const bool weights = (drv & (DRV_F | DRV_FC | DRV_S)) == 0u;
 
   if (G.tied != 0u) {                                      // #1669
-    if (!stepped && tieMessages(err) < 0) return -1;
+    if (!stepped && tieMessages(err) < 0) {
+      if (writer != 0 && writer->stageOpen() && writer->stageEpoch() == epoch)       // the implicit and static drivers
+        err += ". Output 0 is already in the file: call mpm reset before you change the soil";
+      return -1;
+    }
     if (theMode != MODE_EXPLICIT) tieX = eng.P.x;          // tieStepCheck compares with it
   }
   if (!baseRows.empty()) baseMessages(t, h);               // #1639
