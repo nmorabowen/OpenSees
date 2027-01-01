@@ -67,7 +67,11 @@ public:
 	// commit, so a preloaded (gravity + loadConst) state survives. The trial
 	// state of the last mode is left in place for eleResponse; revertAtEnd
 	// (-revert) returns to the committed state before the call returns.
-	void setIncrement(double sign, bool revertAtEnd);
+	// Ladruno #1651: the forces of that state less the committed ones are not
+	// linear in the mode with P-Delta members. bothSigns (-sign both; sign is
+	// then unused) records +u and then -u: half the difference of the two rows
+	// is the odd part. The state left is the last one, -u.
+	void setIncrement(double sign, bool revertAtEnd, bool bothSigns = false);
 
 	// Ladruno WP-212: -requireMass r, in (0, 1]. Below r the mass-shortfall
 	// warning of checkMass() becomes an error. 0 => warn only (default).
@@ -84,6 +88,7 @@ public:
 	int checkMass(const DomainModalProperties& mp) const;
 
 private:
+	int runMode(); // Ladruno #1651
 	int beginMode();
 	int endMode();
 	int solveMode();
@@ -109,6 +114,7 @@ private:
 	// Ladruno WP-207: incremental mode (false => stock replace-and-commit).
 	bool m_increment = false;
 	double m_sign = 1.0;
+	bool m_both_signs = false; // Ladruno #1651
 	bool m_revert_at_end = false;
 	// Ladruno WP-212: required cumulative mass ratio (0 => warn only).
 	double m_require_mass = 0.0;

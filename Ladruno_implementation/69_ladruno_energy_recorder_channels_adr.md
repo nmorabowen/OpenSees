@@ -701,10 +701,10 @@ when done)*
     `publishNodal/clearNodal/activeNodal/nodalScalingKE` on an independent
     owner token: the lumped publishers (`CentralDifferenceSMS::domainChanged`,
     `ExplicitBathe::applyMassScalingSMS` lumped branch) publish the exact
-    `injected` map they committed via `applyMassScaling(+1)`, and clear it
+    `injected` map they committed via `AddedNodeMass::put`, and clear it
     wherever the injection is removed (removeScaling / destructor /
-    recvSelf) so the registry NEVER outlives the Domain mutation. The
-    consistent side needed zero producer code — the kernel already computed
+    recvSelf / `wipeAnalysis`) so the registry NEVER outlives the Domain
+    mutation. The consistent side needed zero producer code — the kernel already computed
     `½ vᵀM̄_e v` (V4); it is now split out through an optional out-param on
     `addElementEnergy`/`addNodeEnergy` (`double *msKE = 0`; every V1 caller
     passes null ⇒ legacy numerics byte-identical by construction). KE_ms is

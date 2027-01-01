@@ -49,6 +49,8 @@
 //   Passing the FULL projected Mt~ (not an assumed identity) to the QZ
 //   kernel is what makes the repeated-eigenvalue case exact without any
 //   re-orthonormalization — see LEDGER_quirks (ADR 46 P2 pre-warning).
+//   With an unsymmetric K (`geomTransf PDelta -fullTangent`, #1652) the modes
+//   are not M-orthogonal and Mt~ * diag(w^2) is used as it is, unsymmetrized.
 //
 //   Route B strictly contains Route A: for a pure global-Rayleigh model the
 //   element/node getDamp() sums reproduce the closed form (the P2 test gate

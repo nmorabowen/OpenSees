@@ -65,25 +65,25 @@ import os
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
 
 # --------------------------------------------------------------------------
 # bootstrap: THIS worktree's engine (evict any boot-.pth preloaded stale pyd)
 # --------------------------------------------------------------------------
-_DIST = str(Path(__file__).resolve().parents[1] / "dist" / "bin")
-if not os.path.isfile(os.path.join(_DIST, "opensees.pyd")):
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir  # noqa: E402
+
+_DIST = engine_dir()
+if _DIST is None:
     # Collection-safe skip. Under pytest (e.g. Zone-A `-m zone_a` still IMPORTS
     # every module before filtering) a module-level sys.exit raises SystemExit
     # during collection and crashes the WHOLE session — use pytest's module-
     # level skip there; only a direct `python -S` run exits.
-    _msg = f"worktree engine not built: {_DIST}"
+    _msg = NOT_BUILT
     if "pytest" in sys.modules:
         import pytest
         pytest.skip(_msg, allow_module_level=True)
     print(f"SKIP: {_msg}")
     raise SystemExit(0)
 
-from _engine import bind_worktree_engine  # noqa: E402
 ops = bind_worktree_engine(_DIST)
 
 # pytest support (optional; the primary runner is `python -S <file>`)

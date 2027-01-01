@@ -28,7 +28,7 @@
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 
-Vector LysmerVelocityLoader::data(3);
+thread_local Vector LysmerVelocityLoader::data(3);   // Ladruno #1672: read by elements on worker threads
 
 LysmerVelocityLoader::LysmerVelocityLoader(int tag, int theElementTag, int dir_)
   : ElementalLoad(tag, LOAD_TAG_LysmerVelocityLoader, theElementTag), dir(dir_)

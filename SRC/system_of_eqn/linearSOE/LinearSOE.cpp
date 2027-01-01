@@ -36,6 +36,9 @@
 #include<Vector.h>
 #include<ID.h>
 #include<atomic>
+#include<classTags.h>
+#include<OPS_Globals.h>
+#include<LadrunoUnsymmetricTangent.h>   // Ladruno #1652
 
 namespace {
 // Ladruno WP-260f2 (R7-1): process-wide monotonic counter for patternGeneration_.
@@ -90,9 +93,38 @@ LinearSOE::doSetSize(Graph &)
   return -1;
 }
 
+// Ladruno #1652
+const char *
+LinearSOE::ladrunoHalfStorage(void) const
+{
+  switch (this->getClassTag()) {
+  case LinSOE_TAGS_BandSPDLinSOE:
+  case LinSOE_TAGS_DistributedBandSPDLinSOE:
+    return "BandSPD";
+  case LinSOE_TAGS_SProfileSPDLinSOE:
+    return "SProfileSPD";
+  case LinSOE_TAGS_SymSparseLinSOE:
+    return "SparseSYM";
+  default:
+    return 0;
+  }
+}
+
 int 
 LinearSOE::solve(void)
 {
+  // Ladruno #1652: ProfileSPD and Pardiso compare the halves in addA; the others would say nothing
+  if (!ladrunoToldHalf && Ladruno::unsymmetricTangentSeen()) {
+    const char *name = this->ladrunoHalfStorage();
+    if (name != 0) {
+      ladrunoToldHalf = true;
+      opserr << "WARNING `system " << name << "` keeps one half of the matrix, but `geomTransf PDelta "
+	"-fullTangent` makes it UNSYMMETRIC. Newton's iteration becomes slow or does not converge (a state that "
+	"it does reach is right); `algorithm Linear`, eigen and sensitivities are WRONG. Use `system UmfPack`, "
+	"`BandGeneral`, `SparseGEN` or `FullGeneral`, or leave the option out. Reported once.\n";
+    }
+  }
+
   if (theSolver != 0)
     return (theSolver->solve());
   else 

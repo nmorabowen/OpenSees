@@ -42,18 +42,17 @@ either wrong perturbs G by ~0.15%, which is invisible in a stress check but
 throws the plastic strain -- a small difference of two large numbers -- off by
 a factor of 5.  See LEDGER_quirks.
 """
-import os
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-_DIST = str(Path(__file__).resolve().parents[1] / "dist" / "bin")
-if not os.path.isfile(os.path.join(_DIST, "opensees.pyd")):
-    pytest.skip(f"worktree engine not built: {_DIST}", allow_module_level=True)
+from _engine import NOT_BUILT, bind_worktree_engine, engine_dir
 
-from _engine import bind_worktree_engine  # noqa: E402
+_DIST = engine_dir()
+if _DIST is None:
+    pytest.skip(NOT_BUILT, allow_module_level=True)
+
 ops = bind_worktree_engine(_DIST)
 
 pytestmark = [pytest.mark.zone_a]   # hand-built mesh, no gmsh

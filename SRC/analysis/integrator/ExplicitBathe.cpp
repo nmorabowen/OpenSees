@@ -668,7 +668,7 @@ ExplicitBathe::ExplicitBathe(int classTag, double _p, int compute_critical_times
       smsEffectiveLimit(0.0),
       lumpingSMS(lumping_), useTangentSMS(cflUseTangent_),
       pcgTol(pcgTol_), pcgMaxIt(pcgMaxIt_),
-      injected(), scaled(false), appliedDomain(0), blocks(0), pcgScratch(0),
+      blocks(0), pcgScratch(0),
       warnedLimitations(false), warnedSolver(false), warnedPCG(false),
       theProjector(0), massBuilt(false),            // Ladruno (ADR-30 P5)
       useMassCache(true), massTangentValid(false), massCacheNoted(false),
@@ -696,11 +696,8 @@ ExplicitBathe::ExplicitBathe(int classTag, double _p, int compute_critical_times
 
 // Destructor - clean up allocated memory + any applied mass scaling
 ExplicitBathe::~ExplicitBathe() {
-    // Ladruno (W1-E2, -sms lumped): undo the additive nodal injection on teardown.
-    if (scaled && appliedDomain != 0 && !injected.empty())
-        Ladruno::applyMassScaling(appliedDomain, injected, -1.0);
-    // Ladruno ADR-69 P3: retire the published ΔM (owner-guarded).
-    Ladruno::MassScalingEnergyRegistry::instance().clearNodal(this);
+    // Ladruno (W1-E2, -sms lumped): the model gets its bare node masses back.
+    this->removeScaling();
     // Ladruno (W1-E2, -consistent): release the energy-recorder blocks (owner-guarded).
     if (useConsistent)
         Ladruno::MassScalingEnergyRegistry::instance().clear(this);
@@ -738,12 +735,8 @@ void ExplicitBathe::setConstraintProjector(LadrunoConstraintProjector *pr)
 // =====================================================================================
 void ExplicitBathe::removeScaling(void)
 {
-    if (scaled && appliedDomain != 0 && !injected.empty())
-        Ladruno::applyMassScaling(appliedDomain, injected, -1.0);
-    injected.clear();
-    scaled = false;
-    appliedDomain = 0;
-    // Ladruno ADR-69 P3: the registry must never outlive the Domain injection.
+    addedMass.takeOff();
+    // Ladruno ADR-69 P3: the registry must never outlive the added mass.
     Ladruno::MassScalingEnergyRegistry::instance().clearNodal(this);
 }
 
@@ -768,19 +761,19 @@ int ExplicitBathe::applyMassScalingSMS(void)
                       "ranks by a distributed/MPI diagonal solver (`system MPIDiagonal` / "
                       "OpenSeesSP `system Diagonal`).\n";
         }
+        std::map<int, Vector> injected;   // node tag -> diagonal ΔM
         Ladruno::MassScalingReport rep =
             Ladruno::buildMassScaling(theModel, dtTarget, lumpingSMS, useTangentSMS, injected);
         if (rep.aemCflConflict) {
             aemCflRefused = true;
             return -1;
         }
-        Ladruno::applyMassScaling(theDomain, injected, +1.0);
-        scaled = true;
-        appliedDomain = theDomain;
+        addedMass.put(theDomain, injected);
 
         // Ladruno ADR-69 P3: publish the committed ΔM for the -v2 recorder's KE_ms
         // advisory column (measure-only; the injection is already in Node mass).
-        Ladruno::MassScalingEnergyRegistry::instance().publishNodal(this, injected);
+        // `save` and `restore` find addedMass there (#1648).
+        Ladruno::MassScalingEnergyRegistry::instance().publishNodal(this, injected, &addedMass);
 
         // POST-SCALING effective stable step for the newStep() dt_cr report:
         // dtTarget capped by any still-governing excluded/self-reported element.
@@ -996,7 +989,7 @@ void ExplicitBathe::addLocalDamping(void) {
 
 // Handle domain changes (mesh modifications, initial conditions, etc.)
 int ExplicitBathe::domainChanged() {
-    // Ladruno (W1-E2, -sms lumped): re-baseline onto the ORIGINAL masses before re-sizing.
+    // Ladruno (W1-E2, -sms lumped): the new mass goes onto the bare masses, not onto the last one.
     if (useSMS && !useConsistent)
         removeScaling();
     // Ladruno (W1-E2, -sms consistent): drop the stale blocks before rebuilding.
@@ -1791,15 +1784,8 @@ int ExplicitBathe::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &the
 
     // The {useLNVD, useSMS, useConsistent} flags are set at construction from the
     // classTag (makeForBroker); a fresh-receive resets the transient SMS bookkeeping.
-    // If THIS object is live and already scaled (recvSelf on a reused object), restore
-    // the injected nodal mass FIRST — clearing `injected` would otherwise leak the
-    // fictitious ΔM into the Domain permanently (review 2026-07-01).
-    if (scaled && appliedDomain != 0 && !injected.empty())
-        Ladruno::applyMassScaling(appliedDomain, injected, -1.0);
-    injected.clear();
-    scaled = false;
-    appliedDomain = 0;
-    Ladruno::MassScalingEnergyRegistry::instance().clearNodal(this);   // Ladruno ADR-69 P3
+    // This object can be live and have added mass on the nodes (review 2026-07-01).
+    this->removeScaling();
     if (blocks != 0) blocks->clear();
     if (pcgScratch != 0) pcgScratch->invalidate();
     massTangentValid = false;

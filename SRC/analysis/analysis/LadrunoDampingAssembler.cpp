@@ -37,6 +37,7 @@
 #include <Matrix.h>
 #include <Vector.h>
 #include <OPS_Globals.h>
+#include <LadrunoUnsymmetricTangent.h>   // Ladruno #1652
 
 namespace {
 
@@ -157,9 +158,13 @@ LadrunoDampingAssembler::projectReduced(Domain &theDomain, int p,
     }
 
     // ---- Kt from the spectrum: Kt = sym(Mt * diag(w^2)) — exact, see .h ----
+    // Ladruno #1652: the modes of an unsymmetric K are not M-orthogonal, so there
+    // Mt * diag(w^2) is unsymmetric too and must stay so (dggev takes any Kt).
+    const bool unsym = Ladruno::unsymmetricTangentSeen();
     for (int a = 0; a < p; a++)
         for (int b = 0; b < p; b++)
-            Kt(a, b) = 0.5 * Mt(a, b) * (eigenvalues(a) + eigenvalues(b));
+            Kt(a, b) = unsym ? Mt(a, b) * eigenvalues(b)
+                             : 0.5 * Mt(a, b) * (eigenvalues(a) + eigenvalues(b));
 
     return 0;
 }

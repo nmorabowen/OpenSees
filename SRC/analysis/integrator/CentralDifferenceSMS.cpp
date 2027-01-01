@@ -159,8 +159,7 @@ CentralDifferenceSMS::CentralDifferenceSMS()
     : CentralDifferenceLadruno(INTEGRATOR_TAGS_CentralDifferenceSMS,
                                0, false, false, 0.0, false, 0, CTSLumping::Diagonal),
       dtTarget(0.0), maxAddedMassFrac(0.05), verboseSMS(false),
-      lumpingSMS(CTSLumping::Diagonal), useTangentSMS(false), scaled(false),
-      appliedDomain(0), warnedLimitations(false)
+      lumpingSMS(CTSLumping::Diagonal), useTangentSMS(false), warnedLimitations(false)
 {
 }
 
@@ -178,40 +177,26 @@ CentralDifferenceSMS::CentralDifferenceSMS(double dtTarget_, double maxAddedMass
                                /*divergenceFactor*/0.0, cflUseTangent_,
                                /*cflRecomputeEvery*/0, lumping_),
       dtTarget(dtTarget_), maxAddedMassFrac(maxAddedMassFrac_), verboseSMS(verboseSMS_),
-      lumpingSMS(lumping_), useTangentSMS(cflUseTangent_), scaled(false),
-      appliedDomain(0), warnedLimitations(false)
+      lumpingSMS(lumping_), useTangentSMS(cflUseTangent_), warnedLimitations(false)
 {
 }
 
 CentralDifferenceSMS::~CentralDifferenceSMS()
 {
-    // SMS-NO-RESTORE: the injected fictitious mass is a mutation of persistent Domain
-    // node state. Restore it on teardown so a LATER stage / integrator on the same
-    // model (the normal gravity->modal->SMS->post workflow) sees the ORIGINAL masses.
-    // We restore against the Domain we actually committed to (appliedDomain), which is
-    // alive whenever the integrator is swapped out mid-session; at full program exit
-    // node-mass correctness is moot.
-    if (scaled && appliedDomain != 0 && !injected.empty())
-        Ladruno::applyMassScaling(appliedDomain, injected, -1.0);
-    // Ladruno ADR-69 P3: retire the published ΔM (owner-guarded).
-    Ladruno::MassScalingEnergyRegistry::instance().clearNodal(this);
+    // A later stage or integrator on the same model gets the bare node masses.
+    this->removeScaling();
 }
 
 void CentralDifferenceSMS::removeScaling(void)
 {
-    if (scaled && appliedDomain != 0 && !injected.empty())
-        Ladruno::applyMassScaling(appliedDomain, injected, -1.0);  // subtract baseline
-    injected.clear();
-    scaled = false;
-    appliedDomain = 0;
-    // Ladruno ADR-69 P3: the registry must never outlive the Domain injection.
+    addedMass.takeOff();
+    // Ladruno ADR-69 P3: the registry must never outlive the added mass.
     Ladruno::MassScalingEnergyRegistry::instance().clearNodal(this);
 }
 
 int CentralDifferenceSMS::domainChanged(void)
 {
-    // 1) re-baseline: undo any prior injection so we add onto the ORIGINAL masses
-    //    (re-entrant domainChanged must not compound).
+    // 1) take the mass of the last set-up off, so that the new one goes onto the bare masses.
     removeScaling();
 
     // 2) base: (re)allocate leap-frog state + compute the pre-scaling dt_cr.
@@ -250,19 +235,19 @@ int CentralDifferenceSMS::domainChanged(void)
                   "assembly under `system MPIDiagonal` (see LadrunoConsistentRefine.h).\n";
     }
 
+    std::map<int, Vector> injected;   // node tag -> diagonal ΔM
     Ladruno::MassScalingReport rep =
         Ladruno::buildMassScaling(theModel, dtTarget, lumpingSMS, useTangentSMS, injected);
     if (rep.aemCflConflict)
         return -1;
-    Ladruno::applyMassScaling(theDomain, injected, +1.0);
-    scaled = true;
-    appliedDomain = theDomain;   // remember where we committed, for restore (M5)
+    addedMass.put(theDomain, injected);
 
     // Ladruno ADR-69 P3: publish the committed ΔM so the -v2 EnergyBalanceRecorder
     // can report the fictitious added-mass KE share (KE_ms advisory column). The
     // injection is already inside Node::getMass() — the recorder MEASURES, never
     // adds. Empty map when nothing scaled -> registry side stays inactive.
-    Ladruno::MassScalingEnergyRegistry::instance().publishNodal(this, injected);
+    // `save` and `restore` find addedMass there (#1648).
+    Ladruno::MassScalingEnergyRegistry::instance().publishNodal(this, injected, &addedMass);
 
     // Push the POST-SCALING effective stable step to the base so its step-1 dt_cr
     // report stops warning "expect INSTABILITY" against the pre-scaling pencil:
@@ -349,16 +334,8 @@ int CentralDifferenceSMS::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBrok
                                : CTSLumping::RowSum;
     }
     useTangentSMS = (data(4) != 0.0);
-    // If THIS object is live and already scaled (recvSelf on a reused object, not
-    // the usual fresh broker construction), restore the injected nodal mass FIRST —
-    // clearing `injected` below would otherwise leak the fictitious ΔM into the
-    // Domain permanently (review 2026-07-01).
-    if (scaled && appliedDomain != 0 && !injected.empty())
-        Ladruno::applyMassScaling(appliedDomain, injected, -1.0);
-    injected.clear();
-    scaled = false;
-    appliedDomain = 0;
-    Ladruno::MassScalingEnergyRegistry::instance().clearNodal(this);   // Ladruno ADR-69 P3
+    // This object can be live and have added mass on the nodes (review 2026-07-01).
+    this->removeScaling();
     warnedLimitations = false;
     return 0;
 }

@@ -38,6 +38,7 @@
 #include <TaggedObject.h>
 #include <MapOfTaggedObjects.h>
 #include <CrdTransfResponse.h>
+#include <LadrunoUnsymmetricTangent.h>   // Ladruno #1652
 
 static MapOfTaggedObjects theCrdTransfObjects;
 
@@ -72,6 +73,7 @@ OPS_getCrdTransf(int tag) {
 void 
 OPS_clearAllCrdTransf(void) {
   theCrdTransfObjects.clearAll();
+  Ladruno::forgetUnsymmetricTangent();   // Ladruno #1652
 }
 
 

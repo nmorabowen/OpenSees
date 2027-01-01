@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from _engine import NOT_BUILT, engine_dir
+
 pytestmark = [pytest.mark.zone_a]
 
 REPO = Path(__file__).resolve().parents[1]
@@ -191,12 +193,12 @@ def test_command_audit_and_refusals(tmp_path):
 
 
 def test_openseespy_registration():
-    pyd = REPO / "dist" / "bin" / "opensees.pyd"
-    if not pyd.exists():
-        pytest.skip("openseespy not built in this worktree")
-    code = ("import sys; sys.path.insert(0, r'%s'); import opensees as ops; ops.wipe(); ops.model('basic','-ndm',1,'-ndf',1);"
+    dist = engine_dir()
+    if dist is None:
+        pytest.skip(NOT_BUILT)
+    code = ("import sys; sys.path.insert(0, %r); import opensees as ops; ops.wipe(); ops.model('basic','-ndm',1,'-ndf',1);"
             "ops.node(1,0.0,'-mass',2.0); ops.rayleigh(0.5,0.,0.,0.); ops.timeSeries('Constant',1);"
-            "print('RR', ops.%s(1,'-vel',1,1,'-allMassNodes'))" % (pyd.parent, CMD))
+            "print('RR', ops.%s(1,'-vel',1,1,'-allMassNodes'))" % (dist, CMD))
     p = subprocess.run([sys.executable, "-S", "-c", code], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=120,
                        env=dict(os.environ, LADRUNO_OPENSEES_QUIET="1"))

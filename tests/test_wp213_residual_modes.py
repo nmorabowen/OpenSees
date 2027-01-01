@@ -29,6 +29,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from _tcl_exe import tcl_exe
 from _testbed import ops
 
 pytestmark = [pytest.mark.zone_a]
@@ -873,9 +874,9 @@ def test_preloaded_pdelta_kernel_sees_geometric_stiffness():
 # classic Tcl parity (OpenSees.exe goes through SRC/tcl/commands.cpp)
 # ---------------------------------------------------------------------------
 def test_classic_tcl_matches_python(tmp_path):
-    exe = ROOT / 'dist' / 'bin' / 'OpenSees.exe'
-    if not exe.exists():
-        pytest.skip('dist/bin/OpenSees.exe not built')
+    exe = tcl_exe()
+    if exe is None:
+        pytest.skip('classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)')
     m, k, _, _ = _v3_mk()
     lines = ['model basic -ndm 2 -ndf 3', 'node 0 0 0', 'fix 0 1 1 1']
     for i in range(1, N3 + 1):
@@ -888,7 +889,7 @@ def test_classic_tcl_matches_python(tmp_path):
               'puts $out [residualModes -kinds]', 'close $out']
     (tmp_path / 'deck.tcl').write_text('\n'.join(lines) + '\n')
     env = dict(os.environ, LADRUNO_OPENSEES_QUIET='1')
-    subprocess.run([str(exe), 'deck.tcl'], cwd=tmp_path, env=env, check=True,
+    subprocess.run([exe, 'deck.tcl'], cwd=tmp_path, env=env, check=True,
                    stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     got = (tmp_path / 'res.txt').read_text().split('\n')
     lam_tcl = [float(v) for v in got[0].split()]

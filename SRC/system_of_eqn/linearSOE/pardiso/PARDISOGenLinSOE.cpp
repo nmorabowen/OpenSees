@@ -407,7 +407,7 @@ void
 PARDISOGenLinSOE::checkHalfStoreSymmetry(const Matrix &m, int idSize)
 {
 	if (matType != 0 && symGuard.latched == 0 &&
-	    (asymBudget > 0 || symGuard.strict) &&
+	    (asymBudget > 0 || symGuard.strict || Ladruno::unsymmetricTangentSeen()) &&   // Ladruno #1652
 	    idSize == m.noRows() && idSize == m.noCols()) {
 		if (symGuard.check(m, idSize, asymPass)) {
 			opserr << "WARNING PARDISOGenLinSOE: an assembled element matrix is "
@@ -473,7 +473,7 @@ void
 PARDISOGenLinSOE::scatterCheckSymmetry(const double *mColMajor, int nr)
 {
 	if (mColMajor != 0 && nr > 0 && matType != 0 && symGuard.latched == 0 &&
-	    (asymBudget > 0 || symGuard.strict)) {
+	    (asymBudget > 0 || symGuard.strict || Ladruno::unsymmetricTangentSeen())) {   // Ladruno #1652
 		Matrix mWrap(const_cast<double *>(mColMajor), nr, nr);
 		this->checkHalfStoreSymmetry(mWrap, nr);
 	}

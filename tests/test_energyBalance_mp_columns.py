@@ -33,9 +33,11 @@ import sys
 import numpy as np
 import pytest
 
+from _engine import NOT_BUILT, engine_dir
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
-DIST_BIN = os.path.join(_ROOT, "dist", "bin")
+DIST_BIN = engine_dir()
 DIST_MP = os.path.join(_ROOT, "dist", "openseesmp")
 
 # Shared model text (no numpy: the `-S` children have no site-packages). INJECT selects the rank-0 (absorbing-base, injected) or the
@@ -126,18 +128,16 @@ def _mp_available():
             and os.path.isfile(os.path.join(DIST_MP, "openseesmp.pyd")))
 
 
-def _serial_available():
-    return os.path.isfile(os.path.join(DIST_BIN, "opensees.pyd"))
-
-
 def _columns(echo):
     # " time [model: KE_ele ... RES ERR%]" -> ["time", "KE_ele", ..., "ERR%"]
     return echo.replace("[model:", " ").replace("]", " ").split()
 
 
 def test_energybalance_v2_ranks_share_column_layout(tmp_path):
-    if not (_mp_available() and _serial_available()):
-        pytest.skip("needs dist/openseesmp (mpiexec + openseesmp.pyd) and dist/bin/opensees.pyd")
+    if DIST_BIN is None:
+        pytest.skip(NOT_BUILT)
+    if not _mp_available():
+        pytest.skip("needs dist/openseesmp (mpiexec + openseesmp.pyd)")
 
     model = tmp_path / "eb_model.py"
     model.write_text(_MODEL)
