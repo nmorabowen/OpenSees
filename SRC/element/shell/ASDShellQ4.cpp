@@ -35,6 +35,7 @@
 #include <cstring>   // Ladruno WP-1573
 #include <ASDShellQ4.h>
 #include <ASDShellQ4CorotationalTransformation.h>
+#include <LadrunoThreads.h>   // Ladruno WP-1677
 
 #include <SectionForceDeformation.h>
 #include <Domain.h>
@@ -414,6 +415,7 @@ namespace
         // Ladruno WP-1573: the last update at each gauss point, for AGQIsolve()
         double E0[4][8]; // strains without the internal DOFs
         double BQm[4][3][4]; // membrane rows of BQ (the others are zero)
+        double Nm[4][3]; // Ladruno WP-1677: membrane forces of the last AGQIresidual(), in the axes of the element
         double dA[4];
 
     public:
@@ -706,6 +708,98 @@ namespace
         }
         return true;
     }
+
+    // Ladruno WP-1677: is the symmetric part of K positive definite, and not nearly singular? (Cholesky)
+    inline bool positive4(const double K[4][4])
+    {
+        double L[4][4];
+        double big = std::max(std::max(K[0][0], K[1][1]), std::max(K[2][2], K[3][3]));
+        for (int j = 0; j < 4; j++)
+            for (int i = j; i < 4; i++) {
+                double s = 0.5 * (K[i][j] + K[j][i]);
+                for (int k = 0; k < j; k++)
+                    s -= L[i][k] * L[j][k];
+                if (i > j)
+                    L[i][j] = s / L[j][j];
+                else if (s > 1.0e-3 * big)
+                    L[j][j] = std::sqrt(s);
+                else
+                    return false;
+            }
+        return true;
+    }
+
+    // Ladruno WP-1677: the membrane tangents of the four points in the axes of the element, corrected with what
+    // each trial of one AGQIsolve() shows: the change of the forces over the last change of the strains that counts.
+    // By rank one and symmetric, or as Broyden does where that would blow up. Nothing of it outlives the solve
+    struct LearnedTangents
+    {
+        double D[4][3][3], e[4][3], N[4][3];
+
+        static double strain(int g, int i, const double* q)
+        {
+            auto& G = ASDShellQ4Globals::instance();
+            return G.E0[g][i] + dot4(G.BQm[g][i], q);
+        }
+
+        // D is that of the sections at q
+        void start(const double* q)
+        {
+            auto& G = ASDShellQ4Globals::instance();
+            for (int g = 0; g < 4; g++)
+                for (int i = 0; i < 3; i++) {
+                    e[g][i] = strain(g, i, q);
+                    N[g][i] = G.Nm[g][i];
+                }
+        }
+
+        // the trial at q
+        void correct(const double* q)
+        {
+            auto& G = ASDShellQ4Globals::instance();
+            for (int g = 0; g < 4; g++) {
+                double e1[3], de[3], z[3], ee = 0.0, dd = 0.0, zz = 0.0, zd = 0.0;
+                for (int i = 0; i < 3; i++) {
+                    e1[i] = strain(g, i, q);
+                    de[i] = e1[i] - e[g][i];
+                    ee += e1[i] * e1[i];
+                    dd += de[i] * de[i];
+                }
+                if (!(dd > 1.0e-14 * ee))
+                    continue;   // the forces of so small a change are round-off
+                for (int i = 0; i < 3; i++) {
+                    z[i] = G.Nm[g][i] - N[g][i] - (D[g][i][0] * de[0] + D[g][i][1] * de[1] + D[g][i][2] * de[2]);
+                    zz += z[i] * z[i];
+                    zd += z[i] * de[i];
+                }
+                bool symmetric = std::abs(zd) > 0.01 * std::sqrt(zz * dd);
+                for (int i = 0; i < 3; i++) {
+                    for (int j = 0; j < 3; j++)
+                        D[g][i][j] += symmetric ? z[i] * z[j] / zd : z[i] * de[j] / dd;
+                    e[g][i] = e1[i];
+                    N[g][i] = G.Nm[g][i];
+                }
+            }
+        }
+
+        // K = int(BQ^T D BQ)
+        void stiffness(double K[4][4]) const
+        {
+            auto& G = ASDShellQ4Globals::instance();
+            for (int a = 0; a < 4; a++)
+                for (int b = 0; b < 4; b++)
+                    K[a][b] = 0.0;
+            for (int g = 0; g < 4; g++) {
+                const auto& B = G.BQm[g];
+                for (int i = 0; i < 3; i++)
+                    for (int b = 0; b < 4; b++) {
+                        double DB = (D[g][i][0] * B[0][b] + D[g][i][1] * B[1][b] + D[g][i][2] * B[2][b]) * G.dA[g];
+                        for (int a = 0; a < 4; a++)
+                            K[a][b] += B[i][a] * DB;
+                    }
+            }
+        }
+    };
 
     // x = |K|^-1 b: the symmetric part of K with its eigenvalues taken positive (cyclic Jacobi)
     inline void solveAbs4(const double K[4][4], const double* b, double* x)
@@ -2655,7 +2749,8 @@ void ASDShellQ4::AGQIinitialize()
 // - secant corrections, for the laws whose tangent is not that of their stress;
 // - the negative eigenvalues of the stiffness made positive where its step would raise the work
 //   (softening): this leads away from a uniform softening shell, which is not stable;
-// - shorter steps where the work of the residual along the step changes sign and stays large.
+// - shorter steps where the work of the residual along the step changes sign and stays large;
+// - close to balance, full steps with tangents learned from the trials of this solve (Ladruno WP-1677).
 // A law can jump (ASDConcrete3D -crackPlanes, where the crack plane changes). Then there may be no
 // q that balances the shell, and q stays before the jump, without a look at the other side of it.
 // What is left of R after that, or after the last iteration, goes into the forces of the shell by
@@ -2694,7 +2789,50 @@ int ASDShellQ4::AGQIsolve()
     int result = 0;
     int refusal = 0;   // the code of the trial that closed the last bracket from above, if refused
     double ratio = 0.0;
+    // Ladruno WP-1677: a solve that starts almost in balance learns nothing. Near an unstable state its residual
+    // is the way out, and only the steps of the loop make it grow
+    LadrunoInnerSolve inner;
+    LearnedTangents learned;
+    bool learn = r > 1.0e-6 * (scale[0] + bending * scale[1]);
+    int learned_steps = 0;
     for (int iter = 0; iter < max_iter; iter++) {
+        // Ladruno WP-1677: close to balance, a full step with the learned tangents, unless the last step converged
+        // fast by itself, as with the exact tangent of a law. Their stiffness has to be positive definite. That
+        // does not prove the state stable: they begin with the tangents of the sections and know only the
+        // directions that this solve has tried (counted in the quirk of WP-1677). Where such a step does not help,
+        // or has helped too little, the solve goes on with the steps below
+        if (iter > 0 && learn && (learned_steps > 0 || ratio > 0.01) && r < 1.0e-5 * (scale[0] + bending * scale[1])) {
+            double KL[4][4];
+            learned.stiffness(KL);
+            if (positive4(KL) && solve4(KL, R, d)) {
+                for (int i = 0; i < 4; i++) {
+                    q_old[i] = q[i];
+                    R_old[i] = R[i];
+                    q[i] += d[i];
+                }
+                refusal = 0;
+                result = AGQItry(q, R, scale);
+                double r_old = r;
+                r = std::sqrt(dot4(R, R));
+                if (result < 0 || !(r < r_old)) {
+                    refusal = std::min(result, 0);   // it counts if this was the last iteration
+                    for (int i = 0; i < 4; i++)
+                        q[i] = q_old[i];
+                    result = AGQItry(q, R, scale);
+                    r = std::sqrt(dot4(R, R));
+                    learn = false;
+                }
+                inner.nextStep();
+                if (r <= tolerance * (scale[0] + bending * scale[1]))
+                    break;
+                learn = learn && r < 0.5 * r_old && ++learned_steps < 6;
+                if (learn)
+                    learned.correct(q);
+                ratio = 0.0;   // the next step below takes the tangents of the sections
+                continue;
+            }
+        }
+
         // the stiffness: the tangent, or a secant correction (Broyden) of the last one
         if (iter > 2 && ratio > 0.3) {
             double dq[4], z[4];
@@ -2708,7 +2846,9 @@ int ASDShellQ4::AGQIsolve()
                     K[i][j] += z[i] * dq[j] / dq2;
         }
         else
-            AGQIstiffness(K);
+            AGQIstiffness(K, iter == 0 && learn ? learned.D : nullptr);
+        if (iter == 0 && learn)
+            learned.start(q);
 
         // the step d, and the work w of the residual along it
         double w = solve4(K, R, d) ? dot4(R, d) : 0.0;
@@ -2752,11 +2892,14 @@ int ASDShellQ4::AGQIsolve()
                 s += (hi - lo) * (cut > 5 ? 0.5 : std::min(std::max(w_lo / (w_lo - w_hi), 0.1), 0.9));
         }
 
+        inner.nextStep();   // Ladruno WP-1677: all cuts are trials of one step
         double r_old = r;
         r = std::sqrt(dot4(R, R));
         ratio = r / r_old;
         if (r <= tolerance * (scale[0] + bending * scale[1]) || (jump && !(ratio < 0.9)))
             break;
+        if (learn)
+            learned.correct(q);
     }
     for (int i = 0; i < 4; i++)
         m_eas->Q(i) = q[i];
@@ -2836,6 +2979,7 @@ void ASDShellQ4::AGQIresidual(double* R, double* scale)
         for (int i = 0; i < 3; i++) {
             // to the axes of the element: the transpose of Re, the rotation of the strains
             double Si = m_angle != 0.0 ? G.Re(0, i) * S(0) + G.Re(1, i) * S(1) + G.Re(2, i) * S(2) : S(i);
+            G.Nm[g][i] = Si;   // Ladruno WP-1677
             for (int k = 0; k < 4; k++) {
                 double w = G.BQm[g][i][k] * G.dA[g];
                 R[k] -= w * Si;
@@ -2866,7 +3010,8 @@ int ASDShellQ4::AGQItry(const double* q, double* R, double* scale)
 }
 
 // Ladruno WP-1573: K = int(BQ^T D BQ) at the current state of the sections
-void ASDShellQ4::AGQIstiffness(double K[4][4])
+// Ladruno WP-1677: `points`, if asked for: the D of each point in the axes of the element
+void ASDShellQ4::AGQIstiffness(double K[4][4], double (*points)[3][3])
 {
     auto& G = ASDShellQ4Globals::instance();
     for (int a = 0; a < 4; a++)
@@ -2874,6 +3019,12 @@ void ASDShellQ4::AGQIstiffness(double K[4][4])
             K[a][b] = 0.0;
     for (int g = 0; g < 4; g++) {
         const Matrix& D = m_sections[g]->getSectionTangent();
+        for (int i = 0; points && i < 3; i++)
+            for (int j = 0; j < 3; j++) {
+                points[g][i][j] = m_angle != 0.0 ? 0.0 : D(i, j);
+                for (int a = 0; m_angle != 0.0 && a < 3; a++)
+                    points[g][i][j] += G.Re(a, i) * (D(a, 0) * G.Re(0, j) + D(a, 1) * G.Re(1, j) + D(a, 2) * G.Re(2, j));
+            }
         double B[3][4];   // BQ in the axes of the section
         for (int i = 0; i < 3; i++)
             for (int k = 0; k < 4; k++)

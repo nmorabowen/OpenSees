@@ -133,6 +133,30 @@ inline bool ladruno_inThreadedRegion(void) { return ladruno_tlInRegion != 0; }
 extern thread_local long long ladruno_tlLoopId;
 inline long long ladruno_currentLoopId(void) { return ladruno_tlLoopId; }
 
+// Ladruno WP-1677 -- the number of the step that an element tries while it looks for
+// its internal DOFs with trials of its own sections (ASDShellQ4::AGQIsolve), and 0
+// outside of that. Consecutive trials of a layer are then close to each other and
+// belong to one update, and PlaneStressMaterial starts its out-of-plane strains from
+// the last tangent. A second trial with one number means that the element threw the one
+// before away (too long, or a law refused it): the layer then starts from where the step
+// started, however many trials it has had. Far off its loop can close on a state without
+// stress, at a strain across the layer of 1e9, and would not leave it again.
+// PlateFiberMaterial does not read it: with shear across the layer its loop can need more
+// passes than it has, and closes only because each call goes on where the last one ended.
+// A process gives no number twice, whatever the thread. So a start that a layer kept
+// with its number is never taken for that of another step, also where a wrapper did
+// not pass a trial on to the layer (nDMaterial MinMax, StagedStrain -maxStrain).
+extern thread_local long long ladruno_tlInnerStep;
+long long ladruno_nextInnerStep(void);
+struct LadrunoInnerSolve {
+    LadrunoInnerSolve() { nextStep(); }
+    ~LadrunoInnerSolve() { ladruno_tlInnerStep = 0; }
+    // the element keeps its last trial: the next one is a new step
+    void nextStep() { ladruno_tlInnerStep = ladruno_nextInnerStep(); }
+    LadrunoInnerSolve(const LadrunoInnerSolve&) = delete;
+    LadrunoInnerSolve& operator=(const LadrunoInnerSolve&) = delete;
+};
+
 // One iteration of a ladruno_parallelFor loop. Returns 0 on success.
 typedef int (*LadrunoIndexBody)(int i, void *ctx);
 

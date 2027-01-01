@@ -71,6 +71,7 @@ double ops_Dt = 0.0;
 thread_local Element* ops_TheActiveElement = 0;
 bool ops_InitialStateAnalysis = false;
 thread_local int ladruno_tlInRegion = 0;
+thread_local long long ladruno_tlInnerStep = 0;   // WP-1677: read by PlaneStressMaterial
 thread_local long long ladruno_tlLoopId = 0;
 void ladruno_outputLock(void) {}
 void ladruno_outputUnlock(void) {}
@@ -1135,6 +1136,233 @@ static int materialChecks()
   return bad;
 }
 
+// WP-1677: the out-of-plane strains that PlaneStressMaterial starts from in the trials of an element's own solver.
+// A linear law whose stress across the plane is soft, so that the strain there moves far with those in the plane. It
+// refuses strains above 0.1, and then gives its elastic tangent, as LadrunoConcrete3D does.
+struct RefusingLaw : public NDMaterial {
+  Vector e, s;
+  Matrix soft, elastic;
+  bool refused = false;
+  int calls = 0;
+  RefusingLaw() : NDMaterial(1, 0), e(6), s(6), soft(6, 6), elastic(6, 6) {
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) soft(i, j) = elastic(i, j) = i < 3 && j < 3 ? (i == j ? 1.0 : 0.25) : (i == j ? 0.4 : 0.0);
+    soft(2, 2) = 0.02;
+  }
+  int setTrialStrain(const Vector& v) {
+    ++calls;
+    refused = false;
+    for (int i = 0; i < 6; ++i) refused = refused || std::fabs(v(i)) > 0.1;
+    if (refused) return -1;
+    e = v;
+    s.addMatrixVector(0.0, soft, e, 1.0);
+    return 0;
+  }
+  const Vector& getStrain() { return e; }
+  const Vector& getStress() { return s; }
+  const Matrix& getTangent() { return refused ? elastic : soft; }
+  const Matrix& getInitialTangent() { return elastic; }
+  int commitState() { return 0; }
+  int revertToLastCommit() { return 0; }
+  int revertToStart() { return 0; }
+  NDMaterial* getCopy() { return new RefusingLaw(); }
+  NDMaterial* getCopy(const char*) { return new RefusingLaw(); }
+  const char* getType() const { return "ThreeDimensional"; }
+  int getOrder() const { return 6; }
+  int sendSelf(int, Channel&) { return -1; }
+  int recvSelf(int, Channel&, FEM_ObjectBroker&) { return -1; }
+  void Print(OPS_Stream&, int) {}
+};
+
+static int outOfPlaneStart()
+{
+  int bad = 0;
+  RefusingLaw law;
+  PlaneStressMaterial m(2, law);
+  const auto trial = [&m](double x, double y, double g) {
+    Vector v(3);
+    v(0) = x, v(1) = y, v(2) = g;
+    return m.setTrialStrain(v);
+  };
+  RefusingLaw& inside = *static_cast<RefusingLaw*>(m.theMaterial);
+  trial(1.0e-3, 0.0, 0.0);   // the update of the element, outside of its solver
+  ladruno_tlInnerStep = 1;
+  inside.calls = 0;
+  const bool taken = trial(1.0e-3, 5.0e-4, 2.0e-4) == 0;
+  bad += verdict("one evaluation where the tangent is the secant", taken && inside.calls == 1, inside.calls);
+  const Vector s = m.getStress();
+  const double across = m.Tstrain22;
+  ladruno_tlInnerStep = 2;
+  const bool refused = trial(2.0e-2, 0.0, 0.0) < 0;
+  const bool again = trial(1.0e-3, 5.0e-4, 2.0e-4) == 0;   // the solver threw that one away: the same step
+  double d = std::fabs(m.Tstrain22 - across);
+  for (int i = 0; i < 3; ++i) d = std::max(d, std::fabs(m.getStress()(i) - s(i)));
+  bad += verdict("back from a strain that the law refused", refused && again && d < 1.0e-15, d);
+
+  // a wrapper (MinMax) keeps the first trial of step 3 from the layer. The second starts from where the layer is, and
+  // not from what step 2 kept; the third from where the second started
+  trial(1.2e-3, 5.0e-4, 2.0e-4);
+  const double start = m.Tstrain22;
+  ladruno_tlInnerStep = 3;
+  double off = 0.0;
+  for (double x : { 1.5e-3, 1.3e-3 }) {
+    trial(x, 5.0e-4, 2.0e-4);
+    off = std::max(off, std::fabs(m.kept[0] - start));
+  }
+  bad += verdict("a trial that did not reach the layer", off == 0.0, off);
+  ladruno_tlInnerStep = 0;
+
+  // the concrete of test_ladrunoRCConcrete_meshobj, which keeps no strength. A trial of the solver that went far off,
+  // two cuts of it, then the one before it again
+  long long step = 10;
+  const double E = 30000.0;
+  ASD::HardeningLaw ht(1, ASD::HardeningLawType::Tension, E, { 0.0, 1.0e-4, 1.0e-3, 4.0e-3 }, { 0.0, 3.0, 0.5, 0.0 }, { 0.0, 0.0, 0.9, 0.999 });
+  ASD::HardeningLaw hc(1, ASD::HardeningLawType::Compression, E, { 0.0, 7.0e-4, 2.0e-3, 1.0e-2 }, { 0.0, 24.0, 30.0, 5.0 }, { 0.0, 0.0, 0.25, 1.0 - 5.0 / 45.0 });
+  double apart = 0.0;
+  for (double side : { 0.0, 1.0 }) {   // in one direction, and with strains beside it
+    std::unique_ptr<NDMaterial> c(ASD(1, E, 0.2, 0.0, 0.0, 2.0 / 3.0, false, false, 0.05, 0.01, 1.0, false, true, 2.0, ht, hc, 0.0, 4, 4, 45.0).getCopy("PlaneStress"));
+    auto at = [&](double x) {
+      Vector v(c->getOrder());
+      v(0) = x;
+      v(1) = -0.1 * side * x;
+      v(2) = 0.3 * side * x;
+      c->setTrialStrain(v);
+      return Vector(c->getStress());
+    };
+    for (int k = 1; k <= 40; ++k) {
+      const double x = 2.5e-5 * k;
+      at(x);
+      ladruno_tlInnerStep = ++step;
+      const Vector before = at(1.01 * x);
+      for (double far = 1.0; far < 1.0e11; far *= 10.0)
+        for (double sign : { 1.0, -1.0 }) {
+          ladruno_tlInnerStep = ++step;
+          for (double cut : { 1.0, 0.1, 0.01 })
+            at(cut * sign * far);
+          Vector after = at(1.01 * x);
+          after.addVector(1.0, before, -1.0);
+          apart = std::max(apart, after.Norm() / before.Norm());
+        }
+      ladruno_tlInnerStep = 0;
+      at(x);
+      c->commitState();
+    }
+  }
+  bad += verdict("back from a trial that went far off", apart < 1.0e-12, apart);
+
+  // beyond the end of the tension law, in MPa and in GPa. There the stress across the layer is below the tolerance of
+  // the wrapper at any strain, so the first trial of a step needs the prediction, and a cut, which starts from a
+  // strain that belongs to another trial, a second evaluation. Reference: a copy that goes to the same strain outside
+  // of the solver, several times
+  double worst[2] = { 0.0, 0.0 };
+  for (int run = 0; run < 4; ++run) {
+    const double unit = run < 2 ? 1.0 : 1.0e-3;
+    const bool cut = run % 2;
+    ASD::HardeningLaw t(1, ASD::HardeningLawType::Tension, unit * E, { 0.0, 1.0e-4, 1.0e-3, 4.0e-3 }, { 0.0, 3.0 * unit, 0.5 * unit, 0.0 }, { 0.0, 0.0, 0.9, 0.999 });
+    ASD::HardeningLaw p(1, ASD::HardeningLawType::Compression, unit * E, { 0.0, 7.0e-4, 2.0e-3, 1.0e-2 }, { 0.0, 24.0 * unit, 30.0 * unit, 5.0 * unit }, { 0.0, 0.0, 0.25, 1.0 - 5.0 / 45.0 });
+    std::unique_ptr<NDMaterial> c(ASD(1, unit * E, 0.2, 0.0, 0.0, 2.0 / 3.0, false, false, 0.05, 0.01, 1.0, false, false, 1.0, t, p, 0.0, 4, 4, 45.0).getCopy("PlaneStress"));
+    const auto at = [](NDMaterial& m, double x, double y) {
+      Vector v(m.getOrder());
+      v(0) = x;
+      v(1) = y;
+      v(2) = 0.3 * y;
+      m.setTrialStrain(v);
+      return Vector(m.getStress());
+    };
+    for (int k = 1; k <= 60; ++k) {
+      const double x = 2.0e-4 * k, y = k % 2 ? 1.0e-3 : -3.0e-4;   // the second crack opens and closes
+      at(*c, x, y);
+      ladruno_tlInnerStep = ++step;
+      if (cut) at(*c, 3.0 * x, -2.0 * y);
+      Vector s = at(*c, 1.1 * x, 0.5 * y);
+      ladruno_tlInnerStep = 0;
+      std::unique_ptr<NDMaterial> d(c->getCopy());
+      for (int i = 0; i < 6; ++i) at(*d, 1.1 * x, 0.5 * y);
+      s.addVector(1.0, d->getStress(), -1.0);
+      worst[cut] = std::max(worst[cut], s.Norm() / unit);
+      at(*c, x, y);
+      c->commitState();
+    }
+  }
+  bad += verdict("a first trial where no strength is left", worst[0] < 1.0e-9, worst[0]);
+  bad += verdict("a cut where no strength is left", worst[1] < 1.0e-9, worst[1]);
+
+  // the exact tangent in kN and mm, where the tolerance of the wrapper is 3e-6 of the tension strength: three steps at one
+  // strain have to come closer than that
+  double near = 0.0;
+  int paths = 0;
+  {
+    std::mt19937_64 g(1677);
+    std::uniform_real_distribution<double> U(-1.0, 1.0);
+    const double unit = 1.0e-3, ft = 3.0 * unit;
+    ASD::HardeningLaw t(1, ASD::HardeningLawType::Tension, unit * E, { 0.0, 1.0e-4, 2.0e-3 }, { 0.0, ft, 0.1 * ft }, { 0.0, 0.0, 0.9 });
+    ASD::HardeningLaw p(1, ASD::HardeningLawType::Compression, unit * E, { 0.0, 7.0e-4, 2.0e-3, 1.0e-2 }, { 0.0, 24.0 * unit, 30.0 * unit, 5.0 * unit }, { 0.0, 0.0, 0.25, 0.889 });
+    for (int path = 0; path < 200; ++path) {
+      std::unique_ptr<NDMaterial> c(ASD(1, unit * E, 0.2, 0.0, 0.0, 2.0 / 3.0, false, false, 0.05, 0.01, 1.0, true, false, 1.0, t, p, 0.0, 4, 4, 45.0).getCopy("PlaneStress"));
+      Vector v(3), w(3);
+      for (int i = 0; i < 3; ++i) v(i) = 1.0e-3 * U(g);
+      std::unique_ptr<NDMaterial> d(c->getCopy());
+      for (int i = 0; i < 60; ++i) d->setTrialStrain(v);
+      const Vector right = d->getStress();
+      d->setTrialStrain(v);
+      w = d->getStress();
+      w.addVector(1.0, right, -1.0);
+      if (w.Norm() > 1.0e-10 * ft) continue;   // the layer alone has no answer
+      ++paths;
+      w = v;
+      w *= 0.9;
+      c->setTrialStrain(w);
+      for (int i = 0; i < 3; ++i) {
+        ladruno_tlInnerStep = ++step;
+        c->setTrialStrain(v);
+      }
+      ladruno_tlInnerStep = 0;
+      w = c->getStress();
+      w.addVector(1.0, right, -1.0);
+      near = std::max(near, w.Norm() / ft);
+    }
+  }
+  // over 338 random seeds this gives 2e-10 to 1.2e-7; an early end at 1e-8 instead of 1e-12 gives 2.0e-7 to 7.7e-6
+  bad += verdict("trials at one strain close on it", paths > 150 && near < 1.5e-7, near);
+
+  // the exact tangent, and a cut whose loop runs away from the start of the step: once more from the end of the last trial.
+  // Without that 6 of the 2000 paths end with a wrong stress, up to 1.4 times the tension strength (2e8 times in other samples)
+  double away = 0.0;
+  paths = 0;
+  {
+    std::mt19937_64 g(7);
+    std::uniform_real_distribution<double> U(-1.0, 1.0);
+    ASD::HardeningLaw t(1, ASD::HardeningLawType::Tension, E, { 0.0, 1.0e-4, 2.0e-3 }, { 0.0, 3.0, 0.3 }, { 0.0, 0.0, 0.9 });
+    ASD::HardeningLaw p(1, ASD::HardeningLawType::Compression, E, { 0.0, 7.0e-4, 2.0e-3, 1.0e-2 }, { 0.0, 24.0, 30.0, 5.0 }, { 0.0, 0.0, 0.25, 0.889 });
+    for (int path = 0; path < 2000; ++path) {
+      std::unique_ptr<NDMaterial> c(ASD(1, E, 0.2, 0.0, 0.0, 2.0 / 3.0, false, false, 0.05, 0.01, 1.0, true, false, 1.0, t, p, 0.0, 4, 4, 45.0).getCopy("PlaneStress"));
+      Vector a(3), v(3), w(3);
+      for (int i = 0; i < 3; ++i) a(i) = U(g), v(i) = U(g);
+      c->setTrialStrain(a);
+      ladruno_tlInnerStep = ++step;
+      for (double cut : { 2.0, 1.0, 1.0 }) {
+        w = a;
+        w.addVector(1.0, v, cut);
+        c->setTrialStrain(w);
+      }
+      ladruno_tlInnerStep = 0;
+      const Vector got = c->getStress();
+      for (int i = 0; i < 60; ++i) c->setTrialStrain(w);
+      const Vector right = c->getStress();
+      c->setTrialStrain(w);
+      w = c->getStress();
+      w.addVector(1.0, right, -1.0);
+      if (w.Norm() > 1.0e-10 * 3.0) continue;   // the layer alone has no answer
+      ++paths;
+      w = got;
+      w.addVector(1.0, right, -1.0);
+      away = std::max(away, w.Norm() / 3.0);
+    }
+  }
+  bad += verdict("a cut whose loop runs away from the start of the step", paths > 1500 && away < 1.0e-3, away);
+  return bad;
+}
+
 static int compareAll()
 {
   int bad = 0;
@@ -1236,6 +1464,7 @@ static int compareAll()
   }
   std::printf("\n");
   bad += materialChecks();
+  bad += outOfPlaneStart();
   std::printf("\nWP-260S KERNEL CHECK: %s\n", bad ? "FAIL" : "PASS");
   return bad ? 1 : 0;
 }

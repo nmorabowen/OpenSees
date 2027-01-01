@@ -99,7 +99,11 @@ pr: "#1570, fixed in #1613"
   not one shell more finished with its load. In all of them the nodes alone were past the limit.
 - **After the peak `-noeas` keeps more stress in a single panel.** PV27 and PV19 of Vecchio and Collins on one
   shell, one node moved by 1e-4 of the side: 3.73 and 3.57 MPa at a shear strain of 0.012, the default shell 0.65
-  and 1.85, the peaks are the same. Which one is right is not known.
+  and 1.85, the peaks are the same. That is with the law written for half the length of the shell. Written for all of it,
+  as it must be with `-noeas`, `-noeas` gives 0.90 and 3.01. Which one is right is not known.
+- **`-noeas` needs the length across the crack.** The shell reports its shortest side as its length. Shells twice as long
+  across the crack as along it take 1.98 times the energy of the law with `-autoRegularization`, with the short side across
+  the crack 0.98, as square ones (#1728).
 - **A few strains far above those of the nodes are real.** In one run in ten of that wall some shells had enhanced
   strains of 20 to 31 times the nodes' and were balanced to 1e-7; they came back to 7 times in the next
   steps. Older builds have such strains in 3 of the 10 runs, up to 1030 times and out of balance. `-noeas`
@@ -139,3 +143,16 @@ pr: "#1570, fixed in #1613"
   quarter steps they agree to 4e-8. `-noeas` does not show it there.
 
 Learned 2026-12-27 and 2026-12-28, the meshes and the stops 2027-01-01.
+
+#### Follow-up (WP-1677)
+
+In these walls the solve takes half the trials, and the eight implicit distorted ones above 38 %
+less time. All eight still finish, none in a false state, with 4 of 24,672 accepted states open by
+more than 1e-6, the worst by 9.8e-4 (WP-1573: 10 of 24,428, 6.8e-4). What a shell in this state does
+is as described here. In 12 x 12 `-implex` walls a shell can be left open by more for one step: of ten
+walls that differ by 1e-12 or less in their nodes eight pass the same step with the same shell open,
+by 3.6e-3 (WP-1573: 3 shells, up to 6.4e-6). In 398 such walls
+with different meshes it is not more than chance: above 1e-3 in 6 meshes only with WP-1573, in 9 only
+with WP-1677, in 2 with both; above 1e-6 in 38, 15 and 14. The shell closes in the next step, and the
+base shear at that step is as near to that of 200 iterations as in the steps before (at most 7 kN of
+1,920 with either solver).

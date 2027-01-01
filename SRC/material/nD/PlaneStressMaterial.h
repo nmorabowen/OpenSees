@@ -116,6 +116,11 @@ class PlaneStressMaterial: public NDMaterial{
     double Cstrain22 ;
     double Cgamma02 ;
     double Cgamma12 ; 
+    // Ladruno WP-1677: where the step that the solver of an element tries found them, and the number of that step
+    // (32 bytes a layer). Read only by another trial with the same number (LadrunoThreads.h), so a value from an
+    // earlier solve, or from before a revert, is never used, and it is not committed, copied or sent
+    double kept[3] = { 0.0, 0.0, 0.0 } ;
+    long long keptOf = 0 ;
 
     NDMaterial *theMaterial ;  //pointer to three dimensional material
 

@@ -688,16 +688,15 @@ def test_a_softening_bar_with_implex(monkeypatch):
     assert energy[0] == pytest.approx(energy[1], rel=0.05)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason='with the exact tangent a softening shell can stay in its '
-                   'uniform state and dissipate up to twice its fracture energy (ledger quirk of WP-1499)')
-@pytest.mark.parametrize('law, cells, size, steps, uneven', [
-    ('LadrunoRCConcrete', 8, 12.5, 400, 0.0), ('LadrunoRCConcrete', 8, 12.5, 500, 0.0),
-    ('LadrunoRCConcrete', 4, 25.0, 400, 0.0), ('ASDConcrete3D', 8, 12.5, 400, 1e-4)])
-def test_a_softening_bar_with_the_exact_tangent(law, cells, size, steps, uneven, monkeypatch):
+EXACT = pytest.mark.xfail(strict=True, raises=AssertionError, reason='with the exact tangent a softening shell can stay in '
+                          'its uniform state and dissipate up to twice its fracture energy (ledger quirk of WP-1499)')
+
+
+def _bar_with_the_exact_tangent(law, cells, size, steps, uneven, monkeypatch):
     """The bar above with the tangent that belongs to the stresses, which is not positive definite once the concrete
-    softens. A step with it stays in the uniform state, balanced but not stable: 817 to 941 in place of 540. The energy
+    softens. A step with it stays in the uniform state, balanced but not stable: 720 to 941 in place of 540. The energy
     is right with the default tangent, or with `-noeas`. `uneven`: the nodes inside the bar are moved by up to this
-    part of a cell."""
+    part of a cell. Returns the energy and the steps that were passed."""
     import test_ladrunoRCConcrete_meshobj as bar
     material, node = ops.nDMaterial, ops.node
     random = np.random.default_rng(1)
@@ -705,18 +704,44 @@ def test_a_softening_bar_with_the_exact_tangent(law, cells, size, steps, uneven,
     def moved(tag, x, y, z):
         dx, dy = uneven * size * random.uniform(-1.0, 1.0, 2)
         node(tag, x + dx * (0.0 < x < cells * size), y + dy * (0.0 < y < cells // 2 * size), z)
-    monkeypatch.setattr(bar.ops, 'node', moved)
 
     def exact(kind, tag, *a):
         return material(law, tag, *a, '-dualTangent' if law == 'LadrunoRCConcrete' else '-tangent')
-    monkeypatch.setattr(bar.ops, 'nDMaterial', exact)
-    _, energy, done = bar._run_bar(cells, cells // 2, size, True, nsteps=steps)
-    print('ENERGY', law, cells, steps, energy)
+    with monkeypatch.context() as patch:
+        patch.setattr(bar.ops, 'node', moved)
+        patch.setattr(bar.ops, 'nDMaterial', exact)
+        _, energy, done = bar._run_bar(cells, cells // 2, size, True, nsteps=steps)
+    print('ENERGY', law, cells, steps, energy, 'stopped at step %d' % done if done != steps else '')
+    if done == steps and energy > 1000.0:
+        pytest.fail('the energy is that of before WP-1573: %.0f' % energy)
+    return energy, done
+
+
+@EXACT
+@pytest.mark.parametrize('law, cells, size, steps, uneven', [
+    ('LadrunoRCConcrete', 4, 25.0, 400, 0.0), ('ASDConcrete3D', 8, 12.5, 400, 1e-4)])
+def test_a_softening_bar_with_the_exact_tangent(law, cells, size, steps, uneven, monkeypatch):
+    energy, done = _bar_with_the_exact_tangent(law, cells, size, steps, uneven, monkeypatch)
     if done != steps:
         pytest.fail('the push stopped at step %d' % done)
-    if energy > 1000.0:
-        pytest.fail('the energy is that of before WP-1573: %.0f' % energy)
     assert energy == pytest.approx(540.0, rel=0.1)
+
+
+@EXACT
+def test_softening_bars_with_the_exact_tangent(monkeypatch):
+    """8 cells, a fixed set of 11 pushes in place of the two with 400 and 500 steps (WP-1677). Where this bar stops is
+    chance. Of the 21 step counts from 300 to 500, every 10, six stop always. Of the pushes with the others 110 of 765
+    stop with WP-1573 and 104 with WP-1677 (gcc 14), 107 and 106 with gcc 11, on 51 meshes whose nodes differ by less
+    than 1e-10 of a cell. A test of one push fails with the next compiler, so the set is judged as a whole: at least 4
+    reach the end. That is the fewest of WP-1573 in 102 such sets; with its rates it would be fewer in 1 of 530. The
+    energy is wrong in all that do, 748 at the lowest of 5100 pushes, so the test reports it as soon as one is right,
+    within 10 % of 540."""
+    pushes = [_bar_with_the_exact_tangent('LadrunoRCConcrete', 8, 12.5, n, 0.0, monkeypatch) + (n,)
+              for n in range(300, 501, 20)]
+    energies = [energy for energy, done, n in pushes if done == n]
+    if len(energies) < 4:
+        pytest.fail('only %d of %d pushes reached the end: %s' % (len(energies), len(pushes), [p[1:] for p in pushes]))
+    assert any(energy == pytest.approx(540.0, rel=0.1) for energy in energies)
 
 
 SHAPE = ((0.0, 0.0), (1.3, 0.12), (1.0, 1.22), (-0.15, 0.92))

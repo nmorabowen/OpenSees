@@ -242,7 +242,7 @@ private:
     int AGQIhold();
     void AGQIresidual(double* R, double* scale);
     int AGQItry(const double* q, double* R, double* scale);
-    void AGQIstiffness(double K[4][4]);
+    void AGQIstiffness(double K[4][4], double (*points)[3][3] = nullptr);   // Ladruno WP-1677: and the tangents of the points
     void AGQIbeginGaussLoop(const ASDShellQ4LocalCoordinateSystem& reference_cs);
 
 private:
