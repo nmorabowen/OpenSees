@@ -965,3 +965,88 @@ def test_p4b_3d_mode_f_cancelling_contact_excluded():
         )
     finally:
         ops.wipe()
+
+
+def _run_aligned_tip_3d(v: float, dy: float):
+    """Issue #1601 helper: a 0.2 m cube slides at speed v over the end of an
+    equal fixed cube and tips over (0.45 s). Returns (max_ke / (start + m*g),
+    contactWork, final block-0 disp)."""
+    aem = ops.aem
+    b = 0.2
+    g = 9.81
+    rho = 2400.0
+    E = 30.0e9
+    G = 12.5e9
+    m = rho * b**3
+    sink = m * g / (E * 0.01 * b)
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    aem("init", 1, "-nf", 0.01, "-sf", 0.002, "-gravity", 0.0, 0.0, -g)
+    aem(
+        "block", 0, rho, "-box", -0.04, dy, b / 2.0 - sink, b, b, b,
+        "-E", E, "-G", G, "-mu", 0.5, "-vel", v, 0.0, 0.0, 0.0, 0.0, 0.0,
+    )
+    aem("block", 1, rho, "-box", -b / 2.0, 0.0, -b / 2.0, b, b, b, "-E", E, "-G", G, "-mu", 0.5)
+    aem("fix", 1, 1, 1, 1, 1, 1, 1)
+    dt = 0.4 * float(aem("criticalTimeStep"))
+    start = 0.5 * m * v**2
+    most = start
+    for _ in range(int(0.45 / dt)):
+        assert aem("analyze", 1, dt) == 0
+        now = float(aem("info", "kineticEnergy"))
+        if now > most:
+            most = now
+    ratio = most / (start + m * g)
+    cw = float(aem("info", "contactWork"))
+    disp = [float(x) for x in aem("blockData", "disp", 0)]
+    return ratio, cw, disp
+
+
+def test_mode_f_3d_aligned_blocks_clip_alpha_clamped():
+    """Issue #1601 regression: when two equal unbonded 3D blocks have coplanar
+    side faces (dy = 0), clamping alpha to [0, 1] in clipPoly3DAgainstPlane
+    prevents extrapolated contact points from ejecting the sliding cube across
+    both the 1 m/s case and all 121 speeds from 0.700 to 1.300 m/s."""
+    try:
+        r1, cw1, _ = _run_aligned_tip_3d(1.0, 0.0)
+        assert r1 <= 1.0, f"v=1.0 m/s dy=0 flew off: energy ratio={r1:.4g}, contactWork={cw1:.4g}"
+        assert cw1 >= 0.0, f"v=1.0 m/s dy=0 negative contactWork={cw1:.4g}"
+
+        fly = []
+        for i in range(121):
+            v = 0.700 + 0.005 * i
+            ratio, cw, _ = _run_aligned_tip_3d(v, 0.0)
+            if ratio > 1.0:
+                fly.append((round(v, 4), ratio, cw))
+        assert not fly, f"{len(fly)}/121 aligned speeds flew off: {fly[:6]}"
+    finally:
+        ops.wipe()
+
+
+def test_mode_f_3d_aligned_blocks_dy_1mm_control():
+    """Issue #1601 control: with a 1 mm sideways offset (dy = 1 mm), clipping
+    alpha is already inside [0, 1], so the trajectory and contact work match
+    the pre-fix baseline. Tolerances allow cross-compiler/libm rounding because
+    the tipping trajectory depends on the last digits; bit-exact agreement
+    before and after the repair was verified on one machine and compiler and is
+    recorded in the pull request text."""
+    try:
+        r1, cw1, disp1 = _run_aligned_tip_3d(1.0, 0.001)
+        assert r1 == pytest.approx(0.6204428984158832, rel=1.0e-5)
+        assert cw1 == pytest.approx(4.921835079624965, rel=1.0e-5)
+        assert disp1 == pytest.approx(
+            [
+                0.3074093525634476,
+                4.499401208469165e-05,
+                -0.6272285294704577,
+                0.000698952217836103,
+                2.434627142258548,
+                -0.0003699608323297808,
+            ],
+            abs=1.0e-6,
+            rel=0.0,
+        )
+        max_r = max(_run_aligned_tip_3d(0.700 + 0.005 * i, 0.001)[0] for i in range(121))
+        assert max_r == pytest.approx(0.7463208602732722, rel=1.0e-5)
+    finally:
+        ops.wipe()
