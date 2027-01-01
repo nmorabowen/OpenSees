@@ -54,11 +54,15 @@ pr: "#1570, fixed in #1613"
   `Newton`. With at most 100 iterations three of them stopped at 2.5 to 4 mm, the fourth got to 12 to
   13 mm. With 1000 they passed 14.5 mm, all four with `ASDSteel1D` bars and the two 6 x 6 ones with
   `Hysteretic` bars; the 8 x 8 ones with `Hysteretic` bars stayed at 13.5 mm. With `KrylovNewton` and
-  `NewtonLineSearch` for a refused step and a tolerance of 1e-5 all eight walls finished, in 2.5 to 8.4
-  times the time of an older build. At 1e-6 three of the 8 x 8 walls did not finish in 200 s, and one run
-  stopped at 8.25 mm. An older build passed all eight with 1000 iterations in 9 to 42 s, with enhanced
-  strains out of balance by 0.5 to 0.7 of their terms. **`-noeas` with the two extra algorithms
-  finished all eight in 8 to 25 s at 1e-5,** with the shear within 2 %.
+  `NewtonLineSearch` for a refused step and a tolerance of 1e-5 seven of the eight walls finished in every
+  run, one 8 x 8 wall in 8 of 10 within 200 s, in 2.5 to 8.4 times the time of an older build. At 1e-6
+  three of the 8 x 8 walls did not finish in 200 s, and one run stopped at 8.25 mm. An older build passed
+  all eight with 1000 iterations in 9 to 42 s, with enhanced strains out of balance by 0.5 to 0.7 of their
+  terms. **`-noeas` with the two extra algorithms finished all eight in 8 to 25 s at 1e-5,** with the shear
+  within 2 %. It needs them too: with plain `Newton` at 1e-6 it finished two.
+- **On older builds such a wall can finish in a false state.** With the two extra algorithms and `Hysteretic`
+  bars 5 of 7 finished runs of one 6 x 6 wall ended at 1163 to 1307 kN, where the right load is 2193 (1e-5). At
+  1e-6 it was 13 of 27 on four walls, down to 397 kN for 2148. Since WP-1573 no finished run is false.
 - **A solve inside the shell can end at its limit of 25 iterations.** With the default secant tangent of
   `ASDConcrete3D` the stiffness from the sections was up to 600 times the true one in a corner shell.
   Nearly all of these are trial states: in the eight walls above 11 of 24,584 accepted states were open
@@ -71,11 +75,21 @@ pr: "#1570, fixed in #1613"
   the nodes in a wall with broken bars. Now the shell goes back to its enhanced strains of the last commit, and
   the iteration goes on from there. Until an update balances the shell, its nodal forces are those of its
   sections. If a step is accepted in that state, the shell is out of balance, and a warning at the next step
-  names it and the time. In ten runs of a 12 x 12 wall that broke 28 to 35 of its bar points, this was one shell
-  in one step, and in 56 runs of a 6 x 6 wall one more.
-- **Shells of bars only, without any hardening,** can still stay out of balance once every bar yields: about
-  1 in 15 random shapes by more than 1e-2, where nearly all did on older builds. If all bars of such a shell
-  break, it carries nothing and any strain balances it. A hardening of 1e-4 or concrete avoids both.
+  names it and the time, once for each model. In ten runs of a 12 x 12 wall that broke 28 to 35 of its bar
+  points, this was one shell in one step, and in 56 runs of a 6 x 6 wall one more.
+- **Shells of bars only: put concrete into the section, or use `-noeas`.** Without hardening they can still stay
+  out of balance once every bar yields: about 1 in 15 random shapes by more than 1e-2, where nearly all did
+  on older builds. A hardening of 1e-4 cures that, but not the next one.
+- **Shells of bars that can break (`MinMax`) can lose all their load in one large step, and nothing says so.** The
+  iteration throws the free nodes to strains far above the limit, every bar breaks, and without forces
+  everything is in balance. A cantilever of one shell, 39 random shapes, pushed in steps of 2 mm with `Newton`:
+  10 shapes with a hardening of 1e-4 and 7 with 1e-2. Older builds lost 2 and 4 and stopped in 23 and 24. With
+  `KrylovNewton` it is 13 and 10, on older builds 25 and 4. In steps of 0.5 mm it is one shape each. `-noeas` loses 1 and 0, and
+  with a soft layer of 3e4 kN/m2 in the section none is lost. `AGQIhold()` cannot see it: it measures the
+  enhanced strains against those of the nodes, and here the nodes ran away.
+- **After the peak `-noeas` keeps more stress in a single panel.** PV27 and PV19 of Vecchio and Collins on one
+  shell, one node moved by 1e-4 of the side: 3.73 and 3.57 MPa at a shear strain of 0.012, the default shell 0.65
+  and 1.85, the peaks are the same. Which one is right is not known.
 - **A few strains far above those of the nodes are real.** In one run in ten of that wall some shells had enhanced
   strains of 20 to 31 times the nodes' and were balanced to 1e-7; they came back to 7 times in the next
   steps. Older builds have such strains in 3 of the 10 runs, up to 1030 times and out of balance. `-noeas`
@@ -96,7 +110,7 @@ pr: "#1570, fixed in #1613"
   -dualTangent` or `ASDConcrete3D -tangent`, implicit, it can stay in its uniform state, which balances
   but is not stable: 700 to 1082 with 8 cells, where 540 is given and older builds gave 1071 to 1082.
   Single values move by up to 140 with the last digits. Some step counts stop early; `Newton` does at 150,
-  300 and 350 steps on older builds and with `-noeas` as well. The default tangent gives 527 to 565, and
+  300 and 350 steps on older builds and with `-noeas` as well, and now also at 425 or 450. The default tangent gives 527 to 565, and
   `-noeas` 534 to 541 with either.
 - **`-implex` layers too, with any tangent.** With `Newton` the bar dissipates 921, 815, 737 and 669 with
   500, 1000, 2000 and 4000 steps, where `-noeas` gives 574, 546, 543 and 542. Older builds stayed near 1085
@@ -107,8 +121,8 @@ pr: "#1570, fixed in #1613"
   peak is 1 % above that of `-noeas`.
 - **A lower load past the peak.** The crack localizes in one row of Gauss points, as the
   characteristic length assumes. On a 6 x 6 wall with `LadrunoConcrete3D` the load at 0.2 mm is
-  160 kN with steps of 0.0125 mm or less, where `-noeas` has 189. Before the fix the step size
-  decided which of the two came out. The load drops a second time between 0.37 and 0.4 mm, and
+  160 to 162 kN with steps of 0.0125 mm or less and 166 to 190 with steps of 0.025 and 0.05, where `-noeas`
+  has 189. Before the fix it was 160 or 189, by the step size. The load drops a second time between 0.37 and 0.4 mm, and
   there `Newton` does not converge with a step of 0.05 mm. With step cuts the wall finishes.
 - **A large step past cracking can have more than one balanced state.** On a cyclic wall one step
   of 1 mm ends 6e-3 apart with `Newton` and `KrylovNewton`, both balanced, at any tolerance; with

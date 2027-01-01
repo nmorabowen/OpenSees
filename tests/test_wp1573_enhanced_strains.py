@@ -764,7 +764,7 @@ def _plastic_shell(steps, shape=SHAPE, push=PUSH):
 def test_a_shell_of_yielded_bars_balances(steps):
     """With all bars on their plateau there is no stiffness left to iterate with. In these steps the shell balances,
     where the builds before WP-1573 ended with strains of 1e14. Not every shape does: about one in fifteen stays open,
-    and one step for the whole push leaves this one open by 0.3. A hardening of 1e-4 or concrete is enough."""
+    and one step for the whole push leaves this one open by 0.3. A hardening of 1e-4 or concrete closes them."""
     _plastic_shell(steps)
     worst = 0.0
     for _ in range(steps):
@@ -825,17 +825,84 @@ def test_a_held_shell_is_not_thrown_by_a_false_force(seed):
     assert largest[()] < 1.3 * largest[('-noeas',)]
 
 
-def test_a_step_accepted_with_a_held_shell_is_told():
-    """The warning, in a process of its own since it is printed once. The third shape above stays open."""
+@pytest.mark.parametrize('seed, steps', [(58, 7), (167, 4), (186, 4)])
+def test_the_tangent_of_a_held_shell_is_that_of_its_forces(seed, steps):
+    """A step accepted with a held shell, then one of 1e-7 of the push, in which it is held again. Its internal DOFs do
+    not move, so its forces change by the tangent without the condensation. The condensed one is off by 90 % or more."""
+    def state():
+        return (np.array(ops.eleResponse(1, 'forces')),
+                np.array([ops.nodeDisp(n, d) for n in range(11, 15) for d in range(1, 7)]))
+    _plastic_shell(10, *_random_shell(seed))
+    assert ops.analyze(steps) == 0
+    before = _open_residual()
+    assert before > 1e-3                          # held, and not balanced
+    forces, moved = state()
+    ops.wipeAnalysis()
+    ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Lagrange')      # the whole matrix of the shell
+    ops.test('NormDispIncr', 1e-9, 5, 0); ops.algorithm('Linear')
+    ops.integrator('LoadControl', 1e-7); ops.analysis('Static', '-noWarnings')
+    assert ops.analyze(1) == 0
+    assert _open_residual() == pytest.approx(before, rel=1e-3)
+    after = state()
+    forces, moved = after[0] - forces, after[1] - moved
+    matrix = np.array(ops.printA('-ret'))
+    matrix = matrix.reshape(int(round(len(matrix) ** 0.5)), -1)
+    rows = [e for n in range(11, 15) for e in ops.nodeDOFs(n)]
+    error = abs(matrix[np.ix_(rows, rows)] @ moved - forces).max() / abs(forces).max()
+    print('TANGENT', seed, steps, before, error)
+    assert error < 1e-6
+
+
+@pytest.mark.parametrize('models', [1, 2])
+def test_a_step_accepted_with_a_held_shell_is_told(models):
+    """The warning, in a process of its own since it is printed once for each model. The third shape above stays open."""
     code = ("import sys; sys.path[:0] = %r\n" % sys.path +
             "import test_wp1573_enhanced_strains as t\n"
-            "t._plastic_shell(10, *t._random_shell(58))\n"
-            "assert t.ops.analyze(10) == 0\n")
+            "for _ in range(%d):\n" % models +
+            "    t._plastic_shell(10, *t._random_shell(58))\n"
+            "    assert t.ops.analyze(10) == 0\n")
     run = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=120)
     assert run.returncode == 0, run.stderr[-2000:]
     said = (run.stdout + run.stderr).count('WARNING ASDShellQ4 (tag 1, time 0.')
     print('TOLD', said)
-    assert said == 1
+    assert said == models
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason='a step that is too large can break every bar of a shell of '
+                   'bars only, and the step is accepted (ledger quirk of WP-1499)')
+@pytest.mark.parametrize('seed', [26, 28, 32])
+def test_a_shell_of_bars_that_break_keeps_its_load(seed):
+    """A cantilever, one shell of bars with a hardening of 1e-2 that break at a strain of 0.05, pushed by 4 mm. In steps of
+    0.5 mm no bar breaks. In the second step of 2 mm the iteration throws the free nodes to strains of 0.2 to 1.2, every
+    bar breaks, and without forces everything is in balance. With unbreakable bars that step is refused."""
+    loads = []
+    for steps in (8, 2):
+        ops.wipe()
+        ops.model('basic', '-ndm', 3, '-ndf', 6)
+        for n, (x, y) in enumerate(_random_shell(seed)[0], 1):
+            ops.node(n, x, y, 0.0)
+            ops.fix(n, *((1,) * 6 if n < 3 else (0, 0, 1, 1, 1, 0)))
+        ops.uniaxialMaterial('Steel01', 2, 1e5, 200e6, 1e-2)
+        ops.uniaxialMaterial('MinMax', 3, 2, '-min', -0.05, '-max', 0.05)
+        layers = []
+        for bar, angle in enumerate((0.0, 90.0, 45.0, -45.0), 4):
+            ops.nDMaterial('PlateRebar', bar, 3, angle)
+            layers += [bar, 0.05]
+        ops.section('LayeredShell', 10, 4, *layers)
+        ops.element('ASDShellQ4', 1, 1, 2, 3, 4, 10)
+        ops.timeSeries('Linear', 1); ops.pattern('Plain', 1, 1)
+        for n in (3, 4):
+            ops.load(n, 1.0, 0, 0, 0, 0, 0)
+        ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Plain')
+        ops.test('NormDispIncr', 1e-10, 50); ops.algorithm('Newton')
+        ops.integrator('DisplacementControl', 3, 1, 4e-3 / steps); ops.analysis('Static', '-noWarnings')
+        if ops.analyze(steps) != 0:
+            pytest.fail('the push stopped')
+        loads.append(ops.getTime())
+    print('BROKEN', seed, loads)
+    if not loads[0] > 1000.0:
+        pytest.fail('the load is lost with small steps too')
+    assert loads[1] == pytest.approx(loads[0], rel=0.1)
 
 
 def test_a_held_shell_does_not_hide_a_refusal_of_the_law():

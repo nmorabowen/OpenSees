@@ -995,15 +995,19 @@ ASDShellQ4::ASDShellQ4(
     }
 }
 
-// Ladruno WP-1573: a shell that was held (AGQIhold) in a step that was accepted, for the warning of zeroLoad()
+// Ladruno WP-1573: a shell that was held (AGQIhold) in a step that was accepted, for the warning of zeroLoad().
+// Commits can run in threads. With two such shells in one step the warning may name the tag of the one and the
+// time of the other, which is the same. held_said: it was printed; a destroyed shell clears it, for the next model
 static std::atomic<const ASDShellQ4*> held_shell{nullptr};
 static std::atomic<int> held_tag{0};
 static std::atomic<double> held_time{0.0};
+static std::atomic<bool> held_said{false};
 
 ASDShellQ4::~ASDShellQ4( )
 {
     const ASDShellQ4* self = this;   // Ladruno WP-1573: no warning about a shell of the model before
     held_shell.compare_exchange_strong(self, nullptr);
+    held_said = false;
     // clean up section
     for (int i = 0; i < 4; i++)
         delete m_sections[i];
@@ -1267,7 +1271,7 @@ int  ASDShellQ4::commitState()
         m_eas->Q_converged = m_eas->Q;
         m_eas->strain_converged = m_eas->strain;   // Ladruno WP-1573
         m_eas->held_converged = m_eas->held;
-        if (m_eas->held && m_eas->open) {
+        if (m_eas->held && m_eas->open && !m_eas->at_commit) {   // open is that of the last update
             held_tag = getTag();
             held_time = getDomain() ? getDomain()->getCurrentTime() : 0.0;
             held_shell = this;
@@ -1500,12 +1504,11 @@ void  ASDShellQ4::zeroLoad()
 {
     // Ladruno WP-1573: said at the next step, for the updates and the commits can run in threads
     if (held_shell != nullptr) {
-        static bool said = false;
-        if (!said)
+        if (!held_said)
             opserr << "WARNING ASDShellQ4 (tag " << held_tag << ", time " << held_time << "): a step was accepted with this "
                 "shell out of balance inside. Its enhanced strains had run away, as they can where its bars are broken, "
                 "and were put back to those of the step before. Smaller steps can help, or -noeas. Printed once.\n";
-        said = true;
+        held_said = true;
         held_shell = nullptr;
     }
     if (m_load)
