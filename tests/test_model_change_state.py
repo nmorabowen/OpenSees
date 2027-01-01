@@ -2006,20 +2006,20 @@ exit
     MP_EXE is None or MPIEXEC is None or TCL_EXE is None,
     reason="OpenSeesMP, OpenSees, or mpiexec not found",
 )
-def test_r1_known_limit_mpidiagonal_vs_serial_first_order_jump(tmp_path):
-    """Known limit (WP-1528 R1): on a parallel SOE (`system MPIDiagonal`),
-    `CentralDifferenceLadruno` always starts anew across a mid-run model change,
-    whereas in one process (`system Diagonal`) it keeps its half-step velocity.
-    When an element is added under load (no loose node), the two runs agree to
-    rounding before the change and differ after it at first order in `dt`.
-    If parallel velocity preservation is added later, the post-change gap will
-    drop to rounding and this limit test should be replaced accordingly."""
+def test_r1_mpidiagonal_keeps_half_step_matches_serial_to_rounding(tmp_path):
+    """WP-1528 follow-up: under `system MPIDiagonal`, `CentralDifferenceLadruno`
+    keeps its half-step velocity across a mid-run model change (equal digits
+    with one process). Adding an element under load matches serial `Diagonal`
+    to rounding both before and after the change at all three step sizes."""
     mp_env = _tcl_env(MP_EXE)
     mp_env["PATH"] = str(MPIEXEC.parent) + os.pathsep + mp_env.get("PATH", "")
 
     def run_dt(dt: float):
         n1 = int(round(0.04 / dt))
         n2 = int(round(0.08 / dt))
+        tag = f"dt_{str(dt).replace('.', 'p')}"
+        ser_out_path = (tmp_path / f"{tag}_ser.txt").as_posix()
+        mp_out_prefix = (tmp_path / f"{tag}_rank").as_posix()
         deck = f"""
 set is_mp %(is_mp)d
 if {{$is_mp}} {{ set pid [getPID] }} else {{ set pid -1 }}
@@ -2048,21 +2048,22 @@ if {{$is_mp}} {{ numberer ParallelPlain; system MPIDiagonal }} else {{ numberer 
 algorithm Linear
 integrator CentralDifferenceLadruno
 analysis Transient -noWarnings
-if {{[analyze {n1} {dt}] != 0}} {{ exit 2 }}
+set out_file [expr {{$is_mp ? "{mp_out_prefix}_${{pid}}.txt" : "{ser_out_path}"}}]
+set fd [open $out_file w]
+if {{[analyze {n1} {dt}] != 0}} {{ close $fd; exit 2 }}
 if {{!$is_mp || $pid == 1}} {{
-    puts "BEFORE [format %%.17g [nodeDisp 5 1]]"
+    puts $fd "BEFORE [format %%.17g [nodeDisp 5 1]] [format %%.17g [nodeVel 5 1]]"
 }}
 if {{!$is_mp || $pid == 0}} {{ element truss 10 2 3 2.0 1 -rho 1.0 }} else {{ domainChange }}
-if {{[analyze {n2} {dt}] != 0}} {{ exit 3 }}
+if {{[analyze {n2} {dt}] != 0}} {{ close $fd; exit 3 }}
 if {{!$is_mp || $pid == 1}} {{
-    puts "AFTER [format %%.17g [nodeDisp 5 1]]"
+    puts $fd "AFTER [format %%.17g [nodeDisp 5 1]] [format %%.17g [nodeVel 5 1]]"
 }}
-flush stdout
+close $fd
 if {{$is_mp}} {{ barrier }}
 wipe
 exit
 """
-        tag = f"dt_{str(dt).replace('.', 'p')}"
         f_ser = tmp_path / f"{tag}_ser.tcl"
         f_mp = tmp_path / f"{tag}_mp.tcl"
         f_ser.write_text(deck % {"is_mp": 0}, encoding="utf-8")
@@ -2076,8 +2077,7 @@ exit
             stdin=subprocess.DEVNULL,
             timeout=30,
         )
-        ser_out = p_ser.stdout + "\n" + p_ser.stderr
-        assert p_ser.returncode == 0, f"Serial dt={dt} failed:\n{ser_out}"
+        assert p_ser.returncode == 0, f"Serial dt={dt} failed:\n{p_ser.stdout}\n{p_ser.stderr}"
 
         rc, timed_out, mp_out = _run_in_job(
             [str(MPIEXEC), "-n", "2", str(MP_EXE), str(f_mp)],
@@ -2088,38 +2088,479 @@ exit
         assert not timed_out, f"OpenSeesMP dt={dt} hung (>30s):\n{mp_out}"
         assert rc == 0, f"OpenSeesMP dt={dt} failed (rc={rc}):\n{mp_out}"
 
-        def parse(txt: str):
+        def parse(path: Path):
             vals = {}
-            for ln in txt.splitlines():
+            for ln in path.read_text(encoding="utf-8").splitlines():
                 parts = ln.strip().split()
-                if len(parts) == 2 and parts[0] in ("BEFORE", "AFTER"):
-                    vals[parts[0]] = float(parts[1])
+                if len(parts) == 3 and parts[0] in ("BEFORE", "AFTER"):
+                    vals[parts[0]] = (float(parts[1]), float(parts[2]))
             return vals
 
-        r_ser = parse(ser_out)
-        r_mp = parse(mp_out)
+        r_ser = parse(Path(ser_out_path))
+        r_mp = parse(tmp_path / f"{tag}_rank_1.txt")
         assert set(r_ser) == {"BEFORE", "AFTER"} and set(r_mp) == {"BEFORE", "AFTER"}
-        rel_before = abs(r_mp["BEFORE"] - r_ser["BEFORE"]) / max(abs(r_ser["BEFORE"]), 1.0e-30)
-        rel_after = abs(r_mp["AFTER"] - r_ser["AFTER"]) / max(abs(r_ser["AFTER"]), 1.0e-30)
-        return rel_before, rel_after
+        rel_before = abs(r_mp["BEFORE"][0] - r_ser["BEFORE"][0]) / max(abs(r_ser["BEFORE"][0]), 1.0e-30)
+        rel_after_u = abs(r_mp["AFTER"][0] - r_ser["AFTER"][0]) / max(abs(r_ser["AFTER"][0]), 1.0e-30)
+        rel_after_v = abs(r_mp["AFTER"][1] - r_ser["AFTER"][1]) / max(abs(r_ser["AFTER"][1]), 1.0e-30)
+        return rel_before, rel_after_u, rel_after_v
 
-    dts = (0.002, 0.001, 0.0005)
-    after_errs = []
-    for dt in dts:
-        rel_before, rel_after = run_dt(dt)
+    for dt in (0.002, 0.001, 0.0005):
+        rel_before, rel_after_u, rel_after_v = run_dt(dt)
         assert rel_before <= 1.0e-12, f"Before change dt={dt}: rel_before={rel_before:.3e}"
-        after_errs.append(rel_after)
+        assert rel_after_u <= 1.0e-12, f"After change disp dt={dt}: rel_after_u={rel_after_u:.3e}"
+        assert rel_after_v <= 1.0e-12, f"After change vel dt={dt}: rel_after_v={rel_after_v:.3e}"
 
-    assert after_errs[0] > 1.0e-4, (
-        f"Known parallel-vs-serial jump gap disappeared (after_errs={after_errs}); "
-        "if parallel velocity preservation was implemented, replace this limit test."
-    )
-    for i in range(len(dts) - 1):
-        order = math.log(after_errs[i] / after_errs[i + 1], 2.0)
-        assert 0.85 <= order <= 1.15, (
-            f"Expected first-order decay across dt {dts[i]}->{dts[i+1]}, "
-            f"got order={order:.3f} (errs={after_errs})"
+
+# ci-coverage: local-only -- needs OpenSeesMP and mpiexec
+@pytest.mark.skipif(
+    MP_EXE is None or MPIEXEC is None or TCL_EXE is None,
+    reason="OpenSeesMP, OpenSees, or mpiexec not found",
+)
+def test_r1_other_parallel_soe_mumps_still_starts_anew(tmp_path):
+    """WP-1528 follow-up: parallel systems other than `MPIDiagonal` (here `Mumps`)
+    still start anew on every model change, matching a serial fresh start to
+    rounding and differing from a serial kept run at a stiffness jump."""
+    mp_env = _tcl_env(MP_EXE)
+    mp_env["PATH"] = str(MPIEXEC.parent) + os.pathsep + mp_env.get("PATH", "")
+
+    def build_deck(is_mp: int, serial_fresh: bool, out_path: str) -> str:
+        fresh_cmd = (
+            "wipeAnalysis; constraints Plain; numberer Plain; system BandGeneral; "
+            "algorithm Linear; integrator CentralDifferenceLadruno; analysis Transient -noWarnings"
+            if (not is_mp and serial_fresh)
+            else ""
         )
+        return f"""
+set is_mp {is_mp}
+if {{$is_mp}} {{ set pid [getPID] }} else {{ set pid -1 }}
+model BasicBuilder -ndm 1 -ndf 1
+uniaxialMaterial Elastic 1 1.0e4
+if {{!$is_mp || $pid == 0}} {{
+    node 1 0.0; fix 1 1
+    node 2 1.0; mass 2 1.0
+    node 3 2.0; mass 3 [expr {{$is_mp ? 0.5 : 1.0}}]
+    element truss 1 1 2 1.0 1 -rho 1.0
+    element truss 2 2 3 1.0 1 -rho 1.0
+}}
+if {{!$is_mp || $pid == 1}} {{
+    if {{$is_mp}} {{ node 3 2.0; mass 3 0.5 }}
+    node 4 3.0; mass 4 1.0
+    node 5 4.0; mass 5 1.0
+    element truss 3 3 4 1.0 1 -rho 1.0
+    element truss 4 4 5 1.0 1 -rho 1.0
+}}
+if {{!$is_mp || $pid == 1}} {{
+    timeSeries Constant 1
+    pattern Plain 1 1 {{ load 5 100.0 }}
+}}
+constraints Plain
+if {{$is_mp}} {{ numberer ParallelPlain; system Mumps }} else {{ numberer Plain; system BandGeneral }}
+algorithm Linear
+integrator CentralDifferenceLadruno
+analysis Transient -noWarnings
+set out_file [expr {{$is_mp ? "{out_path}_${{pid}}.txt" : "{out_path}.txt"}}]
+set fd [open $out_file w]
+if {{[analyze 20 0.002] != 0}} {{ close $fd; exit 2 }}
+if {{!$is_mp || $pid == 1}} {{ puts $fd "BEFORE [format %.17g [nodeDisp 5 1]]" }}
+if {{!$is_mp || $pid == 0}} {{ element truss 10 2 3 2.0 1 -rho 1.0 }} else {{ domainChange }}
+{fresh_cmd}
+if {{[analyze 40 0.002] != 0}} {{ close $fd; exit 3 }}
+if {{!$is_mp || $pid == 1}} {{ puts $fd "AFTER [format %.17g [nodeDisp 5 1]]" }}
+close $fd
+if {{$is_mp}} {{ barrier }}
+wipe
+exit
+"""
+
+    def parse(path: Path):
+        out = {}
+        for ln in path.read_text(encoding="utf-8").splitlines():
+            p = ln.strip().split()
+            if len(p) == 2 and p[0] in ("BEFORE", "AFTER"):
+                out[p[0]] = float(p[1])
+        return out
+
+    f_kept = tmp_path / "mumps_ser_kept.tcl"
+    f_fresh = tmp_path / "mumps_ser_fresh.tcl"
+    f_mp = tmp_path / "mumps_mp.tcl"
+    p_kept = (tmp_path / "mumps_ser_kept").as_posix()
+    p_fresh = (tmp_path / "mumps_ser_fresh").as_posix()
+    p_mp = (tmp_path / "mumps_mp").as_posix()
+    f_kept.write_text(build_deck(0, False, p_kept), encoding="utf-8")
+    f_fresh.write_text(build_deck(0, True, p_fresh), encoding="utf-8")
+    f_mp.write_text(build_deck(1, False, p_mp), encoding="utf-8")
+
+    for f in (f_kept, f_fresh):
+        r = subprocess.run(
+            [str(TCL_EXE), str(f)],
+            capture_output=True,
+            text=True,
+            env=_tcl_env(TCL_EXE),
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+        assert r.returncode == 0, f"{f.name} failed:\n{r.stdout}\n{r.stderr}"
+
+    rc, timed_out, mp_out = _run_in_job(
+        [str(MPIEXEC), "-n", "2", str(MP_EXE), str(f_mp)],
+        env=mp_env,
+        log_path=tmp_path / "mumps_mp.log",
+        timeout=30,
+    )
+    assert not timed_out and rc == 0, f"Mumps MP failed (rc={rc}):\n{mp_out}"
+
+    r_kept = parse(Path(p_kept + ".txt"))
+    r_fresh = parse(Path(p_fresh + ".txt"))
+    r_mp = parse(Path(p_mp + "_1.txt"))
+    assert abs(r_mp["BEFORE"] - r_fresh["BEFORE"]) / abs(r_fresh["BEFORE"]) <= 1.0e-12
+    assert abs(r_mp["AFTER"] - r_fresh["AFTER"]) / abs(r_fresh["AFTER"]) <= 1.0e-12
+    assert abs(r_mp["AFTER"] - r_kept["AFTER"]) / abs(r_kept["AFTER"]) > 1.0e-4
+
+
+def _run_mpidiagonal_chain_pair(
+    tmp_path: Path,
+    tag: str,
+    np_ranks: int,
+    *,
+    rayleigh_cmd: str = "",
+    integ_cmd: str = "integrator CentralDifferenceLadruno",
+    dt: float = 0.001,
+    n_before: int = 15,
+    n_after: int = 25,
+    extra_init_tcl: str = "",
+    change_tcl: str = "",
+    serial_extra_change_tcl: str = "",
+    serial_integ_cmd: str | None = None,
+):
+    """Run a 2- or 3-rank `system MPIDiagonal` chain (2 elements per rank,
+    nodes 1..2*np+1) against serial `system Diagonal` using per-rank files."""
+    n_nodes = 2 * np_ranks + 1
+    ser_out = (tmp_path / f"{tag}_np{np_ranks}_ser.txt").as_posix()
+    mp_prefix = (tmp_path / f"{tag}_np{np_ranks}_rank").as_posix()
+    ser_integ = serial_integ_cmd if serial_integ_cmd is not None else integ_cmd
+
+    def build_deck(is_mp: int) -> str:
+        icmd = integ_cmd if is_mp else ser_integ
+        chg = change_tcl + ("\n" + serial_extra_change_tcl if (not is_mp and serial_extra_change_tcl) else "")
+        return f"""
+set is_mp {is_mp}
+set target_np {np_ranks}
+set n_nodes {n_nodes}
+if {{$is_mp}} {{ set pid [getPID] }} else {{ set pid -1 }}
+model BasicBuilder -ndm 1 -ndf 1
+uniaxialMaterial Elastic 1 1.0e4
+uniaxialMaterial Elastic 2 0.0
+if {{$is_mp}} {{
+    set e_lo [expr {{2 * $pid + 1}}]
+    set e_hi [expr {{2 * $pid + 2}}]
+    set n_lo $e_lo
+    set n_hi [expr {{$e_hi + 1}}]
+}} else {{
+    set e_lo 1
+    set e_hi [expr {{2 * $target_np}}]
+    set n_lo 1
+    set n_hi $n_nodes
+}}
+for {{set n $n_lo}} {{$n <= $n_hi}} {{incr n}} {{
+    node $n [expr {{double($n - 1)}}]
+    if {{$n == 1}} {{
+        fix $n 1
+    }} else {{
+        set is_shared [expr {{$is_mp && (($n == $n_lo && $pid > 0) || ($n == $n_hi && $pid < $target_np - 1))}}]
+        mass $n [expr {{$is_shared ? 0.5 : 1.0}}]
+    }}
+}}
+for {{set e $e_lo}} {{$e <= $e_hi}} {{incr e}} {{
+    element truss $e $e [expr {{$e + 1}}] 1.0 1 -rho 1.0
+}}
+{extra_init_tcl}
+if {{!$is_mp || $pid == ($target_np - 1)}} {{
+    timeSeries Constant 1
+    pattern Plain 1 1 {{ load $n_nodes 100.0 }}
+}}
+{rayleigh_cmd}
+constraints Plain
+if {{$is_mp}} {{ numberer ParallelPlain; system MPIDiagonal }} else {{ numberer Plain; system Diagonal }}
+algorithm Linear
+{icmd}
+analysis Transient -noWarnings
+set out_file [expr {{$is_mp ? "{mp_prefix}_${{pid}}.txt" : "{ser_out}"}}]
+set fd [open $out_file w]
+set rc1 [analyze {n_before} {dt}]
+if {{$rc1 != 0}} {{ close $fd; exit 2 }}
+for {{set n $n_lo}} {{$n <= $n_hi}} {{incr n}} {{
+    if {{$n != 1}} {{
+        puts $fd "B $n [format %.17g [nodeDisp $n 1]] [format %.17g [nodeVel $n 1]] [format %.17g [nodeAccel $n 1]]"
+    }}
+}}
+{chg}
+set rc2 [analyze {n_after} {dt}]
+if {{$rc2 != 0}} {{ close $fd; exit 3 }}
+for {{set n $n_lo}} {{$n <= $n_hi}} {{incr n}} {{
+    if {{$n != 1}} {{
+        puts $fd "A $n [format %.17g [nodeDisp $n 1]] [format %.17g [nodeVel $n 1]] [format %.17g [nodeAccel $n 1]]"
+    }}
+}}
+close $fd
+if {{$is_mp}} {{ barrier }}
+wipe
+exit
+"""
+
+    f_ser = tmp_path / f"{tag}_np{np_ranks}_ser.tcl"
+    f_mp = tmp_path / f"{tag}_np{np_ranks}_mp.tcl"
+    f_ser.write_text(build_deck(0), encoding="utf-8")
+    f_mp.write_text(build_deck(1), encoding="utf-8")
+
+    p_ser = subprocess.run(
+        [str(TCL_EXE), str(f_ser)],
+        capture_output=True,
+        text=True,
+        env=_tcl_env(TCL_EXE),
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+    )
+    assert p_ser.returncode == 0, f"{tag} np={np_ranks} serial failed:\n{p_ser.stdout}\n{p_ser.stderr}"
+
+    mp_env = _tcl_env(MP_EXE)
+    mp_env["PATH"] = str(MPIEXEC.parent) + os.pathsep + mp_env.get("PATH", "")
+    rc, timed_out, mp_out = _run_in_job(
+        [str(MPIEXEC), "-n", str(np_ranks), str(MP_EXE), str(f_mp)],
+        env=mp_env,
+        log_path=tmp_path / f"{tag}_np{np_ranks}_mp.log",
+        timeout=30,
+    )
+    assert not timed_out, f"{tag} np={np_ranks} MP hung (>30s):\n{mp_out}"
+    assert rc == 0, f"{tag} np={np_ranks} MP failed (rc={rc}):\n{mp_out}"
+
+    def parse_files(paths):
+        out = {}
+        for p in paths:
+            for ln in Path(p).read_text(encoding="utf-8").splitlines():
+                parts = ln.strip().split()
+                if len(parts) == 5 and parts[0] in ("B", "A"):
+                    key = (parts[0], int(parts[1]))
+                    val = (float(parts[2]), float(parts[3]), float(parts[4]))
+                    if key in out:
+                        for a, b in zip(out[key], val):
+                            assert abs(a - b) <= 1.0e-12 * max(1.0, abs(a)), (
+                                f"{tag} np={np_ranks} rank mismatch at {key}: {out[key]} vs {val}"
+                            )
+                    else:
+                        out[key] = val
+        return out
+
+    ser_map = parse_files([ser_out])
+    mp_files = [tmp_path / f"{tag}_np{np_ranks}_rank_{r}.txt" for r in range(np_ranks)]
+    for mf in mp_files:
+        assert mf.exists(), f"Missing {mf}"
+    mp_map = parse_files(mp_files)
+    assert set(ser_map.keys()) == set(mp_map.keys())
+
+    def max_rel(phase: str):
+        keys = [k for k in ser_map if k[0] == phase]
+        scale_u = max(max(abs(ser_map[k][0]) for k in keys), 1.0e-30)
+        scale_v = max(max(abs(ser_map[k][1]) for k in keys), 1.0e-30)
+        scale_a = max(max(abs(ser_map[k][2]) for k in keys), 1.0e-30)
+        ru = max(abs(mp_map[k][0] - ser_map[k][0]) for k in keys) / scale_u
+        rv = max(abs(mp_map[k][1] - ser_map[k][1]) for k in keys) / scale_v
+        ra = max(abs(mp_map[k][2] - ser_map[k][2]) for k in keys) / scale_a
+        return ru, rv, ra
+
+    return max_rel("B"), max_rel("A")
+
+
+# ci-coverage: local-only -- needs OpenSeesMP and mpiexec
+@pytest.mark.skipif(
+    MP_EXE is None or MPIEXEC is None or TCL_EXE is None,
+    reason="OpenSeesMP, OpenSees, or mpiexec not found",
+)
+@pytest.mark.parametrize("np_ranks", [2, 3])
+def test_r1_mpidiagonal_2_and_3_ranks_new_load_matches_serial(tmp_path, np_ranks):
+    """WP-1528 follow-up: adding a load mid-run on 2 and 3 ranks with
+    `system MPIDiagonal` keeps the half-step velocity and matches one process
+    to rounding (fails on base build where ranks start anew)."""
+    change = """
+if {!$is_mp || $pid == 0} {
+    timeSeries Constant 2
+    pattern Plain 2 2 { load 2 250.0 }
+}
+domainChange
+"""
+    (bu, bv, ba), (au, av, aa) = _run_mpidiagonal_chain_pair(
+        tmp_path, "new_load", np_ranks, dt=0.002, n_before=15, n_after=25, change_tcl=change
+    )
+    assert max(bu, bv, ba) <= 1.0e-12
+    assert max(au, av, aa) <= 1.0e-12, f"np={np_ranks} after new load: u={au:.3e} v={av:.3e} a={aa:.3e}"
+
+
+# ci-coverage: local-only -- needs OpenSeesMP and mpiexec
+@pytest.mark.skipif(
+    MP_EXE is None or MPIEXEC is None or TCL_EXE is None,
+    reason="OpenSeesMP, OpenSees, or mpiexec not found",
+)
+@pytest.mark.parametrize("np_ranks", [2, 3])
+def test_r1_mpidiagonal_2_and_3_ranks_damped_unstressed_removal_matches_serial(tmp_path, np_ranks):
+    """WP-1528 follow-up: removing an unstressed element in a mass-damped run
+    on 2 and 3 ranks with `system MPIDiagonal` keeps the half-step velocity and
+    matches one process to rounding (fails on base build where damping makes a
+    fresh start drift)."""
+    extra_init = """
+if {!$is_mp || $pid == 0} { element truss 90 2 3 1.0 2 }
+"""
+    change = """
+if {!$is_mp || $pid == 0} { remove element 90 } else { domainChange }
+"""
+    (bu, bv, ba), (au, av, aa) = _run_mpidiagonal_chain_pair(
+        tmp_path,
+        "damped_silent",
+        np_ranks,
+        rayleigh_cmd="rayleigh 5.0 0.0 0.0 0.0",
+        dt=0.002,
+        n_before=15,
+        n_after=25,
+        extra_init_tcl=extra_init,
+        change_tcl=change,
+    )
+    assert max(bu, bv, ba) <= 1.0e-12
+    assert max(au, av, aa) <= 1.0e-12, f"np={np_ranks} damped silent removal: u={au:.3e} v={av:.3e} a={aa:.3e}"
+
+
+# ci-coverage: local-only -- needs OpenSeesMP and mpiexec
+@pytest.mark.skipif(
+    MP_EXE is None or MPIEXEC is None or TCL_EXE is None,
+    reason="OpenSeesMP, OpenSees, or mpiexec not found",
+)
+@pytest.mark.parametrize("np_ranks", [2, 3])
+def test_r1_mpidiagonal_2_and_3_ranks_new_node_in_one_rank_all_start_anew(tmp_path, np_ranks):
+    """WP-1528 follow-up: when one rank adds a new node (and element) while the
+    other ranks have unchanged nodes, `ladrunoAllAgree` makes all ranks start
+    anew together without hanging, matching serial `Diagonal` to rounding."""
+    change = """
+if {!$is_mp || $pid == 0} {
+    node 900 1.5
+    mass 900 1.0
+    element truss 901 2 900 1.0 1 -rho 1.0
+} else {
+    domainChange
+}
+"""
+    (bu, bv, ba), (au, av, aa) = _run_mpidiagonal_chain_pair(
+        tmp_path, "new_node_one_rank", np_ranks, dt=0.002, n_before=15, n_after=25, change_tcl=change
+    )
+    assert max(bu, bv, ba) <= 1.0e-12
+    assert max(au, av, aa) <= 1.0e-12, f"np={np_ranks} new node in one rank: u={au:.3e} v={av:.3e} a={aa:.3e}"
+
+
+# ci-coverage: local-only -- needs OpenSeesMP and mpiexec
+@pytest.mark.skipif(
+    MP_EXE is None or MPIEXEC is None or TCL_EXE is None,
+    reason="OpenSeesMP, OpenSees, or mpiexec not found",
+)
+@pytest.mark.parametrize("np_ranks", [2, 3])
+def test_r1_mpidiagonal_2_and_3_ranks_one_rank_reissues_integrator_then_change(tmp_path, np_ranks):
+    """WP-1528 follow-up: one rank re-issues `integrator CentralDifferenceLadruno`
+    (calling domainChanged() locally without setSize()), followed by a common
+    `domainChange`. All ranks agree to start anew together without hanging and
+    match a serial run that also re-issued the integrator."""
+    change = """
+if {!$is_mp || $pid == 0} {
+    integrator CentralDifferenceLadruno
+}
+domainChange
+"""
+    (bu, bv, ba), (au, av, aa) = _run_mpidiagonal_chain_pair(
+        tmp_path,
+        "one_rank_integrator",
+        np_ranks,
+        rayleigh_cmd="rayleigh 5.0 0.0 0.0 0.0",
+        dt=0.002,
+        n_before=15,
+        n_after=25,
+        change_tcl=change,
+    )
+    assert max(bu, bv, ba) <= 1.0e-12
+    assert max(au, av, aa) <= 1.0e-12, f"np={np_ranks} one-rank integrator: u={au:.3e} v={av:.3e} a={aa:.3e}"
+
+
+# ci-coverage: local-only -- needs OpenSeesMP and mpiexec
+@pytest.mark.skipif(
+    MP_EXE is None or MPIEXEC is None or TCL_EXE is None,
+    reason="OpenSeesMP, OpenSees, or mpiexec not found",
+)
+@pytest.mark.parametrize("np_ranks", [2, 3])
+def test_r1_mpidiagonal_2_and_3_ranks_divergence_quiet_rank_no_hang(tmp_path, np_ranks):
+    """WP-1528 follow-up: with `-divergence` and a quiet rank whose local KE
+    jumps when a new load arrives with a model change, resetting per-rank
+    `prevKE` under `MPIDiagonal` prevents the quiet rank from aborting alone
+    and hanging the collective solve."""
+    # Give every non-tip rank a tiny initial load (0.1 vs 100 on the last rank)
+    # so quiet ranks stay smooth during the first 10 steps (never tripping
+    # -divergence 100.0), then apply a large load (5000.0) on rank 0 with
+    # domainChange at step 11. Without the `|| joint` prevKE reset, rank 0's
+    # KE jump (>1000x) aborts rank 0 alone and hangs the other ranks.
+    extra_init = """
+if {!$is_mp} {
+    timeSeries Constant 9
+    pattern Plain 9 9 {
+        for {set p 0} {$p < $target_np - 1} {incr p} {
+            load [expr {2 * $p + 2}] 0.1
+        }
+    }
+} elseif {$pid < $target_np - 1} {
+    timeSeries Constant 9
+    pattern Plain 9 9 [list load [expr {2 * $pid + 2}] 0.1]
+}
+"""
+    change = """
+if {!$is_mp || $pid == 0} {
+    timeSeries Constant 2
+    pattern Plain 2 2 { load 2 5000.0 }
+}
+domainChange
+"""
+    (bu, bv, ba), (au, av, aa) = _run_mpidiagonal_chain_pair(
+        tmp_path,
+        "div_quiet_rank",
+        np_ranks,
+        integ_cmd="integrator CentralDifferenceLadruno -divergence 100.0",
+        serial_integ_cmd="integrator CentralDifferenceLadruno",
+        dt=0.002,
+        n_before=10,
+        n_after=15,
+        extra_init_tcl=extra_init,
+        change_tcl=change,
+    )
+    assert max(bu, bv, ba) <= 1.0e-12
+    assert max(au, av, aa) <= 1.0e-12, f"np={np_ranks} divergence quiet rank: u={au:.3e} v={av:.3e} a={aa:.3e}"
+
+
+# ci-coverage: local-only -- needs OpenSeesMP and mpiexec
+@pytest.mark.skipif(
+    MP_EXE is None or MPIEXEC is None or TCL_EXE is None,
+    reason="OpenSeesMP, OpenSees, or mpiexec not found",
+)
+@pytest.mark.parametrize("np_ranks", [2, 3])
+def test_r1_mpidiagonal_2_and_3_ranks_sms_matches_serial(tmp_path, np_ranks):
+    """WP-1528 follow-up: `CentralDifferenceSMS` (with active mass scaling) on
+    2 and 3 ranks with `system MPIDiagonal` keeps its half-step velocity across
+    an element addition under load and matches serial `Diagonal` to rounding
+    (fails on base build where ranks start anew)."""
+    change = """
+if {!$is_mp || $pid == 0} { element truss 90 2 3 2.0 1 -rho 1.0 } else { domainChange }
+"""
+    (bu, bv, ba), (au, av, aa) = _run_mpidiagonal_chain_pair(
+        tmp_path,
+        "sms_keep",
+        np_ranks,
+        integ_cmd="integrator CentralDifferenceSMS 0.02 -maxAddedMass 1e3",
+        dt=0.01,
+        n_before=10,
+        n_after=20,
+        change_tcl=change,
+    )
+    assert max(bu, bv, ba) <= 1.0e-12
+    assert max(au, av, aa) <= 1.0e-12, f"np={np_ranks} SMS keep: u={au:.3e} v={av:.3e} a={aa:.3e}"
 
 
 @pytest.mark.parametrize("name,args,is_imp,n_steps,dt", [
