@@ -31,6 +31,7 @@
 #include <ElementalLoad.h>
 #include <Element.h>
 #include <Domain.h>
+#include <LadrunoElementLoadSupport.h>   // Ladruno #1674
 
 ElementalLoad::ElementalLoad(int tag, int cTag, int theEleTag)
   :Load(tag, cTag), eleTag(theEleTag), theElement(0)
@@ -80,6 +81,7 @@ ElementalLoad::setDomain(Domain *theDomain)
 void 
 ElementalLoad::applyLoad(double loadFactor) 
 {
+  ladrunoLoadFactor = loadFactor;   // Ladruno #1674
   if (theElement != 0)
     theElement->addLoad(this, loadFactor);
 }
@@ -97,6 +99,26 @@ ElementalLoad::getSensitivityData(int gradIndex)
   static Vector trash(10);
 
   return trash;
+}
+
+int
+ElementalLoad::ladrunoActivate(int paramID)   // Ladruno #1674
+{
+  if (paramID == 0 ? ladrunoActive == 0 : this->ladrunoIsActive(paramID))
+    return 0;
+
+  // by tag: the element may have been removed since setDomain()
+  Domain *theDomain = this->getDomain();
+  Element *theEle = theDomain != 0 ? theDomain->getElement(eleTag) : 0;
+
+  // the quantities may overlap (wy and wya): take back the derivative without the new one, then add all
+  if (theEle != 0 && paramID != 0 && ladrunoActive != 0)
+    theEle->ladrunoLoadSensitivity(this, -ladrunoLoadFactor);
+  ladrunoActive = paramID == 0 ? 0 : ladrunoActive | (1u << paramID);
+
+  if (theEle != 0 && theEle->ladrunoLoadSensitivity(paramID != 0 ? this : 0, ladrunoLoadFactor) < 0)
+    ladrunoWarnLoadSensitivity(*theEle, *this);
+  return 0;
 }
 
 int

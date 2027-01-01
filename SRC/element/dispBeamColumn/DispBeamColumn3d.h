@@ -39,6 +39,7 @@
 #include <Element.h>
 #include <Matrix.h>
 #include <Vector.h>
+#include <LadrunoBeamLoadSensitivity.h>   // Ladruno #1674
 #include <ID.h>
 #include <Damping.h>
 
@@ -103,6 +104,7 @@ class DispBeamColumn3d : public Element
     int            updateParameter(int parameterID, Information &info);
     int            activateParameter(int parameterID);
     const Vector & getResistingForceSensitivity(int gradNumber);
+    int ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor);   // Ladruno #1674
     const Matrix & getInitialStiffSensitivity(int gradNumber);
     const Matrix & getMassSensitivity(int gradNumber);
     int            commitSensitivity(int gradNumber, int numGrads);
@@ -129,6 +131,7 @@ class DispBeamColumn3d : public Element
     Vector q;      // Basic force
     double q0[5];  // Fixed end forces in basic system (no torsion)
     double p0[5];  // Reactions in basic system (no torsion)
+    LadrunoFixedEndSensitivity loadSensitivity;   // Ladruno #1674: derivative of q0 and p0
 
     double rho;    // Mass density per unit length
     int cMass;     // consistent mass flag

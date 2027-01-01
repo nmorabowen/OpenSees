@@ -90,7 +90,7 @@ class ElasticSection2d: public SectionForceDeformation
   // ladruno-lint: thread-class-ok written only in the constructors (main thread); read-only in getType (Ladruno WP-258)
   static ID code;
   
-  int parameterID;
+  int parameterID = 0;   // Ladruno #1674: no constructor set it, and it chooses a term of every gradient
 };
 
 #endif

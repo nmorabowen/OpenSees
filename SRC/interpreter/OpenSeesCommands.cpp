@@ -2607,6 +2607,22 @@ int OPS_eigenAnalysis()
     return 0;
 }
 
+// Ladruno (WP-1528 R2): signal a kept transient analysis after `reset` or
+// `InitialStateAnalysis off` (shared with OpenSeesMiscCommands.cpp without
+// widening headers). Returns true if an active transient analysis got the
+// signal; nothing for a static analysis.
+bool OPS_LadrunoAfterRevertToStart(void)
+{
+    if (cmds == 0) return false;
+    if (cmds->getStaticAnalysis() != 0) return false;
+    DirectIntegrationAnalysis* theTransientAnalysis = cmds->getTransientAnalysis();
+    if (theTransientAnalysis != 0) {
+	theTransientAnalysis->ladrunoDomainRestored(1, false);
+	return true;
+    }
+    return false;
+}
+
 int OPS_resetModel()
 {
     if (cmds == 0) return 0;
@@ -2615,8 +2631,16 @@ int OPS_resetModel()
 	theDomain->revertToStart();
     }
     TransientIntegrator* theTransientIntegrator = cmds->getTransientIntegrator();
+    int reverted = 0;
     if (theTransientIntegrator != 0) {
-	theTransientIntegrator->revertToStart();
+	reverted = theTransientIntegrator->revertToStart();
+    }
+    // Ladruno (WP-1528 R2): tell a kept transient analysis after revertToStart();
+    // print the unimplemented-revertToStart line only when no transient analysis got the signal.
+    const bool signaled = OPS_LadrunoAfterRevertToStart();
+    if (reverted < 0 && !signaled) {
+	opserr << "ERROR: revertToStart() method not yet implemented " << endln
+	       << " for the chosen type of integrator. " << endln;
     }
 
     return 0;
