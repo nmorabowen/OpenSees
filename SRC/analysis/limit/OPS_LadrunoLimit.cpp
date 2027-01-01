@@ -45,6 +45,7 @@
 #include "LadrunoLimitProblem.h"
 
 #include <LadrunoThreads.h>
+#include <Ladruno_mutation.h>
 #include <OPS_Globals.h>
 #include <OPS_Stream.h>
 #include <elementAPI.h>
@@ -56,6 +57,17 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+// The kernel is free of OpenSees and repeats the mutation codes; here both are in sight.
+static_assert(ladruno_limit::MUT_NOTRACTION == LADRUNO_MUT_NOTRACTION, "LIMIT mutation code NOTRACTION drifted");
+static_assert(ladruno_limit::MUT_NOGRAVITY == LADRUNO_MUT_NOGRAVITY, "LIMIT mutation code NOGRAVITY drifted");
+static_assert(ladruno_limit::MUT_RESULTANTFLIP == LADRUNO_MUT_RESULTANTFLIP, "LIMIT mutation code RESULTANTFLIP drifted");
+static_assert(ladruno_limit::MUT_WEAKCONE == LADRUNO_MUT_WEAKCONE, "LIMIT mutation code WEAKCONE drifted");
+static_assert(ladruno_limit::MUT_LAXSTORAGE == LADRUNO_MUT_LAXSTORAGE, "LIMIT mutation code LAXSTORAGE drifted");
+static_assert(ladruno_limit::MUT_ZEROTEXT == LADRUNO_MUT_ZEROTEXT, "LIMIT mutation code ZEROTEXT drifted");
+static_assert(ladruno_limit::MUT_SHAREDNODE == LADRUNO_MUT_SHAREDNODE, "LIMIT mutation code SHAREDNODE drifted");
+static_assert(ladruno_limit::MUT_ONEVERTEX == LADRUNO_MUT_ONEVERTEX, "LIMIT mutation code ONEVERTEX drifted");
+static_assert(ladruno_limit::MUT_IDLELOAD == LADRUNO_MUT_IDLELOAD, "LIMIT mutation code IDLELOAD drifted");
 
 namespace {
 

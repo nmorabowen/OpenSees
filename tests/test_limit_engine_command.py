@@ -2,12 +2,16 @@
 
 The malformed files are those of ladruno_limit_bad_files.py. The engine and tests/limit_problem_file.py refuse each one with the
 same code, the one that the contract or the layout page gives it.
+
+The mutants LAXSTORAGE, ZEROTEXT, SHAREDNODE, ONEVERTEX and IDLELOAD of family LIMIT die here, each in
+test_a_malformed_file_is_refused_by_its_code on the files of its rule.
 """
 
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -79,34 +83,37 @@ def test_a_file_that_cannot_be_opened(tmp_path):
         assert code is None and name in message
 
 
-@pytest.mark.parametrize("rows", [2 ** 64 // 3 + 1, 2 ** 61, 2 ** 50])
-def test_a_shape_beyond_any_memory_is_refused(rows, tmp_path):
-    """A small file can state any number of rows. 3 * rows wraps around to 2 in the first one."""
-    path = tmp_path / "huge.la.h5"
+def test_rows_whose_product_wraps_around_are_refused(tmp_path):
+    """3 * rows is 2 in 64 bits. HDF5 1.14.0 creates this dataset with 16 bytes and calls it completely stored."""
+    path, rows = tmp_path / "wrap.la.h5", 2**64 // 3 + 1
     files.write_problem(path, *plate())
     with h5py.File(path, "r+") as file:
         del file["MESH/NODES"]
-        layout = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
-        layout.set_chunk((4, 3))
-        h5py.h5d.create(file["MESH"].id, b"NODES", h5py.h5t.IEEE_F64LE, h5py.h5s.create_simple((rows, 3)), dcpl=layout)
+        space = h5py.h5s.create_simple((rows, 3))
+        nodes = h5py.h5d.create(file["MESH"].id, b"NODES", h5py.h5t.IEEE_F64LE, space)
+        space.select_hyperslab((0, 0), (1, 1))
+        nodes.write(h5py.h5s.create_simple((1,)), space, np.zeros(1))
+        if nodes.get_space_status() != h5py.h5d.SPACE_STATUS_ALLOCATED:
+            pytest.skip("this HDF5 library does not call the dataset stored, so h5_storage refuses it first")
     message, code = refusal("problem", "-file", str(path))
     assert code is None and "not enough memory" in message
     assert ops.limitAnalysis("info")["loaded"] == 0
 
 
-@pytest.mark.parametrize("name, trailing", [("MESH/ELEMENT_REGION", ()), ("MESH/FACET_SET", ()), ("LOADS/T0", (3, 3)), ("LOADS/T1", (3, 3))])
-def test_rows_that_do_not_match_are_refused_before_memory_is_taken(name, trailing, tmp_path):
-    """The engine alone: limit_problem_file.py reads each array before it compares them."""
-    path = tmp_path / "long.la.h5"
+@pytest.mark.parametrize("change", [-1, 1], ids=["one row less", "one row more"])
+@pytest.mark.parametrize("name", ["MESH/ELEMENT_REGION", "MESH/FACET_SET", "LOADS/T0", "LOADS/T1"])
+def test_rows_that_do_not_match_are_refused(name, change, tmp_path):
+    """All rows are written, so only the comparison with the other arrays can refuse them."""
+    path = tmp_path / "rows.la.h5"
     files.write_problem(path, *plate())
     with h5py.File(path, "r+") as file:
-        kind = file[name].id.get_type()
+        values = file[name][()]
         del file[name]
-        layout = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
-        layout.set_chunk((4, *trailing))
-        h5py.h5d.create(file.id, name.encode(), kind, h5py.h5s.create_simple((2**50, *trailing)), dcpl=layout)
+        file[name] = values[:-1] if change < 0 else np.concatenate([values, values[-1:]])
+    with pytest.raises(contract.ContractError) as error:
+        files.read_problem(path)
     message, code = refusal("problem", "-file", str(path))
-    assert code == "h5_shape" and name in message
+    assert code == error.value.code == "h5_shape" and name in message
 
 
 def test_a_path_outside_ascii(tmp_path):
@@ -251,7 +258,8 @@ except ops.OpenSeesError:
 
 
 # ci-coverage: partial -- this test needs RLIMIT_FSIZE, so it runs in the Ubuntu CI and not on Windows; the one on deleting an
-# open older program is for Windows, which keeps such a file, and runs locally. All other tests run on both.
+# open older program is for Windows, which keeps such a file, and runs locally. No CI job builds OpenSeesSP, OpenSeesMP or
+# openseesmp, so test_the_parallel_programs_refuse runs locally only, where they are built. All other tests run on both.
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no limit on the size of a file")
 def test_an_export_that_cannot_write_all_of_it_leaves_nothing(tmp_path):
     """A full disk, imitated: no file may grow beyond the limit, from nothing at all to one byte too few."""
@@ -352,17 +360,38 @@ puts "CAUGHT [catch {{limitAnalysis problem -file bad.la.h5}}]"
         assert all(np.array_equal(mine[1][key], its[1][key]) for key in mine[1])
 
 
+def parallel_program(name):
+    """(mpiexec, the program or module), by the variables of the other MPI tests and then in dist/. None for what is not there."""
+    exe, module = (".exe", ".pyd") if os.name == "nt" else ("", ".so")
+    mpiexec = Path(os.environ.get("LADRUNO_MPIEXEC") or REPO / "dist" / "openseesmp" / f"mpiexec{exe}")
+    mp = Path(os.environ.get("LADRUNO_MP_EXE") or REPO / "dist" / "bin" / f"OpenSeesMP{exe}")
+    target = {"OpenSeesMP": mp, "OpenSeesSP": mp.with_name(f"OpenSeesSP{exe}"),
+              "openseesmp": REPO / "dist" / "openseesmp" / f"openseesmp{module}"}[name]
+    return [path if path.is_file() else None for path in (mpiexec, target)]
+
+
+PARALLEL_PYTHON = """
+import openseesmp as ops
+try:
+    ops.limitAnalysis('info')
+    print('CAUGHT 0')
+except ops.OpenSeesError:
+    print('CAUGHT 1')
+"""
+
+
 @pytest.mark.parametrize("program", ["OpenSeesSP", "OpenSeesMP", "openseesmp"])
 def test_the_parallel_programs_refuse(program, tmp_path):
-    mp_dir, bin_dir = REPO / "dist" / "openseesmp", REPO / "dist" / "bin"
-    mpiexec = mp_dir / "mpiexec.exe"
-    target = mp_dir / "openseesmp.pyd" if program == "openseesmp" else bin_dir / f"{program}.exe"
-    if not (mpiexec.is_file() and target.is_file()):
+    """The refusal is an error that a script can catch, and not only a message: these programs return 0 after a script error."""
+    mpiexec, target = parallel_program(program)
+    if mpiexec is None or target is None:
         pytest.skip(f"{program} or mpiexec is not built here")
-    (tmp_path / "deck.tcl").write_text("limitAnalysis info\n", encoding="utf-8")
-    run = [str(target), "deck.tcl"] if program != "openseesmp" else [
-        sys.executable, "-c", "import openseesmp as ops; ops.limitAnalysis('info')"]
-    env = dict(os.environ, PYTHONPATH=str(mp_dir), PATH=os.pathsep.join([str(mp_dir), str(bin_dir), os.environ["PATH"]]))
+    (tmp_path / "deck.tcl").write_text('puts "CAUGHT [catch {limitAnalysis info}]"\n', encoding="utf-8")
+    run = [sys.executable, "-c", PARALLEL_PYTHON] if program == "openseesmp" else [str(target), "deck.tcl"]
+    path = [str(mpiexec.parent), str(target.parent), str(REPO / "dist" / "bin"), os.environ["PATH"]]
+    env = dict(os.environ, PYTHONPATH=str(target.parent), PATH=os.pathsep.join(path))
     done = subprocess.run([str(mpiexec), "-n", "1", *run], cwd=tmp_path, env=env, stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, errors="replace", timeout=120)
-    assert "limitAnalysis -- not available in OpenSeesSP or OpenSeesMP" in done.stdout + done.stderr
+    text = done.stdout + done.stderr
+    assert "limitAnalysis -- not available in OpenSeesSP or OpenSeesMP" in text
+    assert "CAUGHT 1" in text and done.returncode == 0, text

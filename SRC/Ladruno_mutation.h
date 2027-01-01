@@ -199,11 +199,19 @@
 
 // WP-237f: the limit-analysis engine, family LIMIT only. NOTRACTION empties the traction continuity rows of the
 // Lower program, NOGRAVITY drops the fixed body force, RESULTANTFLIP turns the sign of the footing resultant, and
-// WEAKCONE takes a strength 1.5 times too high. SRC/analysis/limit/LadrunoLimitKernel.h repeats the four codes.
+// WEAKCONE takes a strength 1.5 times too high. The other five switch off one rule of the problem file each: LAXSTORAGE
+// lets a filtered and a half-written dataset pass, ZEROTEXT a zero byte inside a text, SHAREDNODE a mid-edge node that is
+// also a vertex or serves two edges, ONEVERTEX tests one vertex of a roller facet instead of three, and IDLELOAD counts
+// the b1 of a region without elements. SRC/analysis/limit/LadrunoLimitKernel.h repeats the nine codes.
 #define LADRUNO_MUT_NOTRACTION  33
 #define LADRUNO_MUT_NOGRAVITY   34
 #define LADRUNO_MUT_RESULTANTFLIP 35
 #define LADRUNO_MUT_WEAKCONE    36
+#define LADRUNO_MUT_LAXSTORAGE  37
+#define LADRUNO_MUT_ZEROTEXT    38
+#define LADRUNO_MUT_SHAREDNODE  39
+#define LADRUNO_MUT_ONEVERTEX   40
+#define LADRUNO_MUT_IDLELOAD    41
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not

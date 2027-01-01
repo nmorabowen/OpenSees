@@ -40,8 +40,8 @@ limitAnalysis export -query q -formulation lower.p1d-vertex.v0 -file footing.q.l
 | `limitAnalysis info` | a dictionary: `formulations`, `hdf5`, `loaded` and, with a problem loaded, `file`, `name`, `problem_sha256`, `queries`, and the numbers of `nodes`, `elements`, `interiorFacets`, `exteriorFacets`, `regions`, `boundarySets` and `footings` |
 | `limitAnalysis reset` | forgets the problem. `wipe` does it too |
 
-The options of a command go in any order, each of them once. Python removes blanks at both ends of every text argument, so a query id or a
-file name that starts or ends with a blank can only be used from Tcl.
+The options of a command go in any order, each of them once. Python removes blanks at both ends of every text argument, so do not pass a
+text with blanks at its ends from Python (#1720): a query id or a file name that starts or ends with a blank can only be used from Tcl.
 
 There is no `material` and no `query` sub-command, because the problem file already holds the strengths and the queries, and its hash
 covers them. A second way to give them would let the program and the hash disagree.
@@ -84,6 +84,9 @@ WARNING limitAnalysis problem -- element_curved: element 14
 The codes of the file are in §2.8 of the files page, and those of the problem in `validate_problem` of `tests/test_limit_contract.py`, the
 executable form of the contract. A problem with two faults gets the code of the first check that fails.
 
+- **`h5_storage`: a dataset is not stored in the file as it is.** It has a compression filter, it is virtual or external, or a part of it was
+  never written. Write every dataset whole and without a filter; with h5py that is `create_dataset(name, data=values)` and nothing more. The
+  engine checks this before it reads, so a small file cannot make it ask for more memory than the file holds.
 - **A failed export leaves no program** under its name. An older program there is deleted, because it could pass for the one that was refused.
   If it cannot be deleted, the message says that it is still there; on Windows this happens while another program has it open. A command with
   a missing or misspelled option changes no file.
@@ -94,8 +97,8 @@ executable form of the contract. A problem with two faults gets the code of the 
 
 ## Size
 
-Time and memory grow linearly with the mesh, and the matrix is held once. Measured on 2027-01-01 (nmb PC, shared with other builds), a cube of
-41,154 tetrahedra:
+Time and memory grow linearly with the mesh, and the matrix is held once. Measured on 2027-01-01 on a 24-thread Windows workstation
+shared with other builds, a cube of 41,154 tetrahedra:
 
 | Formulation | Variables | Non-zeros | Read | Assemble | Write | Largest memory of the process |
 |---|---|---|---|---|---|---|
@@ -105,7 +108,8 @@ Time and memory grow linearly with the mesh, and the matrix is held once. Measur
 
 ## Limits of part 1
 
-- No solver, no certificate and no result file.
+- No solver, no certificate and no result file. The certificate checker of the contract, version 0.3.2, has a known fault: it can certify a
+  false bound for a file with a wrong row in `FACETS` (#1719). Use a certificate only for a problem that `limitAnalysis problem` accepts.
 - Only the query forms `ray`, `fixed_components` and `support`, and only bonded footings.
 - Straight-sided 10-node tetrahedra in VTK order. A mid-edge node is checked against the middle of its edge and then not used.
 - Two rows can differ between two correct writers on a facet whose normal has two equal smallest components, because the tangent basis
@@ -114,5 +118,11 @@ Time and memory grow linearly with the mesh, and the matrix is held once. Measur
 ## Tests
 
 `tests/test_limit_engine.py` puts known fields through every row of the three programs, puts the stored results of `tests/data/limit` into the
-exported rows, and validates every P0 case. `tests/test_limit_engine_command.py` has a malformed file for every refusal code that a file can reach, and compares
-Python with Tcl. The mutation family is `LIMIT`.
+exported rows, and validates every P0 case; its finer meshes are in the slow tier (71 s on one core of an Esmeralda node). `tests/test_limit_engine_command.py` has a
+malformed file for every refusal code that a file can reach, and compares Python with Tcl. `tests/test_limit_problem_file.py` tests the Python
+reader and writer of the two files without the engine.
+
+`tests/test_limit_engine_identity.py` compares the exported programs with those of the Python reference, which was written separately. It is
+in Zone-A. Its meshes 2 and finer are in the slow tier (57 to 81 s on the workstation above), and no CI job runs them.
+
+The mutation family is `LIMIT`: four mutants change the program, and five switch off one rule of the problem file each.

@@ -4,8 +4,11 @@ Nothing here compares with the Python reference. A field whose strains, traction
 file (by quadrature, or with the contract's own helpers) goes through the exported rows, in the exact order of
 tests/limit_interface.md 15.4. The refusals and the command are in test_limit_engine_command.py.
 
-The mutants of family LIMIT die here: NOTRACTION, NOGRAVITY and RESULTANTFLIP in
+The mutants of family LIMIT that change the program die here: NOTRACTION, NOGRAVITY and RESULTANTFLIP in
 test_lower_rows_are_the_balance_of_a_stress_field, WEAKCONE in test_the_lower_cone_is_the_yield_surface.
+
+Slow tier (--runslow): the finer meshes of the cases, 63 tests, 71 s on one core of an Esmeralda node (2027-01-01). The longest
+takes 6 s. The other 54 tests take 4 s there.
 """
 
 import copy

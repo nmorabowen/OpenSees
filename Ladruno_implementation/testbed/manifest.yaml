@@ -1621,6 +1621,11 @@ features:
     feature_class: command
     required_tiers: [T1]
     pytest: tests/test_limit_engine.py
+    tests:
+      - tests/test_limit_engine.py
+      - tests/test_limit_engine_command.py
+      - tests/test_limit_engine_identity.py
+      - tests/test_limit_problem_file.py
     tcl: WAIVED(the classic Tcl program runs inside tests/test_limit_engine_command.py)
     zone_b: []
     core_files: [CMakeLists.txt, SRC/Ladruno_mutation.h, SRC/analysis/CMakeLists.txt, SRC/interpreter/OpenSeesCommands.h, SRC/interpreter/OpenSeesOutputCommands.cpp, SRC/tcl/commands.cpp, SRC/material/nD/NDMaterial.cpp]
@@ -1630,7 +1635,8 @@ features:
       No element, material or integrator, so no class tag. Known fields through every row of the three
       exported programs, the stored results of tests/data/limit in the exported rows, validate_program on
       every P0 case, and a malformed file for every code a file can reach (test_limit_engine_command.py). Mutation
-      family LIMIT (NOTRACTION, NOGRAVITY, RESULTANTFLIP, WEAKCONE), each with its named test.
+      family LIMIT (NOTRACTION, NOGRAVITY, RESULTANTFLIP, WEAKCONE, and LAXSTORAGE, ZEROTEXT, SHAREDNODE,
+      ONEVERTEX, IDLELOAD for the rules of the problem file), each with its named test.
 
   # --- worked examples shipped with the scaffold (existing elements, no new C++) ---
 

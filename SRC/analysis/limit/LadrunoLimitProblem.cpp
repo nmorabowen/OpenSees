@@ -421,6 +421,22 @@ void Problem::validateArrays()
     }
   }
 
+  // a node is a vertex or the mid-edge node of exactly one edge (3.4, amendment 7). The smallest offender is named.
+  if (LADRUNO_MUTATE_LIMIT != MUT_SHAREDNODE) {
+    std::vector<char> isVertex((std::size_t)nNodes, 0), isMiddle((std::size_t)nNodes, 0);
+    i64 both = nNodes, shared = nNodes;
+    for (i64 e = 0; e < nTets; e++)
+      for (int i = 0; i < 4; i++) isVertex[tet(e)[i]] = 1;
+    for (const auto &edge : edgeMid) {
+      const i64 a = edge.second;
+      if (isVertex[a]) both = std::min(both, a);
+      if (isMiddle[a]) shared = std::min(shared, a);
+      isMiddle[a] = 1;
+    }
+    require(both == nNodes, "mesh_nonconforming", "node " + std::to_string(both) + " is a vertex and a mid-edge node");
+    require(shared == nNodes, "mesh_nonconforming", "node " + std::to_string(shared) + " is the middle of two edges");
+  }
+
   // the facet lists (3.4): equal facets are neighbours once sorted
   std::vector<FacetKey> keys((std::size_t)(4 * nTets));
   for (i64 e = 0; e < nTets; e++)
@@ -485,7 +501,7 @@ void Problem::validateArrays()
       require(t0[9 * i + c] == 0.0 && t1[9 * i + c] == 0.0, "traction_on_other_kind", "row " + std::to_string(i));
   }
 
-  // symmetry sets are planar (5), set by set as the contract's validator takes them
+  // symmetry sets are planar (5, every vertex of every facet), set by set as the contract's validator takes them
   struct Plane { double n[3], x[3]; };
   std::vector<Plane> plane(sets.size());
   std::vector<char> tilted(sets.size(), 0);
@@ -494,17 +510,19 @@ void Problem::validateArrays()
     if (sets[s].kind != SetKind::Symmetry) continue;
     const int *v = FACET_VERTICES[facets[2 * i + 1]];
     const i64 *t = tet(facets[2 * i]);
-    double n[3], area, offset[3];
+    double n[3], area;
     facetNormal(node(t[v[0]]), node(t[v[1]]), node(t[v[2]]), n, area);
-    const double *x = node(t[v[0]]);
     if (firstRow[s] == i)
       for (int c = 0; c < 3; c++) {
         plane[s].n[c] = n[c];
-        plane[s].x[c] = x[c];
+        plane[s].x[c] = node(t[v[0]])[c];
       }
-    sub3(x, plane[s].x, offset);
-    if (!(distance(n, plane[s].n) <= TOL_GEOM_PLANE) || !(std::fabs(dot3(plane[s].n, offset)) <= TOL_GEOM_PLANE * lRef))
-      tilted[s] = 1;
+    if (!(distance(n, plane[s].n) <= TOL_GEOM_PLANE)) tilted[s] = 1;
+    for (int j = 0; j < (LADRUNO_MUTATE_LIMIT == MUT_ONEVERTEX ? 1 : 3); j++) {
+      double offset[3];
+      sub3(node(t[v[j]]), plane[s].x, offset);
+      if (!(std::fabs(dot3(plane[s].n, offset)) <= TOL_GEOM_PLANE * lRef)) tilted[s] = 1;
+    }
   }
   for (std::size_t s = 0; s < sets.size(); s++) require(!tilted[s], "symmetry_not_planar", quoted(sets[s].name));
 }
@@ -538,10 +556,12 @@ void Problem::validateQuery(const Query &q) const
         if (mask[f][c] && table[f][c] != 0.0) return true;
     return false;
   };
-  bool reference = false;   // a reference load in t1 or b1
+  bool reference = false;   // a reference load in t1, or in b1 of a region that has elements (7, amendment 7)
   for (double v : t1) reference = reference || v != 0.0;
-  for (const Region &region : regions)
-    for (double v : region.b1) reference = reference || v != 0.0;
+  std::vector<char> used(regions.size(), LADRUNO_MUTATE_LIMIT == MUT_IDLELOAD ? 1 : 0);
+  for (i64 r : elementRegion) used[r] = 1;
+  for (std::size_t r = 0; r < regions.size(); r++)
+    for (double v : regions[r].b1) reference = reference || (used[r] && v != 0.0);
 
   if (q.form == "ray") {
     finiteTable(q.F0, "F0");

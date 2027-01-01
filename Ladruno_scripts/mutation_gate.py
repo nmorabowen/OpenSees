@@ -576,11 +576,17 @@ FAMILIES = {
                       "BASESIGN": 0.36, "BASELAMBDA": 0.05, "BASESTART": 0.29, "BASENOFLUID": 0.05},
     },
     # WP-237f: the limit-analysis engine (SRC/analysis/limit). It writes a program and solves nothing, so a mutant is a
-    # wrong matrix and every kill is a test that puts a known field through the exported rows. Each mode has its named
-    # test. The suite is mostly refusals, which no mutant can change, so only test_limit_engine.py is the evidence, and a
-    # mode touches one operator of one or two of the three formulations: the gate is must_kill, not the score.
+    # wrong matrix and every kill is a test that puts a known field through the exported rows (test_limit_engine.py). Five
+    # more modes switch off one rule of the problem file each, and the malformed file for that rule kills them
+    # (test_limit_engine_command.py, which the other four cannot change). A mode touches one operator or one rule, so the
+    # scores are small and the gate is must_kill.
+    # Floors just under the measured scores: NOTRACTION 3, NOGRAVITY 11, RESULTANTFLIP 4 and WEAKCONE 24 of 54 (run
+    # 53115641043); LAXSTORAGE 2, ZEROTEXT 3, SHAREDNODE 2, ONEVERTEX 1 and IDLELOAD 1 of 313. New refusal tests lower
+    # the last five, so these floors leave room.
     "LIMIT": {
         "paths": ["test_limit_engine.py"],
+        "paths_by_mode": {mode: ["test_limit_engine_command.py"]
+                          for mode in ("LAXSTORAGE", "ZEROTEXT", "SHAREDNODE", "ONEVERTEX", "IDLELOAD")},
         "must_kill": {
             "NOTRACTION": ["test_limit_engine::test_lower_rows_are_the_balance_of_a_stress_field"],
             "NOGRAVITY": ["test_limit_engine::test_lower_rows_are_the_balance_of_a_stress_field",
@@ -590,8 +596,18 @@ FAMILIES = {
                               "test_limit_engine::test_a_stored_result_solves_the_exported_program[vm_plate_shear.m0.q.lower"],
             "WEAKCONE": ["test_limit_engine::test_the_lower_cone_is_the_yield_surface",
                          "test_limit_engine::test_upper_rows_are_the_rates_of_a_velocity_field"],
+            "LAXSTORAGE": ["test_a_malformed_file_is_refused_by_its_code[odd_gzip]",
+                           "test_a_malformed_file_is_refused_by_its_code[odd_half_written]"],
+            "ZEROTEXT": ["test_a_malformed_file_is_refused_by_its_code[odd_zero_in_name]",
+                         "test_a_malformed_file_is_refused_by_its_code[odd_zero_in_query_id]",
+                         "test_a_malformed_file_is_refused_by_its_code[odd_zero_in_kind]"],
+            "SHAREDNODE": ["test_a_malformed_file_is_refused_by_its_code[odd_t_junction]",
+                           "test_a_malformed_file_is_refused_by_its_code[odd_shared_mid_node]"],
+            "ONEVERTEX": ["test_a_malformed_file_is_refused_by_its_code[odd_roller_last_vertex]"],
+            "IDLELOAD": ["test_a_malformed_file_is_refused_by_its_code[odd_load_in_unused_region]"],
         },
-        "min_score": {},
+        "min_score": {"NOTRACTION": 0.05, "NOGRAVITY": 0.18, "RESULTANTFLIP": 0.06, "WEAKCONE": 0.40,
+                      "LAXSTORAGE": 0.004, "ZEROTEXT": 0.006, "SHAREDNODE": 0.004, "ONEVERTEX": 0.002, "IDLELOAD": 0.002},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

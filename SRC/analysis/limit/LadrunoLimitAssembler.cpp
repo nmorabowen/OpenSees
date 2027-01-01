@@ -285,7 +285,7 @@ private:
 // --- the two Upper programs (contract 10 and 12) ---------------------------------------------------------------------
 
 // A velocity node: a mesh node in the control, a node of one element in the jump formulation. (e, a) is an element node
-// that carries it and gives its position.
+// that carries it and gives its position. Two entries with one id are the same node.
 struct VelocityNode {
   i64 id, e;
   int a;
@@ -450,9 +450,12 @@ private:
     return jumpForm(region.k, region.alpha);
   }
 
+  // Keeps the entry of the smallest element, so that the library's sort has no say in it.
   static void sortUnique(std::vector<VelocityNode> &nodes)
   {
-    std::sort(nodes.begin(), nodes.end());
+    std::sort(nodes.begin(), nodes.end(), [](const VelocityNode &p, const VelocityNode &q) {
+      return p.id != q.id ? p.id < q.id : p.e != q.e ? p.e < q.e : p.a < q.a;
+    });
     nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
   }
 

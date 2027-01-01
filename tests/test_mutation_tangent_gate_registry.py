@@ -30,7 +30,9 @@ _GATE = os.path.normpath(os.path.join(_HERE, "..", "Ladruno_scripts", "mutation_
 # measured score -> floor (orchestrator, 2026-11-29; mutation_gate.py comment)
 MEASURED_FLOORS = {"CONTINUUM": 0.40, "SHELLMOD": 0.55, "CPML": 0.65, "MPM": 0.90}
 # WP-237f: LIMIT writes a matrix and has no tangent, so no IDENT mutant (CMake refuses the pair); these are all its modes
-OWN_MODES = {"LIMIT": {"NOTRACTION", "NOGRAVITY", "RESULTANTFLIP", "WEAKCONE"}}
+# with their floors, just under the measured scores (mutation_gate.py comment)
+OWN_MODES = {"LIMIT": {"NOTRACTION": 0.05, "NOGRAVITY": 0.18, "RESULTANTFLIP": 0.06, "WEAKCONE": 0.40, "LAXSTORAGE": 0.004,
+                       "ZEROTEXT": 0.006, "SHAREDNODE": 0.004, "ONEVERTEX": 0.002, "IDLELOAD": 0.002}}
 GATE_FILES = {"CONTINUUM": ("test_continuum_tangent_gate.py", 14),   # min. passing legs
               "SHELLMOD": ("test_shellmod_tangent_gate.py", 1)}
 CPML_FD_TESTS = {"test_ladruno_cpml_waveguide_mms.py": "def test_group1_opensees_finite_difference_tangent",
@@ -51,12 +53,16 @@ def test_ident_floors_hold_the_measured_values(mg):
     for fam, floor in MEASURED_FLOORS.items():
         got = mg.FAMILIES[fam]["min_score"].get("IDENT", 0.0)
         assert got >= floor, f"{fam}: IDENT floor {got} is below the measured {floor} (ratchet)"
+    for fam, modes in OWN_MODES.items():
+        for mode, floor in modes.items():
+            got = mg.FAMILIES[fam]["min_score"].get(mode, 0.0)
+            assert got >= floor, f"{fam}: {mode} floor {got} is below {floor} (ratchet)"
 
 
 def test_every_gated_family_names_must_kill_tests(mg):
     for fam, modes in OWN_MODES.items():
         named = mg.FAMILIES[fam]["must_kill"]
-        assert set(named) == modes and all(named.values()), f"{fam}: a mode without a must-kill test"
+        assert set(named) == set(modes) and all(named.values()), f"{fam}: a mode without a must-kill test"
     for fam in sorted(MEASURED_FLOORS):
         pats = mg.FAMILIES[fam].get("must_kill", {}).get("IDENT", [])
         assert pats, f"{fam}: no IDENT must-kill tests; the floor alone can be met indirectly"

@@ -285,6 +285,8 @@ std::string text(const Group &group, const char *name, bool optional = false)
     value.erase(value.find_last_not_of('\0') + 1);   // padding, and with blanks the zeros before them, as h5py reads it
   }
   require(ok && validUtf8(value), "h5_dtype", group.attribute(name));
+  if (LADRUNO_MUTATE_LIMIT != MUT_ZEROTEXT)   // both interpreters would cut the text there
+    require(value.find('\0') == std::string::npos, "h5_dtype", group.attribute(name) + ": a zero byte inside the text");
   return value;
 }
 
@@ -335,8 +337,8 @@ hid_t fileType(const i64 *) { return H5T_STD_I64LE; }
 hid_t memoryType(const double *) { return H5T_NATIVE_DOUBLE; }
 hid_t memoryType(const i64 *) { return H5T_NATIVE_INT64; }
 
-// A dataset whose type and shape are accepted and whose values are not read yet. A file can state any number of rows, so
-// the rows of arrays that belong together are compared before memory is taken for them.
+// A dataset whose type, shape and storage are accepted and whose values are not read yet. The rows of arrays that belong
+// together are compared before memory is taken for them.
 template <class T> struct Dataset {
   Handle id;
   std::string path;
@@ -357,6 +359,18 @@ template <class T> struct Dataset {
   }
 };
 
+// Every value lies in this file as it is, so the file is at least as large as the memory its datasets ask for. The space
+// status alone does not say so: virtual and external datasets report theirs as allocated.
+bool storedHere(hid_t data)
+{
+  const bool lax = LADRUNO_MUTATE_LIMIT == MUT_LAXSTORAGE;
+  Handle layout(H5Dget_create_plist(data), H5Pclose);
+  H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
+  return layout >= 0 && (lax || H5Pget_nfilters(layout) == 0) && H5Pget_external_count(layout) == 0 &&
+         H5Pget_layout(layout) != H5D_VIRTUAL && H5Dget_space_status(data, &status) >= 0 &&
+         (status == H5D_SPACE_STATUS_ALLOCATED || (lax && status == H5D_SPACE_STATUS_PART_ALLOCATED));
+}
+
 // Opens a dataset of shape (rows,) + trailing and exactly the type of T. rows < 0 takes any number; no dataset is empty.
 template <class T>
 Dataset<T> openDataset(const Group &group, const char *name, const std::vector<hsize_t> &trailing, i64 rows = -1)
@@ -375,6 +389,7 @@ Dataset<T> openDataset(const Group &group, const char *name, const std::vector<h
           "h5_shape", path);
   require(rows < 0 || dims[0] == (hsize_t)rows, "h5_shape", path);
   require(dims[0] > 0, "h5_shape", path + ": a dataset without rows is left out");
+  require(storedHere(data), "h5_storage", path + " has a filter, lies in another file or was not written completely");
   return Dataset<T>{std::move(data), path, dims};
 }
 
