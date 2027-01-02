@@ -63,6 +63,7 @@ One uniform Cartesian background grid per engine, rebuilt (zeroed) every step (A
   the grid: `xmin → +e_x`, `xmax → −e_x`, and so on. A face with no condition simply extends the
   grid with free nodes.
 - Interior planes are not grid conditions in v1 (open question Q3).
+- **Tied sides** (`mpm tie`, #1669) make the two faces of an axis one: §6.11 says what changes here and in §4.
 
 ## 3. Particle state
 
@@ -295,7 +296,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
 - **The record** (`LadrunoMPMPattern::sendSelf`). `ID(8)` under the host's dbTag: tag,
   isConstant, payload size, payload dbTag, series class tag and dbTag, 232, and N = the number of
   particle materials that follow (0 in mode A and in every header before WP-301). The payload
-  Vector (pack version 12) under its own dbTag. Mode F, or a matrix-free mode-A host (WP-303), N > 0: an `ID(2N)` of (classTag, dbTag)
+  Vector (pack version 13) under its own dbTag. Mode F, or a matrix-free mode-A host (WP-303), N > 0: an `ID(2N)` of (classTag, dbTag)
   per particle in particle order, under the payload's dbTag (an `ID`, filed apart from the
   Vector), then each material's own `sendSelf` on its dbTag, drawn once and kept (a second save
   reuses it); a particle with no material sends classTag −1. Then the series, and the series of the rows of
@@ -396,8 +397,16 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   theirs. A series whose class the broker of the database cannot make (`SimulatedRandomProcess`, …) is refused at the save,
   the one of `mpm timeSeries` too: `ERROR LadrunoMPMPattern <tag> -- database save refused: the time series of `mpm
   baseAcceleration <axis>` | `mpm timeSeries` (class <n>) cannot be restored from a database …`. `mpm debug packVersion`
-  takes 1 to 12; below 12 it is refused while there is a row or the base has a velocity, and a row that comes after it makes
+  below 12 is refused while there is a row or the base has a velocity, and a row that comes after it makes
   the save write the current version with a WARNING.
+- **Pack version 13** (both modes; #1669) = version 12 + one number, the tied axes of `mpm tie` as a mask (bit 0 = x, 1 = y,
+  2 = z; 0 = no tie), after the velocity of the base. A pack below 13 restores with no tie. A mask with a bit at or above ndm,
+  or on an axis of 2 or 3 cells, is refused as corrupt. A restore in place replaces the ties of the live host by those of the
+  pack; if the pack has none, one WARNING says so: `WARNING mpm restart pack -- the saved model has no mpm tie: the tie on x
+  is removed; give it again after mpm reset`. A restore that builds the host anew (after `wipe` or `mpm reset`, or without
+  any finite element node in the Domain) takes the ties of the pack without a message. `mpm debug packVersion` takes 1 to 13;
+  below 13 it is refused while an axis is tied (`needs version 13 (the tied sides)`), and a tie that comes after it makes the
+  save write the current version with a WARNING.
 - **The end of a pack** (WP-1505, #1505). Every version is read to its last number and no further, and a stored length
   has to fit into what is left: `ERROR mpm restart pack -- version <v>, <n> numbers: it ends early | it has numbers
   left over (<k> read): refused as corrupt`. A version that adds fields must raise the number.
@@ -412,7 +421,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   before a save). `ladrunoThreads` is a process knob: set it after a
   restore in a fresh process (the threaded engine keeps no state between steps).
 - **The two-level preconditioner's record** (WP-1483, #1483; it has no version of its own, and follows the
-  blocks of whatever version from 7 on is written, today 12). With `mpm solver
+  blocks of whatever version from 7 on is written, today 13). With `mpm solver
   matrixFree -precond twoLevel` the preconditioner field reads 2 (0 = diag, 1 = block) and one more record
   closes the payload: `-coarseIncrements`, `-coarseAfter`, the displacement increments of the last accepted
   steps (at most three, by grid node) and the coarse counters of `mpm info`. The increments ARE saved: they
@@ -466,6 +475,30 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   `mpm baseAcceleration off` removes the rows and keeps the velocity.
 - **Queries:** `mpm info baseAcceleration` returns `a` per axis, then the velocity per axis, at the committed time; the
   output file has both (`232a_mpm_contracts.md` §2.5a). The restart: pack version 12, §6.9.
+
+### 6.11 Tied sides (#1669)
+
+`mpm tie <axes>` makes the two faces of each named axis one. The model is then one period, `L_d = n_d·h`, of a body that
+repeats. Bases `uGIMP` and `linear`, single-phase, explicit with one velocity field and every implicit and static driver. A
+tied axis has `n_d = 1` or `n_d ≥ 4` cells. The ties are fixed for an epoch; `mpm reset` keeps them.
+
+- **Nodes.** On a tied axis only the nodes `0 ≤ i < n_d` exist. Every node number `i` formed anywhere stands for
+  `i mod n_d` (never negative). Nodes `−1`, `n_d` and `n_d + 1` keep their ids (§2) and never become active.
+- **Weights.** `S_ip` and `∇S_ip` (§4) are computed from the number `i` **before** the remainder, with its distance
+  `x_p − (x0 + i·h)`, and the cell is `floor((x_p − x0)/h)` without the clamp. From 4 cells on a particle meets no node
+  twice.
+- **One cell.** The particle has one node on that axis, with the factor 1 and the derivative 0: the exact sum of all entries
+  that meet there. `mpm emptyNodes ghost` adds a term per entry that carries no weight, so it is refused there.
+- **Particles are not moved back.** `x_p` goes on beyond the side, so `x_p − x_p(0)` is the displacement. m, V, v, a, F, R, the
+  strain and the stress do not change when a particle crosses.
+- **Admissibility** (§4.1, §4.2, §6.1, §6.6). On a tied axis the box rule is replaced by `|x_p − x0| ≤ 1e6 h`. The rule for
+  `lp` stays. The first step of an epoch refuses a particle that starts outside the box.
+- **F-bar.** The corners of the particle's cell follow the same rule. On one cell the lower and the upper corner are one node,
+  which takes the sum of both.
+- **Faces.** A tied face takes no `fix`, `wall`, `pfix`, `plate` or `traction`. A `gridvel` box on a tied axis is a stretch of
+  the ring: it holds every node it covers once, and a box that touches only `x0 + L_d` holds node 0.
+- **Output.** The file holds `x_p − k L_d` inside the box and `k` beside it (`232a_mpm_contracts.md` §2.6). `mpm particleData
+  x` is `x_p`. The restart: pack version 13, §6.9.
 
 ## 7. Grid conditions
 

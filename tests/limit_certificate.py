@@ -47,6 +47,18 @@ field of a repair, which ``InteriorSolver`` projects and the residuals judge. A 
 is tried once more, with another routine (``_svd``). The proved smallest singular value of a sparse route leaves room for the
 rounding of its reader.
 
+Version 0.3.3 takes no problem that ``validate_problem`` refuses, and follows contract amendment 7 (interface 19.7). A row of
+``facets`` is compared as a pair: as the number 4 e + f, the row (e + 1, f - 4) passed for (e, f), another facet was read, and
+a false bound could be certified. A node is a vertex or the mid-edge node of one edge, and ``b1`` counts as a reference load
+only in a region that has elements. Every limit on the geometry of a problem is decided in single operations, whose rounding is the same on every
+processor, and with room for the rounding of any other way to compute the same numbers (``ROUNDING_ROOM``): numpy's norms, powers and
+determinants round differently from one processor to another, and so can the contract's answer within a few roundings of a limit.
+There this version refuses. Only the test that a unit normal has length one has no room: no element that passes the others comes near
+its limit. For a problem that it takes, it computes what 0.3.2 computed; 0.3.1 has the same rules and acceptance tests, but another elimination order, so its
+numbers can differ by rounding and a proof can end differently. So a record of 0.3.1 or 0.3.2 still counts, but only together with
+its problem, which ``gate_failures`` and ``bracket`` then hold to the rules of this version: the record itself does not show
+whether its problem has such a fault.
+
 Uses the standard library, numpy and scipy. ``tests/test_limit_certificate.py`` cross-checks every table held
 here against the contract test.
 """
@@ -62,9 +74,12 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 CHECKER_NAME = "ladruno-limit-checker"
-CHECKER_VERSION = "0.3.2"
-# The versions that share the rules of this file: a record of any of them counts for a gate, and in a bracket beside any other.
-VERSIONS_WITH_THESE_RULES = ("0.3.1", CHECKER_VERSION)
+CHECKER_VERSION = "0.3.3"
+# The versions of this checker with the rules, tolerances and acceptance tests of this file, for every problem that this file takes:
+# their records can count for a gate, and in a bracket beside one another.
+VERSIONS_WITH_THESE_RULES = ("0.3.1", "0.3.2", CHECKER_VERSION)
+# Those of them that took problems which this file refuses (#1719): their records count only together with their problem.
+VERSIONS_THAT_NEED_THE_PROBLEM = ("0.3.1", "0.3.2")
 # Interface 15.6, amendment 6 item K: every record that names one of these is invalid.
 WITHDRAWN_CHECKERS = (("ladruno-limit-checker", "0.1.0"), ("ladruno-limit-checker", "0.2.0"), ("ladruno-limit-checker", "0.3.0"))
 SCHEMA_FIXTURE_CHECKER = "schema-fixture"
@@ -181,6 +196,12 @@ NULL_CHUNK = 256               # null vectors multiplied at a time by the consis
 CORRECTIONS_MAX = 3            # corrections by the double-double residual (interface 19.6.3)
 ESTIMATE_ITERATIONS = 300      # Lanczos restarts allowed to the report's sigma_r estimate (no proof rests on it)
 SVD_PERTURBATION = 16.0        # stated bound on a dense singular value: this times max(m, n) u sigma_1
+# What is left free inside every limit of the geometry, as a share of the natural size of the tested number (``plain_norm``). Another
+# evaluation in doubles of a norm, of a unit normal or of a distance along one differs from the plain one by less than 16 u of that
+# size, and one of a volume, by elimination with row exchanges or by a triple product, by less than 16 u h^3: twice that is left.
+# For a normal this needs the same cross product, which cancels in a sliver: both programs take ``np.cross``, whose products and
+# differences are single operations.
+ROUNDING_ROOM = 32.0 * UNIT_ROUNDOFF
 RESIDUAL_SAFETY = 2.0          # factor on every computed residual bound, for the rounding of its own evaluation
 NULL_BASIS_ENTRIES_MAX = 1.0e8 # largest explicit null-space basis, with its image, held in memory
 ND_LEAF = 128                  # pieces up to this many vertices are not dissected further
@@ -196,6 +217,11 @@ LSMR_COMPATIBLE = 1e-9         # relative residual below which a least-squares s
 # hour, the scale of ADR kill criterion K1. The capacity limits above are how the checker keeps within it: a size
 # limit protects the memory budget, an iteration limit the time budget.
 BUDGET = {"memory_bytes": 6.4e10, "wall_s": 3600.0}
+
+
+# What reading a document that is no such document can raise: a lone surrogate and ragged arrays are a ValueError, and lists nested
+# some thousand deep a RecursionError.
+MALFORMED = (KeyError, IndexError, TypeError, AttributeError, ValueError, OverflowError, RecursionError)
 
 
 class Refusal(ValueError):
@@ -279,7 +305,8 @@ def document_hash(doc, arrays, hash_key):
 
 
 def load_document(path):
-    """A JSON document and the arrays of its NPZ. Non-finite numbers are refused (interface 15)."""
+    """A JSON document and the arrays of its NPZ. Non-finite numbers are refused (interface 15), and so are lists nested deeper than
+    Python follows. Any other file that cannot be read raises Python's own error, such as ``JSONDecodeError``."""
     def refuse(token):
         raise Refusal("json_non_finite", token)
 
@@ -293,7 +320,10 @@ def load_document(path):
         return int(token)
 
     path = Path(path)
-    doc = json.loads(path.read_text(encoding="utf-8"), parse_constant=refuse, parse_float=finite, parse_int=finite_int)
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"), parse_constant=refuse, parse_float=finite, parse_int=finite_int)
+    except RecursionError as error:
+        raise Refusal("malformed_document", "nested too deep") from error
     arrays = {}
     if doc.get("arrays"):
         with np.load(path.parent / doc["arrays"], allow_pickle=False) as npz:
@@ -444,7 +474,10 @@ def problem_format(problem, arrays):
     _require(isinstance(queries, list) and len(queries) > 0, "queries")
     ids = [query.get("id") for query in queries]
     _require(all(isinstance(item, str) and item for item in ids) and len(set(ids)) == len(ids), "query_id", "missing or duplicate")
-    referenced = bool(np.any(np.asarray(arrays["t1"]) != 0.0)) or any(any(v != 0.0 for v in region["b1"]) for region in regions)
+    # A region without elements carries no load (amendment 7, item F). An index out of range is refused by ``Model``.
+    used = set(np.asarray(arrays["element_region"]).reshape(-1).tolist())
+    referenced = bool(np.any(np.asarray(arrays["t1"]) != 0.0)) or any(any(v != 0.0 for v in region["b1"])
+                                                                      for index, region in enumerate(regions) if index in used)
     for query in queries:
         _query_format(query, len(footings), referenced)
 
@@ -597,6 +630,20 @@ def tangent_pair(normal):
     return t1, np.cross(normal, t1)
 
 
+def plain_norm(vector):
+    """|v| along the last axis of three components, in single operations. IEEE 754 fixes the result of each of + - * / and the
+    square root, and numpy makes one array operation at a time, so every processor gives the same double. numpy's own norm, its
+    powers, ``det``, ``einsum`` and ``@`` go through libraries that choose other code, and another rounding, for each processor."""
+    x, y, z = vector[..., 0], vector[..., 1], vector[..., 2]
+    return np.sqrt(x * x + y * y + z * z)
+
+
+def plain_volume(a, b, c):
+    """a . (b x c) / 6 along the last axis, in single operations (``plain_norm``)."""
+    return (a[..., 0] * (b[..., 1] * c[..., 2] - b[..., 2] * c[..., 1]) + a[..., 1] * (b[..., 2] * c[..., 0] - b[..., 0] * c[..., 2])
+            + a[..., 2] * (b[..., 0] * c[..., 1] - b[..., 1] * c[..., 0])) / 6.0
+
+
 def skew(vector):
     x, y, z = vector
     return np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
@@ -632,21 +679,27 @@ class Model:
 
     def _lengths(self):
         """Interface 19.6.1, rules 1 and E: L_ref in the reference range, and the length scale and every footing arm within
-        a factor TOL_LENGTH_RATIO of it, so that no scale of section 17 leaves the range where a residual means something."""
+        a factor TOL_LENGTH_RATIO of it, so that no scale of section 17 leaves the range where a residual means something.
+        ``l_ref`` enters the certified numbers, and ``l_plain`` decides the limits (``ROUNDING_ROOM``)."""
+        ratio, low, high = TOLERANCES["TOL_LENGTH_RATIO"], 1.0 + ROUNDING_ROOM, 1.0 - ROUNDING_ROOM
         with np.errstate(over="ignore", invalid="ignore"):
-            self.l_ref = float(np.linalg.norm(self.nodes.max(axis=0) - self.nodes.min(axis=0)))
-            _require(_in_range(self.l_ref), "value_range", f"L_ref {self.l_ref}")
-            ratio = TOLERANCES["TOL_LENGTH_RATIO"]
-            _require(self.l_ref / ratio <= self.ell <= ratio * self.l_ref, "length_scale", "not comparable with L_ref")
+            span = self.nodes.max(axis=0) - self.nodes.min(axis=0)
+            self.l_ref, self.l_plain = float(np.linalg.norm(span)), float(plain_norm(span))
+            _require(TOLERANCES["TOL_RANGE_MIN"] * low <= self.l_plain <= TOLERANCES["TOL_RANGE_MAX"] * high, "value_range",
+                     f"L_ref {self.l_ref}")
+            # The number of the document itself: a large JSON integer can round onto the limit as a double.
+            _require(self.l_plain / ratio * low <= self.problem["length_scale"] <= ratio * self.l_plain * high, "length_scale",
+                     "not comparable with L_ref")
             for q in range(self.n_footings):
-                arm = float(np.max(np.linalg.norm(self.nodes - self.x_ref[q], axis=1)))
-                _require(arm <= ratio * self.l_ref, "footing_x_ref", "a lever arm beyond the reach of the body")
+                arm = float(np.max(plain_norm(self.nodes - self.x_ref[q])))
+                _require(arm <= ratio * self.l_plain * high, "footing_x_ref", "a lever arm beyond the reach of the body")
 
     # geometry -------------------------------------------------------------------------------
 
     def _geometry(self):
         """Volumes, areas and gradients from edge vectors (interface 19.6, common rounding facts). ``degenerate`` marks an
-        element or facet whose size or normal is no usable number (17.1 of the frozen text, and 19.6.4)."""
+        element or facet whose size or normal is no usable number (17.1 of the frozen text, and 19.6.4), ``straight`` a body whose
+        mid-edge nodes are all in place. Both are decided on plain numbers (``ROUNDING_ROOM``), which enter nothing else."""
         t = TOLERANCES
         x = self.nodes[self.tets[:, :4]]
         fv = np.array(FACET_VERTICES)
@@ -660,14 +713,17 @@ class Model:
             self.h = lengths.max(axis=1)
             cube = self.h ** 3
             self.volume = np.einsum("ei,ei->e", x[:, 1] - x[:, 0], np.cross(x[:, 2] - x[:, 0], x[:, 3] - x[:, 0])) / 6.0
+            h_plain = plain_norm(x[:, edges[:, 0]] - x[:, edges[:, 1]]).max(axis=1)
+            v_plain = plain_volume(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0], x[:, 3] - x[:, 0])
             normal = cross / twice[:, :, None]
-            good = (np.isfinite(self.volume) & np.isfinite(cube) & (self.volume > 0.0) & (self.volume >= t["TOL_GEOM_VOLUME"] * cube)
-                    & (self.h >= t["TOL_RANGE_MIN"] * self.l_ref))
+            good = (np.isfinite(self.volume) & np.isfinite(cube) & (self.volume > 0.0) & (v_plain > 0.0)
+                    & (v_plain >= (t["TOL_GEOM_VOLUME"] + ROUNDING_ROOM) * (h_plain * h_plain * h_plain))
+                    & (h_plain >= t["TOL_RANGE_MIN"] * self.l_plain * (1.0 + ROUNDING_ROOM)))
             good &= np.all(np.isfinite(twice) & (twice > 0.0)
                            & (np.abs(np.linalg.norm(normal, axis=2) - 1.0) <= t["TOL_GEOM_NORMAL"]), axis=1)     # NaN fails too
         self.degenerate = not bool(np.all(good))
         if self.degenerate:
-            self.straightness = None
+            self.straightness, self.straight = None, False
             return
         self.area = 0.5 * twice
         self.normal = normal
@@ -675,8 +731,9 @@ class Model:
         self.dn = np.einsum("mai,eic->emac", p2_vertex_gradient_table(), self.grad)   # grad N_a at vertex m
         edge = np.array(EDGES)
         mid = 0.5 * (x[:, edge[:, 0]] + x[:, edge[:, 1]])
-        offset = np.linalg.norm(self.nodes[self.tets[:, 4:]] - mid, axis=2)
-        self.straightness = float(np.max(offset / self.h[:, None]))
+        bend = self.nodes[self.tets[:, 4:]] - mid
+        self.straightness = float(np.max(np.linalg.norm(bend, axis=2) / self.h[:, None]))
+        self.straight = bool(np.all(plain_norm(bend) <= t["TOL_GEOM_STRAIGHT"] * (1.0 - ROUNDING_ROOM) * h_plain[:, None]))
         self.x10 = np.concatenate([x, mid], axis=1)       # affine geometry: mid-edge nodes at chord midpoints
         self.facet_h = np.stack([np.max(np.stack([np.linalg.norm(x[:, v[i]] - x[:, v[j]], axis=1)
                                                   for i, j in FACET_EDGES]), axis=0) for v in FACET_VERTICES], axis=1)
@@ -725,9 +782,11 @@ class Model:
         paired = np.zeros(4 * n_e, dtype=bool)
         paired[low] = paired[high] = True
         exterior = np.nonzero(~paired)[0]
+        exterior = np.stack([exterior // 4, exterior % 4], axis=1)
         listed = np.asarray(arrays["facets"])
         _require(listed.ndim == 2 and listed.shape[1] == 2, "array_shape", "facets")
-        _require(np.array_equal(listed[:, 0] * 4 + listed[:, 1], exterior), "facets_mismatch",
+        # As pairs (amendment 7, item I): 4 e + f is the same number for (e, f) and (e + 1, f - 4), and -1 is a valid numpy index.
+        _require(np.array_equal(listed, exterior), "facets_mismatch",
                  "the facet list is not the sorted list of exterior facets")
         self.ext = listed.astype(np.int64)
 
@@ -735,11 +794,12 @@ class Model:
         edge = np.array(EDGES)
         pairs = np.sort(tets[:, edge], axis=2).reshape(-1, 2)
         mids = tets[:, 4:].reshape(-1)
-        key = pairs[:, 0] * (self.n_nodes + 1) + pairs[:, 1]
+        key = pairs[:, 0] * (self.n_nodes + 1) + pairs[:, 1]          # one number per pair: both lie in [0, n_nodes), tested above
         rank = np.argsort(key, kind="stable")
         key, mids = key[rank], mids[rank]
         _require(not np.any((key[1:] == key[:-1]) & (mids[1:] != mids[:-1])), "mesh_nonconforming", "mid-edge node")
         _require(len(np.unique(key)) == len(np.unique(mids)), "mesh_nonconforming", "mid-edge node reused")
+        _require(len(np.intersect1d(tets[:, :4], tets[:, 4:])) == 0, "mesh_nonconforming", "a vertex is also a mid-edge node")
 
         # Local nodes of e+ that match the six facet nodes of e-, in the facet-node order of e-.
         fn = np.array(FACET_NODES)
@@ -775,7 +835,7 @@ class Model:
         # Symmetry sets are planar: one normal and one plane (interface 5). The set normal is that of its first facet,
         # by the formula and evaluation order of amendment 2, m6.
         self.set_normal = {}
-        tol = TOLERANCES["TOL_GEOM_PLANE"]
+        tol = TOLERANCES["TOL_GEOM_PLANE"] - ROUNDING_ROOM
         for s, kind in enumerate(kinds):
             if kind != "symmetry":
                 continue
@@ -783,8 +843,11 @@ class Model:
             reference = set_normal_exact(self.x[e[rows[0]], list(FACET_VERTICES[f[rows[0]]])])
             origin = self.x[e[rows[0]], FACET_VERTICES[f[rows[0]]][0]]
             points = self.x[e[rows][:, None], np.array(FACET_VERTICES)[f[rows]]]
-            _require(np.all(np.linalg.norm(self.ext_normal[rows] - reference, axis=1) <= tol), "symmetry_not_planar", sets[s]["name"])
-            _require(np.all(np.abs((points - origin) @ reference) <= tol * self.l_ref), "symmetry_not_planar", sets[s]["name"])
+            cross = np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
+            away = points - origin
+            height = away[..., 0] * reference[0] + away[..., 1] * reference[1] + away[..., 2] * reference[2]
+            _require(np.all(plain_norm(cross / plain_norm(cross)[:, None] - reference) <= tol), "symmetry_not_planar", sets[s]["name"])
+            _require(np.all(np.abs(height) <= tol * self.l_plain), "symmetry_not_planar", sets[s]["name"])
             self.set_normal[s] = reference
         self._tilts()
 
@@ -849,7 +912,7 @@ def supported_domain_claim(model, bound):
         return "box_stated"
     names = [item["name"] for item in model.problem["boundary_sets"]]
     axis, coordinate = AXES[domain["ground"]["axis"]], domain["ground"]["coordinate"]
-    tol = TOLERANCES["TOL_GEOM_PLANE"] * model.l_ref
+    tol = TOLERANCES["TOL_GEOM_PLANE"] * model.l_ref         # no room here: the contract wants the claim that it finds itself
     e, f = model.ext[:, 0], model.ext[:, 1]
     points = model.x[e[:, None], np.array(FACET_VERTICES)[f]]
     on_ground = np.all(np.abs(points[:, :, axis] - coordinate) <= tol, axis=1)
@@ -3086,7 +3149,8 @@ def _reference_stress(model, query, value, sigma=None, resultant=None):
     load = abs(value) if query.is_ray else 0.0
     terms = [float(np.max(model.region_k)), float(np.max(np.abs(model.t0), initial=0.0)),
              load * float(np.max(np.abs(model.t1), initial=0.0)),
-             model.l_ref * float(np.max(np.linalg.norm(model.region_b0, axis=1) + load * np.linalg.norm(model.region_b1, axis=1)))]
+             model.l_ref * float(np.max(np.linalg.norm(model.region_b0, axis=1)
+                                        + (load * np.linalg.norm(model.region_b1, axis=1) if query.is_ray else 0.0)))]
     if sigma is not None:
         terms.append(float(np.max(np.abs(sigma), initial=0.0)))
     if model.n_footings:
@@ -3340,7 +3404,7 @@ def method_failures(certificate, method, result_arrays=None):
     """
     try:
         return _method_failures(certificate, method, result_arrays)
-    except (TypeError, KeyError, AttributeError, OverflowError):
+    except MALFORMED:
         return ["method_malformed"]
 
 
@@ -3758,7 +3822,7 @@ def certificate_form_failures(document, query_form=None):
         }
         failures = [key for key, passed in tests.items() if not passed]
         return failures + (certified_check_failures(document, query_form) if certified and not failures else [])
-    except (TypeError, KeyError, AttributeError, OverflowError):
+    except MALFORMED:
         return ["certificate_malformed"]
 
 
@@ -3794,7 +3858,7 @@ def feasibility_form_failures(record):
             "feasibility_verdict": record["status"] != "formulation_feasible" or feasible,
         }
         return [key for key, passed in tests.items() if not passed]
-    except (TypeError, KeyError, AttributeError, OverflowError, ZeroDivisionError):
+    except (*MALFORMED, ZeroDivisionError):
         return ["feasibility_malformed"]
 
 
@@ -3802,20 +3866,43 @@ def result_arrays_failure(record, result, result_arrays):
     """None when ``result`` with ``result_arrays`` is the result the record names, by the 15.1 hash; else a code."""
     if result is None or result_arrays is None:
         return "result_arrays_missing"
-    if result.get("result_sha256") != record.get("result_sha256") or \
-            document_hash(result, result_arrays, "result_sha256") != record.get("result_sha256"):
-        return "hash_mismatch"
-    return None
+    try:
+        same = result.get("result_sha256") == record.get("result_sha256") == document_hash(result, result_arrays, "result_sha256")
+    except MALFORMED:
+        return "malformed_document"
+    return None if same else "hash_mismatch"
 
 
-def gate_failures(record, query_form="ray", method=None, result_arrays=None, result=None):
+def problem_failure(record, problem):
+    """None when ``problem``, (problem document, problem arrays), is the problem that the record names, by the 15.1 hash, and
+    this version would take it; else a code. These are all the tests that ``check`` makes of a problem by itself."""
+    try:
+        document, arrays = problem
+        if document.get("problem_sha256") != record["problem_sha256"] or \
+                document_hash(document, arrays, "problem_sha256") != record["problem_sha256"]:
+            return "hash_mismatch"
+        model = Model(document, arrays)
+    except Refusal as error:
+        return error.code
+    except MALFORMED:
+        return "malformed_document"
+    if model.degenerate:
+        return "degenerate_element"
+    return None if model.straight else "curved_element"
+
+
+def gate_failures(record, query_form="ray", method=None, result_arrays=None, result=None, problem=None):
     """Why a record cannot satisfy a gate (interface 15.6). Empty means it can.
 
     Only a real checker's certified bound with a valid method report, or its feasible verdict with an accepted witness,
     counts. The record first passes every rule it can be tested on by itself (amendment 6, item H). A report naming result
     arrays (a ``result`` interior field, or a face Z) counts only when the result document and its arrays are supplied,
     hash to the result the certificate binds (15.1), and match the report; supplied arrays are always hash-checked
-    (amendment 2, m1). Its domain claim against the problem is the caller's to check: the record does not hold the problem."""
+    (amendment 2, m1). Its domain claim against the problem is the caller's to check: the record does not hold the problem.
+
+    ``problem`` is (problem document, problem arrays). A record of this checker in one of VERSIONS_THAT_NEED_THE_PROBLEM
+    counts only with it, and only when this version would take that problem (``problem_failure``); without it the code is
+    ``problem_missing``. For any other record it is optional, and tested in the same way when it is supplied."""
     if isinstance(record, dict) and record.get("format") == FORMAT_FEASIBILITY:
         failures = feasibility_form_failures(record)
         if not failures and record["status"] != "formulation_feasible":
@@ -3828,8 +3915,13 @@ def gate_failures(record, query_form="ray", method=None, result_arrays=None, res
         return failures
     if record["checker"]["name"] in (SCHEMA_FIXTURE_CHECKER, PROCEDURE_DEMO_CHECKER):
         return ["checker_reserved"]
-    if record["format"] == FORMAT_FEASIBILITY:
-        return []
+    if problem is not None:
+        failure = problem_failure(record, problem)
+    else:
+        own = record["checker"]["name"] == CHECKER_NAME
+        failure = "problem_missing" if own and record["checker"]["version"] in VERSIONS_THAT_NEED_THE_PROBLEM else None
+    if failure or record["format"] == FORMAT_FEASIBILITY:
+        return [failure] if failure else []
     if method is None:
         return ["method_report_missing"]
     failure = None if result_arrays is None else result_arrays_failure(record, result, result_arrays)
@@ -3839,16 +3931,18 @@ def gate_failures(record, query_form="ray", method=None, result_arrays=None, res
     return failures
 
 
-def gate_admissible(record, query_form="ray", method=None, result_arrays=None, result=None):
+def gate_admissible(record, query_form="ray", method=None, result_arrays=None, result=None, problem=None):
     """Whether a record can satisfy a gate: ``gate_failures`` names the reasons when it cannot."""
-    return not gate_failures(record, query_form, method, result_arrays, result)
+    return not gate_failures(record, query_form, method, result_arrays, result, problem)
 
 
 def _identity(problem, arrays, result, result_arrays):
     """Step 1, the identity part. Returns (reason or None, model, query). A malformed document is refused."""
     try:
         return _identify(problem, arrays, result, result_arrays)
-    except (KeyError, IndexError, TypeError, AttributeError) as error:
+    except Refusal:
+        raise
+    except MALFORMED as error:
         raise Refusal("malformed_document", repr(error)) from error
 
 
@@ -3872,7 +3966,7 @@ def _identify(problem, arrays, result, result_arrays):
         return "formulation_not_applicable", model, None
     if model.degenerate:
         return "degenerate_element", model, None
-    if model.straightness > TOLERANCES["TOL_GEOM_STRAIGHT"]:
+    if not model.straight:
         return "curved_element", model, None
     query = Query(model, queries[0])
     _result_arrays(model, result, result_arrays)
@@ -4254,13 +4348,14 @@ def _upper_interior(conditioning, state, system, zero, arrays, name, repair):
 # Brackets (interface 15.6 and 17.9)
 # ---------------------------------------------------------------------------------------------
 
-def bracket(lower, upper, lower_method=None, upper_method=None, query_form="ray", lower_result=None, upper_result=None):
+def bracket(lower, upper, lower_method=None, upper_method=None, query_form="ray", lower_result=None, upper_result=None, problem=None):
     """The bracket record of two gate-admissible bounds of one problem and query.
 
     Each certificate comes with its method report: an estimate, a certificate under a reserved checker name, or one
     without a valid report forms no bracket. ``query_form`` is the form of the query both bounds answer.
     ``lower_result`` and ``upper_result`` are ``(result document, result arrays)``: a report that names result arrays
     (an interior field from the result, or a declared face Z) counts only with them, hash-checked (amendment 2, m1).
+    ``problem`` is ``(problem document, problem arrays)``, needed when a bound was written by an older version (``gate_failures``).
 
     Amendment 6: the Lower has to bound the mechanism of this Upper and the Upper the stress of this Lower, so each floor
     grows with what its partner needs beyond the cap of its claim (interface 15.6). A pair that only a floor wider than
@@ -4270,7 +4365,7 @@ def bracket(lower, upper, lower_method=None, upper_method=None, query_form="ray"
     _require(lower["classification"] == upper["classification"] == "certified_bound", "bracket_uncertified")
     for certificate, method, supplied in ((lower, lower_method, lower_result), (upper, upper_method, upper_result)):
         doc, arrays = supplied if supplied is not None else (None, None)
-        failures = gate_failures(certificate, query_form, method, arrays, doc)
+        failures = gate_failures(certificate, query_form, method, arrays, doc, problem)
         _require(not failures, failures[0] if failures else "", ", ".join(failures))
     _require(lower["problem_sha256"] == upper["problem_sha256"], "hash_mismatch")
     _require(lower["query_id"] == upper["query_id"], "query_mismatch")
@@ -4323,13 +4418,20 @@ def read_certificate(path):
     return certificate, (load_document(beside)[0] if beside.exists() else None)
 
 
-def read_gate_certificate(path, query_form="ray", result=None, result_arrays=None):
+def read_gate_certificate(path, query_form="ray", result=None, result_arrays=None, problem=None):
     """A certificate for a gate: refused unless it is certified, real, and comes with a valid method report. A report
-    that names result arrays needs the result and its arrays, which must hash to the bound result (amendment 2, m1)."""
+    that names result arrays needs the result and its arrays, which must hash to the bound result (amendment 2, m1). One of an
+    older version needs ``problem``, (problem document, problem arrays), as ``gate_failures`` says. A file whose JSON cannot be read,
+    or is no object, is a ``malformed_document``."""
     path = Path(path)
     _require(not path.with_name(path.name[: -len(".certificate.json")] + ".refusal.json").exists(), "refusal_conflict", path.name)
-    certificate, method = read_certificate(path)
-    failures = gate_failures(certificate, query_form, method, result_arrays, result)
+    try:
+        certificate, method = read_certificate(path)
+    except Refusal:
+        raise
+    except MALFORMED as error:                  # only here: other readers of a document see what Python raised
+        raise Refusal("malformed_document", f"{path.name}: {type(error).__name__}") from error
+    failures = gate_failures(certificate, query_form, method, result_arrays, result, problem)
     _require(not failures, failures[0] if failures else "", f"{path.name}: {', '.join(failures)}")
     return certificate, method
 

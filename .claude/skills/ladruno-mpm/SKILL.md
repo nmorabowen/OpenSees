@@ -92,6 +92,11 @@ instructions ask). At boot, confirm the Agent tool still exposes `effort`; if it
   (#937); at the time of WP-1625: #1496 (a coarse grid that stays off without a message) and #1635 (`mpm info
   dtHistory` is not cleared by `mpm reset`). The default of `-coarseAfter` is settled (#1625, 298 §3.1): 80 stays, and
   the guide says when 0 is faster. Do not advise 0 for every model.
+- Tied sides (`mpm tie`, WP-1669) have no brief there either. Read "Tied sides" in the guide, `tests/mpm_interface.md` §6.11
+  and the section of the same name in [references/architecture.md](references/architecture.md). Built: single-phase soil, all
+  solvers. Open on #1669: saturated soil and loads on the surface, then explicit contact; a coarse grid on tied axes only
+  if a wide 3D model with a structure needs it. For a level site quote the settlement of the column of one cell, never that
+  of a wide model (quirk WP-1669).
 - Send independent workers in one message (parallel Agent calls). Subagents run in the background
   and notify you when done; never poll them.
 - Add `in-flight` to the WP's PR or issue.

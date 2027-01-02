@@ -159,6 +159,7 @@ GLOBS = [
     "SRC/material/section/LadrunoLayeredShell.*", "SRC/material/section/LadrunoLayerKernel.h",   # 1765
     "SRC/material/nD/LadrunoPlateLayer.h",   # 1765
     "SRC/material/section/LadrunoNDFiberSection3d.*", "SRC/material/section/LadrunoFiberShearKernel.h",
+    "SRC/material/nD/LadrunoStressFreeStrain.h",   # WP-1741: the strains across of the layer wrappers
     "SRC/material/nD/LadrunoUniaxialFiber.*",
     "SRC/material/nD/LadrunoMCFTStrip.*", "SRC/material/nD/LadrunoMCFTKernel.h",   # WP-254
     "SRC/material/uniaxial/LadrunoMCFTSteel.*",   # WP-254

@@ -204,7 +204,7 @@ def _zero(rc):
 def _damage(db, tag, c, foreign):
     """The host's record under `tag` gets a version no build has, checked before the host changes, or such a basis,
     read after it began to."""
-    start = struct.pack("<9d", 12.0, 2.0, 0.0, 0.0, 0.0, 0.25, *map(float, _cells(c)), 0.0)  # version, ndm, x0, h, n
+    start = struct.pack("<9d", 13.0, 2.0, 0.0, 0.0, 0.0, 0.25, *map(float, _cells(c)), 0.0)  # version, ndm, x0, h, n
     hits = [(f, b, b.find(start)) for f in Path(db).parent.glob("%s.VECs.*.%d" % (Path(db).name, tag))
             for b in (f.read_bytes(),) if b.find(start) >= 0]
     (f, b, at), = hits

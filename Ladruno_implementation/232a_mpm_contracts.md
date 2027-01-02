@@ -389,6 +389,12 @@ mode (§2.5). Readers therefore need **HDF5 ≥ 1.10** (h5py built against 1.10 
 > deck's basis differs from the set's; K2). The fork checker holds the two value sets apart
 > (`ladruno_format.py`: `C1_BASES`, `C2_BASES`).
 
+> **Amendment (#1669, 2027-01-01) — C2-GRID `TIED_AXES`.** With `mpm tie` the two sides of an axis are one, and `GRID` has one
+> more attribute: `TIED_AXES`, int32 `[NDM]`, 1 on a tied axis and 0 on the others, with at least one 1. It is absent without
+> a tie. It comes together with the field `SIDE_CROSSINGS` (§2.6); one of the two alone is C2-GRID. The period of a tied axis
+> is `NUM_CELLS · CELL_SIZE`. There is **no** `FORMAT_MINOR_VERSION` bump: an older reader skips both and sees a particle that
+> crosses a side jump by one period. Contract 1 is unchanged: a particle set knows no tie, the deck gives it.
+
 **`BODIES`** is a subgroup with `ID` (int32 `[B]`) and `NAME` (string `[B]`), copied from Contract 1
 (C2-BODY). In a fork-written file `NAME` is a fixed-length string dataset. Readers accept fixed or
 variable length.
@@ -685,7 +691,8 @@ opt-in like `-precision f32` on the recorder (C2-DTYPE).
 
 | Field | `COMPONENTS` (ndm = 2) | `COMPONENTS` (ndm = 3) | `DIMENSION` | `DATA_TYPE` | Meaning |
 |---|---|---|---|---|---|
-| `POSITION` | `x,y` | `x,y,z` | `L` | 1 | current position (required); inside the grid box (§0) (C2-POS) |
+| `POSITION` | `x,y` | `x,y,z` | `L` | 1 | current position (required); inside the grid box (§0) (C2-POS). On a tied axis whole periods are taken off until it is |
+| `SIDE_CROSSINGS` | `nx,ny` | `nx,ny,nz` | absent (`""`) | 1 | #1669: how many periods were taken off `POSITION`, whole numbers in float64, 0 on an axis that is not tied (C2-CAT); always and only with `GRID/TIED_AXES`; additive, no version bump |
 | `VELOCITY` | `Vx,Vy` | `Vx,Vy,Vz` | `L/t` | 1 | particle velocity after G2P |
 | `ACCELERATION` | `Ax,Ay` | `Ax,Ay,Az` | `L/t^2` | 1 | mode A only |
 | `STRESS` | `sigma11,sigma22,sigma12` | `sigma11,sigma22,sigma33,sigma12,sigma23,sigma13` | `F/L^2` | 2 | Cauchy stress, tension positive, in the §0.1 order |
@@ -698,6 +705,9 @@ opt-in like `-precision f32` on the recorder (C2-DTYPE).
 | `STATE_<token>` | the material's response labels | same | as the material says | 0 | a material state variable (below) |
 
 - **Values are finite** in every field except `STATE_*` (C2-FINITE).
+- **The place of a particle in a model with tied sides** is, axis by axis,
+  `POSITION + SIDE_CROSSINGS · NUM_CELLS · CELL_SIZE`. It has no jumps. Take displacements from it, and draw `POSITION`. The
+  engine's `mpm particleData x` returns this place, not `POSITION`.
 - **`STATE_<token>`**: `<token>` is the material response token the user names in `mpm output`
   (232c's guide lists the admitted ones, e.g. an equivalent plastic strain). A particle whose
   material does not answer the token gets `NaN` in every component; this is the only place `NaN` is
@@ -725,7 +735,7 @@ opt-in like `-precision f32` on the recorder (C2-DTYPE).
 
 - **Never every step by default.** 10⁶ particles × about 20 doubles is about 160 MB per output.
   `mpm output` selects outputs every `N` steps or every `Δt_out` of time, and selects the fields.
-  `POSITION` is always written.
+  `POSITION` is always written, and `SIDE_CROSSINGS` whenever sides are tied; naming it in `-fields` is refused.
 - **First and last outputs.** At the first `mpm analyze` of a stage, the writer outputs the state
   before the first step, so the viewer has the initial configuration. At the end of every
   `mpm analyze`, it outputs the last step if the cadence skipped it, so the final state is never
@@ -863,6 +873,8 @@ after loading `particle_set_v1.h5`; `tests/test_mpm_contracts.py` checks the map
   `FORMAT_MINOR_VERSION = 5`; C2-EMPTY admits them at minor `>= 5`; rule C2-GLOB.
 - **2026-12-21, WP-1406 (#1406):** §2.5's reader rule gains step 4, which mends, on a copy, the
   metadata block that a SIGKILL tore at a page boundary. Reader only: no writer change.
+- **2027-01-01, #1669:** `mpm tie` adds the attribute `GRID/TIED_AXES` (§2.4) and the field `SIDE_CROSSINGS` (§2.6). Additive,
+  no version bump.
 - **Gate before code.** The owner must ratify apeGmsh ADR 0134 (`232a_apegmsh_adr_draft.md`, through
   apeGmsh's T coordinator and maintainer) before 232c's particle-set reader and `.ladruno` writer,
   and before 232d, start (ADR §9, "Gate before code (232a)").
