@@ -39,6 +39,7 @@
 #include <Domain.h>
 #include <ErrorHandler.h>
 #include <BbarBrick.h>
+#include <Brick.h>   // Ladruno #1789: OPS_BrickOptions
 #include <shp3d.h>
 #include <Renderer.h>
 #include <ElementResponse.h>
@@ -73,28 +74,9 @@ void* OPS_BbarBrick()
     }
 
     double data[3] = {0,0,0};
-    num = OPS_GetNumRemainingInputArgs();
-    if (num > 3) {
-	num = 3;
-    }
-    if (num > 0) {
-	if (OPS_GetDoubleInput(&num,data) < 0) {
-	    opserr<<"WARNING: invalid double data\n";
-	    return 0;
-	}	
-    }
-
     int massType = 0;
-    
-    // Check for optional arguments
-    while (OPS_GetNumRemainingInputArgs() > 0) {
-        const char *argv = OPS_GetString();
-        if (strcmp(argv, "-lumped") == 0) {
-            massType = 1;
-        } else {
-             // Unknown flag or extra argument
-        }
-    }
+    if (OPS_BrickOptions("bbarBrick", idata[0], true, data, massType, 0) < 0)   // Ladruno #1789
+	return 0;
 
     return new BbarBrick(idata[0],idata[1],idata[2],idata[3],idata[4],idata[5],idata[6],idata[7],
 			 idata[8],*mat,data[0],data[1],data[2],massType);
