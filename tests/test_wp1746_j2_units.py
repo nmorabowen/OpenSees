@@ -2,8 +2,8 @@
 
 The return mapping ran `while (fabs(resid) > 1e-8*sigma_0)` from `resid = 1.0`. From a yield stress of 1e8 on, every steel in
 Pa, it did not run once: no plastic strain, 9.5 times the strength at a strain of 2 %, and no message. The plate fiber view
-closed its stress across the layer to 1e-8 in any unit, which is below the round-off in Pa: all 25 passes and a warning.
-J2PlasticityThermal has the same return mapping, and the modulus of steel in Pa written in it.
+closed its stress across the layer to 1e-8 in any unit, which is below the round-off in Pa: 26 passes and a warning.
+J2PlasticityThermal has the same return mapping. It is tested cold: with a temperature its hardening is that of steel in Pa.
 """
 import numpy as np
 import pytest
@@ -104,3 +104,39 @@ def test_hardening_is_the_same_in_every_unit(view):
     assert runs[0][-1] > 1.05 * VIEWS[view][0]
     for stress in runs[1:]:
         assert np.abs(stress - runs[0]).max() < 1e-6
+
+
+def _cycle(amplitude, unit):
+    """A shell strained in both directions: out, back to zero, to the other side and back. In-plane force of every step."""
+    ops.wipe()
+    e, nu, s0 = E * unit, 0.2, 99.0 * unit
+    top = _element('PlateFiber', lambda: ops.nDMaterial('J2Plasticity', 1, e / (3.0 * (1.0 - 2.0 * nu)),
+                                                        e / (2.0 * (1.0 + nu)), s0, s0, 0.0, 0.0))
+    ops.remove('sp', top[0], 6)                                 # one free drilling rotation: the solver needs an equation
+    path = [0.0] + [k / 5.0 for k in (1, 2, 3, 4, 5, 4, 3, 2, 1, 0, -1, -2, -3, -4, -5, -4, -3, -2, -1, 0)]
+    ops.timeSeries('Path', 1, '-dt', 1.0, '-values', *path, 0.0)
+    ops.pattern('Plain', 1, 1)
+    for n, d in ((2, 1), (3, 1), (3, 2), (4, 2)):
+        ops.sp(n, d, amplitude)
+    ops.constraints('Transformation')
+    ops.numberer('Plain')
+    ops.system('FullGeneral')
+    ops.test('NormDispIncr', 1e-11, 30)
+    ops.algorithm('Newton')
+    ops.integrator('LoadControl', 1.0)
+    ops.analysis('Static', '-noWarnings')
+    force = []
+    for step in range(20):
+        assert ops.analyze(1) == 0, step
+        ops.reactions()
+        force.append(sum(ops.nodeReaction(n, 2) for n in top) / 0.1 / s0)
+    ops.wipe()
+    return np.array(force)
+
+
+def test_shell_back_at_zero_strain_is_closed_in_pa(capfd):
+    """Back at zero strain the round-off of the stress comes from the plastic strain, so it must count in the stop."""
+    for amplitude in np.linspace(0.001, 0.025, 25):
+        assert np.abs(_cycle(amplitude, 1e6) - _cycle(amplitude, 1.0)).max() < 1e-6, amplitude
+    said = ''.join(capfd.readouterr())
+    assert 'More than' not in said, f"{said.count('More than')} trials took all their passes"
