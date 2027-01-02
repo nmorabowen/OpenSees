@@ -155,6 +155,8 @@ class J2Plasticity : public NDMaterial {
 
   void doInitialTangent( ) ;
 
+  void setElasticTangent( ) ;   // Ladruno WP-1575 (#1497)
+
   //hardening function
   double q( double xi ) ;
 

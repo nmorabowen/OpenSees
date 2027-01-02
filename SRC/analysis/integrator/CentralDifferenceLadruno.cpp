@@ -161,6 +161,7 @@ void *OPS_CentralDifferenceLadruno(void)
 CentralDifferenceLadruno::CentralDifferenceLadruno()
     : TransientIntegrator(INTEGRATOR_TAGS_CentralDifferenceLadruno),
       deltaT(0.0), dtOld(0.0), eqnByNode(), eqnTableCoversAll(false), hasLastCommitted(false),
+      askRanks(false),
       Ut(0), Vhalf(0), Aprev(0), Vfull(0), Azero(0),
       updateCount(0), firstStep(true),
       compute_critical_timestep(0),
@@ -202,6 +203,7 @@ CentralDifferenceLadruno::CentralDifferenceLadruno(
     CTSLumping lumping_)
     : TransientIntegrator(classTag),
       deltaT(0.0), dtOld(0.0), eqnByNode(), eqnTableCoversAll(false), hasLastCommitted(false),
+      askRanks(false),
       Ut(0), Vhalf(0), Aprev(0), Vfull(0), Azero(0),
       updateCount(0), firstStep(true),
       compute_critical_timestep(compute_critical_timestep_),
@@ -314,9 +316,11 @@ static inline double cdl_reported(double damped, double undamped)
 }
 
 // Ladruno (WP-1528 R1): detect parallel systems of equations from the SOE
-// classTag (not an MPI build flag alone). With a parallel SOE, ranks hold
-// different local node subsets and deciding canPreserve per rank would desync
-// the collective starter solve and hang; always start anew on parallel SOEs.
+// classTag (not an MPI build flag alone). With `system MPIDiagonal`
+// (`isDistributedDiagonal()`), ranks agree once in newStep() before the first
+// solve so all keep or all start anew together (equal digits with one process).
+// All other parallel SOEs always start anew so ranks never diverge on the
+// collective starter solve.
 static bool cdl_isParallelSOE(const LinearSOE *soe)
 {
     if (soe == 0)
@@ -350,6 +354,11 @@ int CentralDifferenceLadruno::domainChanged()
         return -1;
     }
 
+    // Ladruno (WP-1528): arm rank agreement before every other return so even an
+    // early exit after a common MPIDiagonal setSize() still records askRanks.
+    const bool joint = theLinSOE->isDistributedDiagonal();
+    askRanks = joint;
+
     const Vector &x = theLinSOE->getX();
     int size = x.Size();
     if (size == 0) {
@@ -361,11 +370,12 @@ int CentralDifferenceLadruno::domainChanged()
     // resizing/reseeding so we can compare every free direction's committed (u, v)
     // against the last committed state using eqnByNode (which still holds the old
     // equation numbering). Only runs on an actual domainChanged() — zero cost in commit().
-    // Parallel SOEs always start anew.
+    // `MPIDiagonal` (`joint`) keeps provisionally here and agrees across ranks in
+    // newStep(); all other parallel SOEs always start anew.
     const bool parallelSOE = cdl_isParallelSOE(theLinSOE);
     const double savedDtOld = dtOld;
     const bool tryPreserve =
-        (!parallelSOE && !ladrunoAfterRestore && hasLastCommitted && savedDtOld > 0.0 && eqnTableCoversAll &&
+        ((!parallelSOE || joint) && !ladrunoAfterRestore && hasLastCommitted && savedDtOld > 0.0 && eqnTableCoversAll &&
          Ut != 0 && Vfull != 0 && Vhalf != 0 && Aprev != 0);
     ladrunoAfterRestore = false;
     Vector oldUt, oldVfull, oldVhalf, oldAprev;
@@ -442,12 +452,14 @@ int CentralDifferenceLadruno::domainChanged()
         // silently skipped — warn once is handled by the handler path).
     }
 
-    // Ladruno (WP-1528 R1): preserve Vhalf, Aprev, dtOld, prevKE, and cflStepCount
-    // across a model change if and only if every current free direction existed at the
-    // last commit and its committed (u, v) equals what this integrator committed last,
-    // bit for bit (independent of equation numbering). Any mismatch anywhere (reset,
-    // restore, setNodeVel, new node, removed fix, -projectICs snap, or prior failed
-    // step) starts the whole model anew via the first-step starter.
+    // Ladruno (WP-1528 R1): preserve Vhalf, Aprev, and dtOld (and in one process
+    // also prevKE and cflStepCount) across a model change if and only if every
+    // current free direction existed at the last commit and its committed (u, v)
+    // equals what this integrator committed last, bit for bit (independent of
+    // equation numbering). Any mismatch anywhere (reset, restore, setNodeVel, new
+    // node, removed fix, -projectICs snap, or prior failed step) starts anew via
+    // the first-step starter. Under `MPIDiagonal`, newStep() checks that all ranks
+    // kept before skipping the starter.
     bool canPreserve = false;
     Domain *theDomain = theModel->getDomainPtr();
     if (tryPreserve && theDomain != 0) {
@@ -540,7 +552,10 @@ int CentralDifferenceLadruno::domainChanged()
         }
     }
 
-    if (!canPreserve) {
+    // Ladruno (WP-1528): under MPIDiagonal (`joint`), reset per-rank counters
+    // (prevKE, cflStepCount) even when state is kept so a quiet rank never trips
+    // -divergence alone while other ranks wait.
+    if (!canPreserve || joint) {
         cflStepCount = 0;
         committedCflStepCount = 0;
         // The KE-proxy divergence baseline is stale across a fresh start (a smaller /
@@ -598,7 +613,7 @@ int CentralDifferenceLadruno::domainChanged()
         aemCflRefused = true;
         return -1;
     }
-    if (!canPreserve && compute_critical_timestep == 2)   // recompute cadence: mark fresh-needed
+    if ((!canPreserve || joint) && compute_critical_timestep == 2)   // recompute cadence: mark fresh-needed
         compute_critical_timestep = 1;
     // Ladruno (WP-1528 R1): only when dt_cr checking is active, mark the next newStep() to
     // compare deltaT against the new limit (whether the state was kept or not)
@@ -942,6 +957,20 @@ int CentralDifferenceLadruno::newStep(double _deltaT)
             opserr << "CentralDifferenceLadruno::newStep() - ABORT: dt = " << deltaT
                    << " > central-difference stability limit " << dt_cr << "\n";
             return -2;
+        }
+    }
+
+    // Ladruno (WP-1528): after a common MPIDiagonal setSize(), all ranks agree
+    // once directly before the first solve so all keep or all start anew together
+    // (equal digits with one process).
+    if (askRanks && theProjector == 0) {
+        askRanks = false;
+        const bool all = theLinSOE->ladrunoAllAgree(!firstStep);
+        if (!all && !firstStep) {            // this rank could keep, another one could not
+            *Vhalf = *Vfull;                 // the committed velocity, in the new numbering
+            firstStep = true;
+            dtOld = 0.0;
+            hasLastCommitted = false;
         }
     }
 

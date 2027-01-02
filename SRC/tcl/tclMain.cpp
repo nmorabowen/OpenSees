@@ -247,6 +247,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • mpm — opening closed: DruckerPrager soil that opens closes its gap before it builds pressure (WP-320)\n"
 "        • mpm — matrix-free implicit solver, -precond twoLevel coarse grid (WP-298, WP-1483)\n"
 "        • mpm — baseAcceleration: an earthquake record in the frame of the base (#1639)\n"
+"        • mpm — tie: tied sides, one period of an endless level site (#1669)\n"
 "        • testNDMaterial — nD material tester: views, mixed strain/stress control, explicit commit (WP-248)\n"
 "        • LadrunoDual — dual tangents & DDM: J2, C3D, UP, hinges (WP-262..267)\n"
 "        • LadrunoRCConcrete -dualTangent — exact crack-model tangent (WP-263)\n"
@@ -274,6 +275,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • ASDConcrete3D — -implex -nativePlaneStress, plane stress without iterations (WP-260s)\n"
 "        • LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)\n"
 "        • geomTransf PDelta -fullTangent — exact P-Delta tangent, unsymmetric (#1652)\n"
+"        • limitAnalysis — collapse-load bound programs from .la.h5 (WP-237f)\n"
 "\n";
     // FEATURES-END
 

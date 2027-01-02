@@ -286,11 +286,30 @@ def test_a10_an_older_layout_cannot_hold_the_rows(ops, coast, tmp_path):
         _refuses(ops, lambda: ops.mpm("debug", "packVersion", 11), says)
     ops.database("File", str(tmp_path / "db"))
     err, text = _try(lambda: ops.save(1))
-    assert err is None and len(_named(text, "velocity of the base\\): writing version 12", "WARNING")) == 1, text
+    assert err is None and len(_named(text, "velocity of the base\\): writing version 13", "WARNING")) == 1, text
     saved = _all(ops)
     H.fresh(ops, tmp_path / "db")
     ops.restore(1)
     assert _all(ops) == saved and (saved["base"][0][0] != 0.0) != coast and saved["base"][1][0] != 0.0
+
+
+@pytest.mark.parametrize("drv", ["explicit", "implicit", "mfImplicit"])
+def test_a10_version_12_holds_the_rows(ops, drv, tmp_path):
+    """The layout before `mpm tie` (13): written as asked, and the run goes on with the same bits."""
+    _shaken(ops, drv)
+    _steps(ops, drv, 5)
+    ops.mpm("debug", "packVersion", 12)
+    ops.database("File", str(tmp_path / "db"))
+    err, text = _try(lambda: ops.save(1))
+    assert err is None and "writing version" not in text, text
+    saved = _all(ops)
+    _steps(ops, drv, 5)
+    end = _all(ops)
+    H.fresh(ops, tmp_path / "db")
+    ops.restore(1)
+    assert _all(ops) == saved and min(map(abs, saved["base"][1])) > 1e-4
+    _steps(ops, drv, 5)
+    assert _all(ops) == end
 
 
 def deck_damaged(ops, tmp, drv, what, live):

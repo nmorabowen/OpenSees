@@ -11,6 +11,8 @@ of ``python tests/limit_certificate.py conditioning``.
 Uses the standard library, numpy, scipy and pytest.
 """
 import copy
+import itertools
+import json
 import math
 from fractions import Fraction
 from pathlib import Path
@@ -18,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import limit_altered_problems as altered
 import limit_certificate as lc
 import test_limit_contract as ct
 
@@ -3329,8 +3332,9 @@ def test_gate_reader_refuses_a_withdrawn_version_on_disk(tmp_path):
     with pytest.raises(lc.Refusal) as error:
         lc.read_gate_certificate(path)
     assert error.value.code == "checker_withdrawn"
-    assert ("ladruno-limit-checker", "0.2.0") in ct.WITHDRAWN_CHECKERS and lc.CHECKER_VERSION == "0.3.2"
-    assert ("ladruno-limit-checker", "0.3.1") not in ct.WITHDRAWN_CHECKERS, "0.3.2 changes no rule: records of 0.3.1 stay valid"
+    assert ("ladruno-limit-checker", "0.2.0") in ct.WITHDRAWN_CHECKERS and lc.CHECKER_VERSION == "0.3.3"
+    for version in ("0.3.1", "0.3.2"):
+        assert ("ladruno-limit-checker", version) not in ct.WITHDRAWN_CHECKERS, "a sound record stays usable, with its problem"
 
 
 # What version 0.3.1 wrote for two results of the fixture vm_plate_shear: every number that a run computes, the hash that it gave
@@ -3383,9 +3387,10 @@ def record_of_0_3_1(outcome):
 
 
 def test_gate_takes_the_records_of_a_version_with_the_same_rules(tmp_path):
-    """0.3.2 (15.6): what 0.3.1 wrote passes the gate, from disk too, and forms a bracket with a partner of either version. Every
-    other version is refused, as before. The test shows that the reader takes two records of the dense route. It does not show
-    that the two versions have the same rules, because a second checker cannot be imported here."""
+    """0.3.3 (15.6, 19.7): what 0.3.1 wrote passes the gate together with its problem, from disk too, and forms a bracket with a
+    partner of either version. Without the problem it does not count. Every other version is refused, as before. The test
+    shows that the reader takes two records of the dense route. It does not show that the versions compute the same, because a
+    second checker cannot be imported here."""
     assert lc.CHECKER_VERSION in lc.VERSIONS_WITH_THESE_RULES
     assert not {(lc.CHECKER_NAME, version) for version in lc.VERSIONS_WITH_THESE_RULES} & set(lc.WITHDRAWN_CHECKERS)
     records = {}
@@ -3395,27 +3400,98 @@ def test_gate_takes_the_records_of_a_version_with_the_same_rules(tmp_path):
         certificate, method = record_of_0_3_1(outcome)
         ct.validate_certificate(certificate, problem, arrays, result)
         ct.validate_method_report(method, certificate, problem, result, fields, arrays)
-        assert lc.gate_failures(certificate, "ray", method, fields, result) == [] == lc.gate_failures(certificate, "ray", method)
+        own = problem, arrays
+        assert lc.gate_failures(certificate, "ray", method, fields, result, own) == [] == lc.gate_failures(certificate, "ray", method, problem=own)
+        assert lc.gate_admissible(certificate, "ray", method, problem=own) and not lc.gate_admissible(certificate, "ray", method)
+        assert lc.gate_failures(certificate, "ray", method, fields, result) == ["problem_missing"]
         path = lc.write_outcome(tmp_path, result, lc.Outcome(certificate, method, {}))
-        assert lc.read_gate_certificate(path) == (certificate, method)
+        assert lc.read_gate_certificate(path, problem=own) == (certificate, method)
+        with pytest.raises(lc.Refusal) as error:
+            lc.read_gate_certificate(path)
+        assert error.value.code == "problem_missing"
         records[formulation] = (certificate, method), (outcome.certificate, outcome.method)
     for low, low_method in records[ct.LOWER_ID]:
         for high, high_method in records[ct.CONTROL_ID]:
-            made = lc.bracket(low, high, low_method, high_method)
+            made = lc.bracket(low, high, low_method, high_method, problem=own)
             ct.validate_bracket(made, low, high, low_method, high_method)
+            if {low["checker"]["version"], high["checker"]["version"]} == {lc.CHECKER_VERSION}:
+                assert lc.bracket(low, high, low_method, high_method) == made
+            else:
+                with pytest.raises(lc.Refusal) as error:
+                    lc.bracket(low, high, low_method, high_method)
+                assert error.value.code == "problem_missing"
             assert made["status"] == "bracket" and made["lower"] == low["value_certified"] and made["upper"] == high["value_certified"]
     (low, low_method), (high, high_method) = records[ct.LOWER_ID][0], records[ct.CONTROL_ID][0]
-    for version in ("0.1.0", "0.2.0", "0.3.0", "0.3.3", "0.3", "0.3.10", "0.3.1rc1"):
+    for version in ("0.1.0", "0.2.0", "0.3.0", "0.3.4", "0.3", "0.3.10", "0.3.1rc1"):
         code = "checker_withdrawn" if (lc.CHECKER_NAME, version) in ct.WITHDRAWN_CHECKERS else "checker_version"
         bent, report = edited(low, low_method, checker={"name": lc.CHECKER_NAME, "version": version})
-        assert lc.gate_failures(bent, "ray", report) == [code], version
+        assert lc.gate_failures(bent, "ray", report) == [code] == lc.gate_failures(bent, "ray", report, problem=own), version
         with pytest.raises(lc.Refusal) as error:
-            lc.bracket(bent, high, report, high_method)
+            lc.bracket(bent, high, report, high_method, problem=own)
         assert error.value.code == code
-    assert lc.gate_failures(low, "ray", dict(low_method, checker=records[ct.LOWER_ID][1][1]["checker"])) == ["method_identity"]
+    assert lc.gate_failures(low, "ray", dict(low_method, checker=records[ct.LOWER_ID][1][1]["checker"]), problem=own) == ["method_identity"]
     feasible, _ = lc.feasibility(*stored("vm_plate_shear", ct.CONTROL_ID))
-    for version, failures in (("0.3.1", []), ("0.3.2", []), ("0.3.3", ["checker_version"])):
-        assert lc.gate_failures(dict(feasible, checker={"name": lc.CHECKER_NAME, "version": version})) == failures
+    for version, alone, with_problem in (("0.3.1", ["problem_missing"], []), ("0.3.2", ["problem_missing"], []), ("0.3.3", [], []),
+                                         ("0.3.4", ["checker_version"], ["checker_version"])):
+        record = dict(feasible, checker={"name": lc.CHECKER_NAME, "version": version})
+        assert lc.gate_failures(record) == alone and lc.gate_failures(record, problem=own) == with_problem
+        other = dict(record, checker={"name": "another-checker", "version": version})
+        assert lc.gate_failures(other) == [] == lc.gate_failures(other, problem=own), "the numbers are those of this checker"
+    for version in ("0.3.1", "0.3.2"):
+        bent, report = edited(low, low_method, checker={"name": "another-checker", "version": version})
+        assert lc.gate_failures(bent, "ray", report) == [] and ct.gate_admissible(bent, "ray", report)
+
+
+@pytest.mark.parametrize("formulation", [ct.LOWER_ID, ct.CONTROL_ID, "feasibility"])
+def test_an_old_record_does_not_count_for_a_problem_that_is_refused_now(formulation, tmp_path):
+    """0.3.3 (#1719): a record does not show what its problem is like. Its form is perfect here, and its problem has the alias row
+    of the facet list, a tetrahedron that is curved, one that is flat, or is another one than the record names."""
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID if formulation == "feasibility" else formulation)
+    if formulation == "feasibility":
+        whole, method = lc.feasibility(problem, arrays, result, fields)[0], None
+    else:
+        outcome = certified(problem, arrays, result, fields)
+        whole, method = outcome.certificate, outcome.method
+
+    def bent_problem(mutate):
+        doc, more = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+        mutate(doc, more)
+        ct.rehashed_problem(doc, more)
+        return doc, more
+
+    def curved(doc, more):
+        more["nodes"][more["tets"][0, 4]] += 1e-6
+
+    def flat(doc, more):
+        more["nodes"][:] = with_tetrahedron("vm_plate_shear", UNIT_CORNERS)[1]["nodes"][: len(more["nodes"])]
+        more["nodes"][:, 2] *= 1e-12
+    for mutate, code in ((alias_row(+1), "facets_mismatch"), (alias_row(-1), "facets_mismatch"), (curved, "curved_element"),
+                         (flat, "degenerate_element"), (lambda doc, more: doc.pop("regions"), "missing_key"),
+                         (lambda doc, more: doc.update(regions=[3]), "malformed_document")):
+        other = bent_problem(mutate)
+        for version in ("0.3.1", "0.3.2", lc.CHECKER_VERSION):
+            changes = dict(problem_sha256=other[0]["problem_sha256"], checker={"name": lc.CHECKER_NAME, "version": version})
+            record, report = (dict(whole, **changes), None) if method is None else edited(whole, method, **changes)
+            assert lc.gate_failures(record, "ray", report) == ([] if version == lc.CHECKER_VERSION else ["problem_missing"])
+            assert lc.gate_failures(record, "ray", report, problem=other) == [code], (code, version)
+            assert lc.gate_failures(record, "ray", report, problem=(problem, arrays)) == ["hash_mismatch"], "the sound one of them"
+            assert lc.gate_failures(record, "ray", report, problem=(dict(problem, problem_sha256=other[0]["problem_sha256"]), arrays)) \
+                == ["hash_mismatch"], "a document that only says it is"
+            for junk in (3, (None, None), ({}, {}), (problem,), (other[0], None)):
+                assert lc.gate_failures(record, "ray", report, problem=junk) in (["malformed_document"], ["hash_mismatch"])
+            if method is None:
+                continue
+            # The two functions that ask the gate pass the problem on and take its answer.
+            partner = certified(*stored("vm_plate_shear", ct.CONTROL_ID if formulation == ct.LOWER_ID else ct.LOWER_ID))
+            partner = edited(partner.certificate, partner.method, problem_sha256=other[0]["problem_sha256"])
+            (low, low_report), (high, high_report) = ((record, report), partner)[:: 1 if formulation == ct.LOWER_ID else -1]
+            path = lc.write_outcome(tmp_path, result, lc.Outcome(record, report, {}))
+            for supplied, expected in ((other, code), ((problem, arrays), "hash_mismatch")):
+                for ask in (lambda: lc.bracket(low, high, low_report, high_report, problem=supplied),
+                            lambda: lc.read_gate_certificate(path, problem=supplied)):
+                    with pytest.raises(lc.Refusal) as error:
+                        ask()
+                    assert error.value.code == expected
 
 
 @pytest.mark.parametrize("change", [
@@ -5063,6 +5139,45 @@ def beside(size, shift=2.0):
     return mutate
 
 
+def alias_row(step):
+    """One row (e, f) of ``facets`` as (e + step, f - 4 step): another pair, the same number 4 e + f. Step +1 on row 7 of
+    ``vm_plate_shear`` is the problem of #1719, [3, 3] as [4, -1]."""
+    def mutate(problem, arrays):
+        rows = arrays["facets"]
+        row = 7 if step == 1 else int(np.nonzero(rows[:, 0] > 0)[0][0])
+        rows[row] += np.array([step, -4 * step])
+    return mutate
+
+
+def idle_region(problem, arrays):
+    """A second region with a body force and without elements."""
+    problem["regions"].append(dict(problem["regions"][0], name="idle", b1=[0.0, -1.0, 0.0]))
+
+
+def t_junction(problem, arrays, turn=(0, 1, 2, 3)):
+    """One tetrahedron on two: the edge from node 0 to 1 is whole above, and its mid-edge node is a vertex of both below, so
+    the plane between them is a slit that every node of it hides. ``turn`` is the order of the corners in every element."""
+    points = np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0.5, 0, 0], [0.2, 0.2, -1]])
+    corners, middle, nodes, tets = [(0, 1, 2, 3), (0, 2, 4, 5), (4, 2, 1, 5)], {(0, 1): 4}, points.tolist(), []
+    for tet in corners:
+        tet = [tet[i] for i in turn]
+        row = list(tet)
+        for a, b in ct.EDGES:
+            key = tuple(sorted((tet[a], tet[b])))
+            if key not in middle:
+                middle[key] = len(nodes)
+                nodes.append((0.5 * (points[key[0]] + points[key[1]])).tolist())
+            row.append(middle[key])
+        tets.append(row)
+    arrays["nodes"], arrays["tets"] = np.array(nodes), np.array(tets, dtype="<i8")
+    arrays["element_region"], arrays["facets"] = np.zeros(3, dtype="<i8"), np.array(ct.mesh_facets(arrays["tets"])[1], dtype="<i8")
+    count = len(arrays["facets"])
+    arrays["facet_set"], arrays["t0"], arrays["t1"] = np.zeros(count, dtype="<i8"), np.zeros((count, 3, 3)), np.zeros((count, 3, 3))
+    problem["boundary_sets"], problem["footings"] = [{"name": "skin", "kind": "free"}], []
+    problem["regions"][0]["b1"] = [1.0, 0.0, 0.0]
+    problem["queries"][0].update(F0=[], F1=[], restrained=[])
+
+
 ONE, SHEAR, FRICTION = [[1.0, 0, 0, 0, 0, 0]], [[1.0, 0, 0, 0, 0, 0]], {"name": "soil", "criterion": "drucker_prager", "k": 1.0, "alpha": 0.2,
                                                                       "b0": [0.0] * 3, "b1": [0.0] * 3}
 BROKEN_PROBLEMS = [
@@ -5138,6 +5253,15 @@ BROKEN_PROBLEMS = [
     ("region_negative", set_entry("element_region", 0, -1), "element_region"), ("region_beyond", set_entry("element_region", 0, 1), "element_region"),
     ("facets_flat", with_arrays("facets", np.ravel), "array_shape"),
     ("facets_wide", with_arrays("facets", lambda f: np.hstack([f, f[:, :1]])), "array_shape"),
+    ("facets_alias", alias_row(+1), "facets_mismatch"), ("facets_alias_below", alias_row(-1), "facets_mismatch"),      # amendment 7
+    ("facets_alias_by_overflow", lambda problem, arrays: arrays["facets"].__setitem__((7, 0), arrays["facets"][7, 0] + 2 ** 62), "facets_mismatch"),
+    ("vertex_in_the_middle_of_an_edge", t_junction, "mesh_nonconforming"),
+    ("ray_load_in_an_idle_region", several(as_query(form="ray", F0=[[0.0] * 6], F1=[[0.0] * 6]), with_arrays("t1", np.zeros_like), idle_region),
+     "query_no_reference_load"),
+    ("fixed_load_in_an_idle_region", several(as_query(form="fixed_components", direction=[[0.0] * 6], fixed=[[0, 1, 0.5]]),
+                                             with_arrays("t1", np.zeros_like), idle_region), "query_no_reference_load"),
+    ("support_load_in_a_region", several(as_query(form="support", direction=ONE), at("regions", 0, "b1")([0.0, -1.0, 0.0])),
+     "query_support_reference_load"),
     ("facet_set_shape", with_arrays("facet_set", lambda s: s[:-1].copy()), "facet_set"),
     ("facet_set_negative", set_entry("facet_set", 0, -1), "facet_set"), ("facet_set_beyond", set_entry("facet_set", 0, 99), "facet_set"),
     ("dead_traction_shape", with_arrays("t0", lambda t: t[:-1].copy()), "array_shape"),
@@ -5162,8 +5286,7 @@ def refusal_code(problem, arrays):
 @pytest.mark.parametrize("label,mutate,code", BROKEN_PROBLEMS, ids=[item[0] for item in BROKEN_PROBLEMS])
 def test_every_rule_on_a_problem_has_a_document_that_breaks_it(label, mutate, code):
     """R5: for each rule of interface 15.2 that a mutant survived, one document that breaks this rule and no other. The
-    contract's validator refuses it too, but for a version ``false``, a set name that is no text, and two lists that are
-    something else."""
+    contract's validator refuses it too."""
     problem, arrays = case_problem("vm_plate_shear")
     problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
     mutate(problem, arrays)
@@ -5176,13 +5299,14 @@ def test_every_rule_on_a_problem_has_a_document_that_breaks_it(label, mutate, co
     except (ct.ContractError, KeyError, TypeError, AttributeError, ValueError, IndexError) as error:
         theirs = getattr(error, "code", type(error).__name__)
     assert ours == code
-    assert (theirs is None) == (label in ("version_is_a_boolean", "units_no_object", "set_name_no_text", "truncation_no_list")), theirs
+    assert theirs is not None
 
 
 def test_every_rule_on_a_problem_accepts_what_it_should():
     """The bases of the table above are valid documents: a half-space, a frictional region, a support query, no footing."""
     for mutate in (halfspace(), at("regions", 0)(FRICTION), at("regions", 0)(dict(FRICTION, k=0.0)), as_query(form="support", direction=ONE),
                    as_query(form="fixed_components", direction=ONE, fixed=[[0, 1, 0.5]]), without_footing_ray, beside(1.0),
+                   idle_region, several(as_query(form="support", direction=ONE), idle_region),
                    at("queries", 0, "restrained")([[0, 1], [0, 2]])):
         problem, arrays = case_problem("vm_plate_shear")
         problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
@@ -5276,6 +5400,308 @@ def test_symmetry_set_lies_in_one_plane():
         corners += np.array([2.0, 0.0, height])
         problem, arrays = with_tetrahedron("vm_uniaxial_tension", corners, wall="z0")
         assert (refusal_code(problem, arrays), refused_by_the_contract(problem, arrays)) == (code, code), (size, height, lean)
+
+
+def test_a_vertex_in_the_middle_of_an_edge_is_refused_wherever_it_stands():
+    """Amendment 7, item E: with the corners in each of the twelve orders of positive volume, the shared node takes every local
+    vertex of one element and every local edge of another."""
+    places = set()
+    for turn in itertools.permutations(range(4)):
+        if np.linalg.det(np.eye(4)[list(turn)]) < 0.0:
+            continue
+        problem, arrays = case_problem("vm_plate_shear")
+        problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+        t_junction(problem, arrays, turn)
+        ct.rehashed_problem(problem, arrays)
+        assert refused_by_the_contract(problem, arrays) == "mesh_nonconforming" == refusal_code(problem, arrays), turn
+        both = np.intersect1d(arrays["tets"][:, :4], arrays["tets"][:, 4:])
+        places |= set(np.nonzero(np.isin(arrays["tets"], both))[1].tolist())
+    assert places == set(range(10))
+
+
+def test_a_problem_beyond_a_limit_of_the_geometry_by_one_rounding_is_refused():
+    """A mid-edge node one double beyond 1e-9 h, whose quotient rounds to 1e-9, and a length scale that is an integer one above the
+    limit and rounds onto it as a double: version 0.3.2 certified both, with a true value, and the contract refuses them. On the
+    limit itself the contract takes both, where it runs here, and the checker refuses them: another rounding would put them beyond it."""
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+
+    def asked(doc, more, theirs, ours):
+        ct.rehashed_problem(doc, more)
+        assert (refused_by_the_contract(doc, more), lc.problem_failure(doc, (doc, more))) == (theirs, ours)
+    edge = 1.7320508075688770e-09
+    for height, theirs, ours in ((1.7320508075688774e-09, "element_curved", "curved_element"), (edge, None, "curved_element"),
+                                 (edge * (1.0 - 1e-14), None, None)):
+        doc, more = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+        more["nodes"][8, 1] = height
+        asked(doc, more, theirs, ours)
+        offer = dict(result, problem_sha256=doc["problem_sha256"])
+        offer["result_sha256"] = ct.document_hash(offer, fields, "result_sha256")
+        assert lc.check(doc, more, offer, fields).reasons == ([ours] if ours else [])
+        if ours and not theirs:
+            assert estimate(doc, more, offer, fields, ours).certificate["checks"]["straightness_max"] <= T["TOL_GEOM_STRAIGHT"]
+    edge = 243764480361061312
+    for scale, theirs, ours in ((edge + 1, "length_scale", "length_scale"), (edge, None, "length_scale"), (edge - edge // 10 ** 14, None, None)):
+        doc, more = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+        more["nodes"] *= 2.0 ** 47
+        doc["length_scale"], doc["footings"][0]["x_ref"] = scale, [value * 2.0 ** 47 for value in doc["footings"][0]["x_ref"]]
+        asked(doc, more, theirs, ours)
+
+
+class OtherPowers(np.ndarray):
+    """An array whose powers come out some doubles off, and products ``@`` with it off by some u times the lengths, as from
+    another processor's code for them."""
+    steps = 0
+
+    def __rmatmul__(self, other):
+        return other @ np.asarray(self) + 2.0 * OtherPowers.steps * lc.UNIT_ROUNDOFF * np.sqrt(np.sum(np.square(other), axis=-1))
+
+    def __pow__(self, exponent):
+        return doubles_off(np.asarray(self) ** exponent, OtherPowers.steps)
+
+
+def doubles_off(value, steps):
+    for _ in range(abs(steps)):
+        value = np.nextafter(value, math.copysign(math.inf, steps))
+    return value
+
+
+def on_another_processor(monkeypatch, steps, run):
+    """``run()`` where numpy's norms, products of ``einsum``, array powers and determinants round otherwise than here: by ``steps``
+    doubles, one number for the norm of a vector and one for norms along an axis, which are different code, and for a determinant,
+    whose rounding is relative to the rows and not to itself, by 4 u times their lengths."""
+    norm, det, einsum, set_normal = np.linalg.norm, np.linalg.det, np.einsum, lc.set_normal_exact
+    facet = ct.facet_geometry
+    vector_steps, axis_steps, power_steps, det_steps = steps
+
+    def other_norm(*args, **more):
+        out = doubles_off(norm(*args, **more), axis_steps if "axis" in more else vector_steps)
+        return out.view(OtherPowers) if isinstance(out, np.ndarray) else out
+
+    def other_det(rows):
+        return det(rows) + 4.0 * det_steps * lc.UNIT_ROUNDOFF * np.prod(norm(rows, axis=-1), axis=-1)
+    with monkeypatch.context() as patch:
+        patch.setattr(np.linalg, "norm", other_norm)
+        patch.setattr(np.linalg, "det", other_det)
+        patch.setattr(np, "einsum", lambda *args, **more: doubles_off(einsum(*args, **more), power_steps))
+        patch.setattr(OtherPowers, "steps", power_steps)
+        patch.setattr(lc, "set_normal_exact", lambda points: set_normal(points).view(OtherPowers))
+        patch.setattr(ct, "facet_geometry", lambda *args: (facet(*args)[0].view(OtherPowers), facet(*args)[1]))
+        return run()
+
+
+# Doubles off for the norm of a vector, norms along an axis, powers and einsum; and the determinant.
+PROCESSORS = [(0, 0, 0, 0), (0, 0, -1, 0), (0, 0, 1, 1), (1, 0, 1, -1), (0, 1, -1, 1), (2, -2, -2, -2), (-2, 2, 2, 2)]
+GEOMETRY_LIMITS = {"mid-edge node": (0, "curved_element"), "volume": (1, "degenerate_element"), "length scale": (2, "length_scale"),
+                   "lever arm": (3, "footing_x_ref"), "normal of a symmetry plane": (4, "symmetry_not_planar"), "size of the body": (5, "value_range"),
+                   "size of an element": (6, "degenerate_element"),
+                   "distance from a symmetry plane": (7, "symmetry_not_planar")}
+# Where the checker's own answer turns: each limit with the room for rounding inside it.
+CHECKER_LIMITS = {"TOL_GEOM_STRAIGHT": 1e-9 * (1.0 - lc.ROUNDING_ROOM), "TOL_GEOM_VOLUME": 1e-10 + lc.ROUNDING_ROOM,
+                  "TOL_LENGTH_RATIO": 1e3 * (1.0 - lc.ROUNDING_ROOM), "TOL_GEOM_PLANE": 1e-9 - lc.ROUNDING_ROOM,
+                  "TOL_RANGE_MIN": 1e-30 * (1.0 + lc.ROUNDING_ROOM), "TOL_RANGE_MAX": 1e30 * (1.0 - lc.ROUNDING_ROOM)}
+
+
+@pytest.mark.parametrize("name", GEOMETRY_LIMITS)
+def test_a_limit_of_the_geometry_is_decided_alike_on_every_processor(monkeypatch, name):
+    """#1773: on a runner with other code for array powers the checker took a sliver that the contract refused. Within a few roundings
+    of a limit the contract's own answer depends on the processor. The checker's does not, and it takes no problem that the
+    contract refuses on any of them, whichever of them either program runs on. Every refusal that the contract does not share is due to
+    the room for these roundings alone: with room on the other side of the limit the same problem is taken. Half of the problems lie
+    at the limit of the contract and half where the checker's own answer turns."""
+    way, code = GEOMETRY_LIMITS[name]
+    fits = {3: lambda name, problem: problem["footings"], 6: lambda name, problem: name == "loose element",
+            4: lambda name, problem: any(item["kind"] == "symmetry" for item in problem["boundary_sets"])}
+    start = [item for item in altered.bases() if way not in fits or fits[way](*item[:2])] if way != 7 else \
+        [("two bodies", *with_tetrahedron("vm_uniaxial_tension", UNIT_CORNERS + np.array([2.0, 0.0, 0.0]), wall="z0"))]
+    rng, answers, varied = np.random.default_rng(1773), set(), 0
+    for turn in range(60):
+        _, problem, arrays = start[turn % len(start)]
+        problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+        with monkeypatch.context() as patch:
+            for key, value in CHECKER_LIMITS.items() if turn >= 30 else ():
+                patch.setitem(ct.TOLERANCES, key, value)
+            altered.limit(rng, problem, arrays, way)
+        ct.rehashed_problem(problem, arrays)
+        theirs = [on_another_processor(monkeypatch, steps, lambda: altered.contract_code(problem, arrays)) for steps in PROCESSORS]
+        ours = {on_another_processor(monkeypatch, steps, lambda: altered.checker_code(problem, arrays)) for steps in PROCESSORS}
+        assert len(ours) == 1, (turn, ours)
+        ours = ours.pop()
+        assert ours is not None or set(theirs) == {None}, (turn, theirs)
+        if ours is not None and None in theirs:
+            assert ours == code
+            with monkeypatch.context() as patch:
+                patch.setattr(lc, "ROUNDING_ROOM", -lc.ROUNDING_ROOM)
+                assert altered.checker_code(problem, arrays) is None, turn
+        varied += len(set(theirs)) > 1
+        answers.add((theirs[0] is None, ours is None))
+    assert (False, False) in answers and (True, False) in answers and varied, "the problems lie on both sides of the limit"
+    assert (True, True) in answers, "and on both sides of where the checker's answer turns"
+
+
+def test_the_room_below_a_limit_holds_every_rounding():
+    """``ROUNDING_ROOM`` against exact arithmetic: numpy's evaluations and the plain ones differ from the true norm and the true
+    volume by less than half of it, also for slivers, whose volume is all but cancelled."""
+    rng, half = np.random.default_rng(1773), Fraction(lc.ROUNDING_ROOM) / 2
+    for turn in range(300):
+        rows = rng.normal(size=(3, 3)) * 10.0 ** rng.integers(-3, 4)
+        if turn % 3:
+            rows[2] = rng.normal(size=2) @ rows[:2] + 10.0 ** -rng.integers(6, 16) * rows[2]
+        exact = [[Fraction(float(value)) for value in row] for row in rows]
+        squares = [sum(value * value for value in row) for row in exact]
+        for size in (lc.plain_norm(rows), np.linalg.norm(rows, axis=1), [np.linalg.norm(row) for row in rows]):
+            for value, square in zip(size, squares):
+                assert square * (1 - half) ** 2 <= Fraction(float(value)) ** 2 <= square * (1 + half) ** 2
+        (a, b, c), h = exact, Fraction(float(max(np.linalg.norm(rows, axis=1).max(), np.linalg.norm(rows[0] - rows[1]))))
+        volume = (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
+        for value in (lc.plain_volume(*rows), np.linalg.det(rows) / 6.0, np.einsum("i,i->", rows[0], np.cross(rows[1], rows[2])) / 6.0):
+            assert abs(Fraction(float(value)) - volume) <= half * h ** 3
+
+
+def test_a_document_that_is_none_ends_with_a_code_at_the_gate(tmp_path):
+    """A list for a document, an integer that no double holds, ragged arrays, lists nested deeper than Python follows, and files
+    that hold no JSON object."""
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    outcome = certified(problem, arrays, result, fields)
+    deep = []
+    for _ in range(100000):
+        deep = [deep]
+    ragged = {**fields, "velocity": [[0.0, 0.0, 0.0], [0.0]]}
+
+    def gate(result=result, fields=fields, record=outcome.certificate, method=outcome.method, problem=None):
+        return lc.gate_failures(record, "ray", method, fields, result, problem)
+    assert gate() == []
+    for broken, more in (([result], fields), (dict(result, wall_time_s=10 ** 400), fields), (result, ragged), (result, [1]),
+                         (dict(result, producer=deep), fields)):
+        assert gate(broken, more) == ["malformed_document"]
+    for other, more in ([problem], arrays), (dict(problem, length_scale=10 ** 400), arrays), (problem, {**arrays, "t0": ragged["velocity"]}), \
+            (dict(problem, units=deep), arrays):
+        assert gate(problem=(other, more)) == ["malformed_document"]
+    assert gate(problem=problem) == ["malformed_document"]
+    assert gate(record=dict(outcome.certificate, query_id=deep)) != [] and gate(method=dict(outcome.method, rows_skipped=deep)) != []
+    path = tmp_path / "x.certificate.json"
+    for text in (b'{"a": ' + b"[" * 100000 + b"]" * 100000 + b"}", b"[1, 2]", b"3", b"null", b'"x"', b"", b'{"a": 1', b'{"a": "\xff"}'):
+        path.write_bytes(text)
+        with pytest.raises(lc.Refusal) as error:
+            lc.read_gate_certificate(path)
+        assert error.value.code == "malformed_document", text[:20]
+    for text, raised in ((b"", json.JSONDecodeError), (b'{"a": 1', json.JSONDecodeError), (b'{"a": "\xff"}', UnicodeDecodeError)):
+        path.write_bytes(text)
+        with pytest.raises(raised):                         # the study driver reports the error that Python raised
+            lc.load_document(path)
+
+
+def test_the_claim_at_the_ground_plane_is_the_one_that_the_contract_finds():
+    """A ground plane just inside and just beyond 1e-9 L_ref of the facets: the contract refuses a record with another claim."""
+    problem, arrays, result, fields = stored("vm_ground_patch_halfspace", ct.JUMP_ID)
+    seen = set()
+    for share in (0.0, 0.99, 0.999997, 0.999999, 1.0 - 1e-12, 1.000001, 1.01):
+        doc = copy.deepcopy(problem)
+        doc["domain"]["ground"]["coordinate"] += share * T["TOL_GEOM_PLANE"] * ct.reference_length(arrays)
+        ct.rehashed_problem(doc, arrays)
+        offer = dict(result, problem_sha256=doc["problem_sha256"])
+        offer["result_sha256"] = ct.document_hash(offer, fields, "result_sha256")
+        claim = lc.check(doc, arrays, offer, fields).certificate["domain_claim"]
+        assert claim == ct.supported_domain_claim(doc, arrays, "upper"), share
+        seen.add(claim)
+    assert len(seen) == 2
+
+
+def test_another_result_with_its_own_honest_hash_is_not_the_one_that_the_record_names():
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    outcome = certified(problem, arrays, result, fields)
+    other = dict(result, wall_time_s=1.0)
+    other["result_sha256"] = ct.document_hash(other, fields, "result_sha256")
+    assert lc.gate_failures(outcome.certificate, "ray", outcome.method, fields, other) == ["hash_mismatch"]
+
+
+def test_a_lone_surrogate_is_a_malformed_document():
+    """JSON can hold half of a character pair, which has no UTF-8 form and so no hash."""
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    outcome = certified(problem, arrays, result, fields)
+    for run in (lc.check, lc.feasibility):
+        with pytest.raises(lc.Refusal) as error:
+            run(dict(problem, name="\ud800"), arrays, result, fields)
+        assert error.value.code == "malformed_document"
+    record = dict(outcome.certificate, query_id="\ud800")
+    assert lc.gate_failures(record, "ray", outcome.method) == ["method_malformed"]
+    broken = dict(result, producer=dict(result["producer"], name="\ud800"))
+    assert lc.gate_failures(outcome.certificate, "ray", outcome.method, fields, broken) == ["malformed_document"]
+    assert lc.gate_failures(outcome.certificate, "ray", outcome.method, {**fields, "\ud800": fields["velocity"]}, result) == ["malformed_document"]
+
+
+@pytest.mark.parametrize("formulation", [ct.CONTROL_ID, ct.JUMP_ID])
+def test_a_facet_row_is_a_pair_and_not_a_number(formulation):
+    """#1719: [3, 3] written as [4, -1] puts the load of row 7 on facet 3 of element 4. The field below is made for that load: its
+    value is below 0.99, while the exact load of the sound problem is 1, and version 0.3.2 certified it."""
+    sound, arrays, result, fields = stored("vm_plate_shear", formulation)
+    problem, more = copy.deepcopy(sound), {key: item.copy() for key, item in arrays.items()}
+    assert more["facets"][7].tolist() == [3, 3]
+    alias_row(+1)(problem, more)
+    ct.rehashed_problem(problem, more)
+    assert more["facets"][7].tolist() == [4, -1] and refused_by_the_contract(problem, more) in ("facets_mismatch", "facets_order")
+    # What a reader sees that takes -1 for the last facet of the element: the sound body with one loaded facet moved.
+    model, moved = lc.Model(sound, arrays), lc.Model(sound, arrays)
+    moved.ext, moved.ext_area = model.ext.copy(), model.ext_area.copy()
+    moved.ext[7], moved.ext_area[7] = [4, 3], model.area[4, 3]
+    query = lc.Query(model, sound["queries"][0])
+    system = lc.UpperSystem(model, query, ct.CONTROL_ID)                        # the jump formulation takes the same continuous field
+    start = system.pack(exact_fields("vm_plate_shear", arrays)[2], fields["footing_velocity"])
+    _, values, rows = np.linalg.svd(system.matrix.toarray())
+    free = rows[int(np.sum(values > 1e-10 * values[0])):]                       # fields that satisfy every row
+
+    def work(body, x):
+        return lc.work_rate(body, system.element_field(x), system.footing(x), body.b1, body.t1, query.f1)[0]
+    gain = free.T @ np.array([work(moved, x) - work(model, x) for x in free])
+    states = [lc.UpperState(moved, system, query, start + step * gain) for step in np.linspace(0.0, 2.0, 41)]
+    best = int(np.argmin([state.plain_value for state in states]))
+    x, value = start + np.linspace(0.0, 2.0, 41)[best] * gain, states[best].plain_value
+    assert value < 0.99 and lc.UpperState(model, system, query, x).plain_value >= 1.0
+    made = moving(arrays, x[: system.nv].reshape(-1, 3).copy(), formulation, system.footing(x).copy())
+    doc = dict(result, problem_sha256=problem["problem_sha256"], value=float(value), objective=float(states[best].dissipation))
+    doc["result_sha256"] = ct.document_hash(doc, made, "result_sha256")
+    for run in (lc.check, lc.final_check, lc.feasibility):
+        with pytest.raises(lc.Refusal) as error:
+            run(problem, more, doc, made)
+        assert error.value.code == "facets_mismatch"
+    with pytest.raises(lc.Refusal) as error:
+        lc.conditioning_report(problem, more, query.id, formulation)
+    assert error.value.code == "facets_mismatch"
+
+
+def test_a_load_in_an_idle_region_is_no_load_of_a_support_query():
+    """Amendment 7, item F: both bounds of a ``support`` query are certified beside a region without elements whose b1 is not
+    zero, with the values that they have without it, also where the square of that b1 is no double. Version 0.3.2 refused the problem."""
+    for idle in (0.0, 1.0, 1e300):
+        problem, arrays = ct.support_shear()
+        problem["regions"][0]["k"] = 1.01                   # the Lower field sigma_xy = 1 clears yield and needs no repair
+        if idle:
+            idle_region(problem, arrays)
+            problem["regions"][-1]["b1"] = [0.0, -idle, 0.0]
+        ct.validate_problem(ct._with_hash(problem, arrays), arrays)
+        sigma = np.zeros((len(arrays["tets"]), 4, 6))
+        sigma[..., 3] = 1.0
+        bounds = [lower_result("vm_plate_shear", problem, arrays, 1.0, sigma)]
+        for formulation in (ct.CONTROL_ID, ct.JUMP_ID):
+            made = ct.shear_motion(arrays, (1.0, 0, 0, 0, 0, 0), formulation == ct.JUMP_ID)
+            bounds.append(offered("vm_plate_shear", problem, arrays, formulation, made))
+        found = [certified(problem, arrays, *bound).certificate for bound in bounds]
+        if not idle:
+            plain = found
+        for one, two in zip(plain, found):
+            assert one["value_certified"] == two["value_certified"] and one["checks"] == two["checks"]
+
+
+@pytest.mark.parametrize("seed", [1719, 1720, 1721])
+def test_no_problem_that_the_contract_refuses_gets_a_certificate(seed):
+    """#1719: valid problems with one to three random alterations, and the answers of both programs. Only the contract takes a
+    ``format_version`` of 0.0, which is no JSON integer, and a body within a few roundings of a limit of the geometry, where the
+    checker leaves room for them (``ROUNDING_ROOM``)."""
+    found = altered.compare(seed, 1000)
+    assert found["only the checker takes"] == [] and found["certified against the contract"] == []
+    codes = {code for _, code in GEOMETRY_LIMITS.values()}
+    for label, _, ours, problem, _ in found["only the contract takes"]:
+        assert (ours == "format_version" and problem["format_version"] == 0) or (ours in codes and "limit" in label)
+    assert len(found["both take"]) > 50 and len({item[1] for item in found["both refuse"]}) > 30, "the alterations reach most rules"
 
 
 def test_reader_of_a_document_takes_finite_numbers_only(tmp_path):

@@ -40,7 +40,7 @@
 
 MPIDiagonalSOE::MPIDiagonalSOE(MPIDiagonalSolver &the_Solver, bool lumped)
   :LinearSOE(the_Solver, LinSOE_TAGS_MPIDiagonalSOE),
-   size(0), A(0), B(0), X(0), sharedA(0), sharedB(0), maxSharedA(0), maxSharedB(0), isAfactored(false), updateA(true),
+   size(0), A(0), B(0), X(0), sharedA(0), sharedB(0), maxSharedA(0), maxSharedB(0), isAfactored(false), sizeIsNew(false), updateA(true),
    vectX(0), vectB(0), dataShared(0),
    actualNeighbors(0),maxNeighbors(0),myNeighbors(0),myNeighborsSizes(0), 
    myDOFsArray(0), myDOFsSharedArray(0),maxDOFsSharedArray(0),posLocKey(0),
@@ -199,6 +199,16 @@ MPIDiagonalSOE::globalReduceSum2(double a, double b, double &ga, double &gb) con
   MPI_Allreduce(in, out, 2, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
   ga = out[0];
   gb = out[1];
+}
+
+// Ladruno (WP-1528): one-shot collective agreement after a common setSize().
+bool
+MPIDiagonalSOE::ladrunoAllAgree(bool mine)
+{
+  if (!sizeIsNew)
+    return false;
+  sizeIsNew = false;
+  return this->globalReduceSum(mine ? 0.0 : 1.0) == 0.0;
 }
 // Ladruno end ==============================================================
 
@@ -529,8 +539,11 @@ MPIDiagonalSOE::setSize(Graph &theGraph)
   delete [] recvSize;
   delete [] tmpsendSize;
   delete [] max;
- 
- 
+
+  // Ladruno (WP-1528): arm the one-shot rank agreement after all collective
+  // calls of setSize() have finished.
+  sizeIsNew = true;
+
   te = MPI_Wtime();
   //fprintf(stderr, "SetSize TIME  %g \n", te-ts);
 

@@ -680,6 +680,13 @@ FiberSectionGJThermal::revertToStart(void)
   // revert the fibers to start
   int err = 0;
 
+  // Ladruno #1754: cold again too, else the next step takes back the heat of the last one
+  dataMixed.Zero();
+  sT.Zero();
+  AverageThermalElong.Zero();
+  for (int i = 0; i < numFibers; i++)
+    Fiber_ElongP[i] = 0.0;
+
   kData[0] = 0.0; kData[1] = 0.0; kData[2] = 0.0; kData[3] = 0.0;
   kData[4] = 0.0; kData[5] = 0.0; kData[6] = 0.0; kData[7] = 0.0;
   kData[8] = 0.0;

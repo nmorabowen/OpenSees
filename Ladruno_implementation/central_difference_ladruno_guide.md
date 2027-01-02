@@ -429,11 +429,22 @@ nothing was committed since that save or restore, nothing is told and the run
 goes on with its digits) start anew — including across
 `restore -> initialize -> analyze`. Otherwise (`setNodeVel`, new node,
 removed `fix`, or a prior failed step), `firstStep = true` starts the whole
-model anew. **Limits:** parallel systems of equations always start anew (to
-prevent collective-solve hangs). So a run in `OpenSeesMP` and the same run in
-one process differ a little after a change of the model: by first order in the
-step when forces or masses jump there, and with damping at every change. Before
-WP-1528 both started anew and agreed to rounding; `-projectICs` starts the model anew with
+model anew. **Limits:** with `system MPIDiagonal`, ranks agree once directly before the
+first solve after a common `setSize()` (`LinearSOE::ladrunoAllAgree`) so all
+keep the half-step velocity or all start anew together — for equal digits with
+one process, not higher accuracy (when a load comes with the change, keeping
+has the larger error, as in one process since WP-1528). What stays different
+with `MPIDiagonal`: a node that is old in the model and becomes new in one rank
+makes all ranks start anew (give the ranks their copies of a node at the
+start); rounding stays a few `1e-15` over some hundred steps of a linear net
+(more in a long run with impacts, up to `5e-5` without damping); `-cflAbort`,
+the critical step (`#1640`), and `-divergence` look at one rank, and `-recompute`
+counts from the last set-up (in one process it goes on counting). All other
+parallel systems of equations always start anew (to prevent collective-solve
+hangs), so a run in `OpenSeesMP` with those systems and the same run in one
+process differ a little after a change of the model: by first order in the step
+when forces or masses jump there, and with damping at every change (before
+WP-1528 both started anew and agreed to rounding); `-projectICs` starts the model anew with
 `rigidLink beam` and with any tie added during the run, and adding/removing a
 partial tie under `Transformation` starts anew; when forces or masses jump at a
 kept change, the velocity misses `dt/2` times the jump of the acceleration once

@@ -196,6 +196,7 @@ private:
 
     // initialization flag
     bool m_initialized = false;
+    bool m_damping_received = false;   // Ladruno WP-1571: from recvSelf() to the next setDomain()
 };
 
 #endif // ASDShellT3_h

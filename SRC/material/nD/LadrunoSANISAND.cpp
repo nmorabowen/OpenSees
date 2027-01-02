@@ -6342,7 +6342,28 @@ LadrunoSANISAND::updateParameter(int parameterID, Information &info)
         return 0;
     }
 
+    // Ladruno #1615: ids 6, 7, 8 are G0, nu and the void ratio. The elastic numbers follow at once, as DruckerPrager's:
+    // getInitialTangent() is mCe, and explicit_integrator (IntScheme 1, the default) starts with mK and mG. Both stayed
+    // old until the next integrate() and the next commit. They are multiplied by the moduli after over those before the
+    // update, at the committed stress: an update to the same value then changes nothing, also right after a stage
+    // change, where mCe is still the one of stage 0. mCep and mCep_Consistent belong to the last update (WP-279).
+    const bool elasticId = parameterID >= 6 && parameterID <= 8;
+    double Kold = 0.0, Gold = 0.0;
+    if (elasticId)
+        this->ladrunoElasticModuliNow(Kold, Gold);
+
     int res = ManzariDafalias::updateParameter(parameterID, info);
+
+    if (res == 0 && elasticId && Kold > 0.0 && Gold > 0.0) {
+        double K = 0.0, G = 0.0;
+        this->ladrunoElasticModuliNow(K, G);
+        if (K != Kold || G != Gold) {
+            const double Ge = mCe(3, 3), Ke = mCe(0, 0) - 4.0 / 3.0 * Ge;
+            mCe = this->GetStiffness(Ke * (K / Kold), Ge * (G / Gold));
+            mK *= K / Kold;
+            mG *= G / Gold;
+        }
+    }
 
     // W5: the history initialises AT THE STAGE FLIP, not before it. ids 1 and 5
     // are the base's `updateMaterialStage` and `materialState`; both write the

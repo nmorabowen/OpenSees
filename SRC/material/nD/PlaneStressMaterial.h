@@ -116,6 +116,7 @@ class PlaneStressMaterial: public NDMaterial{
     double Cstrain22 ;
     double Cgamma02 ;
     double Cgamma12 ; 
+    double leftOpen = 0.0;   // Ladruno WP-1741: the stress across that the last trial could not bring to zero. 0: it could
 
     NDMaterial *theMaterial ;  //pointer to three dimensional material
 

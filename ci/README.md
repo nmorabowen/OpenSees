@@ -75,4 +75,5 @@ Named by slug (WP-162): a new rule takes a new slug in `RULES` (`ci/check_quirk_
 | `ground-load` | — | — | element headers | an element class without an `addInertiaLoadToUnbalance` that uses the acceleration and not listed in `GROUND_LOAD_EXEMPT`: `UniformExcitation` silently ignores its mass |
 | `tcl-integrator-install` | — | — | classic-Tcl integrator | a classic-Tcl `integrator` branch that builds an integrator without `ladrunoSetIntegratorIfAny`: switching to it on a live analysis was a silent no-op (WP-171 follow-up) |
 | `ground-index` | — | — | all element files | a ground-motion load that reads the node's R*a_g vector with the node index instead of the direction, or multiplies the mass by a vector it never fills (#1562) |
+| `argument-order` | — | — | all SRC files | one call that steps the same counter in several arguments, `Vector3(v(pos++), v(pos++), v(pos++))`: the order of the arguments is not defined, and a restore read x, y, z as z, y, x (#1572) |
 <!-- quirk-rules:end -->

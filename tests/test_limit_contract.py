@@ -843,7 +843,8 @@ def _validate_query(query, doc, arrays):
         require(not mask[f, c], "query_restrained", "duplicate")
         mask[f, c] = True
     has_t1 = bool(np.any(arrays["t1"] != 0.0))
-    has_b1 = any(any(value != 0.0 for value in region["b1"]) for region in doc["regions"])
+    used = set(arrays["element_region"].tolist())  # amendment 7, item F: a region without elements carries no load
+    has_b1 = any(any(value != 0.0 for value in region["b1"]) for i, region in enumerate(doc["regions"]) if i in used)
     if form == "ray":
         _keys(query, {"id", "form", "restrained", "F0", "F1"})
         f0, f1 = _load_table(query, "F0", n_f), _load_table(query, "F1", n_f)
@@ -877,13 +878,14 @@ def _validate_query(query, doc, arrays):
 
 def validate_problem(doc, arrays):
     require(doc.get("format") == FORMAT_PROBLEM, "format", repr(doc.get("format")))
-    require(doc.get("format_version") == FORMAT_VERSION, "format_version")
+    version = doc.get("format_version")
+    require(version == FORMAT_VERSION and not isinstance(version, bool), "format_version")
     _keys(doc, {
         "format", "format_version", "arrays", "name", "units", "conventions", "domain", "length_scale",
         "regions", "boundary_sets", "footings", "queries", "problem_sha256",
     })
     require(doc["conventions"] == CONVENTIONS, "conventions")
-    require(set(doc["units"]) == {"length", "force"}, "units")
+    require(isinstance(doc["units"], dict) and set(doc["units"]) == {"length", "force"}, "units")
     _finite_number(doc["length_scale"], "length_scale")
     require(doc["length_scale"] > 0.0, "length_scale")
 
@@ -921,6 +923,7 @@ def validate_problem(doc, arrays):
     sets = doc["boundary_sets"]
     require(isinstance(sets, list) and sets, "boundary_sets")
     names = [item.get("name") for item in sets]
+    require(all(isinstance(name, str) for name in names), "boundary_set_name", "no text")
     require(len(set(names)) == len(names), "boundary_set_name", "duplicate")
     footing_seen = set()
     for item in sets:
@@ -940,8 +943,9 @@ def validate_problem(doc, arrays):
     _keys(domain, {"target", "truncation_sets", "symmetry_sets", "ground", "exterior_load_free"})
     require(domain["target"] in ("box", "halfspace"), "domain_target", repr(domain["target"]))
     require(isinstance(domain["exterior_load_free"], bool), "domain_target")
-    require(set(domain["truncation_sets"]) <= set(names), "domain_truncation", "unknown set")
-    require(set(domain["symmetry_sets"]) <= set(names), "domain_symmetry", "unknown set")
+    for key, code in (("truncation_sets", "domain_truncation"), ("symmetry_sets", "domain_symmetry")):
+        require(isinstance(domain[key], list), code, "not a list")
+        require(set(domain[key]) <= set(names), code, "unknown set")
     kind_of = {item["name"]: item["kind"] for item in sets}
     require(all(kind_of[name] == "symmetry" for name in domain["symmetry_sets"]), "domain_symmetry", "not a symmetry set")
     if domain["target"] == "box":
@@ -1018,6 +1022,10 @@ def _validate_problem_arrays(doc, arrays):
             require(edge_mid.setdefault(key, int(tet[4 + index])) == int(tet[4 + index]),
                     "mesh_nonconforming", f"edge {key}")
 
+    # Amendment 7, item E: a node is a vertex or the mid-edge node of exactly one edge.
+    require(len(np.intersect1d(tets[:, :4], tets[:, 4:])) == 0, "mesh_nonconforming", "a vertex is also a mid-edge node")
+    require(len(set(edge_mid.values())) == len(edge_mid), "mesh_nonconforming", "two edges share a mid-edge node")
+
     interior, exterior = mesh_facets(tets)
     for (e1, f1), (e2, f2) in interior:
         require(owners_are_on_opposite_sides(tets, e1, f1, e2, f2), "mesh_nonconforming",
@@ -1048,11 +1056,11 @@ def _validate_problem_arrays(doc, arrays):
             e, f = facets[row]
             x = nodes[tets[e][:4]]
             normal, _ = facet_geometry(x, int(f))
-            point = x[FACET_VERTICES[f][0]]
+            points = x[list(FACET_VERTICES[f])]
             if reference is None:
-                reference, origin = normal, point
+                reference, origin = normal, points[0]
             require(np.linalg.norm(normal - reference) <= tol, "symmetry_not_planar", item["name"])
-            require(abs(reference @ (point - origin)) <= tol * span, "symmetry_not_planar", item["name"])
+            require(np.max(abs((points - origin) @ reference)) <= tol * span, "symmetry_not_planar", item["name"])
 
 
 def query_by_id(problem, query_id):
