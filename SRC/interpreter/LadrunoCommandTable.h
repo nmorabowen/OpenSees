@@ -93,6 +93,9 @@ LADRUNO_COMMAND("ladrunoNumbering",          LADRUNO_NONE,                     T
 LADRUNO_COMMAND("ladrunoTrialResidualNorm",  OPS_LadrunoTrialResidualNorm,     LADRUNO_NONE)
 LADRUNO_COMMAND("ladrunoSetNodeTrial",       OPS_LadrunoSetNodeTrial,          LADRUNO_NONE)
 
+// ---- test probes: one section alone, beside NDTest --------------------------
+LADRUNO_COMMAND("SectionTest",               OPS_SectionTest,                  LADRUNO_NONE)                  // WP-1764
+
 // ---- solver-state queries (ADR-20 / ADR-31 / ADR-80) ------------------------
 LADRUNO_COMMAND("ladrunoArcLength",          OPS_LadrunoArcLengthCmd,          ladrunoArcLength)              // #729
 LADRUNO_COMMAND("ladrunoDR",                 OPS_LadrunoDRCmd,                 ladrunoDR)                     // #729
