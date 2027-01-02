@@ -109,6 +109,9 @@ jobs:
       # test_duplicate_defs.py the duplicate-definition gate.
       - name: quirk-pattern lint self-test (WP-115, per rule WP-162)
         run: pytest -q ci/test_quirk_*.py ci/test_duplicate_defs.py
+      # Zone-A runs in parts (WP-1806): each test in exactly one, and the check that says so must be able to fail.
+      - name: self-test of the Zone-A parts (WP-1806)
+        run: pytest -q ci/test_zone_a_parts.py
       - name: quirk-pattern lints (WP-115)
         run: python ci/check_quirk_patterns.py
       # Viewer-tools ledger gate (WP-121): a change that adds a source file to a
@@ -275,6 +278,12 @@ jobs:
       (github.event_name != 'pull_request' ||
        (github.event.pull_request.draft == false && needs.changes.outputs.code != 'false'))
     runs-on: ubuntu-24.04
+    # WP-1806 (2027-01-02): this job runs part 1 of 3 of the tests, and `zone-a-part` below the other two at the same
+    # time. At the end it waits for them and fails if one failed or if a test did not run. So this required check
+    # stands for all the parts, and it is there from the start: a last job behind `needs:` has no check run until the
+    # parts end, and the "skipped" of the draft run would let a pull request merge (WORKFLOW_GOTCHAS section 8).
+    # The suite had grown to 65 min, and 92 on a slow runner: two of 17 runs were cancelled at 100 min on one day.
+    # How the limit grew before that:
     # 60, not 40 (WP-250): a normal run takes ~32 min, and Azure-region runners
     # (westus*, eastus) are ~1.4x slower, so they hit 40 and got cancelled.
     # 80, not 60 (WP-258, 2026-12-04): the WP-258 threaded-soil gates
@@ -286,42 +295,16 @@ jobs:
     # 48804993814 (#1273) finished its last test one second before the
     # 80-min cancel, with nothing failing. 100 covers 1.4x of today's suite
     # with room for growth; a hung test still stops the job.
-    timeout-minutes: 100
+    # 70 now: a part takes 22 min, 34 on a slow runner, the build 3, or about 30 without its cache.
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      actions: read          # to see how the other parts ended, and to read their reports
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      # Restore prebuilt Conan deps (HDF5/TCL/…) so `conan install` is a cache
-      # hit instead of rebuilding every dependency from source each run.
-      - name: Cache Conan packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.conan2
-          key: conan2-${{ runner.os }}-${{ hashFiles('conanfile.py') }}
-          restore-keys: |
-            conan2-${{ runner.os }}-
-      # ccache caches compiled object files across runs: only changed TUs
-      # recompile, turning the cold ~20-40 min build into a few minutes warm.
-      - name: ccache
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          key: zone-a-${{ runner.os }}
-          max-size: 2G
-      - name: Install conan
-        run: |
-          pip install conan pytest pyyaml numpy sympy scipy h5py  # sympy: hex20 oracle (ADR-72 P0); scipy: CMS oracle (ADR-1000); h5py: MPM contracts (WP-232a, collected here)
-          conan profile detect --force
-      - name: Build OpenSees + OpenSeesPy
-        run: |
-          conan install . --build=missing
-          cmake -S . -B build/Release -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cd build/Release
-          cmake --build . --target OpenSees -j8
-          cmake --build . --target OpenSeesPy -j8
-          mv OpenSeesPy.so opensees.so
+      - uses: ./.github/actions/zone-a-build
       # WP-166: publish the built Linux python module so downstream pins (apeGmsh
       # F2) can download it. Additive step; BUILD_INFO via the shared script.
       - name: Collect BUILD_INFO.txt
@@ -337,38 +320,9 @@ jobs:
             build/Release/BUILD_INFO.txt
           retention-days: 90
           if-no-files-found: error
-      # TCL_LIBRARY (WORKFLOW_GOTCHAS §7), same export the two Tcl steps below
-      # already carry: any Zone-A test that shells out to `build/Release/OpenSees`
-      # dies before a single OpenSees command is registered without the conan Tcl
-      # runtime. Added for ADR-86 PR-1's classic-Tcl subprocess smoke, which is
-      # the gate on the five-site registration this fork most often half-wires.
-      # That test discovers TCL_LIBRARY itself as a fallback, but exporting it
-      # here keeps the discovery off the hot path and matches the proven idiom.
-      - name: pytest Zone-A
-        env:
-          # WP concrete3d-damage-drive CI fix: LadrunoConcrete3D's flow-potential fuzz
-          # (test_flow_potential_gate, tests/test_ladrunoConcrete3D_material.py) and the g++
-          # self-check's own fuzzes (tests/_testbed/concrete3d_kernel_check.cpp, run by
-          # test_cpp_kernel_matches_oracle_dump) share this knob. Unset it is the FULL trial
-          # count (1500 / 180000 / 90000 / 120000) -- thorough, but ~3 min combined on a fast
-          # box, and one of several contributors (alongside the newly @pytest.mark.slow gates
-          # in the same file) to the Zone-A (Ubuntu) job blowing its 40-min timeout. 200 keeps
-          # both a real smoke of the SAME fuzz (deterministic RNG seeds, so this is a
-          # reproducible subsample, not a weaker gate) on every push; run with --runslow /
-          # LADRUNO_RUN_SLOW=1 and this unset for the full-trial nightly/manual coverage.
-          LADRUNO_FUZZ_TRIALS: "200"
-          # #1653: the classic Tcl tests look in dist/bin, which this job does not make; without this they all skip.
-          LADRUNO_TCL_EXE: ${{ github.workspace }}/build/Release/OpenSees
-        run: |
-          test -x "$LADRUNO_TCL_EXE"
-          export TCL_LIBRARY="$(dirname "$(find ~/.conan2 -name init.tcl -path '*/tcl8.6/*' | head -1)")"
-          cp build/Release/opensees.so tests/
-          cd tests
-          # WP-1342: a test that runs 900 s has stalled: print every thread's stack and exit
-          # (pytest's own faulthandler plugin; a watchdog thread, so it also ends a native wait
-          # that no Python signal interrupts). The slowest passing test in 40 runs took 244 s,
-          # and the kill tests' own bounds go up to 600 s, so those fail first, by name.
-          pytest -v -m "zone_a" -o faulthandler_timeout=900 -o faulthandler_exit_on_timeout=true
+      # The environment of the tests and the reasons for it are in the script.
+      - name: pytest Zone-A, part 1 of 3
+        run: bash ci/run_zone_a_part.sh 1 3 "$GITHUB_WORKSPACE/zone_a_part.json"
       # ADR-76 spin-off: a singular matrix must not report SUCCESS (LAPACK
       # `return -info+1`). Gate on the deck's terminal marker, NOT the exit code
       # — OpenSees exits 0 after a Tcl parse error (recorded quirk), so an exit-
@@ -403,6 +357,44 @@ jobs:
           "$BIN" "$GITHUB_WORKSPACE/tests/tcl/forceBeamColumn_cantilever.tcl" || true
           cd "$GITHUB_WORKSPACE"
           python ci/check_tcl_results.py
+      - name: the other parts passed, and every test ran once (WP-1806)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python ci/zone_a_parts.py wait --parts 3 --own zone_a_part.json
+
+  # Parts 2 and 3 of the Zone-A tests (WP-1806). Not required checks: `Zone-A (Ubuntu)` above waits for them. Their name
+  # is `JOB` in ci/zone_a_parts.py. To change the number of parts: this matrix, this name, and the three 3s above.
+  zone-a-part:
+    name: Zone-A part ${{ matrix.part }} of 3
+    needs: changes
+    if: >-
+      !cancelled() &&
+      github.repository == 'nmorabowen/OpenSees' &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.draft == false && needs.changes.outputs.code != 'false'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/zone-a-build
+        with:
+          save-ccache: "false"
+      - name: pytest Zone-A
+        run: bash ci/run_zone_a_part.sh ${{ matrix.part }} 3 "$GITHUB_WORKSPACE/zone_a_part.json"
+      - name: report for the job of part 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: zone-a-part-${{ matrix.part }}
+          path: zone_a_part.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
 
   # ---- Full suite in ONE process: cross-tier state leaks ----------------
   # The gap this closes, measured 2026-08-12:
