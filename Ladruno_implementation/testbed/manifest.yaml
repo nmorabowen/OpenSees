@@ -869,7 +869,7 @@ features:
     pr: 192
     feature_class: material
     required_tiers: [T0m, T1]
-    pytest: tests/test_ladrunoRCConcrete_material.py   # elastic; reduce-to-ASDConcrete3D tension+compression byte-match (beta off); biaxial beta-softening ratio==beta (4/4). WP-1776 -nativePlaneStress: tests/test_wp1776_rc_plane_form_cpp.py (law against the 3D law at its root, 26 mutants) and tests/test_wp1776_rc_native_plane_stress.py (view, shells, copies, database, threads)
+    pytest: tests/test_ladrunoRCConcrete_material.py   # elastic; reduce-to-ASDConcrete3D tension+compression byte-match (beta off); biaxial beta-softening ratio==beta (4/4). WP-1776 -nativePlaneStress: tests/test_wp1776_rc_plane_form_cpp.py (law against the 3D law at its root, 29 mutants) and tests/test_wp1776_rc_native_plane_stress.py (view, shells, copies, database, threads)
     tcl: WAIVED(nDMaterial LadrunoRCConcrete ...; shared OpenSeesNDMaterialCommands registry serves Tcl + Python; verified via the Zone-A pytest battery + reduce-to-ASDConcrete3D)
     zone_b:
       - tests/test_ladrunoRCConcrete_wall.py   # 2b.2c.4a: meshed squat wall, quasi-static explicit cyclic (completion + interlock-degradation ablation)

@@ -980,7 +980,8 @@ inline T crackedShare(const Backbone& b, double xPeak, T e)
 // Ladruno WP-1776 (#1775): the tensile measure is zero below this principal stress. It was 1e-9 in whatever unit the model
 // uses, and in Pa that is less than the round-off of a stress, so a point in plain compression got a tensile measure from a
 // principal stress that is zero. The same number for ft up to 10 (all normal concretes in MPa, and any in GPa or ksi),
-// 1e-10 ft above (psi, kPa, Pa, and a tensile strength above 10 MPa).
+// 1e-10 ft above (psi, kPa, Pa, and a tensile strength above 10 MPa). Still open: condenseSigma33 below accepts a stress across of
+// 1e-10 |sigma|, which passes this limit at a compression of 10 MPa (quirk WP-1776, absolute stress limit).
 inline double tensileGate(const Params& P) { return STRESS_TOL * fmax(1.0, 0.1 * P.ftPeak); }
 
 template <class T>
@@ -1853,6 +1854,7 @@ inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, d
     int it = 0;
     if (P.nativePS) {   // Ladruno WP-1776: start where the effective stress across is zero, which without shear across is the answer. Made from the
                         // committed state only, so the answer does not depend on the trials before it, as the start above does.
+                        // With shear across a step can have several answers, and this start can find another one of them.
         const double nu = (P.crackedNu >= 0.0 && in.nuCracked >= 0.5) ? P.crackedNu : P.nu, lam = nu * P.E / ((1.0 + nu) * (1.0 - 2.0 * nu));
         eps6[2] = in.strain[2] - (in.stress_eff[2] + lam * (eps6[0] - in.strain[0] + eps6[1] - in.strain[1])) / (lam + P.E / (1.0 + nu));
     }
