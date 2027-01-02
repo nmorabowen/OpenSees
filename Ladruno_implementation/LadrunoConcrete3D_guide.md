@@ -14,6 +14,10 @@ updated: 2026-06-19
 
 # LadrunoConcrete3D — CDPM2 solid-concrete implementation guide
 
+> [!warning] Not released for design (2027-01-01)
+> Where concrete crushes or is confined the material comes out too strong against tests, which is the unsafe side.
+> Measured results and limits: [[LadrunoConcrete3D_user_guide]] §1.1.
+
 > [!success] Build status (2026-06-19) — SHIPPED
 > `nDMaterial LadrunoConcrete3D` (classTag **33017**) is **callable from Tcl and Python** on `ladruno`.
 > The **C++ kernel** (`LadrunoConcrete3DKernel.h`) implements the effective-stress return map, the
