@@ -27,7 +27,13 @@ status: "fixed in MPM"
   ratio still had the old stiffness, in finite elements too: the two moduli from the last commit are members. Repaired here.
 - **For a test.** A limit that is compared with another output of the same function passes with the wrong stiffness. Compare
   with a pencil that is made by hand, and the result with a run of a tenth of the step.
-- **LadrunoSANISAND with IntScheme 1 amplifies round-off.** A shaken layer, its weight times 1 + 1e-15 to 1 + 1e-12: after 2200
-  steps the moves differ by 12 to 21 % in the mean (up to 51 %), with every step size, and so do Linux and Windows. A band on
-  one run of it is passed or missed by chance. Repeat the run with such a change first, and compare steps only where that
-  changes little.
+- **LadrunoSANISAND with IntScheme 1 or 2: single particles jump (#1785).** The two schemes re-seat alpha_in once per step, by a test on
+  the trial stress, and often miss the reversal. Then h = b0/((alpha - alpha_in):n) is huge or negative, and a change of 1e-15 of the
+  weight moves single particles of a shaken layer by about 1 mm in 8. The same layer with LadrunoHS or elastic soil repeats to 1e-11 mm. Part of
+  the difference between two step sizes is a true effect of the step. So do not judge a time step by the worst particle or by the largest speed of
+  one particle: with the first start of this layer an unstable run with 1.9 times the step had a largest speed of only 1.07 and 1.16 times
+  that of the finer run, and an rms speed of 1.53 and 1.69 times. Compare the rms
+  speed of all particles and the moves of 90 % of them. That no longer sees a fault in less than a tenth of the particles.
+- **Change the stage of LadrunoSANISAND at a stress that sand can carry.** With a load sideways before the full weight some particles were in
+  tension or outside the strength surface at `mpm stage` 1. The law then raises their M_c for the rest of the run (1.33 up to 381), with a WARNING.
+  Bring in the weight first, then the stage, then the load sideways.

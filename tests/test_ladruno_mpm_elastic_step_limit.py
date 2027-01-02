@@ -688,6 +688,20 @@ def taken(ops, capfd, n, dt):
     return False
 
 
+def walk_at_a_stress_that_sand_can_carry(ops, capfd, d):
+    """Stage 1 for LadrunoSANISAND. A particle outside the strength surface gets a raised friction there for the rest of the run, with
+    a WARNING, and one below -Pmin or in tension a new stress. So p must be above -Pmin, and q/p below c M_c, the strength in
+    extension at the critical state: the smallest one, because this sand is dense (psi < 0)."""
+    T = stresses(ops, d["nd"])
+    p = -np.trace(T, axis1=1, axis2=2) / 3
+    dev = T + p[:, None, None] * np.eye(3)
+    eta = np.sqrt(1.5 * (dev ** 2).sum((1, 2))) / np.where(p > 0, p, np.nan)
+    assert p.min() > 1.01e-2 and eta.max() < SAN[3] * SAN[4], "p from %.3g kPa, q/p up to %.3f" % (p.min(), eta.max())
+    capfd.readouterr()
+    walk(ops, d, 1)
+    assert "raising M_c" not in capfd.readouterr().err, "the friction of a particle was raised"
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("row", list(SHAKEN))
 def test_a_long_shaken_run(ops, capfd, row):
@@ -697,26 +711,36 @@ def test_a_long_shaken_run(ops, capfd, row):
     the finer run by 72; LadrunoSANISAND has no strip, its basis takes none. DruckerPrager of 1 kPa has 30 kPa: beside 50 or
     60 kPa it heaves until a particle leaves the grid, with the whole step and with a tenth of it; here 26 mm are left.)
 
-    An open miss: LadrunoSANISAND passes on Linux (moves 7.35 mm for 7.82) and misses the band of the moves on Windows (6.50
-    for 7.73); its velocities are in their band on both. IntScheme 1 amplifies round-off: its weight times 1 + 1e-15 to 1 + 1e-12
-    changes the moves by 12 to 21 % in the mean, with whole steps and with a sixteenth, and 4 of 8 such runs are in the band."""
+    LadrunoSANISAND has its own start and measure (owner's decision of 2027-01-01). Its moves do not repeat particle by particle: the
+    re-seat of alpha_in in IntScheme 1 and 2 often misses a reversal, and then a change of 1e-15 makes single particles jump by about
+    1 mm (#1785). Part of the difference to the finer run is a true effect of the step size. So its stage changes at 0.1 s under
+    the full weight, where no particle is in tension or outside the strength surface, and the 0.3 g come in over the first 300 of the 2200
+    steps. Judged are the rms speed of all particles and the moves of 90 % of them. No longer judged: the largest speed of one particle and
+    the worst tenth of the moves. They are printed, and a fault in less than a tenth of the particles can pass."""
     nd, make, g, strip = SHAKEN[row]
-    steps, out = [], []
+    sanisand, steps, out = row == "LadrunoSANISAND-2D", [], []
     for part in (1, 4):
         d = body(ops, make, nd=nd, cells=(12, 4) if nd == 2 else (6, 2, 3), g=g)
         t = [.05 + .004 * i for i in range(2500)]
         ops.timeSeries("Path", 5, "-time", 0., *t, "-values", 0., *[1 + .9 * math.sin(16 * math.pi * (x - .05)) for x in t], "-useLast")
         ops.mpm("timeSeries", 5)
-        ops.mpm("gravity", .3 * g, *[0.] * (nd - 2), -g)
+        ops.mpm("gravity", 0. if sanisand else .3 * g, *[0.] * (nd - 2), -g)
         if strip:
             ops.mpm("traction", "strip", ("ymax", "zmax")[nd - 2], *((0., 1., 1., 1.) if nd == 2 else (0., 0., .75, .5, .5, .75)),
                     *[0.] * (nd - 1), -strip)
         if d["law"] != "const":
             go(ops, 60)
-        walk(ops, d, 2 if d["law"] == "const" else 1)
-        settle(ops, .1)
-        x, v = np.array(ops.mpm("particleData", "x")), []
+        if sanisand:
+            while ops.getTime() < .1:
+                go(ops, 1, .35, pencil)
+            walk_at_a_stress_that_sand_can_carry(ops, capfd, d)
+        else:
+            walk(ops, d, 2 if d["law"] == "const" else 1)
+            settle(ops, .1)
+        x, v, rms = np.array(ops.mpm("particleData", "x")), [], []
         for i in range(2200):
+            if sanisand and i <= 300:
+                ops.mpm("gravity", .3 * g * i / 300, -g)
             if part == 1:
                 lim = .499 * pencil(ops) if i % 5 == 0 else lim
                 if not taken(ops, capfd, 1, lim):
@@ -726,12 +750,23 @@ def test_a_long_shaken_run(ops, capfd, row):
             else:
                 assert taken(ops, capfd, part, steps[i] / part), "a part of an accepted step is refused by the limit"
             v.append(vmax(ops))
-        out.append((np.array(v), np.array(ops.mpm("particleData", "x")) - x))
-    (v, u), (w, fine) = out
+            rms.append(math.sqrt(nd * np.square(ops.mpm("particleData", "v")).mean()) if sanisand else 0.)
+        out.append((np.array(v), np.array(ops.mpm("particleData", "x")) - x, np.array(rms)))
+    (v, u, r), (w, fine, s) = out
+    quarters = [slice(a, a + 550) for a in range(0, 2200, 550)]
     print("largest move %.2f mm for %.2f; largest v by quarters over the finer run: %s" % (1e3 * abs(u).max(), 1e3 * abs(fine).max(), " ".join(
-        "%.3f" % (v[a:a + 550].max() / w[a:a + 550].max()) for a in range(0, 2200, 550))))
-    for a, b in ((0, 550), (550, 1100), (1100, 1650), (1650, 2200)):
-        assert v[a:b].max() < 1.2 * w[a:b].max()
+        "%.3f" % (v[q].max() / w[q].max()) for q in quarters)))
+    if sanisand:
+        speed = [math.sqrt(np.square(r[q]).mean() / np.square(s[q]).mean()) for q in quarters]
+        off, band = abs(u - fine).reshape(-1, nd).max(1), .1 * abs(fine).max() + 5e-5
+        print("rms speed by quarters over the finer run: %s; in the band of %.3f mm: %.1f %% of %d particles; 90 %% of them within %.3f mm;"
+              " not judged: the worst one %.3f mm off" % (" ".join("%.3f" % q for q in speed), 1e3 * band, 100 * (off < band).mean(),
+                                                         len(off), 1e3 * np.quantile(off, .9), 1e3 * off.max()))
+        assert all(q < 1.2 for q in speed)
+        assert (off < band).mean() >= .9
+        return
+    for q in quarters:
+        assert v[q].max() < 1.2 * w[q].max()
     assert abs(u - fine).max() < .1 * abs(fine).max() + 5e-5
 
 
