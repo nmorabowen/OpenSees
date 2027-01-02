@@ -535,22 +535,18 @@ def test_a_layer_left_open_is_told_once_and_only_when_it_is_committed():
 
 # --- a large step ----------------------------------------------------------------------------------
 @pytest.mark.parametrize('unit', UNITS)
-@pytest.mark.parametrize('end', ['a small move', 'the commit'])
-def test_a_large_strain_is_searched_where_the_iteration_ends(unit, end):
-    """A trial far from the last commit is thrown away as a rule, so it gets no search. It does if the iteration hardly moves
-    any more, and if it is committed."""
+@pytest.mark.parametrize('before', [None, [-0.055, 0.0, 0.0, 0.0, -0.02], [-0.05501, 0.0, 0.0, 0.0, -0.04]], ids=['first', 'after a far one', 'after a near one'])
+def test_a_large_strain_is_searched_whatever_came_before(unit, before):
+    """The first seven steps end 2 MPa beside the answer here. A search that runs for some trials of an iteration and not
+    for others, by how far the trial before was, makes Newton go round in circles."""
     strain, unit = [-0.055, 0.0, 0.0, 0.0, -0.04], UNITS[unit]
     _begin()
     _concrete(1, unit, REST)
     ops.nDMaterial('PlateFiber', 2, 1)
     _concrete(3, unit, REST)
-    _ask(2, [strain[0] - 1e-6] + strain[1:], unit)
-    if end == 'the commit':
-        _ask(2, strain[:4] + [-0.02], unit)
-        _ask(2, strain, unit, commit=True)
-        found = [s / unit for s in ops.NDTest('GetStress', 2)[:5]]
-    else:
-        found = _ask(2, strain, unit)
+    if before:
+        _ask(2, before, unit)
+    found = _ask(2, strain, unit)
     low, high = 0.0, 0.1
     for _ in range(80):
         middle = 0.5 * (low + high)
@@ -560,8 +556,10 @@ def test_a_large_strain_is_searched_where_the_iteration_ends(unit, end):
     assert max(abs(a - b) for a, b in zip(found, bare[:2] + bare[3:])) < 1e-4
 
 
+@pytest.mark.parametrize('sides', ['held', 'free'])
 @pytest.mark.parametrize('element', ['ShellMITC4', 'ASDShellQ4'])
-def test_a_large_step_of_a_shell_does_not_depend_on_a_step_without_load(element):
+def test_a_large_step_of_a_shell_does_not_depend_on_a_step_without_load(element, sides):
+    """5.5 % compression in one step. With free sides the iteration has to find the strain along them."""
     forces = []
     for empty in (False, True):
         _begin(False)
@@ -570,7 +568,7 @@ def test_a_large_step_of_a_shell_does_not_depend_on_a_step_without_load(element)
         ops.section('LayeredShell', 10, 3, 2, 4.0, 2, 4.0, 2, 4.0)
         for n, x, y in ((1, 0, 0), (2, 100, 0), (3, 100, 100), (4, 0, 100)):
             ops.node(n, x, y, 0.0)
-            ops.fix(n, *((1,) * 6 if x == 0 else (0, 1, 0, 1, 1, 1)))
+            ops.fix(n, *((1, int(sides == 'held' or y == 0), 1, 1, 1, 1) if x == 0 else (0, int(sides == 'held'), 0, 1, 1, 1)))
         ops.element(element, 1, 1, 2, 3, 4, 10)
         ops.constraints('Transformation')
         ops.numberer('Plain')
@@ -590,6 +588,23 @@ def test_a_large_step_of_a_shell_does_not_depend_on_a_step_without_load(element)
         assert ops.analyze(1) == 0
         forces.append(ops.eleForce(1))
     assert max(abs(a - b) for a, b in zip(*forces)) < 1e-4 * max(abs(f) for f in forces[0]), forces
+
+
+# --- a zero where the stress falls ---------------------------------------------------------------
+
+def test_round_off_does_not_pick_the_answer():
+    """The steps run onto a strain across at which the stress is zero but falls. What is left there is 1e-16, and its sign sent
+    the layer to one of two answers: 3 MPa or 298 MPa for strains that differ in the last digit."""
+    before = [0.006789002089306454, 6.015734099952241e-05, -0.002634152713784476, 0.003071127140988811, 0.0003911981283335226]
+    strain = [0.015454832044432355, -0.03458718974390209, 0.0007950789056963871, 0.0002665416139871507, -0.0035172768099264915]
+    _begin()
+    ops.nDMaterial('LadrunoConcrete3D', 1, 30000.0, 0.2, 30.0, 3.0, 0.1, 25.0, '-lch', 50.0)
+    ops.nDMaterial('PlateFiber', 2, 1)
+    _ask(2, before, 1.0, commit=True)
+    rng = random.Random(1)
+    found = [_ask(2, [e * (1.0 + 1e-15 * rng.uniform(-1, 1)) for e in strain], 1.0) for _ in range(60)]
+    assert max(abs(f[1] - found[0][1]) for f in found) < 1e-3, sorted({round(f[1], 1) for f in found})
+    assert found[0][1] == pytest.approx(-3.06, abs=0.05)
 
 
 # --- a crack that opens without end --------------------------------------------------------------

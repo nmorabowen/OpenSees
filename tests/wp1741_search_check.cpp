@@ -72,15 +72,20 @@ static void without_end(const char *what, double refusedFrom)
   check(result == L::LEFT_OPEN && fabs(left) <= 1.0e-9*E && strain <= 1.0 && strain == at && left == stress, what);
 }
 
-// A smooth law with zeros at a < b < c: it rises at a and c, and falls at b. Newton steps from near b close there
-static void falling_zero(const char *what, double a, double b, double c, double start)
+// A smooth law with zeros at a < b < c: it rises at a and c, and falls at b. Newton steps from near b close there. What is left
+// at b is round-off: a little more or less than zero, or zero. The answer is the zero on the side of the last commit
+static void falling_zero(const char *what, double a, double b, double c, double start, double want, double home = NAN)
 {
   const double k = 3.0e4/((c - a)*(c - a));
-  double at = 0.0, strain = start, left = 0.0;
-  const int result = L::solve([&](double z, double &s) { at = z; s = k*(z - a)*(z - b)*(z - c) + 1.0e-17; return 0; },
-                              [&] { return k*((at - b)*(at - c) + (at - a)*(at - c) + (at - a)*(at - b)); }, [&] { return 3.0e4; }, strain, left);
-  printf("     result %d strain %.10g stress %.3g\n", result, strain, left);
-  check(result == L::CLOSED && (fabs(strain - a) < 1.1e-9 || fabs(strain - c) < 1.1e-9), what);
+  long wrong = 0;
+  for (double noise : {1.0e-17, -1.0e-17, 0.0}) {
+    double at = 0.0, strain = start, left = 0.0;
+    const int result = L::solve([&](double z, double &s) { at = z; s = fabs(z - b) < 1.0e-12 ? noise : k*(z - a)*(z - b)*(z - c); return 0; },
+                                [&] { return k*((at - b)*(at - c) + (at - a)*(at - c) + (at - a)*(at - b)); }, [&] { return 3.0e4; }, strain, left, true, home);
+    printf("     result %d strain %.10g stress %.3g\n", result, strain, left);
+    wrong += !(result == L::CLOSED && fabs(strain - want) < 1.1e-9 && strain == at);
+  }
+  check(wrong == 0, what, wrong);
 }
 
 static void random_laws(long many)
@@ -347,6 +352,25 @@ static void open3(const char *what, double far, double jump)
   check(result == L::LEFT_OPEN && size <= 1.0 && left > 0.0 && strain[0] == at[0] && strain[1] == at[1] && strain[2] == at[2], what, n);
 }
 
+// Three strains: the crack that opens without end, of a law that refuses wider ones
+static void without_end3(const char *what, double refusedFrom, bool refused)
+{
+  const double E = 3.0e4;
+  double at[3] = {0.0, 0.0, 0.0}, strain[3] = {0.0, 0.0, 0.0}, left = 0.0, s0 = 0.0;
+  int n = 0;
+  auto law = [&](const double z[3], double s[3]) {
+    n++;
+    for (int i = 0; i < 3; i++) { at[i] = z[i]; s[i] = E*z[i]; }
+    s[0] = s0 = -1.0e-4*E*exp(-25.0*z[0]);
+    return z[0] > refusedFrom ? -1 : 0;
+  };
+  auto D = [&](double d[3][3]) { for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) d[i][j] = i == j ? E : 0.0; d[0][0] = -25.0*s0; };
+  auto De = [&](double d[3][3]) { for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) d[i][j] = i == j ? E : 0.0; };
+  const int result = L::solve3(law, D, De, 1.0e-2, strain, left);
+  printf("     result %d strain %.6g stress %.3g\n", result, strain[0], left);
+  check(refused ? result == L::LAW_FAILED : result >= 0 && left <= 1.0e-9*E && strain[0] == at[0], what, n);
+}
+
 int main()
 {
   const double none = std::numeric_limits<double>::quiet_NaN();
@@ -359,13 +383,18 @@ int main()
   one("a softening tangent throws it out of the interval to where the law refuses", {-1.5, 0.0, 2e-3, 2.2e-3, 1.5}, {-300.0, -20.0, -19.9, 3.0, 2.9}, 0, 0.0, 0.002 + 2e-4*19.9/22.9, 0.5, 1);
   one("no zero within a strain of 1", {-1.5, 1.5}, {1.0, 2.0}, 0, 0.0, none);
   one("a stress that jumps over zero is left open", {-1.5, 1e-4, 1e-4, 1.5}, {-48.003, -3.0, 2.0, 46.997}, 0, 0.0, none);
-  falling_zero("a zero at which the stress falls is no answer", -1.0e-3, 1.3e-4, 1.1e-3, 1.0e-4);
+  falling_zero("a zero at which the stress falls is no answer", -1.0e-3, 1.3e-4, 1.1e-3, 1.0e-4, -1.0e-3);
+  falling_zero("  nor from the other side", -1.0e-3, 1.3e-4, 1.1e-3, 1.6e-4, 1.1e-3);
+  falling_zero("  nor from farther away", -1.0e-3, 1.3e-4, 1.1e-3, -3.0e-4, -1.0e-3);
+  falling_zero("  the last commit is on the other side of it than the start", -1.0e-3, 1.3e-4, 1.1e-3, 1.6e-4, -1.0e-3, -2.0e-3);
   infinite("a law that is infinite where its stress turns round is refused");
   steep("a smooth law 15 times stiffer than the elastic tangent closes", 15.0);
   steep("  and one 500 times stiffer", 500.0);
   no_search();
   open3("three strains, a stress that jumps over zero is left open", 3.0e-3, 1.0);
   open3("three strains, no zero within a strain of 1", 1.5, 0.0);
+  without_end3("three strains, a crack that opens without end, and the law refuses wider ones", 0.9, false);
+  without_end3("  and the law refuses it while there is stress left", 0.2, true);
   rising(20000);
   without_end("a crack that opens without end is left where next to nothing is left", 9.0);
   without_end("the same, and the law refuses wider cracks", 0.7);

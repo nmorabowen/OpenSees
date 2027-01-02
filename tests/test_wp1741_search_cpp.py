@@ -1,9 +1,10 @@
 """WP-1741 -- the searches of SRC/material/nD/LadrunoStressFreeStrain.h without OpenSees.
 
 `wp1741_search_check.cpp` runs them on laws whose zeros are known: single cases, 200000 random polygons for the search
-with one strain across, and 80000 laws that soften for the one with three. Each part of the searches has a case that fails
-without it, except the steps that grow in the one with three: test_wp1741_layer_closure.py has that one. It fails where a layer counts as closed
-with stress across, at a strain that is not the one of its state, or between two strains where the stress falls.
+with one strain across, and 80000 laws that soften for the one with three. It fails where a layer counts as closed with
+stress across, at a strain that is not the one of its state, or between two strains where the stress falls. Parts without
+a case here: the steps that grow in the search with three (test_wp1741_layer_closure.py has one), the least ratio of I2 to I1
+in rising3(), and `steep` and the first step of a turn in solve(), which save evaluations.
 Skipped without a C++ compiler.
 """
 import os

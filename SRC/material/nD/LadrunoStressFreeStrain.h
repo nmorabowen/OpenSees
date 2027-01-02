@@ -42,10 +42,12 @@
 // can jump over two of them (1 in 5000 states of a law that ends at zero stress, in paths made to provoke it).
 //
 // Known limits:
-//   - A stress across of exactly zero ends a search at once, also where the stress falls with the strain.
+//   - A stress across of exactly zero at the start, in part 2 or in solve3() ends the search at once, also where the stress
+//     falls with the strain.
 //   - Part 1 of solve3() does not ask for a tangent that rises. With an exact tangent it can close where the stress falls
 //     along one of the strains. To ask for it there was tried: up to 4 times the evaluations, and more fibers left open.
-//   - solve() goes to the side to which the stress across pushes the strain. A zero on the other side is not looked for.
+//   - solve() goes to the side to which the stress across pushes the strain, and from a zero where the stress falls to the
+//     side of the last commit. A zero on the other side is not looked for.
 //   - A law that refuses in the middle of an interval in part 2b of solve(), and not beyond it, refuses the trial. No law
 //     here is known to do that.
 //
@@ -126,15 +128,10 @@ inline bool refuses(int code, bool &missed)
   return code < 0 && !missed;
 }
 
-// A trial that strains the layer by more than `wild` in one step comes from a global iteration that overshoots, and is thrown
-// away. It gets part 1 of solve() only, no search: that one takes up to a hundred evaluations, in every layer. An iteration
-// that ends there moves less than `settled` from one trial to the next, and then the search runs. A trial at exactly the same
-// strain as the one before says nothing: ShellMITC4 asks twice in an iteration, for the tangent and for the forces. Where
-// such a trial is the last one, because the strain is prescribed, the search runs in commitState()
-const double wild = 0.05;
-const double settled = 1.0e-04;
-
-// Nothing farther than this from the start counts as an answer
+// Nothing farther than this from the start counts as an answer. A trial that strains the layer itself by more in one step
+// comes from a global iteration that diverges, and is thrown away. It gets part 1 of solve() only, no search: that one takes
+// up to a hundred evaluations, in every layer. What a trial gets must depend on its strain alone. With a rule that looked at
+// the trial before as well, the stress jumped where the rule changed its mind, and Newton went round in circles
 const double reach = 1.0;
 
 // ---- one strain across
@@ -144,9 +141,10 @@ const double reach = 1.0;
 // elastic()      the elastic tangent across
 // strain         in: the strain to start from; out: the one that the 3D law is left at. Unchanged if the law refused
 // stress         out: the stress across in the state that the 3D law is left in
-// search         false: part 1 only, see `wild`
+// search         false: part 1 only, see `reach`
+// home           the strain across of the last commit, where `strain` is another one
 template <class Law, class Tangent, class Elastic>
-int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &stress, bool search = true)
+int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &stress, bool search = true, double home = NAN)
 {
   const double tolInterval = 1.0e-09;   // width of the interval in part 2
   const int nNewton = 7;                // evaluations in part 1
@@ -215,6 +213,11 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
     z = next;
     s = sNext;
     if (s == 0.0) {
+      d = tangent();
+      zBest = z;
+      sBest = s;
+      if (d < 0.0)                       // the stress falls there: no answer yet, see `turned`
+        break;
       strain = z;
       stress = s;
       return CLOSED;
@@ -237,14 +240,33 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
   if (!search)
     return giveUp();
 
+  // Part 1 can run onto a zero where the stress falls with the strain. There is an answer on each side of it. What is left
+  // at such a point is round-off, and its sign would pick one of the two by chance. The one on the side of the last commit is
+  // taken
+  if (home != home)
+    home = zStart;
+  bool turned = false;
+  if (d < 0.0 && fabs(s) <= -1.0e-04*d && z != home) {
+    const double back = (home < z) ? -1.0 : 1.0;
+    const double next = z - s/d + back*fmax(-2.0*fabs(s)/d, tolInterval);
+    double sNext = 0.0;
+    if (step_to(next, sNext) && back*sNext < 0.0) {
+      turned = true;
+      zOld = z;
+      sOld = s;
+      z = next;
+      s = sNext;
+    }
+  }
+
   // ---- 2a. no interval yet: from the newest point on towards the answer, each step twice the last one
   const double slope = (z != zOld) ? (s - sOld)/(z - zOld) : 0.0;
-  const bool enclosed = hasA && hasB;
+  const bool enclosed = hasA && hasB && !turned;
   if (!enclosed) {
     const double way = (s < 0.0) ? 1.0 : -1.0;
     if (s < 0.0) { za = z; sa = s; }     // the newest point, also where an older end lies farther on
     else         { zb = z; sb = s; }
-    double step = fmax(2.0*fabs(z - zOld), tolInterval);
+    double step = fmax((turned ? 0.25 : 0.0)*fabs(z - home), fmax(2.0*fabs(z - zOld), tolInterval));
     if (slope > 0.0)
       step = fmax(step, fabs(s/slope));
     if (d > 0.0)
@@ -504,7 +526,7 @@ int solve3(Law law, Tangent tangent, Elastic elastic, double most, double strain
         zBest[i] = z[i];
     }
   }
-  if (refused || law(zBest, s) < 0)
+  if ((refused && best > tolOpen*E) || law(zBest, s) < 0)      // as in giveUp() of solve()
     return LAW_FAILED;
   for (int i = 0; i < 3; i++)
     z[i] = zBest[i];

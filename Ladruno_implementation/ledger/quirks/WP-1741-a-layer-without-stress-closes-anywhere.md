@@ -68,25 +68,36 @@ pr: "#1747"
   stopped without an answer. A cantilever of `dispBeamColumn` elements took 14 to 31 % longer.
 - **A slab without residual strength can still fall to zero in one converged step.** The layers are
   right then: the dead slab is a second balance. The strip above falls with steps of 0.2 mm that
-  are imposed with `sp`, and holds with 0.1 mm. Use smaller steps, `DisplacementControl`, or a law
-  that keeps a few percent of its strength.
-- **Force-based columns with an `NDFiber` section need a residual strength.** With a tension law
-  that ends at zero the element is now refused after the peak (0.3 % drift in the test column).
-  Before, it finished with a force that depended on the step: 106, 196 or 226 kN at 0.25 % drift
-  with 20, 80 or 320 steps. Now it is 226 to 240 kN with 20 to 160 steps. The refusal took 9 to 30 s
-  of CPU time, and with `-tangent` the element did neither finish nor stop in 56 s. With `-tangent` and a residual strength
-  the same column now finishes in 0.2 s, where it did not in 25 s.
+  are imposed with `sp`, and holds with 0.1 mm. With `-tangent` smaller steps do not help: of 14 step
+  sizes from 0.03 to 0.17 mm it lost its load within 1 mm at 8, and at 10 before. Use a law that
+  keeps a few percent of its strength, or `DisplacementControl`.
+- **Force-based columns with an `NDFiber` section need a residual strength.** With a tension law that
+  ends at zero the force after the peak depends on the step, before and now. The test column at
+  0.25 % drift, with the step of 20, 40, 80, 120, 160, 200 and 320 steps to 0.5 %: 106, 226, 196,
+  226, 226, 227 and 226 kN before, 240, 221, 238, 230, 158, 158 and 226 kN now, for 2 to 51 s of CPU
+  time where it was below 1 s. On to 0.5 % it is refused at 0.33 %, or neither finishes nor stops in
+  58 s. A second column is refused at 0.20 to 0.24 % with all seven steps, before with one of them.
+  With 10 % residual strength both give 267 kN at once. With `-tangent` as well the column now
+  finishes in 0.2 s, where it did not in 45 s.
 - **`-implexControl` does nothing under `ShellMITC4` and `ShellDKGQ`.** Both drop the code of the
   section. Use `ASDShellQ4` where the control has to refuse a step.
 - **A law can have no initial tangent.** `Simplified3DJ2` answers zero before its first trial, and
   `Parallel3D` keeps that zero for good. A limit measured with it is never met. Take the current
   tangent then (`LadrunoStressFreeStrain::elasticTangent()`).
-- **Trials above a strain of 0.05 in one step get no search** in `PlateFiber`, only the first seven
-  steps. They come from iterations that overshoot and are thrown away, and a search in every layer
-  made them the larger part of the run time. An iteration that ends there moves less than 1e-4
-  between two trials, and then the search runs. Where the last trial still had none, it runs at the
-  commit. Two trials at exactly the same strain prove no end: `ShellMITC4` asks each layer twice in
-  an iteration. With that taken for an end, models that diverge took 1.8 times as long.
+- **The search must not depend on the trial before.** One version left it out above a strain of 0.05 in
+  one step, where most trials are overshoots that are thrown away, and ran it once the iteration
+  hardly moved. The stress of a layer jumped by 2 MPa where the search came in, so the next
+  correction was large again and the search went off: Newton went round in circles on a shell that
+  the old loop solves. To search in `commitState()` is no way out. The forces that were in balance
+  change after the test, and `Domain::commit()` drops the code of a law that refuses there.
+- **Trials above a strain of 1 in one step get no search** in `PlateFiber`, only the first seven
+  steps. That is a fixed limit, far above what these shells are made for. Without it, models that
+  diverge with an exact tangent took 2 to 3 times as long, for states that are thrown away.
+- **Round-off must not pick the answer.** With an exact tangent the steps can run onto a strain at which
+  the stress across is zero but falls. There is an answer on each side of it, 3 MPa and 298 MPa in one
+  step of `LadrunoConcrete3D`, and what is left at that point is 1e-16. Its sign sent the three equal
+  layers of one shell to different answers. The search now goes back to the side of the last commit.
+  Where the law itself jumps between two states (#1234) no search can help.
 - **A layer that stays open** is kept at its best point, and the wrapper warns once in each model,
   when such a layer is committed. Trials do not warn: most of them are followed by one that closes.
 - **A wall can need shear strain across** (`InitStrain` with a shear strain across, for example). A

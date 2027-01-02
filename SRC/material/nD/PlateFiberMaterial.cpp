@@ -160,11 +160,6 @@ PlateFiberMaterial::getType() const
 int 
 PlateFiberMaterial::commitState() 
 {
-  if (skipped && leftOpen != 0.0) {   // Ladruno WP-1741: not thrown away, so the search after all
-    skipped = false;
-    if (this->setTrialStrain(strain) < 0)
-      return -1;
-  }
   Cstrain22 = Tstrain22;
   if (leftOpen != 0.0) {   // Ladruno WP-1741
     LadrunoStressFreeStrain::warnLeftOpen(LadrunoStressFreeStrain::PLATE_FIBER, this->getTag(), leftOpen, Tstrain22);
@@ -226,10 +221,6 @@ PlateFiberMaterial::getRho()
 int 
 PlateFiberMaterial::setTrialStrain(const Vector &strainFromElement)
 {
-  double moved = 0.0;                     // Ladruno WP-1741: since the trial before
-  for (int i = 0; i < 5; i++)
-    moved = fmax(moved, fabs(strainFromElement(i) - strain(i)));
-
   strain(0) = strainFromElement(0); //11
   strain(1) = strainFromElement(1); //22
   strain(2) = strainFromElement(2); //12
@@ -259,6 +250,7 @@ PlateFiberMaterial::setTrialStrain(const Vector &strainFromElement)
   // From the last commit, so that the state of a trial does not depend on the trials before it, and along its tangent: that
   // saves an evaluation or two per trial. Where it leads nowhere, from the last commit itself
   double strain33 = Cstrain22, left = 0.0, most = 0.0;
+  leftOpen = 0.0;
   for (int i = 0; i < 5; i++) {
     const double change = strain(i) - Cstrain[i];
     strain33 += Cratio[i]*change;
@@ -266,12 +258,12 @@ PlateFiberMaterial::setTrialStrain(const Vector &strainFromElement)
   }
   const double little = LadrunoStressFreeStrain::tolOpen*fabs(elastic());
   const bool along = strain33 != Cstrain22;
-  const bool search = most <= LadrunoStressFreeStrain::wild || (moved > 0.0 ? moved <= LadrunoStressFreeStrain::settled : !skipped);
-  skipped = !search;
-  int result = LadrunoStressFreeStrain::solve(law, tangent33, elastic, strain33, left, search);
-  if ((result < 0 || !(fabs(left) <= little)) && along && search) {      // refused, open, or not a number
+  const bool search = most <= LadrunoStressFreeStrain::reach;
+  int result = LadrunoStressFreeStrain::solve(law, tangent33, elastic, strain33, left, search, Cstrain22);
+  const bool failed = result < 0 || (search ? !(fabs(left) <= little) : left != left);      // refused, open, or not a number
+  if (failed && along) {
     strain33 = Cstrain22;
-    result = LadrunoStressFreeStrain::solve(law, tangent33, elastic, strain33, left);
+    result = LadrunoStressFreeStrain::solve(law, tangent33, elastic, strain33, left, search);
   }
   if (result >= 0) {
     Tstrain22 = strain33;
