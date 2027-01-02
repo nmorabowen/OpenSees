@@ -401,7 +401,7 @@ ForceBeamColumn3dThermal::ForceBeamColumn3dThermal():
   fs(0), vs(0), Ssr(0), vscommit(0),
   numEleLoads(0), sizeEleLoads(0), eleLoads(0), eleLoadFactors(0), load(12),
   Ki(0), isTorsion(false), maxSubdivisions(1), subdivideFactor(1.0), parameterID(0),
-  theDamping(0), counterTemperature(0), Vsth0(0)
+  theDamping(0)
 {
   load.Zero();
 
@@ -428,7 +428,7 @@ ForceBeamColumn3dThermal::ForceBeamColumn3dThermal (int tag, int nodeI, int node
   fs(0), vs(0),Ssr(0), vscommit(0),
   numEleLoads(0), sizeEleLoads(0), eleLoads(0), eleLoadFactors(0), load(12),
   Ki(0), isTorsion(false), maxSubdivisions(maxNumSub), subdivideFactor(subFac), parameterID(0),
-  theDamping(0), counterTemperature(0), Vsth0(0)
+  theDamping(0)
 {
   if (maxSubdivisions < 1)
     maxSubdivisions = 1;
@@ -477,21 +477,12 @@ ForceBeamColumn3dThermal::ForceBeamColumn3dThermal (int tag, int nodeI, int node
   residThermal[4] = 0.0;
 
 
-  counterTemperature = 0;
   AverageThermalElong = 0;
   for (int i = 0; i < numSections; i++) {
       SectionThermalElong[i] = 0;
   }
 
   this->setSectionPointers(numSec, sec);
-
-  if (Vsth0 == 0)
-      Vsth0 = new Vector[maxNumSections];
-
-  for (int m = 0; m < numSections; m++) {
-      Vsth0[m] = Vector(4); // places equal to order
-      Vsth0[m].Zero();
-  }
   // end edit GR
 }
 
@@ -537,9 +528,6 @@ ForceBeamColumn3dThermal::~ForceBeamColumn3dThermal()
     delete Ki;
 
 	if (theDamping) delete theDamping;
-
-    if (Vsth0 != 0)
-        delete[] Vsth0;
 }
 
 int
@@ -881,7 +869,6 @@ ForceBeamColumn3dThermal::computeReactions(double *p0)
          //factors += loadFactor;
         // return this->addLoad(theLoad, factors);
        /// This code block is added by LJ and copied from DispBeamColumn2d(Modified edition) for 'FireLoadPattern'--08-May-2012--//[END]
-        counterTemperature = 1;
         for (int i = 0; i < 5; i++) {
             residThermal[i] = 0;
         }
@@ -1251,7 +1238,6 @@ void
     //   if they both fail we subdivide dV & try to get compatible forces
     //   and deformations. if they work and we have subdivided we apply
     //   the remaining dV.
-    int ThermalCounter = 0;
 
     // Ladruno #1754, as #1697 in ForceBeamColumn2d/3d: |dW| < tol alone does not see a section whose
     // forces are not those of the element, so the energy of that unbalance has to vanish too. And a
@@ -1288,7 +1274,7 @@ void
 	//      if (l == 1) l = 2;
 
         // Ladruno #1754: a new temperature changes the section forces at the deformations of before.
-        // The first pass has its own guess for that; the others start from the sections as they are.
+        // The first pass goes on from there; the others start from the sections as they are now.
         if (l == 1 && ladrunoHeated) {
           for (i = 0; i < numSections; i++) {
             if (sections[i]->setTrialSectionDeformation(vs[i]) < 0) {
@@ -1419,46 +1405,6 @@ void
 	    dvs.addMatrixVector(0.0, fs0, dSs, 1.0);
 	  }
 	  
-      // Ladruno #1754: only in the first update after the loads came; later it would throw away
-      // what the iteration has found, because counterTemperature stays 1 here
-      if (ThermalCounter == 0 && counterTemperature == 1 && !ladrunoGuessed) {
-          const Vector& Vsth = sections[i]->getThermalElong();
-          // Vsth0->Zero();
-          //for(int t=0;t<Vsth.Size();t++)
-           //vsSubdivide[i](t) +=(Vsth(t)-Vsth0[i](t));
-
-#ifdef _BDEBUG
-          opserr << "Vsth " << Vsth << "  Vsth0 " << Vsth0[i];
-#endif
-          double xi6 = 6.0 * xi[i];
-          int index;
-          for (index = 0; index < order; index++) {
-              switch (code(index)) {
-              case SECTION_RESPONSE_P:
-                  dvs(index) = Vsth(0) - Vsth0[i](0); break;
-              case SECTION_RESPONSE_MZ:
-                  dvs(index) = oneOverL * ((xi6 - 4.0) * dvTrial(1) + (xi6 - 2.0) * dvTrial(2));
-                  break;
-              case SECTION_RESPONSE_MY:
-                  dvs(index) = oneOverL * ((xi6 - 4.0) * dvTrial(3) + (xi6 - 2.0) * dvTrial(4));
-                  break;
-              case SECTION_RESPONSE_VY:
-                  dvs(index) = oneOverL * (dvTrial(1) + dvTrial(2));
-                  break;
-              case SECTION_RESPONSE_VZ:
-                  dvs(index) = oneOverL * (dvTrial(3) + dvTrial(4));
-                  break;
-              case SECTION_RESPONSE_T:
-                  dvs(index) = dvTrial(5);
-                  break;
-              default:
-                  dvs(index) = 0.0; break;
-              }
-          }
-
-          Vsth0[i] = Vsth;
-      }
-
 	  // set section deformations
 	  if (initialFlag != 0 || j > 0)   // Ladruno #1754: else they never move in the first update after a revert
 	    vsSubdivide[i] += dvs;
@@ -1676,7 +1622,6 @@ void
 	    SeTrial += dSe;
 
 	    // check for convergence of this interval
-        ThermalCounter = 1;
 	    if (fabs(dW) < tol && balanced && fits) {   // Ladruno #1754: balanced, fits
 
 	      // set the target displacement
@@ -1755,7 +1700,6 @@ void
     }
 
     initialFlag = 1;
-    ladrunoGuessed = true;   // Ladruno #1754
     ladrunoSolveAgain = numEleLoads > 0;   // Ladruno #1754: once more when the loads have gone
 
     return 0;
@@ -1851,7 +1795,6 @@ void
 int
 ForceBeamColumn3dThermal::addLoad(ElementalLoad *theLoad, double loadFactor)
 {
-  ladrunoGuessed = false;   // Ladruno #1754
   if (numEleLoads == sizeEleLoads) {
 
     //
