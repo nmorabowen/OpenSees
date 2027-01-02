@@ -23,8 +23,10 @@ date: 2027-01-02
   effect: `Steel01Thermal`, updated from its committed state at the same strain and temperature, can change its stress,
   by up to 3 % of `EA alpha T` (100 degrees) in a reaction.
 - **Not fixed:** in 2-D the first residual has the change of temperature twice with the `Transformation` handler, which
-  updates the elements after the load. `Linear` then gives twice the elongation in the first step, and `Newton` needs
-  one iteration more.
+  updates each element at a constrained node after the load. `Linear` then gives twice the elongation in the first
+  step, and `Newton` needs one iteration more.
+- **Not fixed:** `Linear` forms its tangent before the residual. With `Plain`, or between free nodes, the 3-D element then
+  gives the stiffness of the temperature before, so a material that softens needs `Newton`.
 - **Not fixed:** `load -nodalThermal` is never given to its node (`setNodalThermalActionPtr` has no caller). So
   `eleLoad -beamThermal -source -node` ends the program, and `-ThermalWrapper` refuses. With the pointer set in a
   trial build both loads had the same fault and are right now. Behind that the 3-D element writes the nodal
