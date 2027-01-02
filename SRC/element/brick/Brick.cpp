@@ -69,21 +69,25 @@ static const int ladrunoKcacheD = 36;       // 6 x 6 per Gauss point
 
 // Ladruno #1789: the words after the material tag of stdBrick, bbarBrick and bbarBrickWithSensitivity, in any order:
 // three body forces, -lumped, -damp <tag>. Python (OPS_*) and classic Tcl (TclBrickCommand.cpp) both read them here.
-// theDamping is 0 for an element that takes no damping. Python has always read one or two body forces, with zero for
-// the rest, and keeps them (fewBodyForces); classic Tcl dropped them. Returns -1, after a message, on any other word.
+// theDamping is 0 for an element that takes no damping. Python has always read one or two body forces right after the
+// material tag, with zero for the rest, and keeps them there (fewBodyForces). After an option such a number is more
+// likely a slip ("-damp 7 8"), and classic Tcl dropped them. Returns -1, after a message, on any other word.
 int
 OPS_BrickOptions(const char *eleType, int eleTag, bool fewBodyForces, double *b, int &massType, Damping **theDamping)
 {
     int one = 1;
     int numB = 0;
+    bool option = false;
     while (OPS_GetNumRemainingInputArgs() > 0) {
 	char word[64] = "(neither a number nor a string)";
 	OPS_GetStringFromAll(word, 63);
 	word[63] = '\0';
 	if (strcmp(word, "-lumped") == 0) {
 	    massType = 1;
+	    option = true;
 	} else if (strcmp(word, "-damp") == 0) {
 	    int dampingTag = 0;
+	    option = true;
 	    if (theDamping == 0) {
 		opserr << "WARNING element " << eleType << " " << eleTag << ": -damp: this element takes no damping object\n";
 		return -1;
@@ -105,6 +109,8 @@ OPS_BrickOptions(const char *eleType, int eleTag, bool fewBodyForces, double *b,
 		return -1;
 	    }
 	    numB++;
+	    if (option)
+		fewBodyForces = false;
 	}
     }
     if (!fewBodyForces && (numB == 1 || numB == 2)) {

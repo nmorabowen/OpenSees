@@ -3,8 +3,8 @@
 Classic Tcl read -lumped only as the last word and the rest only when it was 2, 3 or 5 words long. Any other line made an
 element without its body forces, its lumped mass or its damping, and without a message. Python wanted the three body
 forces first and dropped the words it did not know. Both now read each word: three body forces, -lumped and -damp <tag>,
-in any order. A word that is not understood, one or two body forces (classic Tcl) and an option without its value are
-errors that name the element and the word.
+in any order. A word that is not understood, an option without its value and one or two body forces are errors that name
+the element. Python still takes one or two right after the material tag.
 
 One unit cube of density 2 tells what the element took, from statics:
   * the diagonal of its mass matrix is 2/8 = 0.25 lumped and 2/27 consistent;
@@ -63,6 +63,10 @@ WRONG = {
 }
 FEW = {"0.8": "1 of the three body forces", "0.8 1.6": "2 of the three body forces",
        "0.8 1.6 -lumped": "2 of the three body forces"}
+# the same after an option: Python refuses these too
+LATE = {"-lumped 0.8": "1 of the three body forces", "-lumped 0.8 1.6": "2 of the three body forces",
+        "0.8 -lumped 1.6": "2 of the three body forces"}
+LATE_DAMP = {"-damp 7 8": "1 of the three body forces", "-damp 7 0.8 1.6": "2 of the three body forces"}
 
 
 def _forms(kind):
@@ -72,10 +76,10 @@ def _forms(kind):
 
 def _wrong(kind):
     if kind == "stdBrick":
-        return dict(WRONG)
+        return {**WRONG, **LATE, **LATE_DAMP}
     none = "-damp: this element takes no damping object"   # said before the tag is looked at
     return {**{w: none if w.startswith("-damp") else named for w, named in WRONG.items()}, B + " -damp": none,
-            **{w: none for w, form in FORMS.items() if form[2]}}
+            **LATE, **{w: none for w, form in FORMS.items() if form[2]}}
 
 
 def _check(words, got, plain):
@@ -162,10 +166,13 @@ def test_python_refuses_the_rest_with_a_message(kind, capfd):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_python_keeps_one_or_two_body_forces(kind):
-    """It has always read them, with zero for the rest."""
-    for words, want in (([0.8], [-0.1, 0.0, 0.0]), ([0.8, 1.6], [-0.1, -0.2, 0.0])):
+    """It has always read them right after the material tag, with zero for the rest. An option may follow now."""
+    for words, want in (([0.8], [-0.1, 0.0, 0.0]), ([0.8, 1.6], [-0.1, -0.2, 0.0]),
+                        ([0.8, 1.6, "-lumped"], [-0.1, -0.2, 0.0])):
         _python(kind, words)
-        assert _measure()[1:4] == pytest.approx(want, rel=1e-9, abs=1e-15)
+        got = _measure()
+        assert got[1:4] == pytest.approx(want, rel=1e-9, abs=1e-15)
+        assert got[0] == pytest.approx(0.25 if "-lumped" in words else 2.0 / 27.0, rel=1e-9)
     ops.wipe()
 
 
