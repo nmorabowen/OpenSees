@@ -758,7 +758,7 @@ N4BiaxialTruss::addInertiaLoadToUnbalance(const Vector &accel)
 
 	int nodalDOF = numDOF/4;
 	
-	double M = 0.25*rho*L;
+	double M = 0.5*rho*L;   // Ladruno #1761: as in getMass(); 0.25 gave half of the ground load
 	// want to add ( - fact * M R * accel ) to unbalance
 	for (int i=0; i<dimension; i++) {
 		double val1 = Raccel1(i);

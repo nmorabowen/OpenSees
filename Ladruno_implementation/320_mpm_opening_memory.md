@@ -211,6 +211,9 @@ stays (owner, 2026-12-25).*
 
 ### Rule 2: the pencil does not read a closing tangent
 
+*Since 2027-01-01 (#1615, `tests/mpm_twophase_interface.md` §7c) the pencils take the elastic tangent for every particle, in
+every kind of step. The rule below is a part of that one now, and its volume V_c is unchanged.*
+
 `drainedPencil` and `undrainedPencil` use the initial tangent for a particle whose last update was an entry, open or
 closing step (kinds 2 to 5). Kinds 0 and 1 keep their current tangent. V_c is as in §5. After a closing step g = 0, so
 V_c = V.

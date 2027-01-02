@@ -506,7 +506,6 @@ void* OPS_KikuchiBearing()
 // initialize the class wide variables
 Matrix KikuchiBearing::theMatrix(12,12);
 Vector KikuchiBearing::theVector(12);
-Vector KikuchiBearing::theLoad(12);
 
 Vector KikuchiBearing::commitDij18(18);
 Vector KikuchiBearing::trialDij18(18);
@@ -551,7 +550,8 @@ KikuchiBearing::KikuchiBearing(int Tag, int Nd1, int Nd2,
     ifBalance(IfBalance), limFo(LimFo), limFi(LimFi), nIter(NIter),
     Tgl(12,12), Tlb(6,12),
     basicDisp(6), localDisp(12), basicForce(6),
-    localIncrDisp(12),incrDispij(12),incrDispmn(6),localForceij(12)
+    localIncrDisp(12),incrDispij(12),incrDispmn(6),localForceij(12),
+    theLoad(12)   // Ladruno #1760
 {
   // ensure the connectedExternalNode ID is of correct size & set values
   if (connectedExternalNodes.Size() != 2)  {
@@ -789,7 +789,8 @@ KikuchiBearing::KikuchiBearing()
     ifBalance(false), limFo(0.0), limFi(0.0), nIter(0),
     Tgl(12,12), Tlb(6,12),
     basicDisp(6), localDisp(12), basicForce(6),
-    localIncrDisp(12),incrDispij(12),incrDispmn(6),localForceij(12)
+    localIncrDisp(12),incrDispij(12),incrDispmn(6),localForceij(12),
+    theLoad(12)   // Ladruno #1760
 {	
 
 
