@@ -460,7 +460,23 @@ def _tilt(rng, problem, arrays, steps):
     _middles(arrays)
 
 
+def _lift(rng, problem, arrays, steps):
+    """The last element, which stands alone with a facet in a symmetry set, leaves the plane of the set as far as the contract allows."""
+    nodes, tets, facets = arrays["nodes"], arrays["tets"], arrays["facets"]
+    if rng.random() < 0.7:
+        turn = np.linalg.qr(rng.normal(size=(3, 3)))[0]
+        nodes[...] = nodes @ (turn * np.sign(np.linalg.det(turn)))
+    kinds = np.array([item["kind"] for item in problem["boundary_sets"]])[arrays["facet_set"]]
+    own = arrays["facet_set"][(facets[:, 0] == len(tets) - 1) & (kinds == "symmetry")][0]
+    e, f = facets[arrays["facet_set"] == own][0]
+    a, b, c = nodes[tets[e, list(ct.FACET_VERTICES[f])]]
+    plane = np.cross(b - a, c - a)
+    nodes[tets[-1]] += ct.TOLERANCES["TOL_GEOM_PLANE"] * ct.reference_length(arrays) * (1.0 + steps * 3e-7 * rng.random()) * plane / np.linalg.norm(plane)
+    _middles(arrays)
+
+
 def limit(rng, problem, arrays, way=None):
+    """``way`` 7, the distance from a symmetry plane, needs a body made for it (``_lift``) and is not drawn at random."""
     if not _sound(arrays):
         return
     nodes, tets, way = arrays["nodes"], arrays["tets"], int(rng.integers(7)) if way is None else way
@@ -492,6 +508,8 @@ def limit(rng, problem, arrays, way=None):
         item["x_ref"] = (direction * (1.0 + steps * 1.1e-16)).tolist()
     elif way == 4:
         _tilt(rng, problem, arrays, steps)
+    elif way == 7:
+        _lift(rng, problem, arrays, steps)
     elif way == 5:
         size_wanted = ct.TOLERANCES[pick(rng, ("TOL_RANGE_MIN", "TOL_RANGE_MAX"))] * (1.0 + steps * 1.1e-16)
         for _ in range(2):
@@ -581,7 +599,7 @@ def altered(seed, count, start=None):
             try:
                 with np.errstate(all="ignore"):
                     ALTERATIONS[name](rng, problem, arrays)
-            except (ValueError, TypeError, OverflowError, KeyError, IndexError, AttributeError):
+            except (ValueError, TypeError, ArithmeticError, KeyError, IndexError, AttributeError):
                 name += "?"                                             # an earlier alteration left nothing to work on
             label.append(name)
         if rng.random() < 0.98:

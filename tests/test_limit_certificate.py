@@ -5447,8 +5447,12 @@ def test_a_problem_beyond_a_limit_of_the_geometry_by_one_rounding_is_refused():
 
 
 class OtherPowers(np.ndarray):
-    """An array whose powers come out some doubles off, as from another processor's code for them."""
+    """An array whose powers come out some doubles off, and products ``@`` with it off by some u times the lengths, as from
+    another processor's code for them."""
     steps = 0
+
+    def __rmatmul__(self, other):
+        return other @ np.asarray(self) + 2.0 * OtherPowers.steps * lc.UNIT_ROUNDOFF * np.sqrt(np.sum(np.square(other), axis=-1))
 
     def __pow__(self, exponent):
         return doubles_off(np.asarray(self) ** exponent, OtherPowers.steps)
@@ -5464,7 +5468,8 @@ def on_another_processor(monkeypatch, steps, run):
     """``run()`` where numpy's norms, products of ``einsum``, array powers and determinants round otherwise than here: by ``steps``
     doubles, one number for the norm of a vector and one for norms along an axis, which are different code, and for a determinant,
     whose rounding is relative to the rows and not to itself, by 4 u times their lengths."""
-    norm, det, einsum = np.linalg.norm, np.linalg.det, np.einsum
+    norm, det, einsum, set_normal = np.linalg.norm, np.linalg.det, np.einsum, lc.set_normal_exact
+    facet = ct.facet_geometry
     vector_steps, axis_steps, power_steps, det_steps = steps
 
     def other_norm(*args, **more):
@@ -5478,14 +5483,21 @@ def on_another_processor(monkeypatch, steps, run):
         patch.setattr(np.linalg, "det", other_det)
         patch.setattr(np, "einsum", lambda *args, **more: doubles_off(einsum(*args, **more), power_steps))
         patch.setattr(OtherPowers, "steps", power_steps)
+        patch.setattr(lc, "set_normal_exact", lambda points: set_normal(points).view(OtherPowers))
+        patch.setattr(ct, "facet_geometry", lambda *args: (facet(*args)[0].view(OtherPowers), facet(*args)[1]))
         return run()
 
 
 # Doubles off for the norm of a vector, norms along an axis, powers and einsum; and the determinant.
 PROCESSORS = [(0, 0, 0, 0), (0, 0, -1, 0), (0, 0, 1, 1), (1, 0, 1, -1), (0, 1, -1, 1), (2, -2, -2, -2), (-2, 2, 2, 2)]
 GEOMETRY_LIMITS = {"mid-edge node": (0, "curved_element"), "volume": (1, "degenerate_element"), "length scale": (2, "length_scale"),
-                   "lever arm": (3, "footing_x_ref"), "symmetry plane": (4, "symmetry_not_planar"), "size of the body": (5, "value_range"),
-                   "size of an element": (6, "degenerate_element")}
+                   "lever arm": (3, "footing_x_ref"), "normal of a symmetry plane": (4, "symmetry_not_planar"), "size of the body": (5, "value_range"),
+                   "size of an element": (6, "degenerate_element"),
+                   "distance from a symmetry plane": (7, "symmetry_not_planar")}
+# Where the checker's own answer turns: each limit with the room for rounding inside it.
+CHECKER_LIMITS = {"TOL_GEOM_STRAIGHT": 1e-9 * (1.0 - lc.ROUNDING_ROOM), "TOL_GEOM_VOLUME": 1e-10 + lc.ROUNDING_ROOM,
+                  "TOL_LENGTH_RATIO": 1e3 * (1.0 - lc.ROUNDING_ROOM), "TOL_GEOM_PLANE": 1e-9 - lc.ROUNDING_ROOM,
+                  "TOL_RANGE_MIN": 1e-30 * (1.0 + lc.ROUNDING_ROOM), "TOL_RANGE_MAX": 1e30 * (1.0 - lc.ROUNDING_ROOM)}
 
 
 @pytest.mark.parametrize("name", GEOMETRY_LIMITS)
@@ -5493,16 +5505,21 @@ def test_a_limit_of_the_geometry_is_decided_alike_on_every_processor(monkeypatch
     """#1773: on a runner with other code for array powers the checker took a sliver that the contract refused. Within a few roundings
     of a limit the contract's own answer depends on the processor. The checker's does not, and it takes no problem that the
     contract refuses on any of them, whichever of them either program runs on. Every refusal that the contract does not share is due to
-    the room for these roundings alone: with room on the other side of the limit the same problem is taken."""
+    the room for these roundings alone: with room on the other side of the limit the same problem is taken. Half of the problems lie
+    at the limit of the contract and half where the checker's own answer turns."""
     way, code = GEOMETRY_LIMITS[name]
     fits = {3: lambda name, problem: problem["footings"], 6: lambda name, problem: name == "loose element",
             4: lambda name, problem: any(item["kind"] == "symmetry" for item in problem["boundary_sets"])}
-    start = [item for item in altered.bases() if way not in fits or fits[way](*item[:2])]
+    start = [item for item in altered.bases() if way not in fits or fits[way](*item[:2])] if way != 7 else \
+        [("two bodies", *with_tetrahedron("vm_uniaxial_tension", UNIT_CORNERS + np.array([2.0, 0.0, 0.0]), wall="z0"))]
     rng, answers, varied = np.random.default_rng(1773), set(), 0
     for turn in range(60):
         _, problem, arrays = start[turn % len(start)]
         problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
-        altered.limit(rng, problem, arrays, way)
+        with monkeypatch.context() as patch:
+            for key, value in CHECKER_LIMITS.items() if turn >= 30 else ():
+                patch.setitem(ct.TOLERANCES, key, value)
+            altered.limit(rng, problem, arrays, way)
         ct.rehashed_problem(problem, arrays)
         theirs = [on_another_processor(monkeypatch, steps, lambda: altered.contract_code(problem, arrays)) for steps in PROCESSORS]
         ours = {on_another_processor(monkeypatch, steps, lambda: altered.checker_code(problem, arrays)) for steps in PROCESSORS}
@@ -5517,8 +5534,7 @@ def test_a_limit_of_the_geometry_is_decided_alike_on_every_processor(monkeypatch
         varied += len(set(theirs)) > 1
         answers.add((theirs[0] is None, ours is None))
     assert (False, False) in answers and (True, False) in answers and varied, "the problems lie on both sides of the limit"
-    _, problem, arrays = start[0]
-    assert altered.checker_code(problem, arrays) is None
+    assert (True, True) in answers, "and on both sides of where the checker's answer turns"
 
 
 def test_the_room_below_a_limit_holds_every_rounding():
@@ -5541,7 +5557,8 @@ def test_the_room_below_a_limit_holds_every_rounding():
 
 
 def test_a_document_that_is_none_ends_with_a_code_at_the_gate(tmp_path):
-    """A list for a document, an integer that no double holds, ragged arrays, and lists nested deeper than Python follows."""
+    """A list for a document, an integer that no double holds, ragged arrays, lists nested deeper than Python follows, and files
+    that hold no JSON object."""
     problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
     outcome = certified(problem, arrays, result, fields)
     deep = []
@@ -5561,10 +5578,27 @@ def test_a_document_that_is_none_ends_with_a_code_at_the_gate(tmp_path):
     assert gate(problem=problem) == ["malformed_document"]
     assert gate(record=dict(outcome.certificate, query_id=deep)) != [] and gate(method=dict(outcome.method, rows_skipped=deep)) != []
     path = tmp_path / "x.certificate.json"
-    path.write_text('{"a": ' + "[" * 100000 + "]" * 100000 + "}", encoding="utf-8")
-    with pytest.raises(lc.Refusal) as error:
-        lc.read_gate_certificate(path)
-    assert error.value.code == "malformed_document"
+    for text in (b'{"a": ' + b"[" * 100000 + b"]" * 100000 + b"}", b"[1, 2]", b"3", b"null", b'"x"', b"", b'{"a": 1', b'{"a": "\xff"}'):
+        path.write_bytes(text)
+        with pytest.raises(lc.Refusal) as error:
+            lc.read_gate_certificate(path)
+        assert error.value.code == "malformed_document", text[:20]
+
+
+def test_the_claim_at_the_ground_plane_is_the_one_that_the_contract_finds():
+    """A ground plane just inside and just beyond 1e-9 L_ref of the facets: the contract refuses a record with another claim."""
+    problem, arrays, result, fields = stored("vm_ground_patch_halfspace", ct.JUMP_ID)
+    seen = set()
+    for share in (0.0, 0.99, 0.999997, 0.999999, 1.0 - 1e-12, 1.000001, 1.01):
+        doc = copy.deepcopy(problem)
+        doc["domain"]["ground"]["coordinate"] += share * T["TOL_GEOM_PLANE"] * ct.reference_length(arrays)
+        ct.rehashed_problem(doc, arrays)
+        offer = dict(result, problem_sha256=doc["problem_sha256"])
+        offer["result_sha256"] = ct.document_hash(offer, fields, "result_sha256")
+        claim = lc.check(doc, arrays, offer, fields).certificate["domain_claim"]
+        assert claim == ct.supported_domain_claim(doc, arrays, "upper"), share
+        seen.add(claim)
+    assert len(seen) == 2
 
 
 def test_another_result_with_its_own_honest_hash_is_not_the_one_that_the_record_names():

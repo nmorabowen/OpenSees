@@ -3310,14 +3310,15 @@ the first half of E, F and I. Without F it refused a valid `support` problem wit
 certificate and no truth. **Because of I it could certify a false bound**: it accepted the facet row `(e + 1, f - 4)` for
 `(e, f)` and then read another facet. Version 0.3.3 closes the three: it compares a row of `facets` as a pair, refuses a vertex
 that is also a mid-edge node, and counts `b1` only in a region that has elements. Version 0.3.2 also certified problems one
-rounding beyond the limit on the length scale, on a mid-edge node or on the volume of an element; the values were true.
+rounding beyond a limit of the geometry, seen for the length scale, a mid-edge node and the volume of an element; the values were true.
 
 *Limits of the geometry.* Within a few roundings of such a limit the answer of `validate_problem` depends on the processor,
 because numpy's norms, powers and determinants do. So version 0.3.3 computes the tested numbers in single operations, which
 round alike everywhere, and keeps a room of 32 u inside each limit, u = 2^-53. The room is relative for a length, absolute for a
 unit normal, a share of L_ref for a distance from a symmetry plane, and 32 u h^3, or 3.6e-5 of the limit, for a volume. It holds
-every rounding that `validate_problem` can make. So 0.3.3 gives one answer on every processor, and takes no problem that
+every rounding that `validate_problem` can make, as long as both form a cross product in single operations, as numpy does. So 0.3.3 gives one answer on every processor, and takes no problem that
 `validate_problem` refuses on any. The price is a certificate for a problem in that room, which `validate_problem` may take. The
+domain claim at the ground plane (14) has no such room, because a record must carry the claim that the contract finds. The
 limits themselves do not move, and the plain numbers enter no certified value. Of 72,000 altered problems 0.3.3 takes none that
 `validate_problem` refuses (`tests/limit_altered_problems.py`).
 

@@ -50,7 +50,7 @@ rounding of its reader.
 Version 0.3.3 takes no problem that ``validate_problem`` refuses, and follows contract amendment 7 (interface 19.7). A row of
 ``facets`` is compared as a pair: as the number 4 e + f, the row (e + 1, f - 4) passed for (e, f), another facet was read, and
 a false bound could be certified. A node is a vertex or the mid-edge node of one edge, and ``b1`` counts as a reference load
-only in a region that has elements. Every limit of the geometry is decided in single operations, whose rounding is the same on every
+only in a region that has elements. Every limit on the geometry of a problem is decided in single operations, whose rounding is the same on every
 processor, and with room for the rounding of any other way to compute the same numbers (``ROUNDING_ROOM``): numpy's norms, powers and
 determinants round differently from one processor to another, and so can the contract's answer within a few roundings of a limit.
 There this version refuses. For a problem that it takes, it computes what 0.3.2 computed; 0.3.1 has the same rules and acceptance tests, but another elimination order, so its
@@ -195,9 +195,11 @@ NULL_CHUNK = 256               # null vectors multiplied at a time by the consis
 CORRECTIONS_MAX = 3            # corrections by the double-double residual (interface 19.6.3)
 ESTIMATE_ITERATIONS = 300      # Lanczos restarts allowed to the report's sigma_r estimate (no proof rests on it)
 SVD_PERTURBATION = 16.0        # stated bound on a dense singular value: this times max(m, n) u sigma_1
-# What is left free below every limit of the geometry, as a share of the natural size of the tested number (``plain_norm``). Another
+# What is left free inside every limit of the geometry, as a share of the natural size of the tested number (``plain_norm``). Another
 # evaluation in doubles of a norm, of a unit normal or of a distance along one differs from the plain one by less than 16 u of that
 # size, and one of a volume, by elimination with row exchanges or by a triple product, by less than 16 u h^3: twice that is left.
+# For a normal this needs the same cross product, which cancels in a sliver: both programs take ``np.cross``, whose products and
+# differences are single operations.
 ROUNDING_ROOM = 32.0 * UNIT_ROUNDOFF
 RESIDUAL_SAFETY = 2.0          # factor on every computed residual bound, for the rounding of its own evaluation
 NULL_BASIS_ENTRIES_MAX = 1.0e8 # largest explicit null-space basis, with its image, held in memory
@@ -318,8 +320,11 @@ def load_document(path):
     path = Path(path)
     try:
         doc = json.loads(path.read_text(encoding="utf-8"), parse_constant=refuse, parse_float=finite, parse_int=finite_int)
-    except RecursionError as error:
-        raise Refusal("malformed_document", "nested too deep") from error
+    except Refusal:
+        raise
+    except MALFORMED as error:
+        raise Refusal("malformed_document", f"{path.name}: {type(error).__name__}") from error
+    _require(isinstance(doc, dict), "malformed_document", f"{path.name} holds no JSON object")
     arrays = {}
     if doc.get("arrays"):
         with np.load(path.parent / doc["arrays"], allow_pickle=False) as npz:
@@ -908,7 +913,7 @@ def supported_domain_claim(model, bound):
         return "box_stated"
     names = [item["name"] for item in model.problem["boundary_sets"]]
     axis, coordinate = AXES[domain["ground"]["axis"]], domain["ground"]["coordinate"]
-    tol = (TOLERANCES["TOL_GEOM_PLANE"] - ROUNDING_ROOM) * model.l_plain
+    tol = TOLERANCES["TOL_GEOM_PLANE"] * model.l_ref         # no room here: the contract wants the claim that it finds itself
     e, f = model.ext[:, 0], model.ext[:, 1]
     points = model.x[e[:, None], np.array(FACET_VERTICES)[f]]
     on_ground = np.all(np.abs(points[:, :, axis] - coordinate) <= tol, axis=1)
