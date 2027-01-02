@@ -1,6 +1,7 @@
 ---
 wp: WP-237d
 title: "Limit-analysis solver study: older certificates count again, with their problem"
+pr: "#1807"
 date: 2027-01-02
 status: "draft"
 section: "table"
