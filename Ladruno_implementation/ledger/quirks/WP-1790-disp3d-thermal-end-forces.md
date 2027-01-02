@@ -2,6 +2,7 @@
 wp: WP-1790
 title: "dispBeamColumnThermal in 3-D counted the thermal force twice after every new load"
 date: 2027-01-02
+pr: "#1804"
 ---
 ### `dispBeamColumnThermal` in 3-D: twice the reaction in a fire, and a wrong shape when pushed
 
