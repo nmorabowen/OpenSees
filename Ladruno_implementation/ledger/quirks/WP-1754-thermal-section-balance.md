@@ -39,7 +39,7 @@ date: 2027-01-01
   hangs. Each global iteration throws the element far off (rotations of several radians), and the element still finds
   a state there, in 20 to 50 parts of 120 passes, about 1.2 ms a pass. The limit of 100 parts is that of
   `forceBeamColumn`. Of about 25000 steps that succeed three needed more than 25 parts, so a lower limit would lose a
-  few good steps. Give the test few iterations (10 to 25) and cut the step.
+  few good steps. Give the test about 10 iterations (none of 10500 good steps took more than 9) and cut the step.
 - **Not fixed:** `remove loadPattern` of a fire leaves the last temperature in the sections; bring the
   temperature back to zero first. The 2-D element drops a partial uniform load. `dispBeamColumnThermal` in 3-D
   adds the thermal force twice to its end forces.
