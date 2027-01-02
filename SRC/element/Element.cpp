@@ -133,6 +133,11 @@ Element::Element(int tag, int cTag)
 
 Element::~Element() 
 {
+  // Ladruno WP-1494: the materials ask this pointer for the size of their element on the first trial. After wipe or remove
+  // element it must not lead to a deleted one. The threads of a loop over the elements set their own before they read it
+  if (ops_TheActiveElement == this)
+    ops_TheActiveElement = 0;
+
   if (Kc != 0)
     delete Kc;
 
