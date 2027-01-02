@@ -1082,8 +1082,9 @@ Names, shapes and types are those of §15.3 and §19.2.1. `resultant` is the int
 footing, restrained ones included. Do not copy `F0 + lambda F1`: it has no reactions and differs by the solver's residual. `equilibrium_multiplier`,
 `strain_rate`, `dissipation` and `apex_zero_dual` are optional, nothing here needs them, and the checker does not trust them.
 
-Without a value, `value`, `objective` and `arrays` are `null` and no array and no `Z` is stored. Delete an array file of the same name that an earlier
-run left.
+Without a value, `value` and `objective` are `null`, and no array and no `Z` is stored. `arrays` keeps its name, `<stem>.<query>.<formulation-id>.result.npz`,
+and the file of that name holds no array: with `null` the checker cannot name its outcome, and without the file it cannot load the record. Replace an
+array file of the same name that an earlier run left.
 
 ### 7.3 The record
 
