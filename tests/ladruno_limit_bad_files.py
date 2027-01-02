@@ -903,6 +903,17 @@ def linked_provenance(root):
     root["/PROVENANCE"] = h5py.ExternalLink(f"{root.filename}.provenance.h5", "/x")
 
 
+def padded_provenance(root):
+    """A fixed-length text stored with more than 1 MiB, most of it padding. Only the newer file format can hold it in an attribute."""
+    size = 2**20 + 1000
+    kind = h5t.C_S1.copy()
+    kind.set_size(size)
+    kind.set_strpad(h5t.STR_NULLPAD)
+    with h5py.File(f"{root.filename}.provenance.h5", "w", libver="latest") as other:
+        h5a.create(other.create_group("x").id, b"generator", kind, h5s.create(h5s.SCALAR)).write(np.array(b"apeGmsh", dtype=f"S{size}"), mtype=kind)
+    root["/PROVENANCE"] = h5py.ExternalLink(f"{root.filename}.provenance.h5", "/x")
+
+
 P, MIB = "/PROVENANCE", 2**20
 
 PROVENANCE = [  # layout page 2.9
@@ -913,6 +924,7 @@ PROVENANCE = [  # layout page 2.9
     ("prov_many", "h5_shape", "plate", provenance(**{f"k{i}": "x" for i in range(257)}), ""),
     ("prov_upper_case", "h5_unknown", "plate", provenance(GENERATOR="x"), ""),
     ("prov_digit_first", "h5_unknown", "plate", provenance(bare_name(b"1st")), ""),
+    ("prov_underscore_first", "h5_unknown", "plate", provenance(bare_name(b"_x")), ""),
     ("prov_blank_in_name", "h5_unknown", "plate", provenance(bare_name(b"fem hash")), ""),
     ("prov_newline_in_name", "h5_unknown", "plate", provenance(bare_name(b"fem_hash\n")), "a pattern with $ would pass it"),
     ("prov_name_utf8", "h5_unknown", "plate", provenance(bare_name("a\u00f1o".encode())), ""),
@@ -939,6 +951,10 @@ PROVENANCE = [  # layout page 2.9
      "by name, not in the order of creation"),
     ("prov_two_long_zero", "h5_dtype", "plate",
      provenance(attr(P, "a", b"\xe9" * (MIB + 1), h5py.string_dtype("utf-8"))), "the length is the last rule"),
+    ("prov_two_many_link", "h5_shape", "plate", provenance(group(P + "/regions"), **{f"k{i}": "x" for i in range(257)}), ""),
+    ("prov_two_long_number", "h5_shape", "plate", provenance(a="x" * (MIB + 1), z=3.0), "one text completely before the next"),
+    ("prov_two_hash_absent", "h5_missing", "plate", both(provenance(GENERATOR="x"), drop("/", "PROBLEM_SHA256")), "the group is read last"),
+    ("prov_two_form", "query_form", "plate", both(provenance(GENERATOR="x"), attr("/QUERIES/0", "FORM", "pushover")), ""),
     ("prov_two_layout", "h5_dtype", "plate", both(provenance(GENERATOR="x"), attr("/", "LENGTH_SCALE", np.float32(1))),
      "the rest of the layout first"),
     ("prov_two_contract", "h5_unknown", "plate", both(provenance(GENERATOR="x"), cells("/MESH/NODES", ((14, 0), 0.6))),
@@ -957,6 +973,7 @@ PROVENANCE_ACCEPTED = [
     ("prov_1_mib", "plate", provenance(region_strength="x" * MIB), ""),
     ("prov_1_mib_utf8", "plate", provenance(region_strength="\u00e9" * (MIB // 2)), ""),
     ("prov_fixed_length", "plate", provenance(raw_text(P, "generator", b"apeGmsh"), raw_text(P, "fem_hash", b"ab   ", pad=h5t.STR_SPACEPAD)), ""),
+    ("prov_padded", "plate", padded_provenance, "the length counts without padding"),
     ("prov_external_link", "plate", linked_provenance, "the group lies in another HDF5 file beside this one"),
 ]
 

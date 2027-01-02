@@ -16,7 +16,8 @@ updated: 2027-01-02
 
 The engine reads one file and, in part 1, writes one file. Both hold exactly what the version-0 records of the P0 contract
 (`tests/limit_interface.md` §15.2 and §15.4) hold, in HDF5 instead of JSON and NPZ, because the fork already reads and writes HDF5.
-Nothing here changes the contract: what a field means is said there, and only where it is stored is said here.
+Nothing here changes the contract: what a field means is said there, and only where it is stored is said here. The one addition is the group
+`PROVENANCE` of a problem, which is in no record and is defined here (§2.9).
 
 | | Problem | Program |
 |---|---|---|
@@ -184,31 +185,37 @@ contract has no place for it, and no number of the engine depends on it. The eng
 | `generator_commit` | its git commit, 40 lowercase hex digits, or `unknown` |
 | `fem_hash` | the hash of the `FEMData` snapshot that the problem was written from, which apeGmsh stores as `fem_hash` in the lineage of `model.h5`. It names the mesh, not the problem, and does not say that row `i` is node `i + 1` |
 | `region_strength` | JSON list, one entry for each region in the order of `/REGIONS`: `{"c":10.0,"phi_deg":20.0,"match":"plane_strain"}`, or `null` where `K` and `ALPHA` were given directly. `c` is in `UNITS_FORCE` per `UNITS_LENGTH` squared |
-| `footing_part` | JSON list, one entry for each footing in the order of `/FOOTINGS`: the modelled fraction `p`, `0 < p <= 1`, or `null` for "not stated", which does not mean 1 |
+| `footing_part` | JSON list, one entry for each footing in the order of `/FOOTINGS`: the modelled fraction `p`, `0 < p <= 1`: the contact area in the model divided by that of the footing before symmetry planes cut it. `null` is "not stated", which does not mean 1 |
 
 `plane_strain` is the match of contract §4.4: `ALPHA = tan(phi) / sqrt(9 + 12 tan^2 phi)` and `K = 3 c / sqrt(9 + 12 tan^2 phi)`.
 
-**What `footing_part` means.** Every resultant in the file is that of the modelled piece. So the load factor of a `ray` already refers to the whole
-footing. The value of a `support` query is that of the modelled piece. Divided by `p` it is that of the whole footing, and only if all
-footings with a non-zero direction have the same `p`.
+**What `footing_part` means.** Every resultant in the file is that of the modelled piece, and that of the whole footing is the stored one divided by `p`,
+for the components that the symmetry lets the footing carry.
+
+- The value of a `ray` or `fixed_components` query is a factor, and the same factor holds for the whole footing under its own loads, which are `F0`, `F1`, the
+  fixed values and the direction of the file divided by `p`. So do not divide the factor. A resultant `F0 + lambda F1` taken from the file is that of the piece.
+- The value of a `support` query is a power of the piece. Divided by `p` it is that of the whole footing, and only if all footings with a non-zero
+  direction have the same `p`.
+- For a strip on a slab, the footing is the strip over the thickness of the slab. Half a strip has `p = 0.5`, and its values are for that thickness.
 
 **Other names.** Readers accept any attribute here whose whole name is a letter `a-z` followed by at most 63 of `a-z`, `0-9` and `_`, compared as
 bytes. So this page can list another one without a new `FORMAT_VERSION`, and files with it can still be read by an older release.
 
-**What a reader refuses, in this order.** The group is checked after the rest of the layout and before the rules of the contract.
+**What a reader refuses, in this order.** The group is the last thing read. It comes after all of the layout, with the codes that are found while reading
+it (`format_version`, `conventions`, `query_form`, and `domain_target` for `EXTERIOR_LOAD_FREE`), and before the other rules of the contract and the hash.
 
 1. The name `PROVENANCE` does not lead to a group: `h5_missing`.
 2. More than 256 attributes: `h5_shape`.
 3. An attribute name outside the pattern: `h5_unknown`.
 4. Any link inside the group, also one that leads nowhere: `h5_unknown`.
 5. Then each text, in byte order of the names, by the rules of §1: first its shape (`h5_shape`), then type, UTF-8 and zero bytes (`h5_dtype`), and last
-   its length. More than 1,048,576 bytes of UTF-8, counted without padding, is `h5_shape`.
+   its length. More than 1,048,576 bytes of UTF-8, counted without padding, is `h5_shape`. One text is checked completely before the next.
 
 An empty group and an empty text are accepted. **No reader checks a value**: not the commit, not the hash, not the JSON or its number of entries.
 
 **Rules for a writer.**
 
-- Leave out an empty text and an empty group. Leave out a text that is too long; never cut it. HDF5 stores a fixed-length text in an attribute only up to
+- Leave out an empty text and an empty group. Leave out a text that is too long, or refuse to write; never cut it. HDF5 stores a fixed-length text in an attribute only up to
   a little under 64 KiB with its default settings, and a variable-length one of any length.
 - A list has exactly one entry for each region or footing, and an entry has all three keys. Numbers are finite and read back to the same double. Without a
   footing, `footing_part` is absent.
@@ -221,12 +228,16 @@ An empty group and an empty text are accepted. **No reader checks a value**: not
 
 **Rules for whoever shows it.** It is a claim, not evidence.
 
-- `footing_part` and `fem_hash` cannot be checked against the rest of the file. Show the value of a `support` query as that of the modelled piece, and mark a
-  value for the whole footing as derived from an unverified fraction. If the attribute is absent, the fraction is unknown.
-- `c` and `phi_deg` can be checked: compute `ALPHA` and `K` from them, and show nothing if one differs by more than 1e-9 of it. Show them with the match, as the source of
-  `K` and `ALPHA`. A bound is for that cone, not for a Mohr-Coulomb soil (contract §4.1).
-- Invalid JSON, a list of another length or an unknown match counts as absent. Unknown keys inside an entry are ignored.
-- `fem_hash` goes into `INFO/PROVENANCE` of a results file only after the meshes were compared, as for any other source ([[ladruno_schema_v1]] §7b.1).
+- `footing_part` and `fem_hash` cannot be checked against the rest of the file. Show the value of a `support` query, and any resultant, as that of the
+  modelled piece, and mark one for the whole footing as derived from an unverified fraction. If the attribute is absent, the fraction is unknown.
+- `c` and `phi_deg` can be checked: compute `ALPHA` and `K` from them, and show nothing if one differs by more than 1e-9 of it. An absent `ALPHA` counts
+  as 0. Show them with the match, as the source of `K` and `ALPHA`.
+- In a 3D problem a bound is for that cone, not for a Mohr-Coulomb soil (contract §4.1). Only in plane strain with associated flow are the two the same (§4.4).
+- Invalid JSON, or a list of another length, makes the whole attribute absent. An entry that breaks a rule of the table counts as `null`, and the other entries
+  stay: a `p` that is no number with `0 < p <= 1`, a `c` or `phi_deg` that is missing or no finite number, an unknown match. Unknown keys inside an
+  entry are ignored.
+- `fem_hash` goes into `INFO/PROVENANCE` of a results file only by the rule of [[237f_limit_results]] §9, which asks for equal node ids. Two meshes that agree row by
+  row are not enough.
 
 ## 3. The program, `<stem>.<query>.<formulation-id>.program.h5`
 

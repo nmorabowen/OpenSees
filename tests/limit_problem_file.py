@@ -146,7 +146,7 @@ def _check_texts(doc):
     texts = [doc["name"], doc["arrays"], *doc["units"].values(), *(item["id"] for item in doc["queries"])]
     texts += [item["name"] for key in ("regions", "footings", "boundary_sets") for item in doc[key]]
     for text in texts:
-        require(isinstance(text, str) and "\0" not in text, "h5_dtype", repr(text))
+        require(type(text) is str and "\0" not in text, "h5_dtype", repr(text))  # h5py cannot store a subclass such as numpy.str_
 
 
 def _provenance_names(names):
@@ -165,7 +165,7 @@ def _check_provenance(provenance):
     """The rules of ``_read_provenance``, before the file is opened."""
     for name in _provenance_names(list(provenance)):
         value = provenance[name]
-        require(isinstance(value, str) and "\0" not in value, "h5_dtype", f"/PROVENANCE@{name}")
+        require(type(value) is str and "\0" not in value, "h5_dtype", f"/PROVENANCE@{name}")
         try:
             size = len(value.encode("utf-8"))
         except UnicodeEncodeError as error:

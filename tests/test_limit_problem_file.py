@@ -260,14 +260,16 @@ def test_a_provenance_without_a_text_is_not_written(tmp_path):
 
 @pytest.mark.parametrize("texts, code", [
     ({"Generator": "x"}, "h5_unknown"), ({"fem_hash\n": "x"}, "h5_unknown"), ({"n" * 65: "x"}, "h5_unknown"), ({3: "x"}, "h5_unknown"),
-    ({"c": 10.0}, "h5_dtype"), ({"c": None}, "h5_dtype"), ({"c": "a\0b"}, "h5_dtype"), ({"c": "x\ud800"}, "h5_dtype"),
+    ({"c": 10.0}, "h5_dtype"), ({"c": None}, "h5_dtype"), ({"c": np.str_("x")}, "h5_dtype"), ({"c": "a\0b"}, "h5_dtype"), ({"c": "x\ud800"}, "h5_dtype"),
     ({"c": "\u00e9" * (2**19 + 1)}, "h5_shape"), ({f"k{i}": "x" for i in range(257)}, "h5_shape")],
-    ids=["upper case", "newline", "65 characters", "number as name", "number", "null", "zero byte", "surrogate", "too long", "too many"])
+    ids=["upper case", "newline", "65 characters", "number as name", "number", "null", "numpy text", "zero byte", "surrogate", "too long", "too many"])
 def test_a_provenance_that_readers_refuse_is_not_written(texts, code, tmp_path):
     doc, arrays = contract.load_document(contract.DATA / "vm_plate_shear.m0.problem.json")
+    path = tmp_path / "p.la.h5"
+    path.write_bytes(b"an older file")
     with pytest.raises(ContractError) as error:
-        files.write_problem(tmp_path / "p.la.h5", doc, arrays, texts)
-    assert error.value.code == code and not any(tmp_path.iterdir())
+        files.write_problem(path, doc, arrays, texts)
+    assert error.value.code == code and path.read_bytes() == b"an older file"
 
 
 def test_the_page_lists_the_names_of_the_provenance():
