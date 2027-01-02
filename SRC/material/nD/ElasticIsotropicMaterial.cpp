@@ -388,3 +388,10 @@ ElasticIsotropicMaterial::activateParameter(int paramID)
 
   return 0;
 }
+
+// Ladruno #1788: "rho" is parameter 3 of setParameter. The base class answers 0.
+double
+ElasticIsotropicMaterial::getRhoSensitivity(int gradIndex)
+{
+  return parameterID == 3 ? 1.0 : 0.0;
+}

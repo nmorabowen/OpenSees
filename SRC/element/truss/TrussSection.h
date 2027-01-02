@@ -103,6 +103,7 @@ class TrussSection : public Element
     const Vector & getResistingForceSensitivity(int gradNumber);
     const Matrix & getKiSensitivity(int gradNumber);
     const Matrix & getMassSensitivity(int gradNumber);
+    const Matrix & getDampSensitivity(int gradNumber);   // Ladruno #1788
     int commitSensitivity(int gradNumber, int numGrads);
     // AddingSensitivity:END ///////////////////////////////////////////
 

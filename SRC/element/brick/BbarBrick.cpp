@@ -39,6 +39,7 @@
 #include <Domain.h>
 #include <ErrorHandler.h>
 #include <BbarBrick.h>
+#include <Brick.h>   // Ladruno #1789: OPS_BrickOptions
 #include <shp3d.h>
 #include <Renderer.h>
 #include <ElementResponse.h>
@@ -73,28 +74,9 @@ void* OPS_BbarBrick()
     }
 
     double data[3] = {0,0,0};
-    num = OPS_GetNumRemainingInputArgs();
-    if (num > 3) {
-	num = 3;
-    }
-    if (num > 0) {
-	if (OPS_GetDoubleInput(&num,data) < 0) {
-	    opserr<<"WARNING: invalid double data\n";
-	    return 0;
-	}	
-    }
-
     int massType = 0;
-    
-    // Check for optional arguments
-    while (OPS_GetNumRemainingInputArgs() > 0) {
-        const char *argv = OPS_GetString();
-        if (strcmp(argv, "-lumped") == 0) {
-            massType = 1;
-        } else {
-             // Unknown flag or extra argument
-        }
-    }
+    if (OPS_BrickOptions("bbarBrick", idata[0], true, data, massType, 0) < 0)   // Ladruno #1789
+	return 0;
 
     return new BbarBrick(idata[0],idata[1],idata[2],idata[3],idata[4],idata[5],idata[6],idata[7],
 			 idata[8],*mat,data[0],data[1],data[2],massType);
@@ -680,6 +662,8 @@ void   BbarBrick::formInertiaTerms( int tangFlag )
 
   double temp, rho, massJK ;
 
+  double lumpedMass[numberNodes] = {0.0} ;   // Ladruno #1753: one per node, used with -lumped
+
 
   //zero mass
   mass.Zero( ) ;
@@ -751,8 +735,11 @@ void   BbarBrick::formInertiaTerms( int tangFlag )
 
       temp = shp[massIndex][j] * dvol[i] ;
 
-      for ( p = 0; p < ndf; p++ )
-        resid( jj+p ) += ( temp * momentum(p) )  ;
+      if (massType == 0) {
+        for ( p = 0; p < ndf; p++ )
+          resid( jj+p ) += ( temp * momentum(p) )  ;
+      } else
+        lumpedMass[j] += temp * rho ;   // Ladruno #1753
 
 
       if ( tangFlag == 1 ) {
@@ -786,6 +773,15 @@ void   BbarBrick::formInertiaTerms( int tangFlag )
 
 
   } //end for i gauss loop
+
+  // Ladruno #1753: the residual takes the mass that getMass returns. It kept the consistent one with -lumped.
+  if (massType != 0) {
+    for ( j = 0; j < numberNodes; j++ ) {
+      const Vector &accel = nodePointers[j]->getTrialAccel() ;
+      for ( p = 0; p < ndf; p++ )
+        resid( ndf*j+p ) += lumpedMass[j] * accel(p) ;
+    }
+  }
 
 }
 

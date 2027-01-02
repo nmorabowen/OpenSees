@@ -98,6 +98,7 @@ class ElasticIsotropicMaterial : public NDMaterial
     virtual int setParameter(const char **argv, int argc, Parameter &param);
     virtual int updateParameter(int parameterID, Information &info);
     virtual int activateParameter(int paramID);
+    virtual double getRhoSensitivity(int gradIndex);   // Ladruno #1788
 
   protected:
     double E;	// Elastic modulus

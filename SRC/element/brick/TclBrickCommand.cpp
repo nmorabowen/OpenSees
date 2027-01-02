@@ -40,6 +40,7 @@
 #endif
 
 #include <TclModelBuilder.h>
+#include <elementAPI.h>   // Ladruno #1789
 
 extern void printCommand(int argc, TCL_Char **argv);
 
@@ -129,101 +130,34 @@ TclModelBuilder_addBrick(ClientData clientData, Tcl_Interp *interp,  int argc,
     return TCL_ERROR;
   }
   
-  double b1=0.0;
-  double b2=0.0; 
-  double b3=0.0;
-
-  int dampingTag = 0;
   Damping *theDamping = 0;
-
   int massType = 0;
-  if (strcmp(argv[argc-1], "-lumped") == 0) {
-      massType = 1;
-      argc--;
-  }
+  double b[3] = {0.0, 0.0, 0.0};
 
-  if ((argc-eleArgStart) == 13) {
-    if (strcmp(argv[11+eleArgStart],"-damp") == 0 && Tcl_GetInt(interp, argv[12+eleArgStart], &dampingTag) == TCL_OK) {
-	    theDamping = OPS_getDamping(dampingTag);
-      if(theDamping == 0) {
-        opserr << "WARNING damping not found\n";
-        opserr << "Brick element: " << BrickId << endln;
-        return TCL_ERROR;
-      }
-	  }
-  }
-  else if ((argc-eleArgStart) == 14) {
-    if (Tcl_GetDouble(interp, argv[11+eleArgStart], &b1) != TCL_OK) {
-       opserr << "WARNING invalid b1\n";
-       opserr << "Brick element: " << BrickId << endln;
-       return TCL_ERROR;
-	  }
-    if (Tcl_GetDouble(interp, argv[12+eleArgStart], &b2) != TCL_OK) {
-       opserr << "WARNING invalid b2\n";
-       opserr << "Brick element: " << BrickId << endln;
-       return TCL_ERROR;
-	  }
-    if (Tcl_GetDouble(interp, argv[13+eleArgStart], &b3) != TCL_OK) {
-       opserr << "WARNING invalid b3\n";
-       opserr << "Brick element: " << BrickId << endln;
-       return TCL_ERROR;
-    }
-  }
-  else if ((argc-eleArgStart) == 16) {
-    int argB1 = 11;
-    if (strcmp(argv[11+eleArgStart],"-damp") == 0 && Tcl_GetInt(interp, argv[12+eleArgStart], &dampingTag) == TCL_OK) {
-	    theDamping = OPS_getDamping(dampingTag);
-      if(theDamping == 0) {
-        opserr << "WARNING damping not found\n";
-        opserr << "Brick element: " << BrickId << endln;
-        return TCL_ERROR;
-      }
-      argB1 = 13;
-	  }
-	  else if (strcmp(argv[14+eleArgStart],"-damp") == 0 && Tcl_GetInt(interp, argv[15+eleArgStart], &dampingTag) == TCL_OK) {
-	    theDamping = OPS_getDamping(dampingTag);
-      if(theDamping == 0) {
-        opserr << "WARNING damping not found\n";
-        opserr << "Brick element: " << BrickId << endln;
-        return TCL_ERROR;
-      }
-	  }
-    if (Tcl_GetDouble(interp, argv[argB1+eleArgStart], &b1) != TCL_OK) {
-       opserr << "WARNING invalid b1\n";
-       opserr << "Brick element: " << BrickId << endln;
-       return TCL_ERROR;
-	  }
-    if (Tcl_GetDouble(interp, argv[1+argB1+eleArgStart], &b2) != TCL_OK) {
-       opserr << "WARNING invalid b2\n";
-       opserr << "Brick element: " << BrickId << endln;
-       return TCL_ERROR;
-	  }
-    if (Tcl_GetDouble(interp, argv[2+argB1+eleArgStart], &b3) != TCL_OK) {
-       opserr << "WARNING invalid b3\n";
-       opserr << "Brick element: " << BrickId << endln;
-       return TCL_ERROR;
-    }
-  }
+  // Ladruno #1789: read each word. Any other number or order of words than the few known here was dropped without a message.
+  OPS_ResetCurrentInputArg(11+eleArgStart);
+  if (OPS_BrickOptions(argv[1], BrickId, false, b, massType, strcmp(argv[1],"stdBrick") == 0 ? &theDamping : 0) < 0)
+    return TCL_ERROR;
 
   // now create the Brick and add it to the Domain
   Element *theBrick = 0;
   if (strcmp(argv[1],"stdBrick") == 0) {
     theBrick = new Brick(BrickId,Node1,Node2,Node3,Node4,
 			 Node5, Node6, Node7, Node8, *theMaterial,
-			 b1, b2, b3, theDamping, massType);
+			 b[0], b[1], b[2], theDamping, massType);
   }
   else if (strcmp(argv[1],"bbarBrickWithSensitivity") == 0) {
     theBrick = new BbarBrickWithSensitivity(BrickId,Node1,Node2,Node3,Node4,
 			 Node5, Node6, Node7, Node8, *theMaterial,
-			 b1, b2, b3, massType);
+			 b[0], b[1], b[2], massType);
   }
   else if (strcmp(argv[1],"bbarBrick") == 0) {
     theBrick = new BbarBrick(BrickId,Node1,Node2,Node3,Node4,
-			     Node5, Node6, Node7, Node8, *theMaterial, b1, b2, b3, massType);
+			     Node5, Node6, Node7, Node8, *theMaterial, b[0], b[1], b[2], massType);
 	#ifdef _FLBrick
 	  } else if (strcmp(argv[1],"flBrick") == 0) {
 		theBrick = new FLBrick(BrickId,Node1,Node2,Node3,Node4,
-				   Node5, Node6, Node7, Node8, *theMaterial, b1, b2, b3);
+				   Node5, Node6, Node7, Node8, *theMaterial, b[0], b[1], b[2]);
 	  }
 	#endif
 

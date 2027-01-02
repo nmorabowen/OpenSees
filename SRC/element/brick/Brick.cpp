@@ -67,9 +67,61 @@ static const int ladrunoKcacheStiff = 576;  // 24 x 24
 static const int ladrunoKcacheXl = 24;      // 3 x 8
 static const int ladrunoKcacheD = 36;       // 6 x 6 per Gauss point
 
+// Ladruno #1789: the words after the material tag of stdBrick, bbarBrick and bbarBrickWithSensitivity, in any order:
+// three body forces, -lumped, -damp <tag>. Python (OPS_*) and classic Tcl (TclBrickCommand.cpp) both read them here.
+// theDamping is 0 for an element that takes no damping. Python has always read one or two body forces right after the
+// material tag, with zero for the rest, and keeps them there (fewBodyForces). After an option such a number is more
+// likely a slip ("-damp 7 8"), and classic Tcl dropped them. Returns -1, after a message, on any other word.
+int
+OPS_BrickOptions(const char *eleType, int eleTag, bool fewBodyForces, double *b, int &massType, Damping **theDamping)
+{
+    int one = 1;
+    int numB = 0;
+    bool option = false;
+    while (OPS_GetNumRemainingInputArgs() > 0) {
+	char word[64] = "(neither a number nor a string)";
+	OPS_GetStringFromAll(word, 63);
+	word[63] = '\0';
+	if (strcmp(word, "-lumped") == 0) {
+	    massType = 1;
+	    option = true;
+	} else if (strcmp(word, "-damp") == 0) {
+	    int dampingTag = 0;
+	    option = true;
+	    if (theDamping == 0) {
+		opserr << "WARNING element " << eleType << " " << eleTag << ": -damp: this element takes no damping object\n";
+		return -1;
+	    }
+	    if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetIntInput(&one, &dampingTag) < 0) {
+		opserr << "WARNING element " << eleType << " " << eleTag << ": -damp needs the tag of a damping object\n";
+		return -1;
+	    }
+	    *theDamping = OPS_getDamping(dampingTag);
+	    if (*theDamping == 0) {
+		opserr << "WARNING element " << eleType << " " << eleTag << ": -damp " << dampingTag << ": damping not found\n";
+		return -1;
+	    }
+	} else {
+	    OPS_ResetCurrentInputArg(-1);
+	    if (numB == 3 || OPS_GetDoubleInput(&one, &b[numB]) < 0) {
+		opserr << "WARNING element " << eleType << " " << eleTag << ": " << word
+		       << " is not understood. After the material tag: three body forces, -lumped, -damp <tag>\n";
+		return -1;
+	    }
+	    numB++;
+	    if (option)
+		fewBodyForces = false;
+	}
+    }
+    if (!fewBodyForces && (numB == 1 || numB == 2)) {
+	opserr << "WARNING element " << eleType << " " << eleTag << ": " << numB << " of the three body forces given\n";
+	return -1;
+    }
+    return 0;
+}
+
 void* OPS_Brick()
 {
-    int dampingTag = 0;
     Damping* theDamping = 0;
 
     if (OPS_GetNumRemainingInputArgs() < 10) {
@@ -93,35 +145,9 @@ void* OPS_Brick()
     }
 
     double data[3] = {0,0,0};
-    num = OPS_GetNumRemainingInputArgs();
-    if (num > 3) {
-	num = 3;
-    }
-    if (num > 0) {
-	if (OPS_GetDoubleInput(&num,data) < 0) {
-	    opserr<<"WARNING: invalid double data\n";
-	    return 0;
-	}	
-    }
-    //option,Tang.S
-    int numData = 1;
     int massType = 0;
-    while (OPS_GetNumRemainingInputArgs() > 0) {
-        std::string theType = OPS_GetString();
-        if (theType == "-damp") {
-
-            if (OPS_GetNumRemainingInputArgs() > 0) {
-                if (OPS_GetIntInput(&numData, &dampingTag) < 0) return 0;
-                theDamping = OPS_getDamping(dampingTag);
-                if (theDamping == 0) {
-                    opserr << "damping not found\n";
-                    return 0;
-                }
-            }
-        } else if (theType == "-lumped") {
-            massType = 1;
-        }
-    }
+    if (OPS_BrickOptions("stdBrick", idata[0], true, data, massType, &theDamping) < 0)   // Ladruno #1789
+	return 0;
 
     return new Brick(idata[0],idata[1],idata[2],idata[3],idata[4],idata[5],idata[6],idata[7],
 		     idata[8],*mat,data[0],data[1],data[2], theDamping, massType);
@@ -851,6 +877,8 @@ void   Brick::formInertiaTerms( int tangFlag )
 
   double temp, rho, massJK ;
 
+  double lumpedMass[numberNodes] = {0.0} ;   // Ladruno #1753: one per node, used with -lumped
+
 
   //zero mass 
   mass.Zero( ) ;
@@ -924,8 +952,11 @@ void   Brick::formInertiaTerms( int tangFlag )
 
       temp = shp[massIndex][j] * dvol[i] ;
 
-      for ( p = 0; p < ndf; p++ )
-        resid( jj+p ) += ( temp * momentum(p) )  ;
+      if (massType == 0) {
+        for ( p = 0; p < ndf; p++ )
+          resid( jj+p ) += ( temp * momentum(p) )  ;
+      } else
+        lumpedMass[j] += temp * rho ;   // Ladruno #1753
 
       
       
@@ -962,6 +993,15 @@ void   Brick::formInertiaTerms( int tangFlag )
 
 
   } //end for i gauss loop 
+
+  // Ladruno #1753: the residual takes the mass that getMass returns. It kept the consistent one with -lumped.
+  if (massType != 0) {
+    for ( j = 0; j < numberNodes; j++ ) {
+      const Vector &accel = nodePointers[j]->getTrialAccel() ;
+      for ( p = 0; p < ndf; p++ )
+        resid( ndf*j+p ) += lumpedMass[j] * accel(p) ;
+    }
+  }
 
 }
 

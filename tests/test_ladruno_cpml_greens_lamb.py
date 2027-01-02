@@ -441,7 +441,7 @@ def _run_3d_spherical(topo: str, mode: str) -> dict[str, np.ndarray]:
                         ops.element(
                             "stdBrick", etag,
                             p000, p100, p110, p010, p001, p101, p111, p011,
-                            1, 0.0, 0.0, 0.0, rho,
+                            1, 0.0, 0.0, 0.0,
                         )
                     etag += 1
                 elif topo == "TET4":

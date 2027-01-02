@@ -39,6 +39,7 @@
 #include <Domain.h>
 #include <ErrorHandler.h>
 #include <BbarBrickWithSensitivity.h>
+#include <Brick.h>   // Ladruno #1789: OPS_BrickOptions
 #include <shp3d.h>
 #include <Renderer.h>
 #include <ElementResponse.h>
@@ -93,28 +94,9 @@ void* OPS_BbarBrickWithSensitivity()
     }
 
     double data[3] = {0,0,0};
-    num = OPS_GetNumRemainingInputArgs();
-    if (num > 3) {
-	num = 3;
-    }
-    if (num > 0) {
-	if (OPS_GetDoubleInput(&num,data) < 0) {
-	    opserr<<"WARNING: invalid double data\n";
-	    return 0;
-	}	
-    }
-
     int massType = 0;
-
-    // Check for optional arguments
-    while (OPS_GetNumRemainingInputArgs() > 0) {
-        const char *argv = OPS_GetString();
-        if (strcmp(argv, "-lumped") == 0) {
-            massType = 1;
-        } else {
-            // Unknown flag or extra argument
-        }
-    }
+    if (OPS_BrickOptions("bbarBrickWithSensitivity", idata[0], true, data, massType, 0) < 0)   // Ladruno #1789
+	return 0;
 
     return new BbarBrickWithSensitivity(idata[0],idata[1],idata[2],idata[3],idata[4],idata[5],idata[6],idata[7],idata[8],*mat,data[0],data[1],data[2],massType);
 }
@@ -122,7 +104,7 @@ void* OPS_BbarBrickWithSensitivity()
 //null constructor
 BbarBrickWithSensitivity::BbarBrickWithSensitivity( ) :
 Element( 0, ELE_TAG_BbarBrickWithSensitivity ),
-connectedExternalNodes(8), applyLoad(0), load(0), Ki(0)
+connectedExternalNodes(8), applyLoad(0), load(0), loadSens(0), Ki(0), massType(0)   // Ladruno #1788: loadSens, massType
 {
   for (int i=0; i<8; i++ ) {
     materialPointers[i] = 0;
@@ -151,7 +133,7 @@ BbarBrickWithSensitivity::BbarBrickWithSensitivity(  int tag,
 			 NDMaterial &theMaterial,
 			 double b1, double b2, double b3, int massType) :
 Element( tag, ELE_TAG_BbarBrickWithSensitivity ),
-connectedExternalNodes(8), applyLoad(0), load(0), Ki(0), massType(massType)
+connectedExternalNodes(8), applyLoad(0), load(0), loadSens(0), Ki(0), massType(massType)   // Ladruno #1788: loadSens
 {
   connectedExternalNodes(0) = node1 ;
   connectedExternalNodes(1) = node2 ;
@@ -202,6 +184,9 @@ BbarBrickWithSensitivity::~BbarBrickWithSensitivity( )
 
   if (load != 0)
     delete load;
+
+  if (loadSens != 0)   // Ladruno #1788
+    delete loadSens;
 
   if (Ki != 0)
     delete Ki;
@@ -652,7 +637,7 @@ const Vector&  BbarBrickWithSensitivity::getResistingForceIncInertia( )
 //*********************************************************************
 //form inertia terms
 
-void   BbarBrickWithSensitivity::formInertiaTerms( int tangFlag )
+void   BbarBrickWithSensitivity::formInertiaTerms( int tangFlag, int gradNumber )
 {
 
   static const int ndm = 3 ;
@@ -683,6 +668,8 @@ void   BbarBrickWithSensitivity::formInertiaTerms( int tangFlag )
   int jj, kk ;
 
   double temp, rho, massJK ;
+
+  double lumpedMass[numberNodes] = {0.0} ;   // Ladruno #1788: one per node, used with -lumped
 
 
   //zero mass
@@ -743,7 +730,8 @@ void   BbarBrickWithSensitivity::formInertiaTerms( int tangFlag )
 
 
     //density
-    rho = materialPointers[i]->getRho() ;
+    rho = gradNumber < 0 ? materialPointers[i]->getRho()
+                         : materialPointers[i]->getRhoSensitivity(gradNumber) ;   // Ladruno #1788
 
     //multiply acceleration by density to form momentum
     momentum *= rho ;
@@ -755,8 +743,11 @@ void   BbarBrickWithSensitivity::formInertiaTerms( int tangFlag )
 
       temp = shp[massIndex][j] * dvol[i] ;
 
-      for ( p = 0; p < ndf; p++ )
-        resid( jj+p ) += ( temp * momentum(p) )  ;
+      if (massType == 0) {
+        for ( p = 0; p < ndf; p++ )
+          resid( jj+p ) += ( temp * momentum(p) )  ;
+      } else
+        lumpedMass[j] += temp * rho ;   // Ladruno #1788
 
 
       if ( tangFlag == 1 ) {
@@ -790,6 +781,15 @@ void   BbarBrickWithSensitivity::formInertiaTerms( int tangFlag )
 
 
   } //end for i gauss loop
+
+  // Ladruno #1788: the residual takes the mass that getMass returns. It kept the consistent one with -lumped.
+  if (massType != 0) {
+    for ( j = 0; j < numberNodes; j++ ) {
+      const Vector &accel = nodePointers[j]->getTrialAccel() ;
+      for ( p = 0; p < ndf; p++ )
+        resid( ndf*j+p ) += lumpedMass[j] * accel(p) ;
+    }
+  }
 
 }
 
@@ -1785,8 +1785,29 @@ BbarBrickWithSensitivity::getKiSensitivity(int gradNumber)
 const Matrix &
 BbarBrickWithSensitivity::getMassSensitivity(int gradNumber)
 {
-	mass.Zero();
+	// Ladruno #1788: the derivative of the mass that getMass returns. It was zero, without a message.
+	formInertiaTerms( 1, gradNumber ) ;
 	return mass;
+}
+
+// Ladruno #1788: the derivative of the ground-motion load of addInertiaLoadToUnbalance. getResistingForceSensitivity
+// takes it off once and clears it, so that the patterns of one parameter add up.
+int
+BbarBrickWithSensitivity::addInertiaLoadSensitivityToUnbalance(const Vector &accel, bool somethingRandomInMotions)
+{
+	formInertiaTerms( 1, somethingRandomInMotions ? -1 : 0 ) ;
+
+	for (int i = 0; i < 8; i++) {
+		const Vector &Raccel = nodePointers[i]->getRV(accel);
+		for (int j = 0; j < 3; j++)
+			resid(3*i+j) = Raccel(j);
+	}
+
+	if (loadSens == 0)
+		loadSens = new Vector(24);
+	loadSens->addMatrixVector(1.0, mass, resid, -1.0);
+
+	return 0;
 }
 
 
@@ -1984,6 +2005,11 @@ BbarBrickWithSensitivity::getResistingForceSensitivity(int gradNumber)
 
 //if (fabs(resid(0)+6.918032043683422e-007)<1.e-22){
 //	opserr<<"mark passed!"<<endln; markGU=1;}
+
+if (loadSens != 0) {   // Ladruno #1788
+	resid -= *loadSens;
+	loadSens->Zero();
+}
 
 return resid;
 

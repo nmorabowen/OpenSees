@@ -18,6 +18,8 @@ response w.r.t. damping*, and **how much vanilla code that costs**.
   return zero and warn "not implemented"** for most elements (`Element.cpp:530/550/569`).
   So "free" covers the `αM` and `βK0` (initial-stiffness) terms cleanly; the
   current/committed-tangent stiffness-proportional parts need per-element work.
+  *(Until #1788 those stubs also wiped the `αM` term, so it was right only without a
+  stiffness term.)*
 - **The gaps are coverage, not framework:** nodal `αM` sensitivity is commented
   out (`Node::getDampSensitivity`, `SRC/domain/node/Node.cpp:1261` returns zero);
   the `SRC/damping/` `Damping` objects and the viscous/dashpot materials

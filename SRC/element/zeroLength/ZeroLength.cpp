@@ -1950,6 +1950,16 @@ ZeroLength::getInitialStiffSensitivity(int gradIndex)
     return (numDOFPassenger > 0) ? scatterPassenger(stiff) : stiff;   // Ladruno (ADR-96)
 }
 
+// Ladruno #1788: no Rayleigh damping without -doRayleigh, as in getDamp
+const Matrix &
+ZeroLength::getDampSensitivity(int gradIndex)
+{
+    if (useRayleighDamping == 1)
+        return this->Element::getDampSensitivity(gradIndex);
+
+    return this->getMass();   // zero
+}
+
 
 // Private methods
 

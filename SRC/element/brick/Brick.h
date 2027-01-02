@@ -43,6 +43,8 @@
 #include <NDMaterial.h>
 #include <Damping.h>
 
+// Ladruno #1789: the words after the material tag of stdBrick, bbarBrick and bbarBrickWithSensitivity
+int OPS_BrickOptions(const char *eleType, int eleTag, bool fewBodyForces, double *b, int &massType, Damping **theDamping);
 
 class Brick : public Element {
 

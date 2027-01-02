@@ -1387,6 +1387,17 @@ const Matrix &
 	return mass;
 }
 
+// Ladruno #1788: no Rayleigh damping without -doRayleigh, as in getDamp
+const Matrix &
+Truss2::getDampSensitivity(int gradNumber)
+{
+  if (doRayleighDamping == 1)
+    return this->Element::getDampSensitivity(gradNumber);
+
+  theMatrix->Zero();
+  return *theMatrix;
+}
+
 const Vector &
 	Truss2::getResistingForceSensitivity(int gradNumber)
 {
