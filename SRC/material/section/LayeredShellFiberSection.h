@@ -132,9 +132,11 @@ class LayeredShellFiberSection : public SectionForceDeformation{
     Vector strainResultant ;
 
     // Ladruno WP-1797: the state is the committed strain, the strain that is shown and the layers; the rest is made from them
-    enum LayerStrain { GIVEN, OWED, REFUSED };   // the strain that is shown: given to the layers, to be given when
-    LayerStrain layerStrain = GIVEN;             // somebody asks (after a revert or a restore), or not finite and never given
-    Vector strainCommit ;
+    enum LayerStrain { GIVEN, OWED, REFUSED, UNKNOWN };   // the strain that is shown: given to the layers, to be given when
+    LayerStrain layerStrain = GIVEN;             // somebody asks (after a revert or a restore), not finite and never given, or
+    Vector strainCommit ;                        // 0 because an old record does not say it: the layers answer as they came back
+    bool strainCommitKnown = true;
+    bool virgin = true;                          // no layer has had a strain or a parameter yet
     int strainLayers(void);
     void giveOwedStrain(void);
 
@@ -169,7 +171,7 @@ class LayeredShellFiberSection : public SectionForceDeformation{
     bool addDirectTangent(NDMaterial *layer, double z, double weight, Matrix &tangent);
     void invalidateCache(void) { stressResultantValid = false; tangentValid = false; }
     void askLayers(void);
-    enum { RECORD_WITH_STATE = 1 };   // Ladruno WP-1797: third number of the record. 0: a build before it
+    enum { RECORD_WITH_STATE = 1, RECORD_WITHOUT_STRAIN = 2 };   // Ladruno WP-1797: third number of the record. 0: a build before it
 
     static thread_local ID array ;     // Ladruno WP-192
 

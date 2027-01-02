@@ -265,13 +265,19 @@ SectionForceDeformation  *LayeredShellFiberSection::getCopy( )
 					 theFibers ) ; //make the copy
     delete [] thickness;
 
-    // Ladruno WP-1797: the layers of a used section are not virgin, and their copies do not all bring their strain along
-    clone->initialTangent = initialTangent ;
-    clone->initialTangentValid = initialTangentValid ;
-    clone->initialTangentLate = initialTangentLate ;
-    clone->strainCommit = strainCommit ;
-    clone->strainResultant = strainResultant ;
-    clone->layerStrain = layerStrain == GIVEN && strainResultant.Norm( ) != 0.0 ? OWED : layerStrain ;
+    // Ladruno WP-1797: the layers of a used section are not virgin, and their copies do not all bring their strain along. The
+    // copy of a virgin one keeps the initial tangent that it has just made: its thicknesses are rounded anew (0.5*wg*h), and
+    // the shells would read a matrix that is not, in the last bit, the sum over its own layers
+    if (!virgin) {
+      clone->virgin = false ;
+      clone->initialTangent = initialTangent ;
+      clone->initialTangentValid = initialTangentValid ;
+      clone->initialTangentLate = initialTangentLate ;
+      clone->strainCommit = strainCommit ;
+      clone->strainCommitKnown = strainCommitKnown ;
+      clone->strainResultant = strainResultant ;
+      clone->layerStrain = layerStrain == GIVEN ? OWED : layerStrain ;
+    }
   }
   
   return clone ;
@@ -318,8 +324,10 @@ int LayeredShellFiberSection::commitState( )
   for (int i = 0; i < nLayers; i++ )
     addLayerCode( success, theFibers[i]->commitState( ) ) ;   // Ladruno WP-1797
 
-  if (success != LADRUNO_MATERIAL_REFUSED)   // Ladruno WP-1797
+  if (success != LADRUNO_MATERIAL_REFUSED) {   // Ladruno WP-1797
     strainCommit = strainResultant ;
+    strainCommitKnown = layerStrain != UNKNOWN ;
+  }
 
   return success ;
 }
@@ -335,7 +343,7 @@ int LayeredShellFiberSection::revertToLastCommit( )
     addLayerCode( success, theFibers[i]->revertToLastCommit( ) ) ;   // Ladruno WP-1797
 
   strainResultant = strainCommit ;   // Ladruno WP-1797
-  layerStrain = OWED ;
+  layerStrain = strainCommitKnown ? OWED : UNKNOWN ;
 
   return success ;
 }
@@ -352,6 +360,7 @@ int LayeredShellFiberSection::revertToStart( )
 
   strainCommit.Zero( ) ;   // Ladruno WP-1797
   strainResultant.Zero( ) ;
+  strainCommitKnown = true ;
   layerStrain = OWED ;
 
   return success ;
@@ -496,6 +505,7 @@ int LayeredShellFiberSection::setLayerParameter(const char** argv, int argc, Par
 int LayeredShellFiberSection::updateParameter(int parameterID, Information& info)
 {
     this->askLayers();   // Ladruno WP-1797: one of them has just been changed
+    virgin = false;
     if (cacheEnabled)
         initialTangentValid = false;
     else if (!initialTangentLate) {
@@ -523,10 +533,22 @@ setTrialSectionDeformation( const Vector &strainResultant_from_element)
 
   this->invalidateCache( ) ;   // Ladruno WP-308
 
-  // Ladruno WP-1797: most laws take a strain that is not finite and say nothing
+  // Ladruno WP-1797: most laws take a strain that is not finite and say nothing. While the initial tangent is missing it can
+  // come from there: ASDShellT3 reads nan for it and makes its first strain from that. Then the section makes the tangent and
+  // stays at the strain that it was at, or the shell would never get out of it
   for (int i = 0; i < strainResultant.Size( ); i++ )
     if (!std::isfinite( strainResultant(i) )) {
-      layerStrain = REFUSED ;
+      if ( !initialTangentLate )
+        layerStrain = REFUSED ;
+      else {
+        strainResultant = strainCommit ;
+        if ( strainCommitKnown )
+          this->strainLayers( ) ;
+        else {
+          this->formLateInitialTangent( ) ;
+          layerStrain = UNKNOWN ;
+        }
+      }
       return LADRUNO_MATERIAL_REFUSED ;
     }
 
@@ -550,6 +572,7 @@ void LayeredShellFiberSection::giveOwedStrain( )
 int LayeredShellFiberSection::strainLayers( )
 {
   layerStrain = GIVEN ;   // Ladruno WP-1797
+  virgin = false ;
   if ( initialTangentLate )
     this->formLateInitialTangent( ) ;
 
@@ -989,7 +1012,7 @@ LayeredShellFiberSection::sendSelf(int commitTag, Channel &theChannel)
   static thread_local ID iData(3);   // Ladruno WP-192
   iData(0) = this->getTag();
   iData(1) = nLayers;
-  iData(2) = RECORD_WITH_STATE;   // Ladruno WP-1797: it was never set, so it is 0 in older records
+  iData(2) = strainCommitKnown ? RECORD_WITH_STATE : RECORD_WITHOUT_STRAIN;   // Ladruno WP-1797: it was never set, so it is 0 in older records
 
   res += theChannel.sendID(dataTag, commitTag, iData);
   if (res < 0) {
@@ -1077,7 +1100,7 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
 
   // Ladruno WP-1797
   const int record = iData(2);
-  if (record != 0 && record != RECORD_WITH_STATE) {
+  if (record != 0 && record != RECORD_WITH_STATE && record != RECORD_WITHOUT_STRAIN) {
     opserr << "ERROR LayeredShellFiberSection::recvSelf() - the record of section " << iData(0) << " is of a kind (" << record
            << ") that this build does not know: it was written by a newer one, or it is damaged" << endln;
     return -1;
@@ -1125,7 +1148,7 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
     // Ladruno WP-1797
     static thread_local Vector state(72);
     state.Zero();
-    if (record == RECORD_WITH_STATE) {
+    if (record != 0) {
       res += theChannel.recvVector(dataTag, commitTag, state);
       if (res < 0) {
         opserr << "WARNING LayeredShellFiberSection::recvSelf() - " << this->getTag() << " failed to receive its state" << endln;
@@ -1165,8 +1188,10 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
 
   // Ladruno WP-1797: an older record does not know the strain, so the layers answer for it as they come back, and the
   // initial tangent is the one that they give now, as it was then
-  layerStrain = record == RECORD_WITH_STATE ? OWED : GIVEN;
-  initialTangentValid = record == RECORD_WITH_STATE;
+  strainCommitKnown = record == RECORD_WITH_STATE;
+  layerStrain = strainCommitKnown ? OWED : UNKNOWN;
+  virgin = false;
+  initialTangentValid = record != 0;
   initialTangentLate = false;
   this->getInitialTangent();
     
