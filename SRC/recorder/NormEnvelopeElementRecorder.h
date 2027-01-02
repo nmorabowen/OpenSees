@@ -30,6 +30,7 @@
 // What: "@(#) NormEnvelopeElementRecorder.h, revA"
 
 #include <Recorder.h>
+#include <LadrunoRecordedElements.h>   // Ladruno (issue 1389)
 #include <Information.h>
 #include <OPS_Globals.h>
 #include <ID.h>
@@ -80,6 +81,7 @@ class NormEnvelopeElementRecorder: public Recorder
     ID *dof;
 
     Response **theResponses;
+    LadrunoRecordedElements recorded;   // Ladruno (issue 1389): the elements they point into
 
     Domain *theDomain;
     OPS_Stream *theHandler;

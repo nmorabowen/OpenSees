@@ -180,6 +180,11 @@ NormEnvelopeElementRecorder::record(int commitTag, double timeStamp)
     }
   }
 
+  // Ladruno (issue 1389): the Response objects of a removed element point into freed memory
+  if (recorded.outOfDate(*theDomain))
+    recorded.drop(*theDomain, theResponses, "NormEnvelopeElement", this->getTag(),
+		  "keep the values reached until now");
+
   int result = 0;
   // where relDeltaTTol is the maximum reliable ratio between analysis time step and deltaT
   // and provides tolerance for floating point precision (see floating-point-tolerance-for-recorder-time-step.md)
@@ -218,7 +223,8 @@ NormEnvelopeElementRecorder::record(int commitTag, double timeStamp)
 	  }
 	  (*currentData)(loc++) = sqrt(normV);		
 	}
-      }
+      } else
+	loc = recorded.fill(i, *currentData, loc);   // Ladruno (issue 1389)
     }
 
 
@@ -270,7 +276,8 @@ NormEnvelopeElementRecorder::record(int commitTag, double timeStamp)
 int
 NormEnvelopeElementRecorder::restart(void)
 {
-  data->Zero();
+  if (data != 0)   // Ladruno (issue 1389): 0 until the first record()
+    data->Zero();
   first = true;
   return 0;
 }
@@ -576,6 +583,7 @@ NormEnvelopeElementRecorder::initialize(void)
   }
 
   int numDbColumns = 0;
+  recorded.start(*theDomain);   // Ladruno (issue 1389)
 
   //
   // Set the response objects:
@@ -629,6 +637,7 @@ NormEnvelopeElementRecorder::initialize(void)
 	  Information &eleInfo = theResponses[ii]->getInformation();
 	  const Vector &eleData = eleInfo.getData();
 	  int dataSize = eleData.Size();
+	  recorded.set(ii, theEle, 1);   // Ladruno (issue 1389)
 	  //	  numDbColumns += dataSize;
 	  numDbColumns += 1;
 	
@@ -699,6 +708,7 @@ NormEnvelopeElementRecorder::initialize(void)
 	// from the response type determine no of cols for each
 	Information &eleInfo = theResponses[numResponse]->getInformation();
 	const Vector &eleData = eleInfo.getData();
+	recorded.set(numResponse, theEle, 1);   // Ladruno (issue 1389)
 	numDbColumns += 1;
 	numResponse++;
 

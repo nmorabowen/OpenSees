@@ -144,6 +144,11 @@ DamageRecorder::DamageRecorder( int elemid, ID &secIDs, int dofid, DamageModel *
   for ( j = 0; j<argc ; j++ )
     delete( argv[j] );
 
+  // Ladruno (issue 1389): the damage index of section j is the column of its first response
+  recorded.start(theDomainPtr);
+  for ( j=0; j<3*numSec; j++)
+    recorded.set(j, theEle, (j < numSec) ? 1 : 0);
+
 
   numDbColumns += numSec;
 
@@ -186,6 +191,11 @@ DamageRecorder::~DamageRecorder()
 int 
 DamageRecorder::record(int commitTag, double timeStamp)
 {
+  // Ladruno (issue 1389): the Response objects of a removed element point into freed memory
+  if (recorded.outOfDate(*theDomain))
+    recorded.drop(*theDomain, theResponses, "ElementDamage", this->getTag(),
+		  "stay in the output and are nan from now on");
+
   int result = 0;
   // where 1.0e-5 is the maximum reliable ratio between analysis time step and deltaT
   // and provides tolerance for floating point precision (see floating-point-tolerance-for-recorder-time-step.md)
@@ -204,6 +214,10 @@ DamageRecorder::record(int commitTag, double timeStamp)
     // get the responses and write to file if file or opserr specified
     // for each element do a getResponse() & print the result
     for (int i=0; i< numSec; i++) {
+      if (recorded.isRemoved(i)) {   // Ladruno (issue 1389)
+	counter = recorded.fill(i, *data, counter);
+	continue;
+      }
       DamageInformation.Zero();
       for ( int j=0 ; j<2 ; j++) {
 	if ( theResponses[i+numSec*j] == 0) {

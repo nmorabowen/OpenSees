@@ -1949,6 +1949,12 @@ int VTKHDF_Recorder::writeMesh() {
     // -------------------------------------------------------------
     // 11 ) Edit specific recorders information
     // -------------------------------------------------------------    
+    // Ladruno (issue 1389): the four lists below have one entry for each tag in theEleTags
+    recorded.start(*theDomain);
+    if (outputData.stress3D6 || outputData.strain3D6 || outputData.stress2D3 || outputData.strain2D3)
+        for (size_t k = 0; k < theEleTags.size(); k++)
+            recorded.set((int)k, theDomain->getElement(theEleTags[k]), 0);
+
     // 3DStress6
 
     if (outputData.stress3D6) {
@@ -2020,12 +2026,30 @@ int VTKHDF_Recorder::writeMesh() {
 }
 
 
+// Ladruno (issue 1389): the Response objects of a removed element point into freed memory
+void VTKHDF_Recorder::dropRemoved(void)
+{
+    const std::vector<int> &gone = recorded.newlyRemoved(*theDomain, "VTKHDF", this->getTag(),
+        "stay in the output and are nan from now on (the cell stays in the mesh)");
+    std::vector<Response *> *lists[4] = {&stress3D6Responses, &strain3D6Responses,
+                                         &stress2D3Responses, &strain2D3Responses};
+    for (int i : gone)
+        for (std::vector<Response *> *list : lists)
+            if (i < (int)list->size()) {
+                delete (*list)[i];
+                (*list)[i] = 0;
+            }
+}
+
 int VTKHDF_Recorder::record(int commitTag, double timeStamp)
 {
     H5Fflush(file_id, H5F_SCOPE_GLOBAL);
     if (!initDone) {
         this->writeMesh();
     }
+
+    if (recorded.outOfDate(*theDomain))   // Ladruno (issue 1389)
+        this->dropRemoved();
 
     if (deltaT == 0.0 || timeStamp - nextTimeStampToRecord >= -deltaT * relDeltaTTol) {
         if (this->writeStep(timeStamp) < 0) {
@@ -2108,6 +2132,9 @@ int VTKHDF_Recorder::writeStress2D3(void) {
         Element *theEle = theDomain->getElement(i);
         int MappedIndex = theEleMapping[i];
         if (stress2D3Responses[MappedIndex] == 0) {
+            if (recorded.isRemoved(MappedIndex))   // Ladruno (issue 1389)
+                for (int j = 0; j < 3; j++)
+                    stressData[3 * MappedIndex + j] = LadrunoRecordedElements::noValue();
             continue;
         }
         stress2D3Responses[MappedIndex]->getResponse();
@@ -2132,6 +2159,9 @@ int VTKHDF_Recorder::writeStrain2D3(void) {
         Element *theEle = theDomain->getElement(i);
         int MappedIndex = theEleMapping[i];
         if (strain2D3Responses[MappedIndex] == 0) {
+            if (recorded.isRemoved(MappedIndex))   // Ladruno (issue 1389)
+                for (int j = 0; j < 3; j++)
+                    strainData[3 * MappedIndex + j] = LadrunoRecordedElements::noValue();
             continue;
         }
         strain2D3Responses[MappedIndex]->getResponse();
@@ -2156,6 +2186,9 @@ int VTKHDF_Recorder::writeStrees3D6(void) {
         Element *theEle = theDomain->getElement(i);
         int MappedIndex = theEleMapping[i];
         if (stress3D6Responses[MappedIndex]==0) {
+            if (recorded.isRemoved(MappedIndex))   // Ladruno (issue 1389)
+                for (int j = 0; j < 6; j++)
+                    stressData[6 * MappedIndex + j] = LadrunoRecordedElements::noValue();
             continue;
         }
         stress3D6Responses[MappedIndex]->getResponse();
@@ -2181,6 +2214,9 @@ int VTKHDF_Recorder::writeStrain3D6(void) {
         Element *theEle = theDomain->getElement(i);
         int MappedIndex = theEleMapping[i];
         if (strain3D6Responses[MappedIndex] == 0) {
+            if (recorded.isRemoved(MappedIndex))   // Ladruno (issue 1389)
+                for (int j = 0; j < 6; j++)
+                    strainData[6 * MappedIndex + j] = LadrunoRecordedElements::noValue();
             continue;
         }
         strain3D6Responses[MappedIndex]->getResponse();

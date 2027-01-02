@@ -428,6 +428,11 @@ EnvelopeElementRecorder::record(int commitTag, double timeStamp)
     }
   }
 
+  // Ladruno (issue 1389): the Response objects of a removed element point into freed memory
+  if (recorded.outOfDate(*theDomain))
+    recorded.drop(*theDomain, theResponses, "EnvelopeElement", this->getTag(),
+		  "keep the values reached until now");
+
   int result = 0;
   bool writeIt = false;
 
@@ -467,7 +472,8 @@ EnvelopeElementRecorder::record(int commitTag, double timeStamp)
 	    }
 	  }
 	}
-      }
+      } else
+	loc = recorded.fill(i, *currentData, loc);   // Ladruno (issue 1389)
     }
 
     int sizeData = currentData->Size();
@@ -566,7 +572,8 @@ EnvelopeElementRecorder::record(int commitTag, double timeStamp)
 int
 EnvelopeElementRecorder::restart(void)
 {
-  data->Zero();
+  if (data != 0)   // Ladruno (issue 1389): 0 until the first record()
+    data->Zero();
   first = true;
   return 0;
 }
@@ -872,6 +879,7 @@ EnvelopeElementRecorder::initialize(void)
   }
 
   int numDbColumns = 0;
+  recorded.start(*theDomain);   // Ladruno (issue 1389)
 
   //
   // Set the response objects:
@@ -925,6 +933,7 @@ EnvelopeElementRecorder::initialize(void)
 	  Information &eleInfo = theResponses[ii]->getInformation();
 	  const Vector &eleData = eleInfo.getData();
 	  int dataSize = eleData.Size();
+	  recorded.set(ii, theEle, (numDOF == 0) ? dataSize : numDOF);   // Ladruno (issue 1389)
 	  //	  numDbColumns += dataSize;
 	  if (numDOF == 0)
 	    numDbColumns += dataSize;
@@ -1006,6 +1015,7 @@ EnvelopeElementRecorder::initialize(void)
 	// from the response type determine no of cols for each
 	Information &eleInfo = theResponses[numResponse]->getInformation();
 	const Vector &eleData = eleInfo.getData();
+	recorded.set(numResponse, theEle, (numDOF == 0) ? eleData.Size() : numDOF);   // Ladruno (issue 1389)
 	if (numDOF == 0) {
 	  numDbColumns += eleData.Size();
 	} else {
