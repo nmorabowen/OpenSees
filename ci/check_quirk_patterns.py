@@ -468,8 +468,8 @@ def strip_prefix(stmt):
 # file iteration
 # --------------------------------------------------------------------------
 def _sources(root, stamped_only, needles=None):
-    """(path, raw_lines, cleaned_lines). `needles`: skip files containing none of them
-    (cheap prefilter before the character-level clean)."""
+    """(path, raw_lines, cleaned_lines). `needles`: skip files containing none of them, or
+    those for whose text it is false (cheap prefilter before the character-level clean)."""
     for p in sorted((root / "SRC").rglob("*")):
         if p.suffix not in SUFFIXES or not p.is_file():
             continue
@@ -479,7 +479,7 @@ def _sources(root, stamped_only, needles=None):
             continue
         if stamped_only and STAMP not in text:
             continue
-        if needles and not any(n in text for n in needles):
+        if needles and not (needles(text) if callable(needles) else any(n in text for n in needles)):
             continue
         yield p, text.splitlines(), clean(text)
 
@@ -788,9 +788,9 @@ def _split_args(s):
     """Top-level comma split of an argument list (no surrounding parens)."""
     out, depth, cur = [], 0, []
     for ch in s:
-        if ch in "([":
+        if ch in "([{":
             depth += 1
-        elif ch in ")]":
+        elif ch in ")]}":
             depth -= 1
         if ch == "," and depth == 0:
             out.append("".join(cur).strip())
@@ -998,6 +998,96 @@ def check_sequence(root, rel, used_waivers=None):
                     "points at (inertialForce was exactly 0.0 on GCC, WP-124 C15). Copy the first into an "
                     "owned Vector/Matrix and apply the rest in separate statements, or waive with "
                     "'// ladruno-lint: sequence-ok <reason>'")
+    return findings
+
+
+# --------------------------------------------------------------------------
+# argument-order
+# --------------------------------------------------------------------------
+_OPERAND = r"(?:\(\s*\*?\s*[A-Za-z_]\w*\s*\)|[A-Za-z_]\w*(?:(?:\.|->)\w+|\[(?:[^][]|\[[^][]*\])*\])*)"
+STEPPED = re.compile(rf"(?:\+\+|--)\s*(\*\s*\w+|{_OPERAND})|({_OPERAND})\s*(?:\+\+|--|[-+]=(?!=))")
+CALL_OPEN = re.compile(r"(?:([A-Za-z_]\w*)\s*(?:<[^;(){}]*>\s*)?|[\])]\s*)\(")
+NO_CALL = CONTROL | {"static_cast", "dynamic_cast", "const_cast", "reinterpret_cast", "decltype", "alignof", "typeid", "noexcept"}
+_BUILT_IN = r"(?:(?:unsigned|signed|long|short|int|char|double|float|bool|void)\b\s*)+"
+CAST = re.compile(rf"\s*(?:const\s+)?(?:{_BUILT_IN}[*&\s]*|(?:\w+::)*\w+_t\s*[*&\s]*|[A-Za-z_][\w:]*\s*[*&][*&\s]*)")   # not (fn)
+COMMENT_OR_TEXT = re.compile(r'''//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.[^'\n]*|[^'\\\n])[']''', re.S)
+LAMBDA = re.compile(r"(?<![\w)\]])\[[^][]*\]\s*(?:\([^()]*\)\s*)?(?:mutable\b\s*)?(?:->\s*[\w:&*\s]+)?\{")
+
+
+def _two_steps(text):
+    return text.count("++") + text.count("--") + text.count("+=") + text.count("-=") > 1
+
+
+def _stepped(text):
+    """The counters that `text` steps. Not those of what a call returns, `a(0).pos++`, `a(i)++`, `++v(0)`:
+    a(1).pos is another one."""
+    names = []
+    for s in STEPPED.finditer(text):
+        before = text[:s.start()].rstrip()
+        if before.endswith((".", "->")) or (s.group(1) and text[s.end():].lstrip().startswith("(")) or (
+                s.group(2) and s.group(2).startswith("(") and re.search(r"[\w)\]]$", before)):
+            continue
+        name = re.sub(r"\s+", "", s.group(1) or s.group(2))
+        names.append(re.sub(r"^\((\w+)\)$", r"\1", re.sub(r"^\(?(\*\w+)\)?$", r"(\1)", name)))
+    return names
+
+
+def _without_lambdas(text):
+    """`text` without the bodies of its lambdas: they step nothing until they are called."""
+    while (m := LAMBDA.search(text)) is not None:
+        depth, k = 1, m.end()
+        while k < len(text) and depth:
+            depth += (text[k] == "{") - (text[k] == "}")
+            k += 1
+        text = text[:m.start()] + text[k:]
+    return text
+
+
+def _is_comma_operator(text, close):
+    """The `(` behind the `)` at `close` opens no call: `(void)(a, b)`, `if (c) (a, b);`"""
+    depth = 0
+    for k in range(close, -1, -1):
+        depth += (text[k] == ")") - (text[k] == "(")
+        if depth == 0:
+            before = re.search(r"(\w+)\s*$", text[:k])
+            return bool(CAST.fullmatch(text[k + 1:close]) or (before and before.group(1) in NO_CALL))
+    return False
+
+
+def _steps_one_twice(text):
+    """Cheap prefilter: some piece between two `;` steps one counter twice."""
+    for piece in COMMENT_OR_TEXT.sub(" ", text).split(";"):
+        if _two_steps(piece):
+            names = _stepped(piece)
+            if len(names) > len(set(names)):
+                return True
+    return False
+
+
+def check_argument_order(root, rel):
+    """One call whose arguments step the same counter more than once: f(v(pos++), v(pos++)), in a function body,
+    an initializer list or at file scope. `for (i++, j++)` and the declarators of `int a = v(p++), b = v(p++);`
+    are in order, and so are the values of a list in braces. Not found: macros, `pos = pos + 1`, `v(pos++) + v(pos++)`,
+    one argument that steps what another one only reads, and lambdas that are called at once."""
+    findings = []
+    for path, _raw, cl in _sources(root, stamped_only=False, needles=_steps_one_twice):
+        text = "\n".join(cl)
+        for m in CALL_OPEN.finditer(text):
+            end = _balanced_end(text, m.end() - 1)
+            if m.group(1) in NO_CALL or end < 0 or (text[m.start()] == ")" and _is_comma_operator(text, m.start())):
+                continue
+            if not _two_steps(text[m.end():end]):
+                continue
+            seen = {}
+            for k, arg in enumerate(_split_args(text[m.end():end])):
+                for name in _stepped(_without_lambdas(arg)):
+                    seen.setdefault(name, set()).add(k)
+            for name in sorted(n for n, ks in seen.items() if len(ks) > 1):
+                findings.append(
+                    f"argument-order {rel(path)}:{text.count(chr(10), 0, m.start()) + 1}: `{name}` is stepped in several "
+                    f"arguments of {m.group(1) or '(...)'}(...) -- C++ does not define the order of the arguments, and GCC "
+                    "and MSVC went from right to left: the corotational shells read x, y, z as z, y, x after a "
+                    "restore (#1572). Step it in statements of their own")
     return findings
 
 
@@ -2166,6 +2256,9 @@ _RULE_LIST = [
     Rule("ground-index", None, check_ground_index, None, "all element files",
          "a ground-motion load that reads the node's R*a_g vector with the node index instead of the "
          "direction, or multiplies the mass by a vector it never fills (#1562)"),
+    Rule("argument-order", None, check_argument_order, None, "all SRC files",
+         "one call that steps the same counter in several arguments, `Vector3(v(pos++), v(pos++), v(pos++))`: "
+         "the order of the arguments is not defined, and a restore read x, y, z as z, y, x (#1572)"),
 ]
 RULES = {r.slug: r for r in _RULE_LIST}
 ALIASES = {r.alias: r.slug for r in _RULE_LIST if r.alias}

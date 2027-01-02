@@ -61,7 +61,7 @@ Matrix J2PlaneStrain :: tangent_matrix(3,3) ;
 
 //null constructor
 J2PlaneStrain ::  J2PlaneStrain( ) : 
-J2Plasticity( ) 
+J2Plasticity(0, ND_TAG_J2PlaneStrain, 0.0, 0.0)   // Ladruno WP-1575 (#1497): with its class tag, or a second save cannot be restored
 {  }
 
 
@@ -336,6 +336,8 @@ J2PlaneStrain::recvSelf (int commitTag, Channel &theChannel,
 
   epsilon_p_nplus1 = epsilon_p_n;
   xi_nplus1        = xi_n;
+
+  this->setElasticTangent();   // Ladruno WP-1575 (#1497)
 
   return 0;
 }

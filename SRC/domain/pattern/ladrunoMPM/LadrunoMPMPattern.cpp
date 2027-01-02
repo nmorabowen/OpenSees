@@ -935,6 +935,7 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
   pencilDt = -1.0;
   pencilAge = 0;
   pencilCell.clear();
+  stepPencil = -1.0;
   lastGridP.clear();
   if (hdr(4) >= 0) {
     TimeSeries *ts = theBroker.getNewTimeSeries(hdr(4));
@@ -1668,11 +1669,22 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
           }
           cells[p] = c;
         }
-        // ... and after a stage walk or the first step after a restore (they reset pencilDt), and at least
-        // every 100 steps (review of record). Not after `updateParameter` of a material parameter: the
-        // materials answer it themselves, and nothing here hears of it (#1615)
-        if (pencilDt < 0.0 || cells != pencilCell || pencilAge >= 100) {
-          pencilAge = 0;
+        // ... and after a stage walk, a restore and a reset (they reset pencilDt), and at least every 100 steps
+        // (review of record).
+        // #1615: and when the soil got stiffer, by a load, an update or a stage, and the step is not safe for it any
+        // more. K = sum_p V B^T D B and D = K m m^T + 2 G I_dev, two parts without a negative eigenvalue, also when plane
+        // strain keeps 3 of the 6 rows and columns. With r the largest K / K_then and G / G_then of all particles no
+        // eigenvalue has grown more than r times, so the limit of now is at least pencilDt / sqrt(r). A longer step gets a
+        // new limit (r up to 1.1, 5 % of the limit, is let go), and so does a step that would be refused
+        bool renew = pencilDt < 0.0 || cells != pencilCell || pencilAge >= 100;
+        if (!renew && !routeSLimitOff) {
+          std::vector<double> KG;
+          elasticNow(KG);
+          const double r = stiffnessRise(KG, pencilKG);
+          renew = dt > eng.par.safety * pencilDt / (r > 1.1 ? std::sqrt(r) : 1.0);
+        }
+        if (renew) {
+          pencilAge = limitSteps = 0;
           std::string perr;
           pencilDt = pencilTimeStep(false, perr);
           if (!perr.empty()) {
@@ -1683,6 +1695,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
             break;
           }
           pencilCell.swap(cells);
+          elasticNow(pencilKG);
         }
         pencilAge++;
       }
@@ -1696,9 +1709,17 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         routeSWarned = true;
       }
       if (!routeSLimitOff && dt > eng.par.safety * dtd) {
+        std::string why;                                  // #1615: the limit fell since the one of the last step was made
+        const double r = stepPencil > 1.01 * dtd ? stiffnessRise(pencilKG, stepKG) : 1.0;
+        if (r > 1.01) {
+          char b[256];
+          snprintf(b, sizeof(b), "; the last step had the limit %.4g, made %d step%s ago, and since then the soil got up to"
+                   " %.3g times stiffer, by a load, an update or a stage", stepLimit, stepAge, stepAge == 1 ? "" : "s", r);
+          why = b;
+        }
         opserr << "ERROR mpm analyze -- dt = " << dt << " exceeds s * dt_pencil = " << eng.par.safety
                << " * " << dtd << " = " << eng.par.safety * dtd
-               << " (route S: the drained pencil, interface §7c); step refused, nothing changed\n";
+               << " (route S: the drained pencil, interface §7c)" << why.c_str() << "; step refused, nothing changed\n";
         rc = -1;
         break;
       }
@@ -1807,7 +1828,10 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
       break;
     }
     stepped = true;
-    if (noStepSinceRestore) pencilDt = -1.0;                  // route S: that limit came from the elastic tangent
+    if (routeS) {                                             // #1615
+      stepPencil = pencilDt; stepLimit = eng.par.safety * pencilDt;
+      stepKG = pencilKG; stepAge = ++limitSteps;
+    }
     noStepSinceRestore = false;                               // #1578
     // ---- 8. Domain::commit: committed time, commit tag, recorders ----------
     { OPS_PROFILE_SCOPE("commit");
@@ -2321,6 +2345,7 @@ LadrunoMPMPattern::reset(void)
   routeSLimitOffWarned = false;
   pencilAge = 0;
   pencilDt = -1.0;                  // 7c amendment: the pencil is recomputed in the next epoch
+  stepPencil = -1.0;
   pencilCell.clear();
   pendValid = pendFirst = false;    // Fable audit finding 2: nothing pending
   pendPiPerp.clear();

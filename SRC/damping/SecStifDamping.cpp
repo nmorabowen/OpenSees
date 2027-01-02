@@ -105,6 +105,8 @@ SecStifDamping::setDomain(Domain *domain, int nComp)
 {       
   theDomain = domain;
   
+  // Ladruno WP-1571: a second call, after a restore in place
+  delete qd; delete q0; delete q0C;
   qd = new Vector(nComp);
   q0 = new Vector(nComp);
   q0C = new Vector(nComp);
@@ -252,6 +254,8 @@ SecStifDamping::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBro
       return res;
     }
   }
+  else
+    fac = 0;   // Ladruno WP-1571: a restore in place, and this one had a factor. Not deleted: copies share it (#1744)
     
   this->setTag((int)data(0));
   beta = data(1);

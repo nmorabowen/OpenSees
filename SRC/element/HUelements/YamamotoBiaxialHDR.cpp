@@ -256,7 +256,6 @@ void* OPS_YamamotoBiaxialHDR()
 // initialize the class wide variables
 Matrix YamamotoBiaxialHDR::theMatrix(12,12);
 Vector YamamotoBiaxialHDR::theVector(12);
-Vector YamamotoBiaxialHDR::theLoad(12);
 
 
 YamamotoBiaxialHDR::YamamotoBiaxialHDR(int Tag, int Nd1, int Nd2, int Tp, double DDo, double DDi, double Hr, double Cr, double Cs,
@@ -266,7 +265,8 @@ YamamotoBiaxialHDR::YamamotoBiaxialHDR(int Tag, int Nd1, int Nd2, int Tp, double
     connectedExternalNodes(2),
     oriX(OriX), oriYp(OriYp), mass(Mass),
     Tgl(12,12), Tlb(6,12),
-    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6)
+    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6),
+    theLoad(12)   // Ladruno #1760
 {
   
   // ensure the connectedExternalNode ID is of correct size & set values
@@ -333,7 +333,8 @@ YamamotoBiaxialHDR::YamamotoBiaxialHDR()
     connectedExternalNodes(2),
     oriX(0), oriYp(0), mass(0.0),
     Tgl(12,12), Tlb(6,12),
-    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6)
+    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6),
+    theLoad(12)   // Ladruno #1760
 {	
 
   // ensure the connectedExternalNode ID is of correct size & set values
@@ -755,10 +756,11 @@ const Matrix& YamamotoBiaxialHDR::getMass()
     return theMatrix;
   }    
   
+  // Ladruno #1760: the second node starts at 6, was 3 (the rotations of the first node)
   double m = 0.5*mass;
   for (int i = 0; i < 3; i++)  {
     theMatrix(i,i)     = m;
-    theMatrix(i+3,i+3) = m;
+    theMatrix(i+6,i+6) = m;
   }
   
   return theMatrix; 
@@ -803,7 +805,7 @@ int YamamotoBiaxialHDR::addInertiaLoadToUnbalance(const Vector &accel)
   double m = 0.5*mass;
   for (int i = 0; i < 3; i++)  {
     theLoad(i)   -= m * Raccel1(i);
-    theLoad(i+3) -= m * Raccel2(i);
+    theLoad(i+6) -= m * Raccel2(i);   // Ladruno #1760: was i+3
   }
   
   return 0;
@@ -845,7 +847,7 @@ const Vector& YamamotoBiaxialHDR::getResistingForceIncInertia()
     double m = 0.5*mass;
     for (int i = 0; i < 3; i++)  {
       theVector(i)   += m * accel1(i);
-      theVector(i+3) += m * accel2(i);
+      theVector(i+6) += m * accel2(i);   // Ladruno #1760: was i+3
     }
   }
   

@@ -95,7 +95,7 @@ const double STRESS_TOL = 1.0e-9;  // tensile-measure gate (ht.stressTolerance),
 // ---------------------------------------------------------------------------
 struct Backbone {
     int    n;
-    double x[MAXPTS], y[MAXPTS], q[MAXPTS];
+    double x[MAXPTS] = {}, y[MAXPTS] = {}, q[MAXPTS] = {};   // Ladruno WP-1575 (#1495): sendSelf sends all MAXPTS points, also those past n
 };
 
 // WP-263: templated on the strain scalar (T = double is the original arithmetic, term for term).

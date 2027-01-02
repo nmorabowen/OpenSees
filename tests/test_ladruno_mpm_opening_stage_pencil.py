@@ -6,7 +6,7 @@ the independent review of `mpm opening closed`.
    analyze`, which names the material, the number of open particles and the way out. With `off`, or with
    no open particle, nothing changes.
 2. (O16) The drained and undrained pencil use the initial tangent of a particle whose last update was an
-   entry, open or closing step.
+   entry, open or closing step. (Since #1615 every particle has its elastic stiffness there.)
 
 Written from these sentences and not from the C++. The file is apart from the gates because the
 mutation gate scores test_ladruno_mpm_opening_gates.py against measured floors.
@@ -163,7 +163,8 @@ def test_stage_set_by_a_parameter_is_refused_at_analyze(ops, capfd, deck, mode, 
         set_by(ops, route, stage)
         err = refusal(ops, capfd, "analyze", 1, dt)
         assert names(err, 1, n) and "mpm stage 1 2" in err, err
-        assert changed(before, everything(ops)) == []
+        # the parameter is set, so the pencil answers for that stage: in stage 1 the stiffness follows the stress (#1615)
+        assert [k for k in changed(before, everything(ops)) if (k, stage) != ("pencil", 1)] == []
     ops.mpm("stage", 1, 2)                                      # the way out: the run goes on as if nothing was asked
     finish()
     assert changed(ref, everything(ops)) == []

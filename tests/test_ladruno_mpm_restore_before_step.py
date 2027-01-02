@@ -477,6 +477,13 @@ def deck_not_saved(ops, tmp, material, solver, failed=0):
     return out
 
 
+def _pencil_at_once(text, route, got, want):
+    """#1615: the elastic stiffness of every law is right straight after a restore, and nothing is said."""
+    assert got["pencil"] != "refused" and H.off(got["pencil"], want["pencil"]) <= 1.0e-10, \
+        "%s: the drained pencil answers %s for %s" % (route, got["pencil"], want["pencil"])
+    assert not H.lines(H.between(text, route + ", at once, pencil"), "WARNING"), H.between(text, route + ", at once, pencil")
+
+
 def _as_the_run(r, text, route, run, when):
     """After a good step the four answers are those of the run, and nothing is said."""
     for name in ASK:
@@ -489,7 +496,8 @@ def _as_the_run(r, text, route, run, when):
 @pytest.mark.parametrize("solver", SOLVERS)
 @pytest.mark.parametrize("material", ["DruckerPrager", "LadrunoJ2"])
 def test_every_solver_says_that_the_stress_is_not_there_yet(material, solver, tmp_path):
-    """The explicit and the matrix-free solver answered with a stress of 0 and an elastic pencil, and said nothing."""
+    """The explicit and the matrix-free solver answered with a stress of 0 and said nothing. The drained pencil comes from the
+    elastic stiffness since #1615, and these two bring it back: it is right at once."""
     r, text = _child("not_saved", tmp_path, material=material, solver=solver)
     run = r.pop("straight")
     assert max(map(abs, run[0]["stress"])) > 1.0e4 and run[0]["pencil"] != "refused"
@@ -500,9 +508,7 @@ def test_every_solver_says_that_the_stress_is_not_there_yet(material, solver, tm
             "%s: `particleResponse stress` answers %s without a word" % (route, got["stress"][:3])
         assert got["sigZZ"] and all(v != v for v in got["sigZZ"]), \
             "%s: `particleData sigZZ` answers %s and not NaN" % (route, got["sigZZ"][:3])
-        assert got["pencil"] == "refused", \
-            "%s: the drained pencil answers %s for %s" % (route, got["pencil"], run[0]["pencil"])
-        assert NO_STEP in H.between(text, route + ", at once, pencil"), H.between(text, route + ", at once, pencil")
+        _pencil_at_once(text, route, got, run[0])
         if got["tangent"]:                                 # DruckerPrager does not answer it
             assert H.lines(H.between(text, route + ", at once, tangent"), "WARNING", "particleResponse", NO_STEP), route
         _as_the_run(r, text, route, run, 1)
@@ -612,15 +618,13 @@ def deck_soil_tangent(ops, tmp, material, stage, solver):
 
 @pytest.mark.parametrize("material, stage, solver", SOILS)
 def test_the_tangent_that_a_soil_does_not_save(material, stage, solver, tmp_path):
-    """These two bring their stress back and not their tangent: the pencil answered for the elastic one, 10 % too large for
-    LadrunoHS in stage 0 and half of the right one in stage 1."""
+    """These two bring their stress back and not their tangent. The drained pencil needs the elastic stiffness of the stress only
+    (#1615): it is right at once."""
     r, text = _child("soil_tangent", tmp_path, material=material, stage=stage, solver=solver)
     run = r.pop("straight")
     for route in r:
         now = r[route][0]
-        assert now["pencil"] == "refused", \
-            "%s: the drained pencil answers %s for %s" % (route, now["pencil"], run[0]["pencil"])
-        assert NO_STEP in H.between(text, route + ", at once, pencil"), H.between(text, route + ", at once, pencil")
+        _pencil_at_once(text, route, now, run[0])
         assert H.lines(H.between(text, route + ", at once, tangent"), "WARNING", "particleResponse", NO_STEP), \
             "%s: `particleResponse tangent` answers %s for %s, without a word" % (
                 route, max(now["tangent"]), max(run[0]["tangent"]))
@@ -865,7 +869,7 @@ def deck_route_s(ops, tmp, load):
 
 @pytest.mark.parametrize("load", ["traction", "two-phase"])
 def test_the_step_limit_of_route_s_after_a_restore(load, tmp_path):
-    """The first step after a restore cannot wait for a pencil that waits for the first step."""
+    """Its first step after a restore is the one of the run."""
     r, _ = _child("route_s", tmp_path, load=load)
     for route in ("in place", "wipe"):
         assert r[route] != "refused", "%s: the run cannot go on" % route
@@ -873,7 +877,8 @@ def test_the_step_limit_of_route_s_after_a_restore(load, tmp_path):
 
 
 def deck_route_s_limit(ops, tmp, material, stage):
-    """One small step after the restore, then one step of 0.49 and, on another way, of 0.53 times the drained pencil."""
+    """One small step after the restore, then one step of 0.49 and, on another way, of 0.53 times the drained pencil (0.57 for
+    the pushed block: the limit of the run is 22 steps old there, and its particles moved, 6.5 % of the pencil)."""
     def build():
         if material == "LadrunoHS":
             _soil_column(ops, material, "explicit, two-phase")
@@ -889,7 +894,7 @@ def deck_route_s_limit(ops, tmp, material, stage):
     out, dt = {}, 2.0e-4 if material == "LadrunoHS" else 1.0e-3
     for route in ("straight", "in place", "wipe"):
         out[route] = {}
-        for part in (0.49, 0.53):
+        for part in (0.49, 0.53 if material == "LadrunoHS" else 0.57):
             build()
             go(120, dt)
             if stage:
@@ -911,11 +916,12 @@ def deck_route_s_limit(ops, tmp, material, stage):
 
 @pytest.mark.parametrize("material, stage", [("LadrunoHS", 1), ("LadrunoHS", 0), ("DruckerPrager", 0)])
 def test_route_s_asks_for_its_limit_again_after_the_first_step(material, stage, tmp_path):
-    """The first step after a restore has the limit of the elastic tangent. It was kept for up to 100 steps: too small for a soil that
-    yields, and too large for LadrunoHS in stage 0. The limit is half of the drained pencil."""
+    """The limit after a restore is the one of the run, half of the drained pencil. It came from another tangent and was kept for up
+    to 100 steps: too small for a soil that yields, and too large for LadrunoHS in stage 0."""
     r, _ = _child("route_s_limit", tmp_path, material=material, stage=stage)
     run = r.pop("straight")
-    assert run["0.49"][1] and not run["0.53"][1], "the run itself: %s" % [run[p][1] for p in run]
+    low, high = run
+    assert run[low][1] and not run[high][1], "the run itself: %s" % [run[p][1] for p in run]
     for route in r:
         for part in run:
             pencil, taken, state = r[route][part]

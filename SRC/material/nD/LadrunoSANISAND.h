@@ -367,6 +367,13 @@ class LadrunoSANISAND : public ManzariDafalias
     // ManzariDafalias instance of every tag in the process) for the D10 stage guard.
     int ladrunoIntegrationScheme(void) const { return (int)mScheme; }
     static int ladrunoStageFlag(void) { return (int)mElastFlag; }
+
+    // Ladruno #1615: K and G at the committed stress and void ratio, with the stage and the numbers of the law as they are
+    // now. getInitialTangent() has those of the last update: the ones of stage 0 right after the walk to stage 1.
+    void ladrunoElasticModuliNow(double &K, double &G)
+    {
+        this->GetElasticModuli(mSigma_n, m_e_init - (1 + m_e_init) * this->GetTrace(mEpsilon_n), K, G);
+    }
     // WP-232k (S6): a restored MPM host re-asserts the flag its particles were staged with; the
     // instances already carry their flipped state (mFlipSeen is restored), so no per-instance
     // flip runs (contrast updateParameter's Elastic2Plastic).
