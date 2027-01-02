@@ -165,6 +165,8 @@ class LayeredShellFiberSection : public SectionForceDeformation{
     bool initialTangentLate = false;   // those laws have none (0 or nan) before a strain: it is made when the first one comes
     void formLateInitialTangent(void);
     void formTangent(Matrix &tangent, bool initial);
+    bool addDirectStress(NDMaterial *layer, double z, double weight);   // Ladruno WP-1797: what the loops do, for two kinds of layer
+    bool addDirectTangent(NDMaterial *layer, double z, double weight, Matrix &tangent);
     void invalidateCache(void) { stressResultantValid = false; tangentValid = false; }
     void askLayers(void);
     enum { RECORD_WITH_STATE = 1 };   // Ladruno WP-1797: third number of the record. 0: a build before it

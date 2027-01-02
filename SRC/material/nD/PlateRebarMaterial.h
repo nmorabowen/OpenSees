@@ -104,6 +104,8 @@ class PlateRebarMaterial: public NDMaterial{
     // base does not answer is forwarded unchanged. Base keys are untouched.
     Response *setResponse(const char **argv, int argc, OPS_Stream &output);
 
+  friend class LayeredShellFiberSection ;   // Ladruno WP-1797: its sums ask theMat directly
+
 private :
     UniaxialMaterial *theMat ;
     double angle, c, s;

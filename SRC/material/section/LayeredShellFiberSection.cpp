@@ -40,6 +40,10 @@ Earthquake Engineering & Structural Dynamics, 2013, 42(5): 705-723*/
 #include <Parameter.h>
 #include <OPS_Globals.h>
 #include <LadrunoMaterialStatus.h>
+#include <PlateFromPlaneStressMaterial.h>
+#include <PlateRebarMaterial.h>
+#include <UniaxialMaterial.h>
+#include <classTags.h>
 #include <cmath>
 #include <limits>
 #include <mutex>
@@ -617,6 +621,9 @@ const Vector&  LayeredShellFiberSection::getStressResultant( )
 
       weight = ( 0.5*h ) * wg[i] ;
 
+      if ( this->addDirectStress( theFibers[i], z, weight ) )   // Ladruno WP-1797
+        continue ;
+
       stress = theFibers[i]->getStress( ) ;
   
       //membrane
@@ -645,6 +652,67 @@ const Vector&  LayeredShellFiberSection::getStressResultant( )
    return this->stressResultant ;
 }
 
+
+// Ladruno WP-1797: a concrete layer or a bar is asked without its adapter, which copies the answer twice, and the zeros that
+// the adapter adds are left out. The products and their order are those of the adapter and of the loops here: the same bits.
+bool LayeredShellFiberSection::addDirectStress( NDMaterial *layer, double z, double weight )
+{
+  if (layer->getClassTag( ) == ND_TAG_PlateFromPlaneStressMaterial) {
+    PlateFromPlaneStressMaterial *plate = static_cast<PlateFromPlaneStressMaterial *>(layer) ;
+    const Vector &s = plate->theMat->getStress( ) ;
+    for (int j = 0; j < 3; j++ ) {
+      stressResultant(j) += s(j)*weight ;
+      stressResultant(j+3) += ( z*s(j) )*weight ;
+    }
+    stressResultant(6) += ( plate->gmod*plate->strain(4) )*weight ;
+    stressResultant(7) += ( plate->gmod*plate->strain(3) )*weight ;
+    return true ;
+  }
+  if (layer->getClassTag( ) == ND_TAG_PlateRebarMaterial) {
+    PlateRebarMaterial *bar = static_cast<PlateRebarMaterial *>(layer) ;
+    if (bar->angle != 0 && bar->angle != 90)
+      return false ;
+    const double s = bar->theMat->getStress( ) ;
+    const int j = bar->angle == 0 ? 0 : 1 ;
+    stressResultant(j) += s*weight ;
+    stressResultant(j+3) += ( z*s )*weight ;
+    return true ;
+  }
+  return false ;
+}
+
+bool LayeredShellFiberSection::addDirectTangent( NDMaterial *layer, double z, double weight, Matrix &tangent )
+{
+  if (layer->getClassTag( ) == ND_TAG_PlateFromPlaneStressMaterial) {
+    PlateFromPlaneStressMaterial *plate = static_cast<PlateFromPlaneStressMaterial *>(layer) ;
+    const Matrix &t = plate->theMat->getTangent( ) ;
+    for (int k = 0; k < 3; k++ )
+      for (int j = 0; j < 3; j++ ) {
+        const double d = t(j,k)*weight ;
+        tangent(j,k) += d ;
+        tangent(j,k+3) += -z*d ;
+        tangent(j+3,k) += z*d ;
+        tangent(j+3,k+3) += -z*z*d ;
+      }
+    const double g = plate->gmod*weight ;
+    tangent(6,6) += g ;
+    tangent(7,7) += g ;
+    return true ;
+  }
+  if (layer->getClassTag( ) == ND_TAG_PlateRebarMaterial) {
+    PlateRebarMaterial *bar = static_cast<PlateRebarMaterial *>(layer) ;
+    if (bar->angle != 0 && bar->angle != 90)
+      return false ;
+    const double d = bar->theMat->getTangent( )*weight ;
+    const int j = bar->angle == 0 ? 0 : 1 ;
+    tangent(j,j) += d ;
+    tangent(j,j+3) += -z*d ;
+    tangent(j+3,j) += z*d ;
+    tangent(j+3,j+3) += -z*z*d ;
+    return true ;
+  }
+  return false ;
+}
 
 //send back the tangent 
 const Matrix&  LayeredShellFiberSection::getSectionTangent( )
@@ -764,6 +832,9 @@ void  LayeredShellFiberSection::formTangent( Matrix &tangent, bool initial )
 */
 
       //compute the tangent
+
+      if ( !initial && this->addDirectTangent( theFibers[i], z, weight, tangent ) )   // Ladruno WP-1797
+        continue ;
 
       dd = initial ? theFibers[i]->getInitialTangent( ) : theFibers[i]->getTangent( ) ;
 

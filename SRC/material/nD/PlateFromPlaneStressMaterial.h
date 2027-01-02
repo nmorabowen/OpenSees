@@ -102,6 +102,8 @@ class PlateFromPlaneStressMaterial: public NDMaterial{
 
     int setParameter(const char** argv, int argc, Parameter& param);
 
+  friend class LayeredShellFiberSection ;   // Ladruno WP-1797: its sums ask theMat directly
+
 private :
     NDMaterial *theMat ;  //pointer to three dimensional material
     double gmod;
