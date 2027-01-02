@@ -40,6 +40,7 @@
 #include <Matrix.h>
 #include <Vector.h>
 #include <ID.h>
+#include <vector>
 
 class Node;
 class SectionForceDeformation;
@@ -131,9 +132,9 @@ class DispBeamColumn3dThermal : public Element
     double rho;			// Mass density per unit length
 
 	//double *dataMix; //J.Jiang
-	int counterTemperature;//J.Jiang
-	double residThermal[5];//J.Jiang
-	double residThermalP[5]; //Liming
+	int counterTemperature;   // 1: the sections have not seen the last temperatures
+	void ladrunoHeatSection(int i, const Vector &field);   // Ladruno #1790
+	std::vector<double> ladrunoHeat;   // Ladruno #1790: the last temperatures, section after section
 	int parameterID;
 
     enum {maxNumSections = 20};
