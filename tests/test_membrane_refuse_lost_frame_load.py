@@ -328,12 +328,10 @@ def _membrane_2d(tag, i, j):
 
 DROPPERS_2D = {
     "ComponentElement2d": _component_2d,
-    "DispBeamColumn2dThermal": _thermal_2d("dispBeamColumnThermal"),
     "DispBeamColumn2dWithSensitivity": _rule_2d("dispBeamColumnWithSensitivity"),
     "DispBeamColumnNL2d": _rule_2d("dispBeamColumnNL"),
     "ElasticForceBeamColumn2d": _rule_2d("elasticForceBeamColumn"),
     "ElasticForceBeamColumnWarping2d": _rule_2d("elasticForceBeamColumnWarping"),
-    "ForceBeamColumn2dThermal": _thermal_2d("forceBeamColumnThermal"),
     "LadrunoMembrane": _membrane_2d,
     "MixedBeamColumn2d": _rule_2d("mixedBeamColumn"),
     "ModElasticBeam2d": _mod_elastic_2d,
@@ -343,8 +341,11 @@ DROPPERS_2D = {
 # command, DispBeamColumn2dInt needs a FiberInt section, ForceBeamColumnWarping2d
 # needs ndf 4, for which geomTransf has no 2-D transform
 NOT_BUILT_2D = {"AxEqDispBeamColumn2d", "DispBeamColumn2dInt", "ForceBeamColumnWarping2d"}
-SUPPORTERS_2D = ["dispBeamColumn", "forceBeamColumn", "forceBeamColumnCBDI",
-                 "LadrunoDispBeamColumn", "LadrunoForceBeamColumn"]
+SUPPORTERS_2D = {
+    **{command: _rule_2d(command) for command in ("dispBeamColumn", "forceBeamColumn", "forceBeamColumnCBDI",
+                                                  "LadrunoDispBeamColumn", "LadrunoForceBeamColumn")},
+    **{command: _thermal_2d(command) for command in ("dispBeamColumnThermal", "forceBeamColumnThermal")},   # #1791
+}
 
 
 def _two_frames_2d(make):
@@ -374,7 +375,7 @@ def test_2d_dropping_class_fails_the_step(name, capfd):
 
 @pytest.mark.parametrize("command", SUPPORTERS_2D)
 def test_2d_supported_frames(command, capfd):
-    _two_frames_2d(_rule_2d(command))
+    _two_frames_2d(SUPPORTERS_2D[command])
     _pattern("-selfWeight", 0.0, -5.0, 0.0)
     _static()
     assert ops.analyze(1) == 0

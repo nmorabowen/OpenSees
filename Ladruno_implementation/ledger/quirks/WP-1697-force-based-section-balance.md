@@ -29,9 +29,13 @@ date: 2027-01-01
 - **Cutting does not help after `remove loadPattern` on a yielded member:** the load is gone at once, so each
   later step meets the whole jump. Bring the load down in steps before you remove the pattern, or use
   `ModifiedNewton -initial`.
-- **Not fixed:** `forceBeamColumnThermal` in 2-D and 3-D gives the same wrong numbers as `forceBeamColumn` did.
-  `LadrunoForceBeamColumn` compares the deformation of the whole element, so an axial uniform load after the axial
+- **Not fixed:** `LadrunoForceBeamColumn` compares the deformation of the whole element, so an axial uniform load after the axial
   force has yielded can leave wrong section forces. It also has the fault of
   "`getSectionFlexibility()` of a section on its plateau" (WP-1697).
 - **Rule:** an element that iterates on its own state tests the residual of each section, not a sum in which they
   can cancel.
+
+#### Follow-up (WP-1754)
+
+`forceBeamColumnThermal` gave the same wrong numbers in 2-D and 3-D, and now has the same tests. See
+"`forceBeamColumnThermal`: the section forces do not follow the temperature, or the unloading" (WP-1754).
