@@ -162,6 +162,8 @@ class LayeredShellFiberSection : public SectionForceDeformation{
     double initialTangentData[64];
     Matrix initialTangent ;
     bool initialTangentValid = false;
+    bool initialTangentLate = false;   // those laws have none (0 or nan) before a strain: it is made when the first one comes
+    void formLateInitialTangent(void);
     void formTangent(Matrix &tangent, bool initial);
     void invalidateCache(void) { stressResultantValid = false; tangentValid = false; }
     void askLayers(void);

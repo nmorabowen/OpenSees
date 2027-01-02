@@ -264,6 +264,7 @@ SectionForceDeformation  *LayeredShellFiberSection::getCopy( )
     // Ladruno WP-1797: the layers of a used section are not virgin, and their copies do not all bring their strain along
     clone->initialTangent = initialTangent ;
     clone->initialTangentValid = initialTangentValid ;
+    clone->initialTangentLate = initialTangentLate ;
     clone->strainCommit = strainCommit ;
     clone->strainResultant = strainResultant ;
     clone->layerStrain = layerStrain == GIVEN && strainResultant.Norm( ) != 0.0 ? OWED : layerStrain ;
@@ -493,7 +494,7 @@ int LayeredShellFiberSection::updateParameter(int parameterID, Information& info
     this->askLayers();   // Ladruno WP-1797: one of them has just been changed
     if (cacheEnabled)
         initialTangentValid = false;
-    else {
+    else if (!initialTangentLate) {
         // some of these layers can only give the current tangent, and a soil can have a new stage in all sections although only
         // one of them hears of it: all keep the initial tangent that they were built with
         static bool told = false;
@@ -545,6 +546,8 @@ void LayeredShellFiberSection::giveOwedStrain( )
 int LayeredShellFiberSection::strainLayers( )
 {
   layerStrain = GIVEN ;   // Ladruno WP-1797
+  if ( initialTangentLate )
+    this->formLateInitialTangent( ) ;
 
   static thread_local Vector strain(5) ;   // Ladruno WP-192
 
@@ -673,9 +676,42 @@ const Matrix&  LayeredShellFiberSection::getInitialTangent( )
 }
 
 
+// Ladruno WP-1797: PlaneStressSimplifiedJ2, CapPlasticity, TruncatedDP and the RC plane stress laws have no tangent before
+// their first strain. Copies of the virgin layers get a strain of 0 and are asked; the layers themselves feel nothing. Not
+// when the section is built: a shell reads its drilling stiffness then, and would change.
+void LayeredShellFiberSection::formLateInitialTangent( )
+{
+  NDMaterial **own = theFibers ;
+  NDMaterial **asked = new NDMaterial*[nLayers] ;
+  const Vector zero(5) ;
+  for (int i = 0; i < nLayers; i++ ) {
+    asked[i] = own[i]->getCopy( ) ;
+    if (asked[i] != 0)
+      asked[i]->setTrialStrain( zero ) ;
+  }
+
+  bool all = true ;
+  for (int i = 0; i < nLayers; i++ )
+    all = all && asked[i] != 0 ;
+  if (all) {
+    theFibers = asked ;
+    this->formTangent( initialTangent, true ) ;
+    theFibers = own ;
+  }
+  initialTangentLate = false ;
+
+  for (int i = 0; i < nLayers; i++ )
+    delete asked[i] ;
+  delete [] asked ;
+}
+
+
 // Ladruno WP-1499: the sum over the layers of their tangents, current or initial
 void  LayeredShellFiberSection::formTangent( Matrix &tangent, bool initial )
 {
+  if ( initial )   // Ladruno WP-1797
+    initialTangentLate = false ;
+
   static thread_local Matrix dd(5,5) ;   // Ladruno WP-192
 
 //  static Matrix Aeps(5,8) ;
@@ -730,6 +766,9 @@ void  LayeredShellFiberSection::formTangent( Matrix &tangent, bool initial )
       //compute the tangent
 
       dd = initial ? theFibers[i]->getInitialTangent( ) : theFibers[i]->getTangent( ) ;
+
+      if ( initial && !(fabs( dd(0,0) ) + fabs( dd(1,1) ) + fabs( dd(2,2) ) > 0.0) )   // Ladruno WP-1797: also nan
+        initialTangentLate = true ;
 
       dd *= weight ;
 
@@ -921,6 +960,8 @@ LayeredShellFiberSection::sendSelf(int commitTag, Channel &theChannel)
     // Ladruno WP-1797: the initial tangent and the committed strain. 72 numbers: the vector above has an odd length, and a
     // database finds a vector by its length
     static thread_local Vector state(72);
+    if (initialTangentLate)
+      this->formLateInitialTangent();
     const Matrix &K0 = this->getInitialTangent();
     for (i = 0; i < 64; i++)
       state(i) = K0(i/8, i%8);
@@ -1055,6 +1096,7 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
   // initial tangent is the one that they give now, as it was then
   layerStrain = record == RECORD_WITH_STATE ? OWED : GIVEN;
   initialTangentValid = record == RECORD_WITH_STATE;
+  initialTangentLate = false;
   this->getInitialTangent();
     
   return res;
