@@ -133,6 +133,66 @@ def test_table_brackets_a_fresh_jump_upper_with_its_arrays(tmp_path, mini_pad_ca
     assert not any(str(b.get("status", "")).startswith("refused: result_arrays_missing") for b in summary["brackets"])
 
 
+def signed_by(path, version):
+    """Give a stored certificate and its method report the version of another checker, with the hash that binds them."""
+    report = path.with_name(path.name[: -len(".json")] + ".method.json")
+    certificate, method = (json.loads(item.read_text(encoding="utf-8")) for item in (path, report))
+    certificate["checker"]["version"] = method["checker"]["version"] = version
+    method["certificate_sha256"] = lc.certificate_hash(certificate)
+    path.write_text(json.dumps(certificate), encoding="utf-8")
+    report.write_text(json.dumps(method), encoding="utf-8")
+
+
+def test_certificates_of_an_older_checker_count_with_their_problem(tmp_path, mini_pad_case):
+    """Since checker 0.3.3 a certificate of 0.3.1 or 0.3.2 counts only together with its problem. The driver hands it over:
+    the table keeps the values and the bracket, and a problem file that is lost or cut costs the older ones alone."""
+    rows = [run_row(tmp_path, mini_pad_case, formulation) for formulation in (lr.LOWER_ID, lr.JUMP_ID)]
+    assert all(row["gate_admissible"] is True for row in rows), [row.get("gate_refusal") for row in rows]
+    values = [row["certificate"]["value_certified"] for row in rows]
+    files = [tmp_path / Path(row["certificate_file"].replace("\\", "/")) for row in rows]
+    problem = tmp_path / f"{mini_pad_case}.m0.problem.json"
+    whole = problem.read_bytes()
+
+    def read():
+        summary = study.table(tmp_path, tmp_path / "s.json")
+        found = {row["formulation"]: row for row in summary["rows"]}
+        ordered = [found[formulation] for formulation in (lr.LOWER_ID, lr.JUMP_ID)]
+        return summary, [row["gate_value"] for row in ordered], [row.get("gate_refusal", "").split(":")[0] for row in ordered]
+
+    for version in (lc.CHECKER_VERSION, *lc.VERSIONS_THAT_NEED_THE_PROBLEM):
+        for file in files:
+            signed_by(file, version)
+        older = version != lc.CHECKER_VERSION
+        problem.write_bytes(whole)
+        summary, seen, _ = read()
+        assert seen == values and summary["file_notes"] == [], version
+        assert [b["status"] for b in summary["brackets"]] in (["bracket"], ["order_within_floor"]), summary["brackets"]
+        for left in (None, b"", whole[: len(whole) // 2]):
+            problem.unlink() if left is None else problem.write_bytes(left)
+            summary, seen, refusals = read()
+            assert seen == ([None, None] if older else values), (version, left)
+            assert refusals == (["problem_missing"] * 2 if older else [""] * 2)
+            assert len([b for b in summary["brackets"] if "status" in b]) == (0 if older else 1)
+            assert all(problem.name in note and "unreadable" in note for note in summary["file_notes"])
+            assert len(summary["file_notes"]) == (0 if left is None else 2)
+    # One of the two is older: the pair needs the problem too.
+    signed_by(files[0], lc.CHECKER_VERSION)
+    problem.write_bytes(whole)
+    summary, seen, _ = read()
+    assert seen == values and len([b for b in summary["brackets"] if "status" in b]) == 1
+
+
+def test_a_certificate_is_held_against_the_problem_beside_it(tmp_path, mini_pad_case):
+    row = run_row(tmp_path, mini_pad_case, lr.LOWER_ID)
+    path = tmp_path / f"{mini_pad_case}.m0.problem.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["problem_sha256"] = "0" * 64
+    path.write_text(json.dumps(document), encoding="utf-8")
+    summary = study.table(tmp_path, tmp_path / "s.json")
+    assert row["gate_admissible"] is True and summary["rows"][0]["gate_value"] is None
+    assert summary["rows"][0]["gate_refusal"].startswith("hash_mismatch")
+
+
 def test_interior_patch_delegates_and_follows_the_reference_signature(monkeypatch):
     """The interior-solve patch merges the study's options under the reference's per-call extras and hands
     everything, ``quadratic`` included, to the reference's own solve; patching twice does not wrap the wrapper.
