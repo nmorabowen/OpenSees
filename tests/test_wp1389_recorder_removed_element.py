@@ -680,6 +680,18 @@ def test_tcl_rms(tmp_path):
     assert got == first and got[0][0] > 0.0
 
 
+def test_tcl_rms_of_more_elements_than_response_words(tmp_path):
+    """The recorder used the element's place in the list as the place of a response word, and read past the words."""
+    rec = "recorder ElementRMS -file o.txt -precision 17 -ele %s axialForce"
+    whole, _ = _tcl(tmp_path, "whole", rec % "1 2 3 4 5", "")
+    got, err = _tcl(tmp_path, "got", rec % "1 2 3 4 5", _GO_ON % "")
+    alone = [_tcl(tmp_path, f"alone{k}", rec % k, _GO_ON % "")[0][0][0] for k in (1, 2, 3, 4, 5)]
+    assert len(whole[0]) == 5 and min(whole[0]) > 0.0
+    _check(got[:1], [alone])
+    assert got[0][1] == whole[0][1]
+    assert len(re.findall(r"WARNING recorder ElementRMS \(tag \d+\): element 2 was removed", err)) == 1
+
+
 _TCL_DAMAGE = """
 wipe
 model basic -ndm 2 -ndf 3

@@ -879,7 +879,7 @@ ElementRecorderRMS::initialize(void)
 	opserr << *theEle;
 
 	for (int a=0; a<numArgs; a++)
-	  opserr << responseArgs[i];
+	  opserr << responseArgs[a];   // Ladruno (issue 1389): was [i], the element
 
 	theResponses[i] = theEle->setResponse((const char **)responseArgs, numArgs, *theHandler);
 	if (theResponses[i] != 0) {

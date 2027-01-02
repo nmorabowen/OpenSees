@@ -10,7 +10,7 @@ table: "main"
 | `SRC/recorder/EnvelopeElementRecorder.{h,cpp}` | The same. The columns of a removed element keep the values reached before the removal; after `reset` they are nan. `restart()` no longer uses the table before the first `record()` has made it. | TBD |
 | `SRC/recorder/NormElementRecorder.{h,cpp}` | The same as `ElementRecorder`. | TBD |
 | `SRC/recorder/NormEnvelopeElementRecorder.{h,cpp}` | The same as `EnvelopeElementRecorder`, with the same guard in `restart()`. | TBD |
-| `SRC/recorder/ElementRecorderRMS.{h,cpp}` | The same test. The columns of a removed element keep the root mean square of the steps that it was there for (`countAtRemoval`), and the same guard in `restart()`. | TBD |
+| `SRC/recorder/ElementRecorderRMS.{h,cpp}` | The same test. The columns of a removed element keep the root mean square of the steps that it was there for (`countAtRemoval`), and the same guard in `restart()`. A debug print took the element's place in the list as the place of a response word; with more elements than words it read past the array and ended the process at the first `record()`, without any removal. | TBD |
 | `SRC/recorder/DamageRecorder.{h,cpp}` | The same test; the damage index of a removed element is nan, and its damage model gets no more steps. | TBD |
 | `SRC/recorder/VTKHDF_Recorder.{h,cpp}` | The same test for the four lists of cell stress and strain responses; nan for a removed element, whose cell stays in the mesh. A removed NODE still ends the process there (not part of this change). | TBD |
 | `SRC/recorder/CMakeLists.txt` | adds `LadrunoRecordedElements.{h,cpp}`. | TBD |
