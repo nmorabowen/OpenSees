@@ -5,7 +5,8 @@ They dropped it: eleLoad and analyze returned as if all were well, and the membe
 
 Oracles: statics for the load on a cantilever, and the force method with the fibre sections of the tests of #1754 for
 a propped and a clamped member. The force-based element is integrated at its 5 sections, the other one exactly (its
-ends are exact where the member is elastic). At constant temperature the elements must give the numbers of
+ends are exact where the member is elastic). A force method with shear checks the force-based element with a section
+that has a shear stiffness. Without heat and with the same section the elements must give the numbers of
 forceBeamColumn and dispBeamColumn to the last bit.
 """
 import subprocess
@@ -19,7 +20,7 @@ import test_wp1697_member_load_state as state
 import test_wp1754_thermal_section_balance as fire
 from _tcl_exe import tcl_exe
 from _testbed import ops
-from test_wp1754_thermal_section_balance import FORCE, H, L, MOMENT, POINTS, WEIGHTS, Bilinear, Elastic, SoftSteel
+from test_wp1754_thermal_section_balance import AREA, E, FORCE, H, L, MOMENT, POINTS, WEIGHTS, Bilinear, Elastic, SoftSteel
 
 pytestmark = [pytest.mark.zone_a]
 
@@ -198,7 +199,66 @@ def test_yielding_at_every_step_size(support, cut):
         assert max(np.max(np.abs(s.law.p)) for s in truth.sections) > 1e-5, "nothing has yielded"
 
 
-# ------------------------------------------------------- at constant temperature: the unheated element
+# ---------------------------------------------------------------- a section with a shear stiffness
+SHEAR = {"middle": ((MIDDLE,), 0.0), "part": ((PART,), 0.0), "several": ((MIDDLE, PART, END), 0.0),
+         "moment": ((), 50.0), "part and moment": ((PART,), 50.0)}        # partial loads, moment per length
+G, SHAPE = 1.2e6, 5.0 / 6.0                                               # soft: shear bends the answer by a lot
+
+
+def with_shear(support, loads, m):
+    """Elastic force method: N, M and upward force beyond each section, the far end's forces and displacements."""
+    soft = np.array([1 / (E * AREA), 1 / (E * fire.INERTIA), 1 / (G * SHAPE * AREA)])
+    held = [i for i, h in enumerate(FREE[support]) if h]
+    arms, carried = [], []
+    for x in (p * L for p in POINTS):
+        arms.append(np.array([[1.0, 0.0, 0.0], [0.0, L - x, 1.0], [0.0, 1.0, 0.0]]))    # of N, Fy, M at the far end
+        up = 0.0
+        for wy, _, a, b, wy2, _ in loads:
+            lo = max(a * L, x)
+            if lo < b * L:
+                at = wy + (wy2 - wy) * (lo / L - a) / (b - a)
+                up += (at + wy2) / 2 * (b * L - lo)
+        n, moment = sum((piece(load, x) for load in loads), np.zeros(2))
+        carried.append(np.array([n, moment + m * (L - x), up]))           # m along the axis pushes nothing upwards
+    u = sum(w * L * a.T @ (soft * p) for w, a, p in zip(WEIGHTS, arms, carried))
+    k = sum(w * L * a.T @ np.diag(soft) @ a for w, a in zip(WEIGHTS, arms))
+    q = np.zeros(3)
+    if held:
+        q[held] = np.linalg.solve(k[np.ix_(held, held)], -u[held])
+    return [p + a @ q for a, p in zip(arms, carried)], q, u + k @ q
+
+
+@SUPPORTS
+@pytest.mark.parametrize("load", SHEAR)
+def test_the_shear_of_the_load_deforms_the_member(support, load):
+    """The section shear of the two loads, which no section without a shear stiffness reads."""
+    loads, m = SHEAR[load]
+    fire.space(2)
+    if any(FREE[support]):
+        ops.fix(2, *FREE[support])
+    ops.section("Elastic", 1, E, AREA, fire.INERTIA, G, SHAPE)
+    ops.beamIntegration("Lobatto", 1, 1, 5)
+    ops.element(FORCE_BASED, 1, 1, 2, 1, 1)
+    path = (1.0, -0.6)
+    series(1, path)
+    put(loads)
+    if m:
+        ops.eleLoad("-ele", 1, "-type", "-beamUniformMoment", m)
+    fire.static(tol=1e-9)
+    wanted, far, moved = with_shear(support, loads, m)
+    size = max(np.max(np.abs(w)) for w in wanted)
+    for f in path:
+        assert ops.analyze(1) == 0
+        ops.reactions()
+        for i, (n, moment, up) in enumerate(wanted):                      # the section shear is dM/dx: minus the force beyond
+            got = ops.eleResponse(1, "section", i + 1, "force")
+            assert got == pytest.approx([f * n, f * moment, -f * up], abs=1e-9 * size), f"section {i + 1}"
+        held = [v if h else 0.0 for v, h in zip(far, FREE[support])]
+        assert [ops.nodeReaction(2, d) for d in (1, 2, 3)] == pytest.approx([f * v for v in held], abs=1e-9 * size)
+        assert fire.end_displacement(2) == pytest.approx(f * moved, abs=1e-9 * np.max(np.abs(moved)) + 1e-15)
+
+
+# --------------------------------------------- without heat and with the same section: the unheated element
 @pytest.fixture
 def thermal_deck(monkeypatch):
     monkeypatch.setattr(state, "ELEMENT", FORCE_BASED)
