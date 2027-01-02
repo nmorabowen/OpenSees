@@ -135,6 +135,27 @@ def test_a_name_that_no_layer_knows(capfd):
     assert "no objects" not in capfd.readouterr().err
 
 
+def test_layers_that_are_asked_without_their_adapter():
+    """Concrete in PlateFromPlaneStress and bars at 0 and 90 degrees are summed by a shorter way, the initial tangent goes the
+    long one. With elastic layers both are the same matrix, to the bit. And the force is that matrix times the strain."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.nDMaterial("ElasticIsotropic", 1, C.E1, C.NU)
+    ops.nDMaterial("PlateFromPlaneStress", 2, 1, 1.1e7)
+    ops.uniaxialMaterial("Elastic", 3, C.ES)
+    for tag, angle in C.ANGLE.items():
+        ops.nDMaterial("PlateRebar", tag, 3, angle)
+    layers = [(2, .03), (4, .001), (2, .05), (6, .0015), (2, .07), (5, .0008), (2, .0467)]
+    h = C.Raw.new(C.layered(layers))
+    K0 = h.initial()
+    assert np.count_nonzero(K0) > 30
+    assert K0[54] == pytest.approx(1.1e7 * sum(t for m, t in layers if m == 2), rel=1e-12)
+    for e in np.diag([1e-4, 2e-4, 3e-4, 1e-3, 2e-3, 3e-3, 4e-4, 5e-4]):
+        h.set(e)
+        assert (h.tangent() == K0).all()
+        assert h.force() == pytest.approx(K0.reshape(8, 8) @ e, rel=1e-12, abs=1e-16 * K0[0])
+
+
 # ---------------------------------------------------------------- rule B: one initial tangent
 def sj2():
     ops.nDMaterial("PlaneStressSimplifiedJ2", 1, 1.2e7, 1.6e7, 3e3, 0., 1e5)
@@ -269,6 +290,21 @@ def test_shown_and_answered_after_a_revert_belong_together(law):
     assert not s.raw.strain().any() and not s.raw.force().any()
 
 
+@pytest.mark.parametrize("law", ["elastic", "ladj2", "native"])
+def test_a_copy_of_a_used_section_shows_its_strain(law):
+    """The trial strain, and after a revert the committed one; with a law whose copy keeps its state the force too."""
+    p = C.path(1)
+    s = new(law)
+    s.walk(p[:6])
+    s.set(p[6])
+    c = s.copy()
+    assert (c.raw.strain() == s.raw.strain()).all() and (c.raw.strain() == p[6]).all()
+    if law == "elastic":
+        assert bits(c) == bits(s)
+    c.revert()
+    assert (c.raw.strain() == p[5]).all()
+
+
 # ---------------------------------------------------------------- the record
 def patched(name, commit, tag, kind):
     """The third number of the record of section `tag`, which was never set before WP-1797, so 0."""
@@ -342,26 +378,51 @@ def test_a_database_of_a_build_before_this_one(law, tmp_path):
     assert "the record of section 10 is of a kind (7) that this build does not know" in out, out
 
 
+def one_mitc4(law):
+    """Four steps of one shell that gives its sections a strain only when it is asked for forces."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    C.layered(C.LAWS[law][0](1.))
+    for i, (x, z) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
+        ops.node(i + 1, float(x), 0., float(z))
+        ops.fix(i + 1, *[int(i < 2)] * 6)
+    ops.element("ShellMITC4", 1, 1, 2, 3, 4, 10)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.sp(3, 1, 4e-4)
+    ops.sp(4, 1, 3e-4)
+    ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("FullGeneral")
+    ops.test("FixedNumIter", 8); ops.algorithm("Newton"); ops.integrator("LoadControl", .25); ops.analysis("Static")
+    assert ops.analyze(4) == 0
+
+
+def test_an_owed_strain_leaves_the_time_step_alone(tmp_path):
+    """After a restore the section gives its layers the old strain again, with a time step of 0. The time step of the
+    process must come back: an IMPL-EX law outside reads it."""
+    def outside(read):
+        one_mitc4("native")
+        ops.database("File", str(tmp_path / str(read)))
+        ops.save(1)
+        ops.restore(1)
+        ops.nDMaterial("ASDConcrete3D", 7, C.E1, C.NU, "-Ce", *C.BE, "-Cs", *C.BS, "-Cd", *C.BD, "-Te", *C.TAIL[0], "-Ts", *C.TAIL[1], "-Td", *C.TAIL[2], "-implex")
+        out = []
+        for k in range(4):
+            if read and k == 2:
+                assert max(map(abs, ops.eleResponse(1, "material", "1", "forces"))) > 1.
+            ops.NDTest("SetStrain", 7, 1e-4 * (k + 1), 0., 0., 0., 0., 0.)
+            out += ops.NDTest("GetStress", 7)
+            ops.NDTest("CommitState", 7)
+        return out
+    assert outside(True) == outside(False)
+
+
 def test_what_a_restored_section_shows_and_answers_at_once(tmp_path):
     """ShellMITC4 gives a strain only when it is asked for forces, so here the section answers alone. It shows the strain that
     was saved; of an older record it knows none, shows 0 as before, and the stress is the one that came back in the layers."""
     def read(): return [[v for g in "1234" for v in ops.eleResponse(1, "material", g, what)] for what in ("deformations", "forces")]
 
     def saved(name):
-        ops.wipe()
-        ops.model("basic", "-ndm", 3, "-ndf", 6)
-        C.layered(C.LAWS["one-asd"][0](1.))
-        for i, (x, z) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
-            ops.node(i + 1, float(x), 0., float(z))
-            ops.fix(i + 1, *[int(i < 2)] * 6)
-        ops.element("ShellMITC4", 1, 1, 2, 3, 4, 10)
-        ops.timeSeries("Linear", 1)
-        ops.pattern("Plain", 1, 1)
-        ops.sp(3, 1, 4e-4)
-        ops.sp(4, 1, 3e-4)
-        ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("FullGeneral")
-        ops.test("FixedNumIter", 8); ops.algorithm("Newton"); ops.integrator("LoadControl", .25); ops.analysis("Static")
-        assert ops.analyze(4) == 0
+        one_mitc4("one-asd")
         ops.database("File", name)
         ops.save(1)
         return read()
