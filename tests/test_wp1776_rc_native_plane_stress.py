@@ -10,7 +10,11 @@ elements), the responses, revert, a refused trial, the database, reset, the tang
 A state with a zero principal stress has no unique tangent (round-off picks the sign), so the strain paths below stay
 away from uniaxial stress.
 """
+import glob
+import math
 import os
+import re
+import struct
 import subprocess
 
 import pytest
@@ -161,13 +165,77 @@ def test_the_option_is_in_use():
 
 
 @pytest.mark.parametrize("options", ["floor", "xcrack", "implex_floor", "length"])
-@pytest.mark.parametrize("save_at", [7, 21])
+@pytest.mark.parametrize("save_at", [0, 7, 21])           # 0: saved before the curves are scaled to the element (`length`)
 @pytest.mark.parametrize("tag_taken", [False, True], ids=["empty", "tag_taken"])
 def test_database_round_trip(options, save_at, tag_taken, tmp_path):
     a = _run((*OPTIONS[options], *NATIVE))
     b = _run((*OPTIONS[options], *NATIVE), db=str(tmp_path / "db"), save_at=save_at, tag_taken=tag_taken)
     worst = _worst(a, b)               # the restored domain is assembled in another order, so round-off, not bits
     assert worst[0] < 1.0e-8, worst
+
+
+def test_a_saved_state_has_its_own_version(tmp_path):
+    """The record has the size of the other views and another meaning, so a build from before the option must refuse it: the version,
+    the first number of the record, is 100 higher with the option."""
+    seen = {}
+    for name, extra in (("off", ()), ("on", NATIVE)):
+        _panel((*OPTIONS["floor"], *extra))
+        assert ops.analyze(3) == 0
+        ops.database("File", str(tmp_path / name))
+        ops.save(1)
+        ops.wipe()
+        for path in glob.glob(str(tmp_path / name) + ".VECs.*.1"):
+            n = int(path.split(".")[-2])
+            with open(path, "rb") as fh:
+                raw = fh.read()
+            for at in range(4, len(raw), 4 + 8 * n):                           # after one integer: an integer tag and the vector
+                v = struct.unpack_from(f"{min(n, 6)}d", raw, at + 4)
+                if n > 200 and v[1] == 1.0 and v[4] == E:                      # tag and modulus of the material
+                    seen.setdefault(name, []).append(v[0])
+    assert len(seen["off"]) == len(seen["on"]) == 4, seen
+    assert len(set(seen["off"])) == 1 and {v + 100.0 for v in seen["off"]} == set(seen["on"]), seen
+
+
+def test_restored_points_share_their_constants(tmp_path, capfd):
+    """Into memory that another model has used. Points that do not find the constants of an equal point make their own, and the time
+    of a restore then grows with the square of their number."""
+    def quads():
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        _concrete(1, (*OPTIONS["floor"], *NATIVE))
+        for j in range(21):
+            for i in range(21):
+                ops.node(1 + i + 21 * j, float(i), float(j))
+        for j in range(20):
+            for i in range(20):
+                a = 1 + i + 21 * j
+                ops.element("quad", 1 + i + 20 * j, a, a + 1, a + 22, a + 21, 1.0, "PlaneStress", 1)
+    ops.wipe()
+    quads()
+    ops.database("File", str(tmp_path / "db"))
+    ops.save(1)
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    _concrete(7, OPTIONS["xcrack"])
+    ops.section("LayeredShell", 7, 3, 7, 50.0, 7, 50.0, 7, 50.0)
+    for j in range(11):
+        for i in range(11):
+            ops.node(1 + i + 21 * j, float(i), float(j), 0.0)
+    for j in range(10):
+        for i in range(10):
+            a = 1 + i + 21 * j
+            ops.element("ASDShellQ4", 1 + i + 20 * j, a, a + 1, a + 22, a + 21, 7)
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.database("File", str(tmp_path / "db"))
+    ops.restore(1)
+    shared = []
+    for e in (1, 200, 400):
+        capfd.readouterr()
+        ops.printModel("-ele", e)
+        out = capfd.readouterr()
+        shared += re.findall(r"constants shared by (\d+) points", out.out + out.err)
+    ops.wipe()
+    assert shared == ["1600"] * 3
 
 
 def test_restore_gives_back_the_committed_stress(tmp_path):
@@ -214,6 +282,41 @@ def test_a_refused_step_leaves_nothing(options):
     assert _worst(a, b)[0] < 1.0e-8
 
 
+@pytest.mark.parametrize("element", ["quad", "SSPquad"])
+def test_a_refusal_fails_the_step_by_itself(element, capfd):
+    """Every displacement is given and the test accepts any iterate, so nothing but the refusal can fail the step. The quad passes
+    on the code of the trial. SSPquad drops it, and the Domain drops the code of a commit: there the refusal must be declared."""
+    _panel((*OPTIONS["floor"], *NATIVE))
+    ops.remove("element", 1)
+    ops.element(element, 1, 1, 2, 3, 4, *((200.0, "PlaneStress", 1) if element == "quad" else (1, "PlaneStress", 200.0)))
+    ops.remove("loadPattern", 2)
+    ops.fix(4, 1, 1)
+    ops.node(5, 0.0, 0.0)
+    ops.node(6, 0.0, 0.0)
+    ops.fix(5, 1, 1)
+    ops.fix(6, 0, 1)
+    ops.uniaxialMaterial("Elastic", 9, 1.0)
+    ops.element("zeroLength", 2, 5, 6, "-mat", 9, "-dir", 1)                # one equation
+    ops.wipeAnalysis()
+    _analysis()
+    ops.test("FixedNumIter", 2)
+    where = ("material", "1") if element == "quad" else ()
+
+    def stress():
+        return [float(v) for v in ops.eleResponse(1, *where, "stress")]
+    assert ops.analyze(3) == 0
+    before = stress()
+    capfd.readouterr()
+    ops.integrator("LoadControl", 1.0e15)
+    assert ops.analyze(1) != 0
+    err = capfd.readouterr().err
+    assert ("REFUSED this commit" in err) == (element == "SSPquad"), err
+    assert stress() == pytest.approx(before, rel=1.0e-9)
+    ops.integrator("LoadControl", 1.0)
+    assert ops.analyze(1) == 0 and stress() != pytest.approx(before, rel=1.0e-3)
+    ops.wipe()
+
+
 @pytest.mark.parametrize("options", ["xcrack", "implex"])
 def test_a_step_that_does_not_converge_is_taken_back(options):
     """ShellMITC4 sends no strain after a failed step, so what is read is what the material took back itself."""
@@ -238,6 +341,45 @@ def test_a_step_that_does_not_converge_is_taken_back(options):
     for k in before:
         if k[1] != "strain":                     # the section gives the strain of its last trial
             assert before[k][:3] == after[k][:3], (k, before[k], after[k])      # the two stresses after these are of the wrapper
+
+
+def test_a_failed_step_after_a_restore_gives_back_the_saved_stress(tmp_path):
+    """The stress is saved too: under -implex it is not the one that the committed strain gives in a new trial."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    _concrete(1, (*OPTIONS["implex"], "-implexClock", "step", *NATIVE))
+    ops.nDMaterial("PlateFromPlaneStress", 2, 1, E / 2.4)
+    _shell(2, element=("ShellMITC4",))
+    for d in (0.5,) * 8:
+        ops.integrator("LoadControl", d)
+        assert ops.analyze(1) == 0
+
+    def read():
+        return [float(v) for f in ("1", "6") for v in ops.eleResponse(1, "material", "1", "fiber", f, "stress")[:3]]
+    before = read()
+    ops.database("File", str(tmp_path / "db"))
+    ops.save(1)
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.database("File", str(tmp_path / "db"))
+    ops.restore(1)
+    _analysis(1.0e-30)
+    ops.integrator("LoadControl", 1.0)
+    ops.test("NormDispIncr", 1.0e-30, 2, 0)
+    assert ops.analyze(1) != 0
+    after = read()
+    ops.wipe()
+    assert max(map(abs, before)) > 0.1 * FT and after == before
+
+
+def test_the_error_control_of_implex_speaks(capfd):
+    _panel((*OPTIONS["implex"], "-implexControl", 1.0e-3, 0.01, *NATIVE))
+    capfd.readouterr()
+    assert ops.analyze(12) == 0
+    worst = max(ops.eleResponse(1, "material", str(g), "implexError")[0] for g in (1, 2, 3, 4))
+    err = capfd.readouterr().err
+    ops.wipe()
+    assert "IMPL-EX error" in err and "reduce the step size" in err, (worst, err[-500:])
 
 
 def test_the_tangent_switch():
@@ -304,6 +446,26 @@ def test_parser(capfd):
     ops.wipe()
 
 
+def test_a_curve_with_an_infinite_effective_stress_is_refused(capfd):
+    """Flat at the strength, then down to zero with damage 1. The elastic branch ends at the strength only to round-off, and where the
+    two differ by a few bits the last effective stress is infinite. The search takes the curve and returns nan past its end."""
+    def make(e, ft, last, *extra):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.nDMaterial("LadrunoRCConcrete", 1, e, 0.2, *LAWS[:LAWS.index("-Te")], "-Te", ft / e, 5.0e-4, 2.0e-3, 8.0e-3, "-Ts", ft, ft, 0.3 * ft, 0.0,
+                       "-Td", 0.0, 0.0, 0.5, last, *extra)
+    for e, ft in ((25000.0, 3.2), (28000.0, 3.8), (30000.0, 3.9)):
+        make(e, ft, 1.0)
+        make(e, ft, 0.999, *NATIVE)
+        capfd.readouterr()
+        with pytest.raises(Exception):
+            make(e, ft, 1.0, *NATIVE)
+        err = capfd.readouterr().err
+        assert "infinite effective stress" in err and "last damage below 1" in err, err
+    make(25000.0, 3.0, 1.0, *NATIVE)                          # the same shape where no round-off is left
+    ops.wipe()
+
+
 # ------------------------------------------------------------------------------------------------ shells
 def _shell(mat, strip=(2.0e-4, 1.0e-3), element=("ASDShellQ4", "-noeas")):
     """One ASDShellQ4 in membrane tension, shear and bending, on a layered section with bars."""
@@ -359,13 +521,28 @@ import opensees as ops
 from _testbed import rc_implex_decks as decks
 import test_wp1776_rc_native_plane_stress as t
 import sys
-opts = {"implicit": ["-beta", "-tensStiff", "vc"], "implex": ["-implex", "-beta"]}[sys.argv[1]]
+opts = {"implicit": ["-beta", "-tensStiff", "vc"], "implex": ["-implex", "-beta"],
+        "length": ["-beta", "-autoRegularization", 50.0, "-lch", 100.0]}[sys.argv[1]]
 ops.model("basic", "-ndm", 3, "-ndf", 6)
 ops.nDMaterial("LadrunoRCConcrete", 1, decks.E, decks.NU, *t.LAWS, *opts, "-nativePlaneStress")
 ops.nDMaterial("PlateFromPlaneStress", 2, 1, 12500.0)
 def point(k):
     ops.NDTest("SetStrain", 2, 6.0e-5 * k, -2.0e-5 * k, 3.0e-5 * k, 0.0, 0.0, 0.0)
-for k in (2, 4, 6, 8, 3):                                  # loaded and partly unloaded: a virgin gives another answer at 3.5
+ops.node(5, 0.0, 0.0, 0.0)
+ops.node(6, 0.0, 0.0, 0.0)
+ops.uniaxialMaterial("Elastic", 9, 1.0)
+ops.element("zeroLength", 2, 5, 6, "-mat", 9, "-dir", 1)              # one equation
+ops.fix(5, 1, 1, 1, 1, 1, 1)
+ops.fix(6, 0, 1, 1, 1, 1, 1)
+def analysis():
+    ops.constraints("Transformation"); ops.numberer("Plain"); ops.system("FullGeneral"); ops.test("NormDispIncr", 1e-12, 30, 0)
+    ops.algorithm("Newton"); ops.integrator("LoadControl", 1.0); ops.analysis("Static")
+def clock(dt):                                             # the material reads the time step of the last analysis
+    ops.integrator("LoadControl", dt)
+    assert ops.analyze(1) == 0
+analysis()
+for k, dt in ((2, 1.0), (4, 1.0), (6, 1.0), (8, 1.0), (9, 0.5), (3, 2.0), (10, 0.5)):       # loaded, partly unloaded, and on
+    clock(dt)
     point(k)
     ops.NDTest("CommitState", 2)
 ops.section("LayeredShell", 1, 3, 2, 50.0, 2, 50.0, 2, 50.0)          # copies of a point that has cracked
@@ -373,37 +550,33 @@ xy = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
 for i, (x, y) in enumerate(xy, 1):
     ops.node(i, x, y, 0.0)
 ops.element("ASDShellQ4", 1, 1, 2, 3, 4, 1, "-noeas")
-ops.node(5, 0.0, 0.0, 0.0)
-ops.node(6, 0.0, 0.0, 0.0)
-ops.uniaxialMaterial("Elastic", 9, 1.0)
-ops.element("zeroLength", 2, 5, 6, "-mat", 9, "-dir", 1)              # one equation
-ops.fix(5, 1, 1, 1, 1, 1, 1)
-ops.fix(6, 0, 1, 1, 1, 1, 1)
 ops.timeSeries("Constant", 1)
 ops.pattern("Plain", 1, 1)
 for i, (x, y) in enumerate(xy, 1):
     for dof, v in ((1, 6.0e-5 * x), (2, 3.0e-5 * x - 2.0e-5 * y), (3, 0.0), (4, 0.0), (5, 0.0), (6, 0.0)):
         ops.sp(i, dof, 3.5 * v)
-ops.constraints("Transformation"); ops.numberer("Plain"); ops.system("FullGeneral"); ops.test("NormDispIncr", 1e-12, 30, 0)
-ops.algorithm("Newton"); ops.integrator("LoadControl", 0.0); ops.analysis("Static")
-point(3.5)
-print("POINT", *[repr(v) for v in ops.NDTest("GetStress", 2)[:3]], flush=True)
-assert ops.analyze(1) == 0
+ops.wipeAnalysis()
+analysis()
+clock(0.375)                                               # 0.75 of the step before the copies were made
+point(3.5)                                                 # inside what it has seen: a virgin copy gives another stress
 ops.NDTest("CommitState", 2)
-print("COMMIT", *[repr(v) for v in ops.NDTest("GetStress", 2)[:3]], flush=True)
-print("SHELL", *[repr(float(v)) for v in ops.eleResponse(1, "material", "1", "fiber", "1", "stress")[:3]], flush=True)
+def show(name, stress, *rest): print(name, *[repr(float(v)) for v in (*stress[:3], *rest)], flush=True)
+show("COMMIT", ops.NDTest("GetStress", 2), *ops.NDTest("GetResponse", 2, "damage"), *ops.NDTest("GetResponse", 2, "implexError"))
+show("SHELL", *[ops.eleResponse(1, "material", "1", "fiber", "1", "stress")], *ops.eleResponse(1, "material", "1", "fiber", "1", "damage"),
+     *ops.eleResponse(1, "material", "1", "fiber", "1", "implexError"))
 """
 
 
-@pytest.mark.parametrize("case", ["implicit", "implex"])
+@pytest.mark.parametrize("case", ["implicit", "implex", "length"])
 def test_a_copy_carries_the_state(case):
-    """In a fresh process, because `NDTest` is a driver of its own."""
+    """In a fresh process, because `NDTest` is a driver of its own. Copies of a point that has cracked, under -implex with time steps
+    that change (the clock of the extrapolation is state too: it shows in the error of -implex), and with curves already scaled."""
     argv, env = pinned_child(["-c", _COPY, case])
     env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.abspath(__file__)), env["PYTHONPATH"]])
     p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=300)
-    row = {ln.split()[0]: [float(v) for v in ln.split()[1:]] for ln in p.stdout.splitlines() if ln.split()[:1] and ln.split()[0] in ("POINT", "COMMIT", "SHELL")}
-    assert p.returncode == 0 and len(row) == 3, (p.stdout, p.stderr[-2000:])
-    assert max(map(abs, row["COMMIT"])) > 0.1, row
+    row = {ln.split()[0]: [float(v) for v in ln.split()[1:]] for ln in p.stdout.splitlines() if ln.split()[:1] and ln.split()[0] in ("COMMIT", "SHELL")}
+    assert p.returncode == 0 and len(row) == 2, (p.stdout, p.stderr[-2000:])
+    assert max(map(abs, row["COMMIT"][:3])) > 0.1 and row["COMMIT"][3] > 0.1 and (row["COMMIT"][5] > 1.0e-4) == (case == "implex"), row
     # a copy that had begun as a virgin would give the elastic stress or another crack history
     assert all(abs(x - y) < 1.0e-9 for x, y in zip(row["SHELL"], row["COMMIT"])), row
 
@@ -420,6 +593,62 @@ def test_a_plate_fiber_copy_keeps_the_search_and_says_so():
     assert p.returncode == 0 and len(gap) == 1, (p.stdout, p.stderr[-2000:])
     assert gap[0] < 1.0e-2              # the search starts elsewhere with the option (`nativePS` in LadrunoRCKernel.h), so not round-off
     assert p.stderr.count("This PlateFiber copy still searches") == 1, p.stderr[-2000:]
+
+
+# ------------------------------------------------------------------------------------------------ a slab, bent both ways
+def strip(extra, tol=1.0e-7, amps=(-6.0, 4.0, -14.0, 0.0), step=0.2):
+    """Half of a strip clamped at both ends, 2.4 m x 0.3 m x 160 mm, four ASDShellQ4 with twelve layers, pushed down and pulled up at
+    its middle. Returns the force of every step [kN], the iterations and the largest tensile damage."""
+    fc, ft, e = 32.0, 2.6, 27000.0
+    ce, cs = [0.0, 0.45 * fc / e, 0.0012, 0.0021, 0.007, 0.02], [0.0, 0.45 * fc, 0.8 * fc, fc, 0.3 * fc, 0.1 * fc]
+    te, ts = [0.0, ft / e, 5.0e-4, 2.5e-3, 1.0e-2], [0.0, ft, 0.4 * ft, 0.1 * ft, 0.01 * ft]
+    dam = [[0.0, 0.0, *(0.7 * (1.0 - y / (e * x)) for x, y in zip(a[2:], b[2:]))] for a, b in ((ce, cs), (te, ts))]
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.nDMaterial("LadrunoRCConcrete", 1, e, 0.18, "-Ce", *ce, "-Cs", *cs, "-Cd", *dam[0], "-Te", *te, "-Ts", *ts, "-Td", *dam[1],
+                   "-beta", "-crackedNu", 0.0, "-crackGate", "damage", *extra)
+    ops.nDMaterial("PlateFromPlaneStress", 2, 1, e / 2.36)
+    ops.uniaxialMaterial("Steel02", 3, 430.0, 2.0e5, 0.01, 20.0, 0.925, 0.15)
+    ops.nDMaterial("PlateRebar", 4, 3, 0.0)
+    ops.nDMaterial("PlateRebar", 5, 3, 90.0)
+    layers = [(2, 20.0), (4, 1.0), (5, 0.6), *[(2, 20.0)] * 6, (5, 0.6), (4, 1.0), (2, 20.0)]
+    ops.section("LayeredShell", 1, len(layers), *[x for ly in layers for x in ly])
+    for j in range(2):
+        for i in range(5):
+            ops.node(1 + i + 5 * j, 300.0 * i, 300.0 * j, 0.0)
+    for i in range(4):
+        ops.element("ASDShellQ4", 1 + i, 1 + i, 2 + i, 7 + i, 6 + i, 1, "-noeas", "-local", 1.0, 0.0, 0.0)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for n in (1, 6):
+        ops.fix(n, 1, 1, 1, 1, 1, 1)
+    for n in (5, 10):
+        ops.fix(n, 1, 0, 0, 0, 1, 1)
+        ops.sp(n, 3, 1.0)
+    _analysis(tol)
+    at, force, its = 0.0, [], 0
+    for target in amps:
+        for k in range(round(abs(target - at) / step)):
+            ops.integrator("LoadControl", math.copysign(step, target - at))
+            assert ops.analyze(1) == 0, (extra, tol, len(force))
+            its += ops.testIter()
+            ops.reactions()
+            force.append(2.0e-3 * (ops.nodeReaction(5, 3) + ops.nodeReaction(10, 3)))
+        at = target
+    damage = max(ops.eleResponse(e, "material", str(g), "fiber", str(f), "damage")[0] for e in (1, 4) for g in (1, 2, 3, 4) for f in (1, 12))
+    ops.wipe()
+    return force, its, damage
+
+
+def test_a_slab_gives_one_answer_for_every_tolerance_and_tangent():
+    """With -implex, where a converged step has one answer. Without the option this strip gives others: up to 3.4e-3 of the largest force at
+    step 58, as the tolerance and the tangent change, because the search can leave a tensile threshold at a compressed point (quirk
+    WP-1776, absolute limit). Nothing shows it at that step, only the extrapolation of the next ones."""
+    runs = [strip(("-implex", "-implexClock", "step", *NATIVE, *tangent), tol) for tol in (1.0e-4, 1.0e-8) for tangent in ((), ("-dualTangent",))]
+    ref, _, damage = runs[-1]
+    assert damage > 0.5 and len(ref) == 240
+    for force, _, _ in runs:
+        assert max(abs(x - y) for x, y in zip(force, ref)) < 1.0e-6 * max(map(abs, ref))
 
 
 # ------------------------------------------------------------------------------------------------ wall
