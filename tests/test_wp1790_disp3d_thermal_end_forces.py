@@ -239,13 +239,16 @@ def test_yielding_steel(frame, gradient):
     """Steel that yields and softens, heated and cooled: reactions against the integral of the section forces.
 
     An update of the sections at the strain and temperature they have already would change the stress of this steel.
+    Each 60 degrees are cut in four: in one step Newton can jump between the elastic and the yielded branch, and
+    round-off decides whether KrylovNewton gets out of it, so the same run passed on Windows and stopped on Linux.
     """
     build(frame, ("Steel01Thermal", 1, 2.0e5, E, 0.01))
     temperatures = [60.0 * k for k in (*range(1, 10), *range(8, 0, -1))]
     fire(frame, gradient, ("Path", "-time", *map(float, range(18)), "-values", 0.0, *temperatures))
-    analysis("KrylovNewton", step=1.0)
+    cuts = 4
+    analysis("Newton", step=1.0 / cuts)
     strongest = 0.0                                           # of the end forces
-    for _ in temperatures:
+    for _ in range(cuts * len(temperatures)):
         assert ops.analyze(1) == 0
         ends = from_sections(frame)
         strongest = max(strongest, np.abs(ends).max())

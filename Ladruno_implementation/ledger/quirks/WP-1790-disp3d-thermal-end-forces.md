@@ -11,7 +11,8 @@ pr: "#1804"
   `ArcLength` or `MinUnbalDispNorm` and a heated member the converged displacements and section forces were wrong.
   (2) So was every static step with the `Linear` algorithm, and every dynamic analysis with one residual per step,
   explicit included; there only an element with `-mass` was right, because it asks for its forces twice. (3) With
-  yielding steel `Newton` often failed. (4) With `Corotational` and rotations about several axes the displacements were
+  yielding steel heated in large steps `Newton` and `KrylovNewton` failed more often. (4) With `Corotational` and
+  rotations about several axes the displacements were
   off by up to 1e-3 of their size in any cut of the step, because it adds up the rotations of the iterations.
   (5) With `Concrete02Thermal` or `ConcreteECThermal` a `LoadControl` step with `KrylovNewton` could converge to a
   wrong state: a node moved by -0.68 mm instead of 0.45 mm.
@@ -36,5 +37,8 @@ pr: "#1804"
   `eleLoad -beamThermal -source -node` ends the program, and `-ThermalWrapper` refuses. With the pointer set in a
   trial build both loads had the same fault and are right now. Behind that the 3-D element writes the nodal
   temperatures through a pointer without a vector, and reads the 18 values of a beam as 25.
+- **Large heating steps still stop:** steel that yields within a step of 60 degrees can make `Newton` jump between two
+  states, and round-off decides whether `KrylovNewton` gets out. Nudged in the last digits, 6 of 300 runs stop (156
+  before). In steps of 30 degrees none does.
 - **Rule:** compare the reactions with the integral of the section forces, not with `eleForce`, and run a case in which
   the loads are applied more than once per step.
