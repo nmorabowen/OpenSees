@@ -119,6 +119,7 @@ Steel01Thermal::Steel01Thermal
 
    Ctangent = E0T;///JZ, 07/10//
    Cmodulus=E0T; //added by Princeton
+   Temp = Ctemp = 0.0;   // Ladruno #1754
 
    Tstrain = 0.0;
    Tstress = 0.0;
@@ -142,6 +143,7 @@ Steel01Thermal::Steel01Thermal():UniaxialMaterial(0,MAT_TAG_Steel01Thermal),
  //fy(0.0), E0(0.0), b(0.0), a1(0.0), a2(0.0), a3(0.0), a4(0.0)
  fyT(0.0), E0T(0.0), b(0.0), a1(0.0), a2(0.0), a3(0.0), a4(0.0) //JZ, 07/10//
 {
+   Temp = Ctemp = 0.0;   // Ladruno #1754
 
 // AddingSensitivity:BEGIN /////////////////////////////////////
 	parameterID = 0;
@@ -184,10 +186,18 @@ int Steel01Thermal::setTrialStrain(double strain, double FiberTemperature, doubl
    // Determine change in strain from last converged state
    double dStrain = strain - Cstrain;
    
-   // Ladruno #1754: for every dStrain. A change below DBL_EPSILON kept the stress of the committed
-   // temperature, so a heated member under a constant load did not soften.
-   Tstrain = strain;
-   determineTrialState (dStrain);
+   if (fabs(dStrain) > DBL_EPSILON || dStrain == 0) {
+     // Set trial strain
+     Tstrain = strain;
+     
+     // Calculate the trial state given the trial strain
+     determineTrialState (dStrain);
+     
+   }
+   // Ladruno #1754: the committed stress belongs to the committed temperature. At a new one it is computed
+   // again, at the committed strain, because a round-off of the strain is no reversal of the load.
+   else if (Temp != Ctemp)
+     determineTrialState (0.0);
 
    return 0;
 }
@@ -787,6 +797,7 @@ int Steel01Thermal::commitState ()
    Cstress = Tstress;
    Ctangent = Ttangent;
    Cmodulus = Tmodulus; //added by Princeton
+   Ctemp = Temp;   // Ladruno #1754
 
    return 0;
 }
@@ -805,6 +816,7 @@ int Steel01Thermal::revertToLastCommit ()
    Tstress = Cstress;
    Ttangent = Ctangent;
    Tmodulus = Cmodulus;  //added by Princeton
+   Temp = Ctemp;   // Ladruno #1754
 
    return 0;
 }
@@ -829,6 +841,7 @@ int Steel01Thermal::revertToStart ()
    Cstress = 0.0;
    Ctangent = E0;
    Cmodulus=E0;  //added by Princeton
+   Temp = Ctemp = 0.0;   // Ladruno #1754
 
    Tstrain = 0.0;
    Tstress = 0.0;
@@ -867,6 +880,8 @@ UniaxialMaterial* Steel01Thermal::getCopy ()
    theCopy->Cstress = Cstress;
    theCopy->Ctangent = Ctangent;
    theCopy->Cmodulus = Cmodulus; //added by Princeton
+   theCopy->Ctemp = Ctemp;   // Ladruno #1754
+   theCopy->Temp = Temp;
 
    // Trial state variables
    theCopy->Tstrain = Tstrain;
@@ -880,7 +895,7 @@ UniaxialMaterial* Steel01Thermal::getCopy ()
 int Steel01Thermal::sendSelf (int commitTag, Channel& theChannel)
 {
    int res = 0;
-   static Vector data(21);
+   static Vector data(22);   // Ladruno #1754: and Ctemp
    data(0) = this->getTag();
 
    // Material properties
@@ -909,6 +924,7 @@ int Steel01Thermal::sendSelf (int commitTag, Channel& theChannel)
    data(14) = Cstress;
    data(15) = Ctangent;
    data(16) = Cmodulus;
+   data(21) = Ctemp;
 
    // Data is only sent after convergence, so no trial variables
    // need to be sent through data vector
@@ -924,7 +940,7 @@ int Steel01Thermal::recvSelf (int commitTag, Channel& theChannel,
                                 FEM_ObjectBroker& theBroker)
 {
    int res = 0;
-   static Vector data(21);
+   static Vector data(22);   // Ladruno #1754: and Ctemp
    res = theChannel.recvVector(this->getDbTag(), commitTag, data);
   
    if (res < 0) {
@@ -974,6 +990,7 @@ int Steel01Thermal::recvSelf (int commitTag, Channel& theChannel,
       Tstress = Cstress;
       Ttangent = Ctangent;
       Tmodulus=Cmodulus; //added by Princeton
+      Temp = Ctemp = data(21);   // Ladruno #1754
    }
     
    return res;
