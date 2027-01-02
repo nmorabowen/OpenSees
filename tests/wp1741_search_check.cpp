@@ -88,6 +88,19 @@ static void falling_zero(const char *what, double a, double b, double c, double 
   check(wrong == 0, what, wrong);
 }
 
+// A layer with next to no strength: the stress rises to 1.5e-9 and then falls slowly. Part 1 already holds an interval of less
+// than 1e-9, the turn asks the law farther on, and its answer is not taken. The law must not stay there
+static void step_not_taken()
+{
+  const double E = 3.0e4, r = 1.0e-3, top = r + 5.0e-14;
+  double at = 0.0, stress = 0.0, strain = r - 5.0e-10, left = 0.0;
+  const int result = L::solve([&](double z, double &s) { at = z; stress = s = z < top ? E*(z - r) : 1.5e-9 - 2.1e-5*(z - r); return 0; },
+                              [&] { return at < top ? 0.9*E : -2.1e-5; }, [&] { return E; }, strain, left, true, 0.0);
+  printf("     result %d strain %.10g stress %.3g, and the law stands at %.10g with %.3g\n", result, strain, left, at, stress);
+  check(result == L::CLOSED && strain == at && left == stress && fabs(stress) < 1.0e-8,
+        "a step that was asked and not taken leaves the law at the answer");
+}
+
 static void random_laws(long many)
 {
   long state = 0, large = 0, falling = 0, nowhere = 0, outside = 0, worse = 0, tooMany = 0, closed = 0;
@@ -387,6 +400,7 @@ int main()
   falling_zero("  nor from the other side", -1.0e-3, 1.3e-4, 1.1e-3, 1.6e-4, 1.1e-3);
   falling_zero("  nor from farther away", -1.0e-3, 1.3e-4, 1.1e-3, -3.0e-4, -1.0e-3);
   falling_zero("  the last commit is on the other side of it than the start", -1.0e-3, 1.3e-4, 1.1e-3, 1.6e-4, -1.0e-3, -2.0e-3);
+  step_not_taken();
   infinite("a law that is infinite where its stress turns round is refused");
   steep("a smooth law 15 times stiffer than the elastic tangent closes", 15.0);
   steep("  and one 500 times stiffer", 500.0);

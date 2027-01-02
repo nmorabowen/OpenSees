@@ -43,7 +43,7 @@
 //
 // Known limits:
 //   - A stress across of exactly zero at the start, in part 2 or in solve3() ends the search at once, also where the stress
-//     falls with the strain.
+//     falls with the strain. So does such a zero of part 1 if the side of the last commit has no answer.
 //   - Part 1 of solve3() does not ask for a tangent that rises. With an exact tangent it can close where the stress falls
 //     along one of the strains. To ask for it there was tried: up to 4 times the evaluations, and more fibers left open.
 //   - solve() goes to the side to which the stress across pushes the strain, and from a zero where the stress falls to the
@@ -162,11 +162,13 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
     return CLOSED;
 
   // A step to where the law refuses, or has no number for an answer, was too long. It is not taken, and `bad` remembers
-  // the place. Only without an answer on this side of it the trial is refused
+  // the place. Only without an answer on this side of it the trial is refused. `at` is where the 3D law was asked last: not
+  // at z after a step that was not taken
   bool refused = false;
-  double bad = 0.0;
+  double bad = 0.0, at = z;
   auto step_to = [&](double next, double &sNext) -> bool {
     n++;
+    at = next;
     if (law(next, sNext) >= 0 && fabs(sNext) < 1.0e+300)
       return true;
     refused = true;
@@ -240,9 +242,10 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
   if (!search)
     return giveUp();
 
-  // Part 1 can run onto a zero where the stress falls with the strain. There is an answer on each side of it. What is left
-  // at such a point is round-off, and its sign would pick one of the two by chance. The one on the side of the last commit is
-  // taken
+  // Part 1 can run onto a zero where the stress falls with the strain, or stop less than a strain of 1e-4 from one by the
+  // tangent there. There is an answer on each side of it. At the zero only round-off is left, and its sign would pick one of
+  // the two by chance. The one on the side of the last commit is taken. To turn only where the stress is round-off was
+  // tried: on random laws it ended at the farther zero twice as often as at the nearer one
   if (home != home)
     home = zStart;
   bool turned = false;
@@ -303,7 +306,8 @@ int solve(Law law, Tangent tangent, Elastic elastic, double &strain, double &str
   // ---- 2b. close the interval. p is its newest end, q the other one, r the point before
   double p = za, sp = sa, q = zb, sq = sb;
   if (z == zb) { p = zb; sp = sb; q = za; sq = sa; }
-  bool atEnd = (z == p);                 // the 3D law holds the state of an end; not so if part 1 came back to a worse point
+  bool atEnd = (z == p && z == at);      // the 3D law holds the state of an end; not so if part 1 came back to a worse
+                                         // point, or if the last step was not taken
   double x = 0.5;                        // place of the next point, from p (0) to q (1)
   if (enclosed && slope > 0.0) {         // the first one: where the slope of the last two points puts it
     const double guess = (z - s/slope - p)/(q - p);

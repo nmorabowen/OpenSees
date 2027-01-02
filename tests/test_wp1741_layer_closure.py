@@ -512,7 +512,13 @@ def _open_layers():
     _begin()
     ops.nDMaterial('ElasticIsotropic', 1, 1000.0, 0.2)
     ops.nDMaterial('InitStrain', 2, 1, 0.0, -3.0, -3.0, 0.0, 0.0, 0.0)
+    ops.nDMaterial('StagedStrain', 11, 1, '-maxStrain', 5.0, '-eps0', *[0.0] * 6)
+    ops.nDMaterial('InitStrain', 12, 11, 0.0, -3.0, -3.0, 0.0, 0.0, 0.0)
     for tag, wrapper, n in ((3, 'PlateFiber', 5), (4, 'BeamFiber', 3), (5, 'PlaneStress', 3)):
+        ops.nDMaterial(wrapper, tag + 10, 12)                   # open, then refused: nothing to tell at the commit
+        print('REFUSED', wrapper, file=sys.stderr, flush=True)
+        _ask(tag + 10, [1e-4] + [0.0] * (n - 1), 1.0)
+        _ask(tag + 10, [10.0] + [0.0] * (n - 1), 1.0, commit=True)
         ops.nDMaterial(wrapper, tag, 2)
         for again in (False, False, True, True):
             print('COMMIT' if again else 'TRIAL', wrapper, file=sys.stderr, flush=True)
@@ -526,7 +532,7 @@ def test_a_layer_left_open_is_told_once_and_only_when_it_is_committed():
     assert done.returncode == 0, done.stdout[-1500:]
     told, now = [], None
     for line in done.stdout.splitlines():
-        if line.startswith(('TRIAL', 'COMMIT')):
+        if line.startswith(('TRIAL', 'COMMIT', 'REFUSED')):
             now = line
         elif 'the stress across the layer is not zero' in line:
             told.append((now, line.split()[1]))
@@ -605,6 +611,18 @@ def test_round_off_does_not_pick_the_answer():
     found = [_ask(2, [e * (1.0 + 1e-15 * rng.uniform(-1, 1)) for e in strain], 1.0) for _ in range(60)]
     assert max(abs(f[1] - found[0][1]) for f in found) < 1e-3, sorted({round(f[1], 1) for f in found})
     assert found[0][1] == pytest.approx(-3.06, abs=0.05)
+
+
+def test_the_law_is_left_at_the_strain_of_the_answer():
+    """The first trial of a layer, with an exact tangent. The search found the strain across, asked the law once more a
+    little farther on and left it there: -0.14 and -0.05 MPa in a layer that carries nothing. In 1.8 of 100 steps of such a
+    law the state was not that of the strain, nearly always by less than 1e-4 MPa."""
+    strain = [0.02105361550902638, -0.0029755946137656804, -0.018345144534349104, 0.0011765528260457383, 0.0009757283480469408]
+    _begin()
+    _concrete(1, 1.0, ZERO, '-tangent')
+    ops.nDMaterial('PlateFiber', 2, 1)
+    found = _ask(2, strain, 1.0)
+    assert max(abs(found[1]), abs(found[2])) < 1e-3, found
 
 
 # --- a crack that opens without end --------------------------------------------------------------

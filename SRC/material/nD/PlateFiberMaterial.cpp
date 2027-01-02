@@ -260,7 +260,7 @@ PlateFiberMaterial::setTrialStrain(const Vector &strainFromElement)
   const bool along = strain33 != Cstrain22;
   const bool search = most <= LadrunoStressFreeStrain::reach;
   int result = LadrunoStressFreeStrain::solve(law, tangent33, elastic, strain33, left, search, Cstrain22);
-  const bool failed = result < 0 || (search ? !(fabs(left) <= little) : left != left);      // refused, open, or not a number
+  const bool failed = result < 0 || (search ? !(fabs(left) <= little) : !(fabs(left) < 1.0e+300));      // refused, open, or not a number
   if (failed && along) {
     strain33 = Cstrain22;
     result = LadrunoStressFreeStrain::solve(law, tangent33, elastic, strain33, left, search);

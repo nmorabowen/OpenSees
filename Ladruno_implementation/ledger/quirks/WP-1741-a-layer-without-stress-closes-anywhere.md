@@ -29,7 +29,7 @@ pr: "#1747"
   A restored model asks each layer once more, and with the correction added the stresses of a
   cracked wall came back off by 3e-10 (`test_wp1499_asdshell_state.py` allows 1e-12).
 - **An exact tangent can throw the strain to 1e17,** where round-off makes the stress across
-  exactly zero. Nothing farther than a strain of 1 from the last commit may count as closed.
+  exactly zero. Nothing farther than a strain of 1 from the start of the search may count as closed.
   `BeamFiber` with `ASDConcrete3D -tangent` and shear lost the fiber that way in 1 of 12 paths:
   strains across of 1e3, no stress, return value 0. A tangent that falls needs help (a part of the
   elastic one is added until the stress rises with every strain), and a step that turns the stress
@@ -98,7 +98,13 @@ pr: "#1747"
   the stress across is zero but falls. There is an answer on each side of it, 3 MPa and 298 MPa in one
   step of `LadrunoConcrete3D`, and what is left at that point is 1e-16. Its sign sent the three equal
   layers of one shell to different answers. The search now goes back to the side of the last commit.
+  If there is no answer on that side, the zero where the stress falls is taken.
   Where the law itself jumps between two states (#1234) no search can help.
+- **The law has to stand at the answer.** A search asks the law at strains that it does not take. If the
+  last one was such a strain, the law keeps that state, and the stress and the commit are those of another
+  strain than the one the wrapper stores. Nothing tells. One version of this search did it in 1.8 % of the
+  steps of a law that ends at zero with `-tangent`, mostly by less than 1e-4 MPa, once by 0.4 MPa. Remember
+  where the law was asked last, and ask again if that is not the answer.
 - **A layer that stays open** is kept at its best point, and the wrapper warns once in each model,
   when such a layer is committed. Trials do not warn: most of them are followed by one that closes.
 - **A wall can need shear strain across** (`InitStrain` with a shear strain across, for example). A

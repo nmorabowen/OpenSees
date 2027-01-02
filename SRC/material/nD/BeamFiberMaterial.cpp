@@ -228,6 +228,7 @@ BeamFiberMaterial::setTrialStrain(const Vector &strainFromElement)
 
   // from the last commit: the state of a trial does not depend on the trials before it
   double z[3] = {Cstrain22, Cstrain33, Cgamma23}, left = 0.0;
+  leftOpen = 0.0;
   const int result = LadrunoStressFreeStrain::solve3(law, tangent, elastic, fmax(1.0e-02, strain.Norm()), z, left);
   if (result >= 0) {
     Tstrain22 = z[0];
