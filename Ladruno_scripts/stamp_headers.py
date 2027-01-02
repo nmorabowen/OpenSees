@@ -65,6 +65,7 @@ GLOBS = [
     "SRC/utility/profiler/*.cpp", "SRC/utility/profiler/*.h",
     "SRC/element/LadrunoElementLoadSupport.*",   # which elements drop which elemental load
     "SRC/element/LadrunoBeamLoadSensitivity.*",   # #1674: DDM derivative of beam element loads
+    "SRC/element/forceBeamColumn/LadrunoCBDISupport.h",   # #1698: what forceBeamColumnCBDI 2-D and 3-D share
     "SRC/domain/node/RelativeMassDamping.*",   # relativeMassDamping
     "SRC/analysis/analysis/LadrunoComplexEigen.*",
     "SRC/analysis/analysis/LadrunoDampingAssembler.*",
@@ -152,6 +153,7 @@ GLOBS = [
     "SRC/domain/pattern/ladrunoPorousOverlay/*.cpp", "SRC/domain/pattern/ladrunoPorousOverlay/*.h",
     "SRC/domain/pattern/ladrunoMPM/*.cpp", "SRC/domain/pattern/ladrunoMPM/*.h",   # WP-232
     "SRC/domain/pattern/ladrunoAEM/*.cpp", "SRC/domain/pattern/ladrunoAEM/*.h",   # Ladruno AEM Mode-F host
+    "SRC/analysis/limit/*.cpp", "SRC/analysis/limit/*.h",                         # WP-237f limit-analysis engine
     "SRC/domain/aem/*.cpp", "SRC/domain/aem/*.h",                                 # Ladruno AEM contact kernels + P4b block-stress pass
     "SRC/material/section/LadrunoShellModifierSection.*",
     "SRC/material/section/LadrunoNDFiberSection3d.*", "SRC/material/section/LadrunoFiberShearKernel.h",
@@ -172,6 +174,7 @@ GLOBS = [
     "SRC/analysis/integrator/LadrunoThreadedAssembly.*",   # WP-192
     "SRC/system_of_eqn/linearSOE/mumps/LadrunoMumpsMixed*",   # WP-194
     "SRC/system_of_eqn/linearSOE/LadrunoSymmetryGuard*.h",   # WP-221
+    "SRC/element/forceBeamColumn/LadrunoSectionFlexibility.h",   # #1697
     "SRC/system_of_eqn/linearSOE/LadrunoUnsymmetricTangent.h",   # #1652
     "SRC/domain/domain/LadrunoActivation.*",   # WP-296
     # WP-122: fork-added files that were never stamped, so the quirk lint never scanned

@@ -132,13 +132,13 @@ const int    MUT_B_SIGN = 29;
 const int    MUT_B_LAMBDA = 30;
 const int    MUT_B_START = 31;
 const int    MUT_B_NOFLUID = 32;
-// #1669 (`mpm tie`; 33 to 39 are kept for #1326): 40 drops the nodes a particle reaches beyond a tied side, 41 takes
-// the remainder of a node number modulo n + 1, 42 leaves the F-bar corner at node n where no particle puts mass, 43
+// #1669 (`mpm tie`; 33 to 41 belong to family LIMIT): 42 drops the nodes a particle reaches beyond a tied side, 43 takes
+// the remainder of a node number modulo n + 1, 44 leaves the F-bar corner at node n where no particle puts mass, 45
 // counts one of the two corners that are one node on a tied axis of one cell.
-const int    MUT_T_DROP = 40;
-const int    MUT_T_PERIOD = 41;
-const int    MUT_T_CORNER = 42;
-const int    MUT_T_ONE = 43;
+const int    MUT_T_DROP = 42;
+const int    MUT_T_PERIOD = 43;
+const int    MUT_T_CORNER = 44;
+const int    MUT_T_ONE = 45;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,

@@ -316,7 +316,6 @@ void* OPS_MultipleNormalSpring()
 // initialize the class wide variables
 Matrix MultipleNormalSpring::theMatrix(12,12);
 Vector MultipleNormalSpring::theVector(12);
-Vector MultipleNormalSpring::theLoad(12);
 
 
 MultipleNormalSpring::MultipleNormalSpring(int Tag, int Nd1, int Nd2,
@@ -330,7 +329,8 @@ MultipleNormalSpring::MultipleNormalSpring(int Tag, int Nd1, int Nd2,
     connectedExternalNodes(2),
     nDivide(NDivide), shape(Shape),size(Size),lambda(Lambda),oriX(OriX), oriYp(OriYp), mass(Mass),
     Tgl(12,12), Tlb(6,12),
-    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6)
+    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6),
+    theLoad(12)   // Ladruno #1760
 {
   
   // ensure the connectedExternalNode ID is of correct size & set values
@@ -455,7 +455,8 @@ MultipleNormalSpring::MultipleNormalSpring()
     connectedExternalNodes(2),
     nDivide(0), shape(0), size(0), oriX(0), oriYp(0), mass(0.0),
     Tgl(12,12), Tlb(6,12),
-    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6)
+    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6),
+    theLoad(12)   // Ladruno #1760
 {	
 
 

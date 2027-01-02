@@ -697,6 +697,8 @@ def test_force_beam_partial_load_capability_listed_and_kept(ele_cmd):
                 -Vy1 + wya * dx + 0.5 * (wyy - wya) * dx,
                 Vz1 - wza * dx - 0.5 * (wzz - wza) * dx,
             ]
+        if ele_cmd == "forceBeamColumnCBDI":      # V = -dM/dx in this element, for the end forces as well (#1698)
+            exp_sf[4:] = [-v for v in exp_sf[4:]]
         assert sf == pytest.approx(exp_sf, rel=1e-10, abs=1e-8)
 
 

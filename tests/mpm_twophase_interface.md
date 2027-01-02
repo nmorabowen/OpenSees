@@ -119,6 +119,11 @@ D1.9) adds P5's update of p, ṗ, p̈.
 - **P10b `mpm traction <name> <face> <lo> <hi> <t: nd>`** — T5's B4 strip: consistent nodal forces
   f_a = λ t ∫_seg N_a dΓ with the linear hat along the face (GIMP / linear; refused on B-spline in
   phase 6), = FE's q·h/2 per strip node on B4's one-cell strip.
+  *Amended (2026-12-28, #1614): in mode A a traction alone no longer takes the general step path. `prepareStep` and
+  `prepareStepUP` both call `assembleTractions` for these forces; only a two-phase body or a plate takes the general
+  path. The forces are the same. With a traction too, a step now refuses a load, a support, a constraint or an element of
+  the user on a grid node (232n N-K4). A force that does not fit its grid node (which would be a fault of the driver) is an
+  ERROR and the step fails; it used to be left out without a message.*
 - **Ramp for T6:** T_r ≥ 20 L/c_u, c_u = √((M_d + α²Q̄)/ρ). The Terzaghi deck
   (`test_ladruno_up_element_analytic.py:216-219`: E 1e4, ν 0.2, ρ 2, K_f 4444, n 0.4, k̄ 1e-4, L 10)
   has M_d 11111, Q̄ 11110, c_u 105.4 m/s, so T_r = 2.0 s (21 transits; Tv(2 s) = 0.011).
@@ -145,7 +150,8 @@ D1.9) adds P5's update of p, ṗ, p̈.
   refused by tag, `:409-415`); (4) PDMY, PIMY, FluidSolidPorous — already refused by `admitMaterial`
   (`LadrunoMPMPattern.cpp:428-438`); the message gains "porous materials are not admitted (U1)";
   (5) `mpm antiLocking fbar` with a two-phase body (no tested composition; LadrunoUP's answer is
-  `-formulation bbar`); (6) a non-zero σ₀ on a two-phase particle (`mpm stress`, `-s`, Contract-1
+  `-formulation bbar`) *(amended 2026-12-28, #1614: also with a plate in mode A, and with a plate, `pfix` or a traction
+  in route S; honoured with a traction in mode A)*; (6) a non-zero σ₀ on a two-phase particle (`mpm stress`, `-s`, Contract-1
   initial stress; Q2); (7) `-dynSeepage on`; (8) n > α, K_f ≤ 0, missing `-Kf -poro -rhoF -perm`
   (LadrunoUP's parser rules, `OPS_LadrunoUP.cpp:545-575`), unknown flags fatal; (9) `pfix` p₀ ≠ 0,
   `plate` with an image conflict, or `traction` on B-spline; (10) a restart pack < 5 with a

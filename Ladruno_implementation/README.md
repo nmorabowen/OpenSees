@@ -156,6 +156,7 @@ plans above:
   finite-strain elastoplasticity. The single entry point; links the three per-leg
   guides below.
 - [[LadrunoBrick_reference]] — the unified hex element (formulations + geometry seams).
+- [[237_ladruno_limit_analysis_guide]] — `limitAnalysis`: collapse-load bounds, part 1 (problem file to conic program, no solver).
 - [[LadrunoJ2_guide]] — combined-hardening von Mises (J2) `nDMaterial`.
 - [[LadrunoUniaxialJ2_guide]] — the uniaxial J2 twin (fibers/truss/zeroLength).
 - [[LadrunoJ2Finite_guide]] — finite-strain-native combined J2 (co-rotating backstress).

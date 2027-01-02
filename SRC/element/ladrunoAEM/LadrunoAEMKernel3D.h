@@ -341,6 +341,10 @@ struct MatrixMat3D {
   double w_sep = 0.0;
   // Round 20 P4b (-principal): principal-tension cracking using neighbour block stress S.
   bool principal = false;
+  // Mode-A crushed-joint compaction branch options (-compactEps, -compactRatio).
+  // compact_eps == 0.0 uses the default start 2.5 * eps_cu; compact_ratio in (0, 1].
+  double compact_eps = 0.0;
+  double compact_ratio = 1.0;
 };
 
 struct RebarMat3D {
@@ -981,17 +985,20 @@ inline void evalModeACutSpring3D(
   sp.trial.eps_cut_c = e0;
 
   const double eEff = e - e0;
-  const double eL = 2.5 * mat.eps_cu;
-  const double cL = (mat.E > 0.0) ? (eL - 0.15 * mat.fc / mat.E) : eL;
+  const double eS = std::max(2.5 * mat.eps_cu, mat.compact_eps);
+  const double eM = std::max(eEff, sp.state.eps_max_c);
 
   double s0 = 0.0;
   double etPush = 0.0;
   if (a > 0.0 && eEff > 0.0) {
-    if (std::max(eEff, sp.state.eps_max_c) > eL) {
-      sp.trial.eps_max_c = std::max(eEff, sp.state.eps_max_c);
-      if (eEff > cL) {
-        s0 = mat.E * (eEff - cL);
-        etPush = mat.E;
+    if (eM > eS) {
+      sp.trial.eps_max_c = eM;
+      const double k = mat.compact_ratio;
+      const double eU = (1.0 - k) * eM + k * eS;                            // exactly eS for k = 1
+      const double cR = (mat.E > 0.0) ? (eU - 0.15 * mat.fc / mat.E) : eU;  // keep this order
+      if (eEff > cR) {
+        s0 = mat.E * (eEff - cR);
+        etPush = (eEff >= sp.state.eps_max_c) ? k * mat.E : mat.E;
       }
     } else {
       double sigComp = 0.0, etComp = 0.0;

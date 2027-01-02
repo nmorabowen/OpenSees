@@ -424,6 +424,8 @@
 #include "elasticBeamColumn/ElasticTimoshenkoBeam3d.h"
 #include "forceBeamColumn/ForceBeamColumn2d.h"
 #include "forceBeamColumn/ForceBeamColumn3d.h"
+#include "forceBeamColumn/ForceBeamColumnCBDI2d.h"	// Ladruno #1698
+#include "forceBeamColumn/ForceBeamColumnCBDI3d.h"	// Ladruno #1698
 #include "dispBeamColumn/TimoshenkoBeamColumn2d.h"
 #include "dispBeamColumn/TimoshenkoBeamColumn3d.h"
 #include "gradientInelasticBeamColumn/GradientInelasticBeamColumn2d.h"
@@ -1054,6 +1056,12 @@ FEM_ObjectBrokerAllClasses::getNewElement(int classTag)
       
     case ELE_TAG_ForceBeamColumn3d:  
       return new ForceBeamColumn3d();  
+
+    case ELE_TAG_ForceBeamColumnCBDI2d:	// Ladruno #1698
+      return new ForceBeamColumnCBDI2d();
+
+    case ELE_TAG_ForceBeamColumnCBDI3d:	// Ladruno #1698
+      return new ForceBeamColumnCBDI3d();
       
     case ELE_TAG_DispBeamColumn2d:  
       return new DispBeamColumn2d();					     

@@ -1612,6 +1612,32 @@ features:
       linear only (corot cond(S) guard + finite = P5.4); no element loads (P5.3).
       Plan: 66_ladruno_solidshell_adr.md.
 
+  # --- commands without a class tag ---
+
+  - feature: LadrunoLimitAnalysis             # WP-237f part 1: `limitAnalysis`, problem file -> conic program
+    classtag: null
+    tag_symbol: null
+    pr: 1696
+    feature_class: command
+    required_tiers: [T1]
+    pytest: tests/test_limit_engine.py
+    tests:
+      - tests/test_limit_engine.py
+      - tests/test_limit_engine_command.py
+      - tests/test_limit_engine_identity.py
+      - tests/test_limit_problem_file.py
+    tcl: WAIVED(the classic Tcl program runs inside tests/test_limit_engine_command.py)
+    zone_b: []
+    core_files: [CMakeLists.txt, SRC/Ladruno_mutation.h, SRC/analysis/CMakeLists.txt, SRC/interpreter/OpenSeesCommands.cpp, SRC/interpreter/OpenSeesCommands.h, SRC/interpreter/OpenSeesOutputCommands.cpp, SRC/tcl/commands.cpp]
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      No element, material or integrator, so no class tag. Known fields through every row of the three
+      exported programs, the stored results of tests/data/limit in the exported rows, validate_program on
+      every P0 case, and a malformed file for every code a file can reach (test_limit_engine_command.py). Mutation
+      family LIMIT (NOTRACTION, NOGRAVITY, RESULTANTFLIP, WEAKCONE, and LAXSTORAGE, ZEROTEXT, SHAREDNODE,
+      ONEVERTEX, IDLELOAD for the rules of the problem file), each with its named test.
+
   # --- worked examples shipped with the scaffold (existing elements, no new C++) ---
 
   - feature: forceBeamColumn_cantilever     # T1 worked example (existing element)
@@ -2598,6 +2624,7 @@ features:
     pytest: tests/test_ladrunoAEM_2d.py
     tests:
       - tests/test_ladrunoAEM_2d.py
+      - tests/test_ladruno_aem_crushed_branch.py
       - tests/test_ladruno_aem_minor4.py
       - tests/test_ladruno_aem_stage1_s1.py
     tcl: WAIVED(Python-first Domain-native AEM interface; Tcl dispatch wired via OpenSeesElementCommands)
@@ -2631,6 +2658,7 @@ features:
     pytest: tests/test_ladrunoAEM_3d.py
     tests:
       - tests/test_ladrunoAEM_3d.py
+      - tests/test_ladruno_aem_crushed_branch.py
       - tests/test_ladruno_aem_minor4.py
       - tests/test_ladruno_aem_stage1_s1.py
     tcl: WAIVED(Python-first Domain-native AEM interface; Tcl dispatch wired via OpenSeesElementCommands)

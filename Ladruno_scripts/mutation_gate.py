@@ -608,6 +608,39 @@ FAMILIES = {
                       # #1669: measured, see paths_by_mode
                       "TIEDROP": 0.54, "TIEPERIOD": 0.37, "TIECORNER": 0.16, "TIEONE": 0.07},
     },
+    # WP-237f: the limit-analysis engine (SRC/analysis/limit). It writes a program and solves nothing, so a mutant is a
+    # wrong matrix and every kill is a test that puts a known field through the exported rows (test_limit_engine.py). Five
+    # more modes switch off one rule of the problem file each, and the malformed file for that rule kills them
+    # (test_limit_engine_command.py, which the other four cannot change). A mode touches one operator or one rule, so the
+    # scores are small and the gate is must_kill.
+    # Floors just under the measured scores: NOTRACTION 3, NOGRAVITY 11, RESULTANTFLIP 4 and WEAKCONE 24 of 54 (run
+    # 53115641043); LAXSTORAGE 1, ZEROTEXT 6, SHAREDNODE 3, ONEVERTEX 1 and IDLELOAD 3 of 332. New refusal tests lower
+    # the last five, so these floors leave room.
+    "LIMIT": {
+        "paths": ["test_limit_engine.py"],
+        "paths_by_mode": {mode: ["test_limit_engine_command.py"]
+                          for mode in ("LAXSTORAGE", "ZEROTEXT", "SHAREDNODE", "ONEVERTEX", "IDLELOAD")},
+        "must_kill": {
+            "NOTRACTION": ["test_limit_engine::test_lower_rows_are_the_balance_of_a_stress_field"],
+            "NOGRAVITY": ["test_limit_engine::test_lower_rows_are_the_balance_of_a_stress_field",
+                          "test_limit_engine::test_upper_rows_are_the_rates_of_a_velocity_field",
+                          "test_limit_engine::test_a_stored_result_solves_the_exported_program[vm_dead_gravity_shear_layer"],
+            "RESULTANTFLIP": ["test_limit_engine::test_lower_rows_are_the_balance_of_a_stress_field",
+                              "test_limit_engine::test_a_stored_result_solves_the_exported_program[vm_plate_shear.m0.q.lower"],
+            "WEAKCONE": ["test_limit_engine::test_the_lower_cone_is_the_yield_surface",
+                         "test_limit_engine::test_upper_rows_are_the_rates_of_a_velocity_field"],
+            "LAXSTORAGE": ["test_a_malformed_file_is_refused_by_its_code[odd_gzip]"],
+            "ZEROTEXT": ["test_a_malformed_file_is_refused_by_its_code[odd_zero_in_name]",
+                         "test_a_malformed_file_is_refused_by_its_code[odd_zero_in_query_id]",
+                         "test_a_malformed_file_is_refused_by_its_code[odd_zero_in_kind]"],
+            "SHAREDNODE": ["test_a_malformed_file_is_refused_by_its_code[odd_t_junction]",
+                           "test_a_malformed_file_is_refused_by_its_code[odd_shared_mid_node]"],
+            "ONEVERTEX": ["test_a_malformed_file_is_refused_by_its_code[odd_roller_last_vertex]"],
+            "IDLELOAD": ["test_a_malformed_file_is_refused_by_its_code[odd_load_in_unused_region]"],
+        },
+        "min_score": {"NOTRACTION": 0.05, "NOGRAVITY": 0.18, "RESULTANTFLIP": 0.06, "WEAKCONE": 0.40,
+                      "LAXSTORAGE": 0.002, "ZEROTEXT": 0.015, "SHAREDNODE": 0.006, "ONEVERTEX": 0.002, "IDLELOAD": 0.006},
+    },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
     # evidence suite), but running a gate before the call sites exist would
@@ -622,10 +655,10 @@ FAMILIES = {
 # Families whose C++ call sites are live. WP-3 moves the rest across as it
 # inserts their gates; `run` refuses an ungated family so a 0.0 score can never
 # be mistaken for "this suite is worthless".
-GATED_FAMILIES = {"CONTINUUM", "SHELLMOD", "CPML", "MPM"}
+GATED_FAMILIES = {"CONTINUUM", "SHELLMOD", "CPML", "MPM", "LIMIT"}
 
 PROBE = (
-    "import json,sys\n"
+    "import json,os,sys\n"
     "try:\n"
     "    import opensees as ops\n"
     "except ImportError:\n"
@@ -639,6 +672,7 @@ PROBE = (
     "    out['build']=ops.ladrunoBuild()\n"
     "except Exception:\n"
     "    out['build']='<unknown>'\n"
+    "out['file']=os.path.abspath(ops.__file__) if getattr(ops,'__file__',None) else ''\n"
     "print('LADRUNO_PROBE '+json.dumps(out))\n"
 )
 
@@ -722,11 +756,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         if args.marker:
             cmd.extend(["-m", args.marker])
         print("running:", " ".join(cmd[:6]), f"... ({len(paths)} files)", flush=True)
-        subprocess.run(cmd, cwd=str(module_dir))   # exit code ignored: red is expected under mutation
+        # WP-237f: tests/_engine.py prefers dist/bin to PYTHONPATH and tests/, so it is told which binary was probed
+        env, probed = dict(os.environ), Path(info.get("file", ""))
+        if probed.name in ("opensees.pyd", "opensees.so"):
+            env["LADRUNO_DIST_BIN"] = str(probed.parent)
+        subprocess.run(cmd, cwd=str(module_dir), env=env)   # exit code ignored: red is expected under mutation
 
         if not xml_path.exists():
             raise SystemExit("FATAL: pytest produced no JUnit XML -- the run did not start.")
         results = parse_junit(xml_path)
+    if not results:
+        raise SystemExit(f"FATAL: pytest found no test in {module_dir}; a score of nothing means nothing.")
 
     payload = {
         "family": family,

@@ -249,8 +249,10 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
          : " is mode A only: mode F has no FE-MPM seam (ADR 232 §9 phase 8, 232n wall 1); row '" + seam + "'");
   row("`mpm damping local`", eng.par.damping != 0.0, EXPLICIT, 0u, " is mode F only");
   row("`mpm antiLocking fbar`", eng.par.antiLocking != 0 && (S || tp || plate), 0u, 0u,
-      " is refused with a two-phase body, a plate or a traction (no tested composition with the u-p"
-      " coupling; interface P7 (5))",
+      S ? " is refused with a two-phase body, a plate, pfix or a traction in route S (no tested composition"
+          " with the u-p step; interface P7 (5))"
+        : " is refused with a two-phase body or a plate (no tested composition with the u-p coupling; interface"
+          " P7 (5))",
       "every driver but route S honours it on single-phase bodies with no plate");
   std::string quake, h5drm, oldDrm;
   if (Domain *dom = this->getDomain()) {

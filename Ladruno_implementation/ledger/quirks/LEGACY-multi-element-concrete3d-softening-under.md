@@ -41,11 +41,11 @@ coded, a shear pulse comes back whole. See #1646 and section 4.6 of
 [[lysmer_asd_absorbing_boundaries_guide]]; use ASDAbsorbingBoundary in both kinds of run. NOT a
 recorder bug — the recorder is the instrument that surfaced it.
 #### Follow-up (WP-1646)
-Two statements above were wrong. The half came from `algorithm Linear`, where the tangent acts once; a
-converged Newton run cancelled the tangent term and absorbed nothing. And no explicit integrator of the
-fork takes `getDamp()` into the residual for an element, so the explicit runs absorbed nothing either.
-Fixed: `C v` is in `getResistingForceIncInertia()`, with the trial velocity, and every integrator counts
-it once. See `WP-1646-damping-must-be-in-the-residual.md`.
+The half came from `algorithm Linear`, where the tangent acts once; a converged Newton run cancelled the
+tangent term and absorbed nothing. No explicit integrator of the fork takes `getDamp()` into the residual
+for an element, so the explicit runs absorbed nothing either. Fixed: `C v` is in
+`getResistingForceIncInertia()`, with the trial velocity, and every integrator counts it once, so
+`LysmerTriangle` serves in both kinds of run now. See `WP-1646-damping-must-be-in-the-residual.md`.
 
 **`UniformExcitation` input work HIDES INSIDE the EnergyBalance recorder's IE column (IE = -DW
 exactly, RES accidentally closed; 2026-07-06, ADR-69 P1.6).** Elements that implement

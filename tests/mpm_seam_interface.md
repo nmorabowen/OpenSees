@@ -383,7 +383,7 @@ untouched; the retry re-runs 1–12 from the unchanged state.
 | matrix-free, after the check above | any seam row | `matrixFree implicit mode has no FE-MPM seam (seam row '<name>'); use default direct mode A for coupled FE-MPM.` |
 | mode A | — | the free-FE-DOF refusal (`Implicit.cpp:537-541`) is **removed**; N-K4 runs per step instead (§4.3) |
 | mode A | a tie row and a two-phase body (wall 4) | `a seam row ('<name>') with a two-phase body is refused: the seam has no pore-pressure tie (232n wall 4; ADR 23's UP is experimental)` |
-| mode A | any seam row and `mpm tie` (#1669, §16) | `` `mpm tie` is refused with `mpm seam`: the seam does not look for particles across a tied side `` |
+| mode A | any seam row and `mpm tie` (#1669, §17) | `` `mpm tie` is refused with `mpm seam`: the seam does not look for particles across a tied side `` |
 | mode A | a tie row and `mpm emptyNodes exclude\|ghost` | `a seam row ('<name>') needs \`mpm emptyNodes renormalize\` (the mode-A default): the tie's weights follow the 232f rule` |
 | mode A quasi-static | DisplacementControl on a grid node | `DisplacementControl on grid node <t> is refused: never on a grid node (ADR 232 §5.3); drive an FE node` |
 | mode A quasi-static | DisplacementControl and a gridvel that moves (a non-zero prescribed component, `start`, `track`, `translate`, `profile` or `affine`) | `DisplacementControl with gridvel '<name>' is refused: under DisplacementControl the Domain time is the solved load factor, so a velocity-prescribed grid condition has no Δt` |
@@ -435,7 +435,7 @@ the node is retired later and removal cleans nothing, W5).
 6. The FE → MPM handoff: no command exists.
 7. Ground motions, arc-length, LadrunoHHT, LadrunoGeneralizedAlpha, OpenSeesSP / MP: unchanged.
 8. No physical-pile claim: documentation only.
-9. Tied sides, `mpm tie`, with any seam row (§16).
+9. Tied sides, `mpm tie`, with any seam row (§17).
 
 ---
 
@@ -931,9 +931,13 @@ A correction of the text. The seam block, its version (8) and the messages' firs
 4. **Version 13** (2027-01-01, #1669) adds one number, the mask of `mpm tie`, after the velocity of the base, so the number at
    the end of that message is 13.
 
----
+## 16. Amendment, a traction beside free FE DOFs (2026-12-28, #1614)
 
-## 16. Amendment, tied sides (2027-01-01, #1669)
+The refusals of `mpm traction` with a tie row, with a free FE DOF and in `mpm debug seamCheck` stay. Their reason changed:
+a traction is on the single-phase step path now, and what is missing is a test of the seam with a traction. The first two
+messages say `no test holds it with a traction`.
+
+## 17. Amendment, tied sides (2027-01-01, #1669)
 
 `mpm tie x` makes the two sides of the model one (`tests/mpm_interface.md` §6.11). It is refused together with a seam row, a tie
 row or a `-free` one, at `mpm analyze`, before any step: `` `mpm tie` is refused with `mpm seam`: the seam does not look for

@@ -196,14 +196,30 @@
 #define LADRUNO_MUT_BASELAMBDA  30
 #define LADRUNO_MUT_BASESTART   31
 #define LADRUNO_MUT_BASENOFLUID 32
-// #1669: family MPM only -- the tied sides of `mpm tie` (33 to 39 are kept for #1326). TIEDROP drops the nodes that a
-// particle reaches beyond a tied side, TIEPERIOD takes the remainder of a node number modulo n + 1, TIECORNER leaves the
-// F-bar corner at node n, which carries no mass, TIEONE counts one of the two corners that are one node on a tied axis
-// of one cell.
-#define LADRUNO_MUT_TIEDROP     40
-#define LADRUNO_MUT_TIEPERIOD   41
-#define LADRUNO_MUT_TIECORNER   42
-#define LADRUNO_MUT_TIEONE      43
+
+// WP-237f: the limit-analysis engine, family LIMIT only. NOTRACTION empties the traction continuity rows of the
+// Lower program, NOGRAVITY drops the fixed body force, RESULTANTFLIP turns the sign of the footing resultant, and
+// WEAKCONE takes a strength 1.5 times too high. The other five switch off one rule of the problem file each: LAXSTORAGE
+// lets a dataset with a filter pass, ZEROTEXT a zero byte inside a text, SHAREDNODE a mid-edge node that is
+// also a vertex or serves two edges, ONEVERTEX tests one vertex of a roller facet instead of three, and IDLELOAD counts
+// the b1 of a region without elements. SRC/analysis/limit/LadrunoLimitKernel.h repeats the nine codes.
+#define LADRUNO_MUT_NOTRACTION  33
+#define LADRUNO_MUT_NOGRAVITY   34
+#define LADRUNO_MUT_RESULTANTFLIP 35
+#define LADRUNO_MUT_WEAKCONE    36
+#define LADRUNO_MUT_LAXSTORAGE  37
+#define LADRUNO_MUT_ZEROTEXT    38
+#define LADRUNO_MUT_SHAREDNODE  39
+#define LADRUNO_MUT_ONEVERTEX   40
+#define LADRUNO_MUT_IDLELOAD    41
+
+// #1669: family MPM only -- the tied sides of `mpm tie`. TIEDROP drops the nodes that a particle reaches beyond a tied
+// side, TIEPERIOD takes the remainder of a node number modulo n + 1, TIECORNER leaves the F-bar corner at node n, which
+// carries no mass, TIEONE counts one of the two corners that are one node on a tied axis of one cell.
+#define LADRUNO_MUT_TIEDROP     42
+#define LADRUNO_MUT_TIEPERIOD   43
+#define LADRUNO_MUT_TIECORNER   44
+#define LADRUNO_MUT_TIEONE      45
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -253,6 +269,9 @@
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif
+#ifndef LADRUNO_MUTATE_LIMIT
+#  define LADRUNO_MUTATE_LIMIT LADRUNO_MUT_NONE
+#endif
 
 namespace LadrunoMutation {
 
@@ -272,7 +291,8 @@ inline bool anyActive(void)
          (LADRUNO_MUTATE_SANISAND  != LADRUNO_MUT_NONE) ||
          (LADRUNO_MUTATE_SHELLMOD  != LADRUNO_MUT_NONE) ||
          (LADRUNO_MUTATE_CPML      != LADRUNO_MUT_NONE) ||
-         (LADRUNO_MUTATE_MPM       != LADRUNO_MUT_NONE);
+         (LADRUNO_MUTATE_MPM       != LADRUNO_MUT_NONE) ||
+         (LADRUNO_MUTATE_LIMIT     != LADRUNO_MUT_NONE);
 }
 
 // Sabotage an internal-force vector. Placed AFTER the force is formed and
