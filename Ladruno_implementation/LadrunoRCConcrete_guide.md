@@ -77,7 +77,7 @@ the forward plan (Phase 5 + remaining gates), see [[rc_shell_phase3plus_handout]
 **Part II — Architecture**
 - [[#10 Material, not element — the keystone seam|10. Material, not element]]
 - [[#11 One kernel, many views — the class map|11. One kernel, many views]]
-- [[#12 The shell path and the σ33 condensation|12. The shell path]]
+- [[#12 The shell path and the σ33 condensation|12. The shell path]], with [[#12.2 Plane stress without the search (`-nativePlaneStress`, WP-1776)|12.2 Plane stress without the search]]
 - [[#13 The finite-strain companion (`LadrunoRCFiniteStrain`)|13. The finite-strain companion]]
 - [[#14 State, serialization and the IMPL-EX runtime|14. State & serialization]]
 - [[#15 Registration and dispatch|15. Registration & dispatch]]
@@ -837,6 +837,66 @@ $$
 Not in this view yet: the section with a shear-strain profile and the steel adapter (later WPs of
 program #1131).
 
+### 12.2 Plane stress without the search (`-nativePlaneStress`, WP-1776)
+
+**What it does.** A plane-stress point is normally found by a search: the material guesses the strain across the layer, computes
+the whole law, looks at the stress across, and tries again until that stress is zero. With `-nativePlaneStress` there is nothing
+to guess. In this law the stress across is the elastic one times a positive number, so it is zero exactly when the elastic one
+is, and then the strain across is known beforehand. The law itself is the same, implicit and with `-implex`.
+
+**How to use it.** Off by default. It acts on plane-stress points only: plane-stress elements, and shells whose concrete goes
+through `PlateFromPlaneStress`:
+
+```python
+ops.nDMaterial("LadrunoRCConcrete", 1, E, nu, *curves, "-beta", "-dualTangent", "-nativePlaneStress")
+ops.nDMaterial("PlateFromPlaneStress", 2, 1, G)        # G: elastic shear stiffness across the wall
+ops.section("LayeredShell", 1, n, 2, t1, ...)
+```
+
+If the section is given the material itself (1 above, not 2), its layers are of the `PlateFiber` kind. These still search, and the
+material says so once. What `PlateFromPlaneStress` changes: the shear across the wall is elastic and separate, so cracks neither
+weaken it nor are caused by it. Use it for walls loaded in their plane, and not where shear across matters, such as punching.
+
+**Which tangent.** For implicit steps add `-dualTangent`, and `-noeas` in `ASDShellQ4`. With `-implex` and no crack shear or
+tension stiffening the default is as good and a little faster. Measured on one wall of 2.0 x 4.0 m, 128 `ASDShellQ4 -noeas -drillingNL`
+with six concrete layers, pushed to 40 mm in 160 steps: it cracks, yields, reaches 683 kN and falls to 581 kN. One core, alone on
+a node, seconds of the push and Newton iterations:
+
+| Options | search, default | search, `-dualTangent` | plane form, default | plane form, `-dualTangent` |
+|---|---|---|---|---|
+| set B of §17.1 | 20.7 s, 2853 | 21.9 s, 542 | 11.0 s, 2731 | **3.8 s, 543** |
+| the same with `-implex -implexClock step` | 5.1 s, 600 | 6.3 s, 308 | **2.2 s, 308** | 2.9 s, 308 |
+| with tension stiffening and `-crackShearLaw vc` | 14.5 s, 1741 | 53 s, 537 (15 steps cut) | 7.6 s, 1740 | **4.9 s, 501** (5 steps cut) |
+
+The same answer: with `-implex` and the same tangent the whole curves agree within 2e-6 of the largest load. Between tangents, and in
+implicit runs, they differ after the peak by up to 1.6 %, also when only the view with the search is used. That is not the option: a
+cracked wall can have more than one state of balance, and on the same strains the two views give the same stress. This is one wall,
+run one way, and says nothing about its strength.
+
+**What is refused.** `-addonPlane spatial`, because its add-ons read the strain across. Also a curve whose effective stress is
+infinite: damage 1 with a stress that is not zero. The view with the search takes such a curve and can return a stress that is not
+a number.
+
+**What differs from the view with the search**, apart from time:
+
+- The default tangent is still a secant, but a better one: it turns the principal axes exactly, not with a mean weight. So the
+  iterations differ. The answer of a converged step does not, within the tolerance of the test.
+- After a step that failed, the recorded stress is the committed one again. The other view keeps the stress of the failed step
+  until the next one.
+- With `-implex`, the cracks that a recorder reads between a step and its commit are the committed ones.
+- A copy of a point that has been loaded keeps its state. Copies of the other views begin without cracks (#1723).
+- A strain that is not a number, or above 1e10, is refused. The step then fails, and nothing of it is kept.
+
+**In `PlateFiber` points the option also changes the search a little**: it starts from the strain
+across that makes the elastic stress across zero, and not from the last one tried, and uses a shorter product. These are not
+changes of round-off in every case. With shear across, or with curves that fall to zero, the search has more than one answer and
+can now find another one: in 39 of 200 random laws with shear across the largest difference was above 1e-8 ft, and it reached
+0.66 ft. So they come with the option and never without it. In 3D elements only the
+round-off of the tangent changes, and beam fibres ignore the option.
+
+**Limits.** The option changes the cost and not the law, so §17.1 holds as it is: not released for design; only an estimate of the
+largest load of flat walls governed by bending, and nothing past that load.
+
 ## 13. The finite-strain companion (`LadrunoRCFiniteStrain`)
 
 `LadrunoRCFiniteStrain` (classTag **33018**) is a **native `FiniteStrainNDMaterial` subclass**, not a
@@ -875,7 +935,7 @@ mismatched wire vectors. The two classes have independent schemas:
 
 | material | schema | wire size | versions |
 |---|---|---|---|
-| `LadrunoRCConcrete` (33015) | `RC_SCHEMA_VERSION = 12` | `RC_DATA` (params + 2 backbones + RCHist + cEps33) | v1 base · v2 IMPL-EX (242→262) · v3 shearRetFactor · v4 tension stiffening · v5 regularization · v6 betaC, crackedNu · v7 addonPlane, crackGate, tsScale (WP-241) · v8 ties, crackCheck (WP-243) · v9 lateralNoRoot (WP-247) · v10 tanModeRobust (WP-274) · v11 tsEmax (WP-321) · v12 crackShearLaw, eOpen1, eOpen2 (WP-322) |
+| `LadrunoRCConcrete` (33015) | `RC_SCHEMA_VERSION = 12` | `RC_DATA` (params + 2 backbones + RCHist + cEps33) | v1 base · v2 IMPL-EX (242→262) · v3 shearRetFactor · v4 tension stiffening · v5 regularization · v6 betaC, crackedNu · v7 addonPlane, crackGate, tsScale (WP-241) · v8 ties, crackCheck (WP-243) · v9 lateralNoRoot (WP-247) · v10 tanModeRobust (WP-274) · v11 tsEmax (WP-321) · v12 crackShearLaw, eOpen1, eOpen2 (WP-322). `-nativePlaneStress` (WP-1776) changes neither version nor size: it is bit 4 of the slot of `-implex`, and its stress uses three places that are zero in plane stress |
 | `LadrunoRCFiniteStrain` (33018) | `RCF_SCHEMA_VERSION = 4` | `RCF_DATA` (params + 2 backbones + RCHist; no `dim`/`cEps33`) | v1 · v2 betaC, crackedNu · v3 addonPlane, crackGate, tsScale (WP-241) · v4 tsEmax (WP-321) |
 
 > [!important] Serialization discipline (Quirks §22.5, §22.16)
@@ -950,6 +1010,7 @@ nDMaterial LadrunoRCConcrete $tag $E $nu \
     [-betaC $C] [-crackedNu $nu_c] \
     [-addonPlane {membrane|spatial}] [-crackGate {strain|damage}] \
     [-ties $rhoY $rhoZ $fyt $Es] [-tieHardening $b] [-crackCheck sum $smx $smt] [-lateralNoRoot {refuse|modelC}] \
+    [-nativePlaneStress] \
     [-autoRegularization $lch_ref]
 
 # -crackSpacing (or -lch) is required with -interlock, -cyclic, -xcrack and -shearRetention mcft|const|dsfm
@@ -988,6 +1049,7 @@ nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 | `-tieHardening` | bilinear kinematic hardening ratio of the ties, `Et = b Es` past yield, `0 ≤ b < 1` (§12.1) | 0 |
 | `-crackCheck` | Model C crack check of the **BeamFiber view** (§12.1): `sum $smx $smt` caps the principal tension at `v_ci,max tanθ + ρ(fyt − f_s)`; `smx`, `smt` crack-spacing parameters (mm, > 0). Inert in the other views; `LadrunoRCFiniteStrain` refuses it | none |
 | `-lateralNoRoot` | What the **BeamFiber view** does when the lateral balance has no root (§12.1, WP-247): `refuse` the trial, or `modelC`, keeping Model C's bisection end point with `r_y` unbalanced. Inert in the other views; `LadrunoRCFiniteStrain` refuses it | `refuse` |
+| `-nativePlaneStress` | plane-stress points without the search for the strain across (§12.2, WP-1776). In shells only through `PlateFromPlaneStress`. Refuses `-addonPlane spatial`; `LadrunoRCFiniteStrain` refuses it | OFF |
 | `-autoRegularization` | enable Bažant–Oh crack-band at reference length `$lch_ref` (§6) | OFF |
 
 > [!important] Flag implication chain + defaults-off
@@ -1205,6 +1267,12 @@ the `24w/(a_g+16)` term are not dimensionless, so `fc'`, `a_g`, `crackSpacing`, 
 width must be supplied in a matching MPa/mm system (Quirk §22.2). The examples use MPa, mm,
 tonne/mm³, N (the apeGmsh/STKO convention).
 
+Without the crack-shear options (§4) and `-crackCheck`, any consistent units work, pascals included, **since WP-1776** (#1775). The law ignores a tensile
+stress below a small limit. That limit was the number 1e-9 in whatever unit, which in pascals is smaller than round-off: an
+error of 1e-9 Pa could open a crack in plain compression. It is now `1e-9 x max(1, 0.1 ft)`. This is the same number as before for
+every `ft` up to 10, so for every usual concrete in MPa, ksi or GPa. It is larger, `1e-10 ft`, when `ft` is above 10 in the units of
+the model: in psi, kPa or Pa, and in MPa for a tensile strength above 10 MPa. There the results can move.
+
 ---
 ---
 
@@ -1266,6 +1334,8 @@ tonne/mm³, N (the apeGmsh/STKO convention).
     state must depend only on the membrane strains and write only to the output history (idempotent).
 16. **`crackShear` reads trial state** — it drifts ~5e-4 from the committed value; drop it from
     bit-exact serialization round-trips and compare the committed crack fields.
+16a. **A tensile plateau exactly at `ft` is a tie.** Whether its first or its last point counts as the peak is decided by round-off,
+    so the same law in other units can behave differently. End the plateau slightly lower (WP-1776).
 
 **Solver / explicit (cyclic walls)**
 17. **`timeSeries Path` returns 0 beyond its last node** — float-accumulated pseudo-time overshoots and
