@@ -127,7 +127,7 @@ loads only: a parameter `E`, `A`, `I` or `rho` of it is still a silent 0.
 `ElasticIsotropic` has `getRhoSensitivity` now, so its density is no longer a silent zero where the element asks for it:
 
 - **`LadrunoUP` in 2D and 3D:** `parameter ... rho` agrees with central differences to 5e-8 under nodal loads, with
-  `alphaM` and `betaK` too. Under a ground motion it is 34 to 39 % off: the element has no
+  `alphaM` and `betaK` too. Under a ground motion it is wrong (34 to 66 % in the models tried): the element has no
   `addInertiaLoadSensitivityToUnbalance`, and the base class drops the term without a message. It was 0 in both cases
   before. Do not use it there.
 

@@ -123,7 +123,7 @@ status: "open"
   - `rho` is a silent zero with every usable skeleton: among nD materials only
     `AcousticMedium` has `getRhoSensitivity`.
     *Since #1788 `ElasticIsotropic` has it too, in 2D and 3D: `rho` is right under nodal
-    loads and 34 to 39 % off under a ground motion, see `WP-262-uniaxial-ddm-stubs-silent-zero`.*
+    loads and wrong under a ground motion (34 to 66 % in the models tried), see `WP-262-uniaxial-ddm-stubs-silent-zero`.*
   - The auto stabilization α = α₀h²/(λ + 2G), from GP 0's initial tangent, and the
     stiffness-proportional Rayleigh terms (βK, βK0) are CARRIED through the
     material's `getInitialTangentSensitivity` / `getTangentSensitivity` when it

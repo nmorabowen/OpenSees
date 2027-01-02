@@ -24,12 +24,16 @@ status: "fixed-by WP-1788"
 
 - **The mass of an element under a ground motion.** `addInertiaLoadSensitivityToUnbalance` is missing in
   `dispBeamColumn`, `forceBeamColumn`, the Ladruno beams and `LadrunoUP`, and the base class drops the term without a
-  message. `Truss`, `Truss2` and `TrussSection` have it with the wrong sign, and keep only the last pattern (56 % off for
-  one bar). `bbarBrickWithSensitivity` is right.
+  message. `Truss`, `Truss2` and `TrussSection` have it with the wrong sign, and keep only the last pattern. The size
+  depends on the model: 56 % for one bar, 290 % in a net of four bars, 53 % in a frame of `dispBeamColumn` or
+  `forceBeamColumn`. `bbarBrickWithSensitivity` is right.
 - **The mass of a node with `alphaM`.** `Node::getDampSensitivity` returns 0: 12 % off under a nodal load, 31 % under a
   ground motion (two masses on springs).
-- **`loadConst` after a ground motion.** The load keeps its value, its sensitivity goes on with the time (87 % off in
-  one run).
+- **Any transient sensitivity after `loadConst`.** `LoadPattern::applyLoadSensitivity` puts the whole held nodal load on
+  the right-hand side as if it were a derivative. Gravity, `loadConst` and then a dynamic run on one truss: the error of
+  `dU/dE` is 81 to 98 times its largest right value, for any parameter and without a message. Under a held ground motion
+  the sensitivity goes on with the time (87 % off in one run). Static `LoadControl` is right.
 - **`E` or `nu` with `betaK`, `betaK0` or `betaKc`.** Most elements have no derivative of the stiffness. The program says
   so once per process.
+- **`TrussSection -cMass`.** Its density sensitivity is 50 % off, because the derivative of the lumped mass is used.
 - **`MultiSupport`** has no load sensitivity (read in the source, not run).
