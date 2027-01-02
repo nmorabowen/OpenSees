@@ -70,7 +70,7 @@ struct Data {
     if (P.ht.n < 2 || P.hc.n < 2 || !(P.E > 0.0)) return "no curves or no modulus";
     for (int i = 0; i < rc::MAXPTS; ++i)
       if ((i < P.ht.n && !(fabs(P.ht.q[i]) < 1.0e300)) || (i < P.hc.n && !(fabs(P.hc.q[i]) < 1.0e300)))
-        return "a curve has an infinite effective stress: give a last damage below 1 in -Td and -Cd";
+        return "a curve has an infinite effective stress (flat at its strength, then down to zero with damage 1): give a last damage below 1 in -Td and -Cd";
     for (int k = 0; k < 2; ++k) {
       const double nu = (k == 1 && P.crackedNu >= 0.0) ? P.crackedNu : P.nu;
       c11[k] = P.E / (1.0 - nu * nu); c12[k] = nu * c11[k]; g[k] = 0.5 * P.E / (1.0 + nu);

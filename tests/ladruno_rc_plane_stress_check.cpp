@@ -261,13 +261,48 @@ static void states()
   { Rnd r(3); K::Params P = law(r, TO_ONE_PERCENT, 1.0, false); P.addonPlane = 1; Data D; check(D.set(P) != 0, "-addonPlane spatial has no plane form", 0, 0); }
 }
 
+// 7. what the option changes in the 3D kernel: the product of the tangent, and where the search of a PlateFiber point starts
+static void solidKernel()
+{
+  Worst tan; double bits = 0, tension = 0; long n = 0;
+  for (int q = 0; q < 300; ++q) { Rnd r(q + 41001); K::Params P = law(r, TO_ONE_PERCENT, 1.0, true); P.tangentMode = q % 2; K::Params Q = P; Q.nativePS = true; const double A = top(P, r); K::RCHist h, t, u; K::histZero(h); char w[500]; int step = 0;
+    for (const E3& x : path(q % KINDS, r, 60, A)) { ++step; double e[6] = { x.v[0], x.v[1], 0.4 * A * r.pm(), x.v[2], A * r.pm(), A * r.pm() }, s[6], y[6], D[6][6], F[6][6];
+      K::returnMap3DMode(P, P.tangentMode, e, h, s, D, t, true, 0, false, 1.0); K::returnMap3DMode(Q, P.tangentMode, e, h, y, F, u, true, 0, false, 1.0); ++n;
+      snprintf(w, sizeof w, "law %d, step %d |%s", q, step, opts.c_str()); bits += memcmp(s, y, sizeof s) != 0;
+      double d = 0; for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) { const double g = fabs(D[i][j] - F[i][j]) / P.E; if (!(g <= d)) d = g; } tan.add(d, w); h = t; } }
+  check(bits == 0 && n == 18000, "3D law, stress with the option and without: not the same bits", bits, 0);
+  check(tan.v < 1e-12, "3D law, tangent with the option against without / E", tan.v, 1e-12, tan.at);
+
+  // without shear across, the start is the answer: one pass, the plane form, and the same bits from whatever the last trial left
+  Worst st; double passes = 0, moved = 0; n = 0;
+  for (int q = 0; q < 300; ++q) { Rnd r(q + 42001); K::Params P = law(r, TO_ONE_PERCENT, 1.0, true); P.nativePS = true; P.tangentMode = 0; const double ft = P.ftPeak; Data D; D.set(P); State p; Solid v(P); v.root = false; char w[500]; int step = 0;
+    for (const E3& x : path(q % KINDS, r, 60, top(P, r))) { ++step; const double f = P.implex ? P.implexAlpha : 1.0; double s[3], e[6] = { x.v[0], x.v[1], v.e[2] + 1e-3 * r.pm(), x.v[2], 0, 0 }, y[6], T[6][6]; K::RCHist o; int it = 0;
+      Law::trial(D, p, x.v, f, s); v.trial(x.v, f, false); K::condenseSigma33(P, e, v.n, y, T, o, P.implex, f, 1.0e-10, 25, &it);
+      snprintf(w, sizeof w, "law %d, %s, step %d |%s", q, KIND[q % KINDS], step, opts.c_str()); moved += memcmp(y, v.s, sizeof y) != 0; st.add(gap(s, y, ft), w);
+      if (o.nuCracked == v.n.nuCracked) { ++n; passes += it != 1; }          // the Poisson ratio of the step is not known before
+      Law::commit(D, p, s); v.commit(); } }
+  check(moved == 0, "search with the option: the answer depends on the last trial", moved, 0);
+  check(passes == 0 && n > 15000, "search with the option, no shear across: more than one pass", passes, 0);
+  check(st.v < 1e-8, "search with the option, no shear across, against the plane form / ft", st.v, 1e-8, st.at);
+
+  // A point that is only compressed in its plane. A search that ends at a rest above the tensile limit gives it a tensile threshold.
+  // Today's search does so when it starts next to the root, as in an element: counted, and not checked (quirk WP-1776, absolute limit).
+  long today = 0, past = 0, laws = 0;
+  for (int q = 0; q < 400; ++q) { Rnd r(q + 43001); K::Params P = law(r, TO_ONE_PERCENT, 1.0, false); P.implex = false; P.crackedNu = -1; P.tangentMode = 0; K::Params Q = P; Q.nativePS = true; Data D; D.set(P); State p; Solid v(P), z(Q); z.root = false; double s[3], worst = 0; ++laws;
+    for (int k = 1; k <= 60; ++k) { const double a = -2.5 * P.ht.x[1] * 10 * k / 60, x[3] = { a, 0.5 * a, 0.0 }; Law::trial(D, p, x, 1, s); Law::commit(D, p, s); v.trial(x, 1, false); z.e[2] = v.e[2] + 6e-14; z.trial(x, 1, false); z.commit();
+      double e[6] = { x[0], x[1], v.e[2] + 6e-14, 0, 0, 0 }, y[6], T[6][6]; K::RCHist o; K::condenseSigma33(P, e, v.n, y, T, o, false, 1); worst = fmax(worst, o.xt); v.commit(); }
+    today += worst > 0; past += worst > D.xtPeak; tension += p.n.xt > 0 || z.n.xt > 0; }
+  printf("pure compression, %ld laws in MPa, the search started 6e-14 off the root: without the option a tensile threshold in %ld, past the peak of the curve in %ld\n", laws, today, past);
+  check(tension == 0, "pure compression: a tensile threshold in the plane form, or in the search with the option", tension, 0);
+}
+
 int main(int argc, char** argv)
 {
   const int n = argc > 1 ? atoi(argv[1]) : 1;     // how many times the usual number of random laws
   randomLaws(TO_ONE_PERCENT, 480 * n, 0, false);
   randomLaws(TO_ZERO, 480 * n, 100000, false);
   randomLaws(TO_ONE_PERCENT, 120 * n, 200000, true);
-  endOfTheCurve(); units(); tangents(); states();
+  endOfTheCurve(); units(); tangents(); states(); solidKernel();
   printf("%ld curves with an infinite effective stress, refused\n", infinite);
   printf("plane form of LadrunoRCConcrete: %s (Data %zu bytes, State %zu bytes)\n", failures ? "FAIL" : "PASS", sizeof(Data), sizeof(State));
   return failures;

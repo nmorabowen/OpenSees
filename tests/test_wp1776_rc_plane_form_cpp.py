@@ -8,6 +8,7 @@ BREAK THE GATE: every mutant below is one exact text replacement in one of the t
 """
 import concurrent.futures
 import os
+import re
 import shutil
 import subprocess
 
@@ -21,7 +22,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ND = os.path.join(os.path.dirname(_HERE), "SRC", "material", "nD")
 _CHECK = os.path.join(_HERE, "ladruno_rc_plane_stress_check.cpp")
 PLANE, SOLID = "LadrunoRCPlaneStressKernel.h", "LadrunoRCKernel.h"
-CHECKS = 40
+CHECKS = 46
 
 # name -> (header, text in it, its replacement)
 MUTANTS = {
@@ -54,12 +55,41 @@ MUTANTS = {
     "spatial_accepted": (PLANE, "if (P.addonPlane == 1)", "if (false)"),
     # #1775: a limit of 1e-9 in whatever unit
     "limit_in_any_unit": (SOLID, "return STRESS_TOL * fmax(1.0, 0.1 * P.ftPeak);", "return STRESS_TOL;"),
+    # what the option changes in the 3D kernel
+    "half_shear_in_the_3d_tangent": (SOLID, ": C0[3][3] * WB[a][c];", ": 0.5 * C0[3][3] * WB[a][c];"),
+    "search_starts_off_the_root": (SOLID, "lam * (eps6[0] - in.strain[0] + eps6[1] - in.strain[1])", "-3.0 * lam * (eps6[0] - in.strain[0] + eps6[1] - in.strain[1])"),
+    "search_starts_at_the_last_trial": (SOLID, "if (P.nativePS) {   // Ladruno WP-1776: start where", "if (false) {   // Ladruno WP-1776: start where"),
 }
 
 
 def _read(header):
     with open(os.path.join(_ND, header), encoding="utf-8", newline="") as fh:
         return fh.read().replace("\r\n", "\n")
+
+
+# What the plane form (or the class around it) was written for. It computes the law itself, so an option or a history variable that is
+# added to the 3D law alone would be accepted and ignored.
+KNOWN = {
+    "Params": """E nu Kc fcft_ratio betaFloor cdf eta betaOn lublinerTCReduced tangentMode interlockOn interlockCyclic xcrackOn degKappa
+        degSlipRef degMin shearRetMode shearRetFactor aggSize crackStrain crackSpacing lch betaSrMin sqrtFc implex implexAlpha
+        implexClockStep implexControl nativePS implexErrTol implexTimeRedLim tensStiffMode tensStiffC tensStiffAlpha ftPeak autoReg lchRef
+        ht hc betaC crackedNu addonPlane crackGate tieRhoY tieRhoZ tieFy tieEs tieB crackCheck ccSmx ccSmt lateralNoRoot crackShearLaw""",
+    "RCHist": """stress_eff strain xt xc dt_bar dc_bar beta eps1 cracked crackC crackS wmax betaSr tauCr gammaCr cracked2 slipCum xt_old xc_old
+        eps1_old nuCracked tsScale tsEmax eOpen1 eOpen2 eCap1 eCap2""",
+}
+
+
+@pytest.mark.parametrize("struct", sorted(KNOWN))
+def test_the_plane_form_knows_every_field_of_the_law(struct):
+    body = re.search(r"^struct " + struct + r" \{\n(.*?)^\};", _read(SOLID), re.S | re.M).group(1)
+    names = []
+    for stmt in re.sub(r"//[^\n]*", "", body).split(";"):
+        m = re.match(r"\s*(?:double|bool|int|Backbone)\s+(.*)", stmt, re.S)
+        assert m or not stmt.strip(), f"cannot read this line of {struct}: {stmt.strip()}"
+        names += [re.match(r"\s*(\w+)", part).group(1) for part in m.group(1).split(",")] if m else []
+    new, gone = set(names) - set(KNOWN[struct].split()), set(KNOWN[struct].split()) - set(names)
+    assert not new and not gone, (f"{struct} of {SOLID} has changed: new {sorted(new)}, gone {sorted(gone)}. Teach the plane form ({PLANE}) the new one, "
+                                  "or refuse it in Data::set; draw it in ladruno_rc_plane_stress_check.cpp; then name it here")
 
 
 def _mutate(name):
