@@ -110,8 +110,9 @@ shared with other builds, a cube of 41,154 tetrahedra:
 
 ## Limits of part 1
 
-- No solver, no certificate and no result file. The certificate checker of the contract, version 0.3.2, has a known fault: it can certify a
-  false bound for a file with a wrong row in `FACETS` (#1719). Use a certificate only for a problem that `limitAnalysis problem` accepts.
+- No solver, no certificate and no result file. The certificate checker of the contract up to version 0.3.2 could certify a false bound
+  for a file with a wrong row in `FACETS` (#1719). Version 0.3.3 refuses such a file, and takes a certificate of 0.3.1 or 0.3.2 only together
+  with its problem.
 - Only the query forms `ray`, `fixed_components` and `support`, and only bonded footings.
 - Straight-sided 10-node tetrahedra in VTK order. A mid-edge node is checked against the middle of its edge and then not used.
 - Two rows can differ between two correct writers on a facet whose normal has two equal smallest components, because the tangent basis

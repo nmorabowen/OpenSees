@@ -27,7 +27,7 @@ from ladruno_mpm_admission_harness import (  # noqa: E402
 pytestmark = pytest.mark.zone_a
 
 FE = 100
-CURRENT = 12                                             # the pack version this build writes
+CURRENT = 13                                             # the pack version this build writes
 TANGENT = 10                                             # the first one with `mpm tangent`
 TALLIES = 11                                             # the first one with the contact tallies 16 to 21
 
@@ -109,13 +109,13 @@ def test_one_pack_carries_the_rows_the_gaps_and_the_tangent(ops, tangent, tmp_pa
 
 @pytest.mark.parametrize("ask,seam,opening,written", [
     (7, False, False, 7), (8, False, False, 8), (9, False, False, 9), (10, False, False, 10),
-    (11, False, False, 11), (CURRENT, False, False, CURRENT),
+    (11, False, False, 11), (12, False, False, 12), (CURRENT, False, False, CURRENT),
     (8, True, False, 8), (9, True, False, 9), (9, False, True, 9), (9, True, True, 9),
-    (10, True, True, 10), (11, True, True, 11),
+    (10, True, True, 10), (11, True, True, 11), (12, True, True, 12),
     (7, False, True, CURRENT), (8, True, True, CURRENT)])
 def test_every_older_pack_restores(ops, ask, seam, opening, written, tmp_path):
     """The layouts are 7 + the tie rows (8) + the gaps (9) + the tangent (10) + the contact tallies (11)
-    + the rows of `mpm baseAcceleration` (12).
+    + the rows of `mpm baseAcceleration` (12) + the tied sides of `mpm tie` (13).
     A version that cannot hold what the host has is not written: the current one is, with a WARNING. Below 10
     mode A restores with `reduced`, and says so."""
     db = str(tmp_path / "db")
@@ -140,7 +140,7 @@ def test_every_older_pack_restores(ops, ask, seam, opening, written, tmp_path):
     assert _all(ops, seam) == end
 
 
-@pytest.mark.parametrize("ask", [7, 8, 9, 10, 11, CURRENT])
+@pytest.mark.parametrize("ask", [7, 8, 9, 10, 11, 12, CURRENT])
 def test_an_older_explicit_pack_brings_no_warning_about_the_tangent(ops, ask, tmp_path):
     """The explicit step has no matrix: the restore must not set `reduced`, which `mpm analyze` would then
     warn about as a setting that the user never gave."""
@@ -160,7 +160,7 @@ def test_an_older_explicit_pack_brings_no_warning_about_the_tangent(ops, ask, tm
     assert _state(ops) == end
 
 
-@pytest.mark.parametrize("ask", [7, 8, 9, 10, 11, CURRENT])
+@pytest.mark.parametrize("ask", [7, 8, 9, 10, 11, 12, CURRENT])
 @pytest.mark.parametrize("dense", [False, True], ids=["equal-masses", "beside-a-dense-body"])
 @pytest.mark.parametrize("drv", ["mfImplicit", "mfQuasiStatic"])
 def test_an_older_pack_of_a_run_with_jvp_fd(ops, drv, dense, ask, tmp_path):
@@ -233,7 +233,7 @@ def _sheared(ops, drv, H=2.0e5, theta=0.5):
 
 @pytest.mark.parametrize("ask,H,theta,told", [
     (7, 2.0e5, 0.5, 1), (10, 2.0e5, 0.5, 1), (10, 2.0e5, 0.0, 1),
-    (11, 2.0e5, 0.5, 0), (CURRENT, 2.0e5, 0.5, 0), (7, 2.0e5, 1.0, 0), (7, 0.0, 0.5, 0)])
+    (11, 2.0e5, 0.5, 0), (12, 2.0e5, 0.5, 0), (CURRENT, 2.0e5, 0.5, 0), (7, 2.0e5, 1.0, 0), (7, 0.0, 0.5, 0)])
 @pytest.mark.parametrize("drv", ["explicit", "implicit", "mfQuasiStatic"])
 def test_an_older_pack_with_kinematic_hardening_is_told_to_run_again(ops, drv, ask, H, theta, told, tmp_path):
     """No build of `ladruno` that writes a version below 11 has the repair of #1457, so such a pack may carry a back
@@ -582,7 +582,7 @@ def test_each_of_the_three_changes_the_run(ops, off):
     assert max(abs(a - b) for a, b in zip(*ends)) > 1.0e-6 * scale
 
 
-@pytest.mark.parametrize("ask", [7, 8, 9, 10, 11, CURRENT])
+@pytest.mark.parametrize("ask", [7, 8, 9, 10, 11, 12, CURRENT])
 @pytest.mark.parametrize("seam", [False, True], ids=["contact", "contact-and-a-tie"])
 def test_a_pack_with_contact_rows(ops, ask, seam, tmp_path):
     """An explicit run with contact, F-bar and gaps, saved in the middle. A pack that holds the gaps (9 and

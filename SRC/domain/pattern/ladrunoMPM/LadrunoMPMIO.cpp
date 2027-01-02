@@ -59,9 +59,18 @@ ParticleWriter::components(const std::string &f, int ndm)
   if (f == "VOLUME") return "V";
   if (f == "PORE_PRESSURE") return "p";      // WP-232l (P12): additive (232a_mpm_contracts.md:636)
   if (f == "GIMP_HALF_LENGTH") return two ? "lx,ly" : "lx,ly,lz";
+  if (f == SIDE_CROSSINGS) return two ? "nx,ny" : "nx,ny,nz";      // #1669
   if (f == "DEFORMATION_GRADIENT") return two ? "F11,F12,F21,F22"
                                               : "F11,F12,F13,F21,F22,F23,F31,F32,F33";
   return "";
+}
+
+std::vector<std::string>
+ParticleWriter::stageFields(const WriterConfig &cfg, unsigned tied)
+{
+  std::vector<std::string> f = cfg.fields;
+  if (tied != 0u) f.push_back(SIDE_CROSSINGS);
+  return f;
 }
 
 #ifdef _HDF5
@@ -869,6 +878,11 @@ ParticleWriter::openStage(const StageMeta &m, int step, double time, std::string
   h5w::attribute::write(grid, "CELL_SIZE", cs);
   h5w::attribute::write(grid, "NUM_CELLS", nc);
   h5w::attribute::write(grid, "BASIS", m.basis);
+  if (m.tied != 0u) {                                            // #1669: absent without `mpm tie`
+    std::vector<int> ta;
+    for (int d = 0; d < ndm; d++) ta.push_back((int)((m.tied >> d) & 1u));
+    h5w::attribute::write(grid, "TIED_AXES", ta);
+  }
   H5Gclose(grid);
   hid_t bodies = H5Gcreate2(mp, "BODIES", H5P_DEFAULT, impl->gplist, H5P_DEFAULT);
   {
@@ -921,8 +935,9 @@ ParticleWriter::openStage(const StageMeta &m, int step, double time, std::string
     {"STRESS", "Stress", "F/L^2", 2}, {"STRAIN", "Strain (unrotated, engineering shear)", "", 2},
     {"VOLUME", "Volume", "L^3", 0}, {"GIMP_HALF_LENGTH", "GIMP half-length", "L", 1},
     {"DEFORMATION_GRADIENT", "Deformation gradient", "", 2},
-    {"PORE_PRESSURE", "Pore pressure (compression positive)", "F/L^2", 0}};   // WP-232l (P12)
-  for (const std::string &fname : impl->cfg.fields) {
+    {"PORE_PRESSURE", "Pore pressure (compression positive)", "F/L^2", 0},    // WP-232l (P12)
+    {SIDE_CROSSINGS, "Crossings of the tied sides", "", 1}};                  // #1669
+  for (const std::string &fname : stageFields(impl->cfg, m.tied)) {
     const Meta *mt = 0;
     for (const Meta &x : metas) if (fname == x.name) mt = &x;
     const std::string comps = components(fname, ndm);

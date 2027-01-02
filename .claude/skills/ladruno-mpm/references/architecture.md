@@ -106,6 +106,26 @@ The same step solved by Newton-GMRES on the grid. No grid nodes, no elements, no
   `test_ladruno_mpm_debug_hooks_matrixfree.py`, `test_mpm_matrixfree_core_cpp.py`. To make a step fail use
   `mpm debug failTrial <id>`; `failAttempt` is not read here.
 
+## Tied sides (`mpm tie`, WP-1669)
+
+The two sides of an axis are one: the model is a period of an endless body. `Grid::tied` holds a bit per axis. Five functions
+of `LadrunoMPMCore.h` carry it into every driver: `Grid::wrap`, `extId`, `cellOf`, `admissibleAxis`, `axisSupport`. Rules for
+code that touches the grid:
+
+- **Node numbers only through `Grid::extId`, cells only through `cellOf`.** The weight, the gradient and any distance use the
+  number before the remainder, so they never see the period.
+- **Particles are never moved back.** `P.x` goes on beyond the side. Do not compare it with a face, with another particle or
+  with a node from `extIJK` unless the axis is not tied (`isTied`); take the nearest copy, or refuse the pair of settings.
+- **A box of nodes** on a tied axis is a stretch of a ring: `tiedBoxNodes`, `inRing`. Five places read `gridvel` boxes.
+- **One cell:** two corners of a cell are one node (`Grid::oneCell`). Add over all corners; an array with one corner per node
+  loses half of the F-bar force.
+- **A new load, solver or basis** needs a row in `settingsAdmission` and a deck with a tie, or a refusal. Two-phase bodies,
+  loads on faces, contact, `mpm seam` and `-precond twoLevel` are refused today.
+- **The output** brings `POSITION` into the box and writes `SIDE_CROSSINGS`; the restart pack holds the mask since version 13.
+- **Tests:** mass and momentum do not find a wrong tie, and the settlement of a level site may miss a mild one. Use the
+  spread of stress in a row on a level site of 4 cells, and a block that lies across the side or slides through it (quirk
+  WP-1669). Mutants TIEDROP, TIEPERIOD, TIECORNER, TIEONE.
+
 ## Particle state and the kernel entry
 
 State: x, V, m, v, a (implicit), F, R, the accumulated strain feed, σ, GIMP half-lengths, one owned

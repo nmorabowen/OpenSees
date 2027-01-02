@@ -37,6 +37,7 @@
 #include <FEM_ObjectBroker.h>
 #include <string.h>
 #include <elementAPI.h>
+#include <LadrunoStressFreeStrain.h>   // Ladruno WP-1741
 
 Vector BeamFiberMaterial::stress(3);
 Matrix BeamFiberMaterial::tangent(3,3);
@@ -150,6 +151,9 @@ BeamFiberMaterial::commitState(void)
   Cstrain22 = Tstrain22;
   Cstrain33 = Tstrain33;
   Cgamma23 = Tgamma23;
+  if (leftOpen != 0.0) {   // Ladruno WP-1741
+    LadrunoStressFreeStrain::warnLeftOpen(LadrunoStressFreeStrain::BEAM_FIBER, this->getTag(), leftOpen, Tstrain22);
+  }
 
   return theMaterial->commitState();
 }
@@ -160,6 +164,7 @@ BeamFiberMaterial::revertToLastCommit(void)
   Tstrain22 = Cstrain22;
   Tstrain33 = Cstrain33;
   Tgamma23 = Cgamma23;
+  leftOpen = 0.0;   // Ladruno WP-1741
   
   return theMaterial->revertToLastCommit();
 }
@@ -173,6 +178,7 @@ BeamFiberMaterial::revertToStart()
   this->Cstrain22 = 0.0;
   this->Cstrain33 = 0.0;
   this->Cgamma23  = 0.0;
+  leftOpen = 0.0;   // Ladruno WP-1741
 
   return theMaterial->revertToStart();
 }
@@ -188,78 +194,53 @@ BeamFiberMaterial::getRho(void)
 int 
 BeamFiberMaterial::setTrialStrain(const Vector &strainFromElement)
 {
-  static const double tolerance = 1.0e-08;
-
   strain(0) = strainFromElement(0);
   strain(1) = strainFromElement(1);
   strain(2) = strainFromElement(2);
 
-  //newton loop to solve for out-of-plane strains
-
-  double norm;
-  static Vector condensedStress(3);
-  static Vector strainIncrement(3);
+  // Ladruno WP-1741 (#1741, #1644): the loop for the three strains across is in LadrunoStressFreeStrain.h
+  //NDmaterial strain order        = 11, 22, 33, 12, 23, 31  
+  //BeamFiberMaterial strain order = 11, 12, 31, 22, 33, 23
+  static const int across[3] = {1, 2, 4};
   static Vector threeDstrain(6);
-  static Matrix dd22(3,3);
-
-  int count = 0;
-  const int maxCount = 20;
-  double norm0;
-
-  do {
-
-    //set three dimensional strain
+  bool missed = false;
+  auto law = [this, &missed](const double z[3], double s[3]) -> int {
     threeDstrain(0) = this->strain(0);
-    threeDstrain(1) = this->Tstrain22;
-    threeDstrain(2) = this->Tstrain33;
+    threeDstrain(1) = z[0];
+    threeDstrain(2) = z[1];
     threeDstrain(3) = this->strain(1); 
-    threeDstrain(4) = this->Tgamma23;
+    threeDstrain(4) = z[2];
     threeDstrain(5) = this->strain(2);
-
-    if (theMaterial->setTrialStrain(threeDstrain) < 0) {
-      opserr << "BeamFiberMaterial::setTrialStrain - setStrain failed in material with strain " << threeDstrain;
-      return -1;   
-    }
-
-    //three dimensional stress
+    if (LadrunoStressFreeStrain::refuses(theMaterial->setTrialStrain(threeDstrain), missed))
+      return -1;
     const Vector &threeDstress = theMaterial->getStress();
+    for (int i = 0; i < 3; i++)
+      s[i] = threeDstress(across[i]);
+    return 0;
+  };
+  auto part = [](const Matrix &threeDtangent, double D[3][3]) {
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 3; j++)
+        D[i][j] = threeDtangent(across[i], across[j]);
+  };
+  auto tangent = [&](double D[3][3]) { part(theMaterial->getTangent(), D); };
+  auto elastic = [&](double D[3][3]) { part(LadrunoStressFreeStrain::elasticTangent(*theMaterial, 1), D); };
 
-    //three dimensional tangent 
-    const Matrix &threeDtangent = theMaterial->getTangent();
-
-    //NDmaterial strain order        = 11, 22, 33, 12, 23, 31  
-    //BeamFiberMaterial strain order = 11, 12, 31, 22, 33, 23
-
-    condensedStress(0) = threeDstress(1);
-    condensedStress(1) = threeDstress(2);
-    condensedStress(2) = threeDstress(4);
-
-    dd22(0,0) = threeDtangent(1,1);
-    dd22(1,0) = threeDtangent(2,1);
-    dd22(2,0) = threeDtangent(4,1);
-
-    dd22(0,1) = threeDtangent(1,2);
-    dd22(1,1) = threeDtangent(2,2);
-    dd22(2,1) = threeDtangent(4,2);
-
-    dd22(0,2) = threeDtangent(1,4);
-    dd22(1,2) = threeDtangent(2,4);
-    dd22(2,2) = threeDtangent(4,4);
-
-    //set norm
-    norm = condensedStress.Norm();
-    if (count == 0)
-      norm0 = norm;
-
-    //condensation 
-    dd22.Solve(condensedStress, strainIncrement);
-
-    //update out of plane strains
-    this->Tstrain22 -= strainIncrement(0);
-    this->Tstrain33 -= strainIncrement(1);
-    this->Tgamma23  -= strainIncrement(2);
-
-  } while (count++ < maxCount && norm > tolerance);
+  // from the last commit: the state of a trial does not depend on the trials before it
+  double z[3] = {Cstrain22, Cstrain33, Cgamma23}, left = 0.0;
+  leftOpen = 0.0;
+  const int result = LadrunoStressFreeStrain::solve3(law, tangent, elastic, fmax(1.0e-02, strain.Norm()), z, left);
+  if (result >= 0) {
+    Tstrain22 = z[0];
+    Tstrain33 = z[1];
+    Tgamma23  = z[2];
+    leftOpen = (result == LadrunoStressFreeStrain::LEFT_OPEN
+                && left > LadrunoStressFreeStrain::tolOpen*fabs(LadrunoStressFreeStrain::elasticTangent(*theMaterial, 1)(1,1))) ? left : 0.0;
+  }
+  if (result < 0 || missed) {
+    opserr << "BeamFiberMaterial::setTrialStrain - setStrain failed in material with strain " << threeDstrain;
+    return -1;
+  }
 
   return 0;
 }
@@ -569,6 +550,7 @@ BeamFiberMaterial::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker
     return res;
   }
 
+  leftOpen = 0.0;   // Ladruno WP-1741
   Cstrain22 = vecData(0);
   Cstrain33 = vecData(1);
   Cgamma23  = vecData(2);
