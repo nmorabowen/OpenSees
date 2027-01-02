@@ -2,7 +2,7 @@
 wp: WP-1494
 title: "testUniaxialMaterial or NDTest crashes after wipe: the material asks a deleted element for its size"
 date: 2027-01-01
-pr: "#PRNUM"
+pr: "#1782"
 ---
 ### The tester of a material crashes the process after `wipe`, and works in a fresh one
 
