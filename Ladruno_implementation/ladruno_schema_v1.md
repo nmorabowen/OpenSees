@@ -104,6 +104,7 @@ apeGmsh reads.
 | `SOLVER_NAME` | string | `"OpenSees"` | |
 | `SOLVER_VERSION` | int[3] | e.g. `[3,5,1]` | `OPS_VERSION` split on `.` |
 | `SPATIAL_DIM` | int | 1/2/3 | from first node, enforced uniform |
+| `STORED_PRECISION` | string | `f64`, `f32` | type of the streaming `DATA`; `f32` only with `-precision f32`. Envelopes are always f64 |
 | `PARTITIONED` | int | 0/1 | 1 if this is one `.part-N` of a partitioned run |
 | `PARTITION_ID` | int | `N` | this file's 0-based partition index (0 if not partitioned) |
 | `NUM_PARTITIONS` | int | total | partition count of the set (1 if not partitioned) |
@@ -631,6 +632,20 @@ deferred.** It covers the field-by-field layout, the rule codes, the crash rule 
 `OFFSETS` entry, and the fixtures under `tests/data/mpm/`. Its executable form is
 `ladruno_format.validate()` (`_validate_particles`).
 
+## 7.6 Limit-analysis results (`FORMAT_MINOR_VERSION = 6`; WP-237f)
+
+The limit-analysis engine writes one `.ladruno` per problem and one `MODEL_STAGE` per result (one query with one
+formulation). Such a stage has `KIND = "static"`, the attributes `LIMIT_BOUND`, `LIMIT_QUERY_ID` and
+`LIMIT_FORMULATION`, and the group `MODEL/LIMIT_ANALYSIS`. Its fields are in ordinary `ON_NODES` and `ON_ELEMENTS`
+buckets. Stage order has no meaning there, and the boundary rules of §2a do not apply. Its numbers are estimates; bounds
+come only from certificates, which are separate files.
+
+The change is additive, and `FORMAT_VERSION` stays 1. **The full contract is [[237f_limit_results]], the only copy.**
+Its executable form is `tests/limit_result_file.py`, and `tests/data/limit_results/` has two files.
+`ladruno_format.validate()` (`_validate_limit`) checks the part that needs no contract: the three attributes and the group
+come together; the minor version; the attributes of the group that are never absent, and `SOLVER_SETTINGS`; `VALUE` exactly
+with a status that has one, and no array beside another status; every real number is `<f8`, finite and stored without loss.
+
 ---
 
 ## 7b. File robustness & provenance (OpenSees-side)
@@ -1033,7 +1048,17 @@ in STKO). Fiber section as today.
   conformant writer/reader is whatever passes both.
 - Additive changes (new optional groups) keep the version; any change that breaks a v1
   reader bumps it. A semantic change a v1 reader still parses bumps
-  `INFO/FORMAT_MINOR_VERSION` instead (absent = 0); minor 1 = §2a (apeGmsh #2034). New element families (Bézier/IGA/Belytschko) opt in via self-declaration
+  `INFO/FORMAT_MINOR_VERSION` instead (absent = 0); minor 1 = §2a (apeGmsh #2034). A file writes the minor of the
+  newest feature it holds:
+
+  | Minor | Feature | Text |
+  |---|---|---|
+  | 1 | `KIND` per stage | §2a |
+  | 2 | MPM particle group | §7.5, [[232a_mpm_contracts]] |
+  | 3, 4 | AEM blocks and interfaces; `ON_ELEMENTS/ACTIVE` | [[aem_contracts_v1_minor4]] |
+  | 5 | global series of a particle stage | §7.5, [[232a_mpm_contracts]] §2.5a |
+  | 6 | limit-analysis results | §7.6, [[237f_limit_results]] |
+- New element families (Bézier/IGA/Belytschko) opt in via self-declaration
   (`basisInfo`) without a version bump — that is the whole point of the inverted dispatch.
 - apeGmsh and `STKO_to_python` gate on `GENERATOR`/`FORMAT_VERSION` and SHOULD import
   `ladruno_format` (validator + oracle) so both readers gate on one shared spec.

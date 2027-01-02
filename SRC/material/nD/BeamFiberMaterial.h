@@ -81,6 +81,7 @@ class BeamFiberMaterial: public NDMaterial {
     double Cstrain22;
     double Cstrain33;
     double Cgamma23;
+    double leftOpen = 0.0;   // Ladruno WP-1741: the stress across that the last trial could not bring to zero. 0: it could
 
     NDMaterial *theMaterial;
 

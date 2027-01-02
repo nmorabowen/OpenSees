@@ -1,0 +1,9 @@
+---
+wp: WP-237f
+title: "The layout of the limit-analysis engine's results file, with a reference writer, reader and converter"
+pr: "#1794"
+date: 2027-01-01
+status: "draft"
+section: "table"
+---
+| **WP-237f — the results file of the limit-analysis engine.** One `<stem>.ladruno` per problem and one stage per result (query and formulation), fixed before the C++ writer. The page [[237f_limit_results]] gives every group, dataset, attribute and refusal code; `tests/limit_result_file.py` is its executable form (writer in place of the engine, reader, validator, and a converter that gives back the contract's `result.json` and `.npz` with equal bits and equal hash). All 15 stored results, every optional array, the six statuses without a value and several results in one file go through it, and a malformed file for every code is refused. `FORMAT_VERSION` stays 1; the minor version is 6, and the mesh has an element class of its own by the owner's decision (tag 33030, reserved in `classTags.h` with the C++ writer). A solve without a value never replaces an earlier result that has one (owner, 2027-01-02). `ladruno_format.validate()` gets an arm for what needs no contract: the marks of a limit stage, the minor version, the attributes that are never absent, a value exactly with a status that has one, and numbers that lost a bit or are not finite. Two small files for readers are in `tests/data/limit_results/`, and the tests run in the static CI job, so also on drafts. Values in the file are estimates; no certificate is in it. | format | — | `Ladruno_implementation/237f_limit_results.md`, `tests/limit_result_file.py`, `tests/test_limit_result_file.py`, `tests/limit_result_fixtures.py`, `tests/data/limit_results/`, `.github/workflows/ladruno.yml`, `Ladruno_scripts/ladruno_recorder_tests/ladruno_format.py`, `Ladruno_implementation/ladruno_schema_v1.md` | draft | WP-237f [#1794](https://github.com/nmorabowen/OpenSees/pull/1794) |

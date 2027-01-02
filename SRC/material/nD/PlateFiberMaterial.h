@@ -114,6 +114,9 @@ class PlateFiberMaterial: public NDMaterial{
     //out of plane strain
     double Tstrain22 ;
     double Cstrain22 ;
+    double Cstrain[5] = {0.0, 0.0, 0.0, 0.0, 0.0};   // Ladruno WP-1741: the strain in the layer at the last commit
+    double Cratio[5] = {0.0, 0.0, 0.0, 0.0, 0.0};    // ... and d(strain across)/d(that strain) then: where a trial starts
+    double leftOpen = 0.0;   // Ladruno WP-1741: the stress across that the last trial could not bring to zero. 0: it could
 
     NDMaterial *theMaterial ;  //pointer to three dimensional material
 
