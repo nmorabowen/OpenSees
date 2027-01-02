@@ -594,8 +594,8 @@ mpm analyze 8000 0.005
   section "Tied sides" has a column to copy and says what a wider model needs. A side that holds the shaken direction, fixed
   or a wall, moves with the base. That is right for a rigid box. If the soil goes on beyond it, the motion near it is wrong,
   and for motion near the frequency of the site also at the centre of a model 10 heights long.
-- **The lateral pressure** has to be given by hand only where `mpm tie` is refused (two-phase bodies) or the two sides differ.
-  Hold only the vertical component at the sides and load the outer column of particles with K₀ρg(H − z) times the area of each.
+- **The lateral pressure** has to be given by hand only where `mpm tie` is refused (two-phase bodies, a load on a face, and the
+  other cases in "What is refused") or the two sides differ. Hold only the vertical component at the sides and load the outer column of particles with K₀ρg(H − z) times the area of each.
   `mpm pforce` does it in the implicit modes, before the first step, so that it grows with gravity; the explicit ones refuse
   it. Without that pressure the soil slides out, and sand fails while gravity grows: a sand layer of 60 × 10 m (φ = 33°,
   c = 1 kPa) stopped in the gravity ramp. With it the layer finished gravity and 3 s of 0.3 g, but the first 5 m beside a side
