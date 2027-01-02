@@ -20,7 +20,7 @@ date: 2027-01-01
   turned `Tloading`, and with isotropic hardening (a1 to a4) the next step raised the yield stress: a bar with one
   step that held its load came to 2.65 times the yield strain instead of 3. Keep the threshold, as `Steel01` has it.
   Increments below it do not get lost: they are measured from the last strain that counted, so they add up.
-- **Measured:** without heat the law gives the bits of the old one (and the numbers of `Steel01`). 2716 states of
+- **Measured:** without heat the law gives the bits of the old one (and the numbers of `Steel01`). 2480 states of
   `dispBeamColumnThermal`, cold and in fires, are the same bits as before. They differ where a fibre keeps its strain
   while the temperature changes, such as a bar whose end is led: 9 % of the yield stress was missing there.
 - **Seen from outside:** the section forces balance, so no test of equilibrium finds it. Compare a displacement.
