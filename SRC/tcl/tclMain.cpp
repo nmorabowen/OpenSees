@@ -275,6 +275,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)\n"
 "        • geomTransf PDelta -fullTangent — exact P-Delta tangent, unsymmetric (#1652)\n"
 "        • SectionTest — one section alone, and the contract test of layered sections (#1764)\n"
+"        • limitAnalysis — collapse-load bound programs from .la.h5 (WP-237f)\n"
 "\n";
     // FEATURES-END
 

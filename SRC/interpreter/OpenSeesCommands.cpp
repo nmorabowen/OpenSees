@@ -1071,6 +1071,10 @@ OpenSeesCommands::wipe()
     OPS_clearAllUniaxialMaterial();
     OPS_clearAllNDMaterial();
 
+    // Ladruno WP-237f: wipe the loaded limit-analysis problem
+    extern void ladrunoLimitReset(void);
+    ladrunoLimitReset();
+
     // wipe sections
     OPS_clearAllSectionTest();   // Ladruno WP-1764: what SectionTest holds
     OPS_clearAllSectionForceDeformation();

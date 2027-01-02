@@ -12,6 +12,7 @@ add_subdirectory(handler)
 add_subdirectory(model)
 add_subdirectory(integrator)
 add_subdirectory(analysis)
+add_subdirectory(limit)   # Ladruno WP-237f: the limit-analysis engine
 
 #target_include_directories(OPS_Analysis PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 
