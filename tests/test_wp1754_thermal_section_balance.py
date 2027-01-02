@@ -424,6 +424,60 @@ def test_gravity_then_fire_on_a_cantilever(ndm, law, hot, cold, steps):
         assert np.max(np.abs(end_displacement(ndm) - end)) <= 1e-3 * size, f"{where}: {end_displacement(ndm)}, {end}"
 
 
+# -------------------------------------------- steel whose modulus falls, under a constant tip load
+class HotSteel:
+    """Steel01Thermal above 100 degrees: EN 1993-1-2, t as it is given. The whole section yields at MP."""
+
+    command = ("Steel01Thermal", 1, 3.0e5, E, 0.01)
+    MP = 3.0e5 * B * H * H / 4
+
+    @staticmethod
+    def modulus(t):
+        return E * np.interp(t, [0.0, 100.0, 200.0, 300.0, 400.0], [1.0, 1.0, 0.9, 0.8, 0.7])
+
+
+def steel_cantilever(ndm, moment, algorithm="Newton"):
+    """The load is on, and stays."""
+    member(ndm, HotSteel)
+    ops.timeSeries("Path", 1, "-time", 0.0, 4.0, 1.0e9, "-values", 0.0, 1.0, 1.0)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 0.0, moment / L, *([0.0] * (ndf(ndm) - 2)))
+    static(tol=1e-7 * HotSteel.MP, algorithm=algorithm)
+    assert ops.analyze(4) == 0
+
+
+@SPACES
+@pytest.mark.parametrize("warming", (10.0, 25.0))
+def test_a_loaded_steel_cantilever_softens_with_the_heat(ndm, warming):
+    """All elastic, so the end goes down by P L^3 / (3 E(t) I). Steel01Thermal kept the stress of the last
+    temperature where the strain had not changed, and the end did not move at all."""
+    moment = 0.1 * HotSteel.MP
+    steel_cantilever(ndm, moment)
+    ts = [warming * k for k in range(1, round(400.0 / warming) + 1)]
+    heat(ts, 1.0, 1.0)
+    for t in ts:
+        assert ops.analyze(1) == 0, f"{t} degrees"
+        wanted = moment * L ** 2 / (3 * HotSteel.modulus(t) * INERTIA)
+        assert abs(ops.nodeDisp(2, 2) - wanted) <= 1e-6 * wanted, f"{t} degrees: {ops.nodeDisp(2, 2)}, not {wanted}"
+        compare([np.array([0.0, moment * (1 - x)]) for x in POINTS], f"{t} degrees")
+
+
+@pytest.mark.parametrize("ndm, cut", ((2, 1), (2, 2), (2, 4), (3, 2), (3, 4)))
+def test_a_yielded_steel_cantilever_gets_through_a_fire_with_newton(ndm, cut):
+    """With the old stress of Steel01Thermal a step of the cooling failed in 2-D, cut or not: the law had a
+    jump at the strain of the last step, and the iteration went over it for ever."""
+    moment = 0.8 * HotSteel.MP
+    steel_cantilever(ndm, moment)
+    heat([100.0, 200.0, 300.0, 250.0, 200.0, 150.0, 100.0, 50.0, 20.0], 1.0, 1.0)
+    ops.integrator("LoadControl", 1.0 / cut)
+    for k in range(1, 9 * cut + 1):
+        assert ops.analyze(1) == 0, f"step {k}"
+        compare([np.array([0.0, moment * (1 - x)]) for x in POINTS], f"step {k}")
+        bent = [ops.eleResponse(1, "section", i + 1, "deformation")[1] for i in range(5)]
+        turn = end_displacement(ndm)[2]
+        assert abs(L * np.dot(WEIGHTS, bent) - turn) <= 2e-3 * abs(turn), f"step {k}: {bent}, end {turn}"
+
+
 # ------------------------------------------------------------- at constant temperature, as #1697
 MY, EI, EA = 6.0, 30.0, 1.0e5
 

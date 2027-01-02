@@ -184,14 +184,10 @@ int Steel01Thermal::setTrialStrain(double strain, double FiberTemperature, doubl
    // Determine change in strain from last converged state
    double dStrain = strain - Cstrain;
    
-   if (fabs(dStrain) > DBL_EPSILON || dStrain == 0) {
-     // Set trial strain
-     Tstrain = strain;
-     
-     // Calculate the trial state given the trial strain
-     determineTrialState (dStrain);
-     
-   }
+   // Ladruno #1754: for every dStrain. A change below DBL_EPSILON kept the stress of the committed
+   // temperature, so a heated member under a constant load did not soften.
+   Tstrain = strain;
+   determineTrialState (dStrain);
 
    return 0;
 }
