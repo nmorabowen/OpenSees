@@ -82,7 +82,16 @@ Journal of Structural Engineering, Approved for publication, February 2007.
 #include <ElementalLoad.h>
 #include <NodalThermalAction.h>
 #include <ThermalActionWrapper.h>
+#include "LadrunoSectionFlexibility.h"   // Ladruno #1754
 
+
+// Ladruno #1754, as in ForceBeamColumn2d/3d (#1697): unbalance energy of the sections over the
+// energy of their forces; 1e-8 is about 1e-4 of a section force.
+static const double ladrunoBalanceTol = 1.0e-8;
+
+// Ladruno #1754: what may be missing between the deformation of the sections and that of the
+// element, relative to the latter and as a rotation or strain.
+static const double ladrunoFitTol = 1.0e-3;
 
 Matrix ForceBeamColumn2dThermal::theMatrix(6,6);
 Vector ForceBeamColumn2dThermal::theVector(6);
@@ -399,7 +408,7 @@ int ForceBeamColumn2dThermal::revertToLastCommit()
     
     sections[i]->setTrialSectionDeformation(vs[i]);      
     Ssr[i] = sections[i]->getStressResultant();
-    fs[i]  = sections[i]->getSectionFlexibility();
+    ladrunoSectionFlexibility(*sections[i], fs[i]);   // Ladruno #1754
     
     i++;
   } while (err == 0 && i < numSections);
@@ -575,6 +584,7 @@ ForceBeamColumn2dThermal::computeReactions(double *p0)
 		  dataMixV(2*m+1)=data(2*m+1);
 		  dataMixV(18+m)=1000;
 		  }
+      ladrunoHeated = true;   // Ladruno #1754
       const Vector &s = sections[seci]->getTemperatureStress(dataMixV);    //contribuited by ThermalElongation
 	  //opserr<<"Thermal Stress "<<s<<endln;
 	  //opserr<<"Thermal Stress "<<s<<endln;
@@ -645,6 +655,7 @@ ForceBeamColumn2dThermal::computeReactions(double *p0)
 	 ThermalActionWrapper* theLoad= (ThermalActionWrapper*)eleLoads[i];
 	  Vector dataMixV = theLoad->getIntData(theIntCrds);
 	  
+      ladrunoHeated = true;   // Ladruno #1754
       const Vector &s = sections[seci]->getTemperatureStress(dataMixV);    //contribuited by ThermalElongation
 	  
 #ifdef _BDEBUG
@@ -814,9 +825,10 @@ ForceBeamColumn2dThermal::update()
 		opserr<<"ForceBeamColumn2D::"<< this->getTag()<<"  dv "<<dv<<endln;
 #endif
   if(counterTemperature==0){
-  if (initialFlag != 0 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0)
+  if (initialFlag != 0 && dv.Norm() <= DBL_EPSILON && numEleLoads == 0 && !ladrunoSolveAgain)   // Ladruno #1754
     return 0;
   }
+  ladrunoSolveAgain = true;   // Ladruno #1754: until this update ends well
   static Vector vin(NEBD);
   vin = v;
   vin -= dv;
@@ -866,7 +878,32 @@ ForceBeamColumn2dThermal::update()
   //   and deformations. if they work and we have subdivided we apply
   //   the remaining dV.
   int ThermalCounter =0;
+
+  // Ladruno #1754, as #1697 in ForceBeamColumn2d/3d: |dW| < tol alone does not see a section whose
+  // forces are not those of the element, so the energy of that unbalance has to vanish too. And a
+  // subdivision takes the same part of the change of the element loads as of dV.
+  const int maxParts = 100;   // each part that succeeds tries the whole rest again
+  int numParts = 0;
+  double loadToDo = 1.0;
+  double loadTrial = 1.0;
+  bool haveLoadStep = false;
+  static thread_local Vector loadStep[maxNumSections];
+
   while (converged == false && numSubdivide <= maxSubdivisions) {
+    // Ladruno #1754: what the sections lack at the start; no part is done yet
+    if (numSubdivide > 1 && !haveLoadStep) {
+      for (i = 0; i < numSections; i++) {
+        const ID &code = sections[i]->getType();
+        Matrix b(sections[i]->getOrder(), NEBD);
+        this->getForceInterpolatMatrix(xi[i], b, code);
+        loadStep[i] = b*Se;
+        if (numEleLoads > 0)
+          this->computeSectionForces(loadStep[i], i);
+        loadStep[i] -= Ssr[i];
+      }
+      haveLoadStep = true;
+    }
+    const double loadRest = loadToDo - loadTrial;
    
     // try regular newton (if l==0), or
     // initial tangent on first iteration then regular newton (if l==1), or 
@@ -875,6 +912,20 @@ ForceBeamColumn2dThermal::update()
     for (int l=0; l<3; l++) {
 
       //      if (l == 1) l = 2;
+
+      // Ladruno #1754: a new temperature changes the section forces at the deformations of before.
+      // The first pass has its own guess for that; the others start from the sections as they are.
+      if (l == 1 && ladrunoHeated) {
+        for (i = 0; i < numSections; i++) {
+          if (sections[i]->setTrialSectionDeformation(vs[i]) < 0) {
+            opserr << "ForceBeamColumn2dThermal::update() - section failed in setTrial\n";
+            return -1;
+          }
+          Ssr[i] = sections[i]->getStressResultant();
+          ladrunoSectionFlexibility(*sections[i], fs[i]);
+        }
+      }
+
       SeTrial = Se;
       kvTrial = kv;
       for (i=0; i<numSections; i++) {
@@ -904,6 +955,9 @@ ForceBeamColumn2dThermal::update()
 	  // initialize f and vr for integration
 	  f.Zero();
 	  vr.Zero();
+	  double dWs = 0.0;       // Ladruno #1754: energy of the section unbalance Ss - Ssr
+	  double WsRef = 0.0;     //   and of the section forces themselves
+	  double misfit = 0.0;    //   deformation the sections still lack
 #ifdef _BDEBUG
 	  opserr<<"ForceBasedBeam:SeTrial "<<j<<"  "<<SeTrial<<  " dSe "<<dSe<<endln;
 #endif
@@ -952,6 +1006,8 @@ ForceBeamColumn2dThermal::update()
 	    // s = b*q + sp
 	    if (numEleLoads > 0)
 	      this->computeSectionForces(Ss, i);
+	    if (loadRest != 0.0)   // Ladruno #1754
+	      Ss.addVector(1.0, loadStep[i], -loadRest);
 #ifdef _BDEBUG
 		opserr<<"ForceColumn2D "<< this->getTag()<<" Trial "<<j<<" Sec "<<i <<" Trial force "<<Ss<<endln
 			<<"Ssr "<<SsrSubdivide[i]<<endln;
@@ -1022,7 +1078,7 @@ ForceBeamColumn2dThermal::update()
 			Vsth0[i]=Vsth;
 		}
 		// set section deformations
-	    if (initialFlag != 0)
+	    if (initialFlag != 0 || j > 0)   // Ladruno #1754: else they never move in the first update after a revert
 	      vsSubdivide[i] += dvs;
 
 	    
@@ -1039,7 +1095,7 @@ ForceBeamColumn2dThermal::update()
 	    SsrSubdivide[i] = sections[i]->getStressResultant();
 
 	    // get section flexibility matrix
-	    fsSubdivide[i] = sections[i]->getSectionFlexibility();
+	    ladrunoSectionFlexibility(*sections[i], fsSubdivide[i]);   // Ladruno #1754
 
 	    // calculate section residual deformations
 	    // dvs = fs * (Ss - Ssr);
@@ -1047,6 +1103,15 @@ ForceBeamColumn2dThermal::update()
 	    dSs.addVector(1.0, SsrSubdivide[i], -1.0);  // dSs = Ss - Ssr[i];
 	    
 	    dvs.addMatrixVector(0.0, fsSubdivide[i], dSs, 1.0);
+	    // Ladruno #1754: the temperature is in Ssr, which comes from the strain less the thermal
+	    // strain, so Ss - Ssr is the whole unbalance: no thermal force to add here
+	    for (ii = 0; ii < order; ii++) {
+	      dWs += fabs(dSs(ii)*dvs(ii)*wtL);
+	      const bool strain = code(ii) == SECTION_RESPONSE_P || code(ii) == SECTION_RESPONSE_VY || code(ii) == SECTION_RESPONSE_VZ;
+	      // no more than a strain of 1 or 10 rad over the element: on a plateau vs has no bound, and the energy neither
+	      WsRef += fabs(Ss(ii)*wtL)*fmin(fabs(vsSubdivide[i](ii)), strain ? 1.0 : 10.0*oneOverL);
+	      misfit += fabs(dvs(ii)*wtL)*(strain ? oneOverL : 1.0);
+	    }
 	    
 	#ifdef _BDEBUG
 		opserr<<"ele "<< this->getTag()<<" trial- "<<j<<" sec "<<i<<" dSs "<<dSs<<" dvs "<<dvs<<endln;
@@ -1149,6 +1214,17 @@ ForceBeamColumn2dThermal::update()
 	  dv = vin;
 	  dv += dvTrial;
 	  dv -= vr;
+
+	  // Ladruno #1754: a soft element gives dW = 0 for any dv, so look at dv itself
+	  double deformation = 0.0;
+	  for (i = 0; i < NEBD; i++) {
+	    const double scale = (i == 0) ? oneOverL : 1.0;
+	    misfit = fmax(misfit, scale*fabs(dv(i)));
+	    deformation = fmax(deformation, scale*fabs(vin(i) + dvTrial(i)));
+	  }
+	  const double fitTol = fmax(ladrunoFitTol, sqrt(tol));
+	  const bool fits = misfit < fitTol*fmax(deformation, 1.0e-5);
+	  const bool balanced = dWs < tol || dWs < ladrunoBalanceTol*WsRef;
 	  
 	  // dv.addVector(1.0, vr, -1.0);
 	  
@@ -1164,14 +1240,15 @@ ForceBeamColumn2dThermal::update()
 	  
 	  // check for convergence of this interval
 	  ThermalCounter =1;
-	  if (fabs(dW) < tol) { 
+	  if (fabs(dW) < tol && balanced && fits) {   // Ladruno #1754: balanced, fits
 	    
 	    // set the target displacement
 	    dvToDo -= dvTrial;
 	    vin += dvTrial;
+	    loadToDo -= loadTrial;   // Ladruno #1754
 	    
 	    // check if we have got to where we wanted
-	    if (dvToDo.Norm() <= DBL_EPSILON) {
+	    if (dvToDo.Norm() <= DBL_EPSILON && loadToDo <= DBL_EPSILON) {   // Ladruno #1754: loadToDo
 	      converged = true;
 	      
 	    } else {  // we convreged but we have more to do
@@ -1179,6 +1256,9 @@ ForceBeamColumn2dThermal::update()
 	      // reset variables for start of next subdivision
 	      dvTrial = dvToDo;
 	      numSubdivide = 1;  // NOTE setting subdivide to 1 again maybe too much
+	      loadTrial = loadToDo;   // Ladruno #1754
+	      if (++numParts > maxParts)   // Ladruno #1754: give up
+	        numSubdivide = maxSubdivisions + 1;
 	    }
 	    
 	    // set kv, vs and Se values
@@ -1204,6 +1284,7 @@ ForceBeamColumn2dThermal::update()
 #endif
 	    if (j == (numIters-1) && (l == 2)) {
 	      dvTrial /= factor;
+	      loadTrial /= factor;   // Ladruno #1754
 	      numSubdivide++;
 	    }
 	  }
@@ -1223,6 +1304,7 @@ ForceBeamColumn2dThermal::update()
   }
 
   initialFlag = 1;
+  ladrunoSolveAgain = numEleLoads > 0;   // Ladruno #1754: once more when the loads have gone
 
   return 0;
 }
@@ -3207,7 +3289,8 @@ ForceBeamColumn2dThermal::commitSensitivity(int gradNumber, int numGrads)
     }
 
     Vector de(&workArea[order], order);
-    const Matrix &fs = sections[i]->getSectionFlexibility();
+    Matrix fs(order, order);
+    ladrunoSectionFlexibility(*sections[i], fs);   // Ladruno #1754
     de.addMatrixVector(0.0, fs, ds, 1.0);
 
     err += sections[i]->commitSensitivity(de, gradNumber, numGrads);
@@ -3287,7 +3370,8 @@ ForceBeamColumn2dThermal::computedqdh(int gradNumber)
     }
 
     Vector dedh(workArea, order);
-    const Matrix &fs = sections[i]->getSectionFlexibility();
+    Matrix fs(order, order);
+    ladrunoSectionFlexibility(*sections[i], fs);   // Ladruno #1754
     dedh.addMatrixVector(0.0, fs, dsdh, 1.0);
 
     for (j = 0; j < order; j++) {

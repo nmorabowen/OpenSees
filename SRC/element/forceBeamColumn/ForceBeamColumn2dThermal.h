@@ -165,6 +165,8 @@ class ForceBeamColumn2dThermal: public Element
   double tol;	                   // tolerance for relative energy norm for local iterations
   
   int    initialFlag;            // indicates if the element has been initialized
+  bool   ladrunoSolveAgain = false;   // Ladruno #1754: the last state had element loads, or was not found
+  bool   ladrunoHeated = false;       // Ladruno #1754: the sections have been given a temperature
   
   Node *theNodes[2];   // pointers to the nodes
   

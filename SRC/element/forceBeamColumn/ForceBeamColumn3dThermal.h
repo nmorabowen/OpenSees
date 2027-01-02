@@ -168,6 +168,12 @@ class ForceBeamColumn3dThermal: public Element
   double tol;	                   // tolerance for relative energy norm for local iterations
   
   int    initialFlag;            // indicates if the element has been initialized
+  bool   ladrunoSolveAgain = false;   // Ladruno #1754: the last state had element loads, or was not found
+  bool   ladrunoHeated = false;       // Ladruno #1754: the sections have been given a temperature
+  // Ladruno #1754: deformations of the free element that Se stands for, and of the last commit
+  double ladrunoFreeV[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  double ladrunoFreeVcommit[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  void ladrunoFreeDeformation(double *v);
   
   Node *theNodes[2];   // pointers to the nodes
   
@@ -225,13 +231,11 @@ class ForceBeamColumn3dThermal: public Element
   // AddingSensitivity:END ///////////////////////////////////////////
 
 	//double *dataMix; //J.Jiang
-  int counterTemperature;//J.Jiang
   double residThermal[5];//J.Jiang
   double residThermalP[5]; //Liming
 
   double SectionThermalElong[20];
   double AverageThermalElong;
-  Vector* Vsth0;
 };
 
 #endif

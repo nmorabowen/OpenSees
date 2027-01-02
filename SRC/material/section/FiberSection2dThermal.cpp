@@ -817,6 +817,13 @@ FiberSection2dThermal::revertToStart(void)
   // revert the fibers to start
   int err = 0;
 
+  // Ladruno #1754: cold again too, else the next step takes back the heat of the last one
+  DataMixed.Zero();
+  sT.Zero();
+  AverageThermalElong.Zero();
+  for (int i = 0; i < numFibers; i++)
+    Fiber_Tangent[i] = Fiber_ElongP[i] = 0.0;
+
   kData[0] = 0.0; kData[1] = 0.0; kData[2] = 0.0; kData[3] = 0.0;
   sData[0] = 0.0; sData[1] = 0.0;
 

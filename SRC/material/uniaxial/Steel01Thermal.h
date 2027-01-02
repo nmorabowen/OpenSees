@@ -119,6 +119,7 @@ class Steel01Thermal : public UniaxialMaterial
     double Cstress;
     double Ctangent;
     double Cmodulus; //added by Princeton
+    double Ctemp;    // Ladruno #1754: temperature of Cstress
 
     /*** TRIAL History Variables ***/
     double TminStrain;
