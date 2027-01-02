@@ -7,9 +7,10 @@ wp: "WP-237f"
 related:
   - "[[237_ladruno_limit_analysis_adr]] (§4, §5)"
   - "[[237f_limit_files]] (the problem and program files)"
+  - "237f_limit_results, the page of the results file (#1794)"
   - "tests/limit_interface.md (the P0 contract: §15.3 result, §15.4 program, §17 certificate, §19.2.1 declared apex face, §19.6 and §19.7 amendments 6 and 7)"
 tags: [limit-analysis, conic-solver, clarabel, wp-237f]
-updated: 2027-01-01
+updated: 2027-01-02
 ---
 
 # The solve steps of the limit-analysis engine
@@ -112,7 +113,8 @@ absolute errors that are large for such a field, and the checker refused it (sma
 
 ### 3.1 The solver
 
-The baseline is Clarabel 0.11.1 with a built-in linear solver, `direct_solve_method` = `faer` or `qdldl`. Start with `faer` on every mesh. On 3,495
+The baseline is Clarabel 0.11.1 with a built-in linear solver, `direct_solve_method` = `faer` or `qdldl`. The adapter
+uses MKL PARDISO when the computer has it (owner, 2027-01-02; settings below). Without it, start with `faer` on every mesh. On 3,495
 tetrahedra the clearance step (5.5, retries included) took 4,023 s on single-threaded `qdldl`, while the main solve, a program of the same size, took
 352 s on `faer` with several threads. Settings are given by Clarabel's own names, and **a setting that is not named keeps its default**. Set `verbose`
 to false.
@@ -1083,8 +1085,9 @@ footing, restrained ones included. Do not copy `F0 + lambda F1`: it has no react
 `strain_rate`, `dissipation` and `apex_zero_dual` are optional, nothing here needs them, and the checker does not trust them.
 
 Without a value, `value` and `objective` are `null`, and no array and no `Z` is stored. `arrays` keeps its name, `<stem>.<query>.<formulation-id>.result.npz`,
-and the file of that name holds no array: with `null` the checker cannot name its outcome, and without the file it cannot load the record. Replace an
-array file of the same name that an earlier run left.
+and the file of that name holds no array: with `null` the checker cannot name its outcome, and without the file it cannot load the record. An
+empty file of that name must not take the place of one with arrays. **If an earlier result of the same query and formulation has a value, a solve
+without one stores nothing and only reports its status** (owner, 2027-01-02). The page of the results file, 237f_limit_results §6, has the rule.
 
 ### 7.3 The record
 
@@ -1124,7 +1127,7 @@ open. *Recommended:*
 7. If needed, get the interior field (4.6): the dead-load field in one of the forms (5); if it does not apply, is not sure or costs too much, the
    clearance program of the Lower, also in one of the forms (5); if nothing better than a refused field comes out, none.
 8. Compute `resultant`, `value`, `objective` (7.1, 7.2).
-9. Write the record with the status of 3.4.
+9. Write the record with the status of 3.4, unless it has no value and an earlier one has (7.2).
 
 ### 8.2 `upper.p2d-jump-bernstein.v0`
 
@@ -1144,7 +1147,7 @@ open. *Recommended:*
    candidate; if refused, the rounds on the face; if refused, the better of the two or none.
 10. Tests of 6.8. *One fails:* keep the candidate, go to 5 with the next attempt, unless 3.5 says stop.
 11. Compute `value` and `objective` from the stored field (7.1).
-12. Write the record with the status of 3.4.
+12. Write the record with the status of 3.4, unless it has no value and an earlier one has (7.2).
 
 ### 8.3 `upper.p2c-vertex.v0`, the control
 
@@ -1318,4 +1321,5 @@ above 30 degrees in the reduced route; walls that meet at a tiny angle. A footin
 - Whether the contract should say that an interior field of value 0 is refused, and that the value of a result with `Z` uses the plain formulas.
 - Whether the last iterate of a run that a limit ended may be stored when Clarabel calls it `AlmostSolved`. 3.4 reads §15.3 strictly and drops it,
   also after hours of work. The checker would judge such a field like any other.
-- In which file the engine stores the result. This page fixes its content only.
+
+The engine stores the result in `<stem>.ladruno`. This page fixes its content, and 237f_limit_results (#1794) the layout.
