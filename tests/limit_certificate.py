@@ -305,7 +305,8 @@ def document_hash(doc, arrays, hash_key):
 
 
 def load_document(path):
-    """A JSON document and the arrays of its NPZ. Non-finite numbers are refused (interface 15)."""
+    """A JSON document and the arrays of its NPZ. Non-finite numbers are refused (interface 15), and so are lists nested deeper than
+    Python follows. Any other file that cannot be read raises Python's own error, such as ``JSONDecodeError``."""
     def refuse(token):
         raise Refusal("json_non_finite", token)
 
@@ -321,11 +322,8 @@ def load_document(path):
     path = Path(path)
     try:
         doc = json.loads(path.read_text(encoding="utf-8"), parse_constant=refuse, parse_float=finite, parse_int=finite_int)
-    except Refusal:
-        raise
-    except MALFORMED as error:
-        raise Refusal("malformed_document", f"{path.name}: {type(error).__name__}") from error
-    _require(isinstance(doc, dict), "malformed_document", f"{path.name} holds no JSON object")
+    except RecursionError as error:
+        raise Refusal("malformed_document", "nested too deep") from error
     arrays = {}
     if doc.get("arrays"):
         with np.load(path.parent / doc["arrays"], allow_pickle=False) as npz:
@@ -4423,10 +4421,16 @@ def read_certificate(path):
 def read_gate_certificate(path, query_form="ray", result=None, result_arrays=None, problem=None):
     """A certificate for a gate: refused unless it is certified, real, and comes with a valid method report. A report
     that names result arrays needs the result and its arrays, which must hash to the bound result (amendment 2, m1). One of an
-    older version needs ``problem``, (problem document, problem arrays), as ``gate_failures`` says."""
+    older version needs ``problem``, (problem document, problem arrays), as ``gate_failures`` says. A file whose JSON cannot be read,
+    or is no object, is a ``malformed_document``."""
     path = Path(path)
     _require(not path.with_name(path.name[: -len(".certificate.json")] + ".refusal.json").exists(), "refusal_conflict", path.name)
-    certificate, method = read_certificate(path)
+    try:
+        certificate, method = read_certificate(path)
+    except Refusal:
+        raise
+    except MALFORMED as error:                  # only here: other readers of a document see what Python raised
+        raise Refusal("malformed_document", f"{path.name}: {type(error).__name__}") from error
     failures = gate_failures(certificate, query_form, method, result_arrays, result, problem)
     _require(not failures, failures[0] if failures else "", f"{path.name}: {', '.join(failures)}")
     return certificate, method

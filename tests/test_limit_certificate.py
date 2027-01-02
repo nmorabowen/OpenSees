@@ -12,6 +12,7 @@ Uses the standard library, numpy, scipy and pytest.
 """
 import copy
 import itertools
+import json
 import math
 from fractions import Fraction
 from pathlib import Path
@@ -5583,6 +5584,10 @@ def test_a_document_that_is_none_ends_with_a_code_at_the_gate(tmp_path):
         with pytest.raises(lc.Refusal) as error:
             lc.read_gate_certificate(path)
         assert error.value.code == "malformed_document", text[:20]
+    for text, raised in ((b"", json.JSONDecodeError), (b'{"a": 1', json.JSONDecodeError), (b'{"a": "\xff"}', UnicodeDecodeError)):
+        path.write_bytes(text)
+        with pytest.raises(raised):                         # the study driver reports the error that Python raised
+            lc.load_document(path)
 
 
 def test_the_claim_at_the_ground_plane_is_the_one_that_the_contract_finds():
