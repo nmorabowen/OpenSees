@@ -275,7 +275,7 @@ The engine writes `<stem>.ladruno` itself, one file per problem. **The layout is
 
 **D3 [proposed].** Lower and Upper are separate `MODEL_STAGE` groups with `KIND = "static"` (W1), one per query and formulation, and the attribute
 `LIMIT_BOUND` names the side. The additions are optional groups and attributes, so the schema's §9 rules apply: `FORMAT_VERSION` stays 1, and the minor
-version is given when the pull request is ready to merge (§17.4).
+version is 6 (§17.4).
 
 The first version of this section differed in these points. Tests on files settled them (2027-01-01):
 
@@ -944,7 +944,7 @@ These are touched by more than one program, so changes to them merge one at a ti
 
 | Resource | State at `cfe478254` | Who needs it | Rule |
 |---|---|---|---|
-| `.ladruno` `FORMAT_MINOR_VERSION` and `ladruno_format.py::validate` | `LadrunoRecorder::initialize` writes minor 1; the MPM `createFile` writes minor 2 (5 since WP-309); `validate` is the executable schema | 237f writer, which uses 6 in the draft of [[237f_limit_results]]; ADR 236 S4 (D7), which plans a minor bump and a `validate()` arm | the next minor number is assigned when the PR is ready to merge, and recorded on #1118. Each change updates the schema text, `validate()` and fixtures together |
+| `.ladruno` `FORMAT_MINOR_VERSION` and `ladruno_format.py::validate` | `LadrunoRecorder::initialize` writes minor 1; the MPM `createFile` writes minor 2 (5 since WP-309); `validate` is the executable schema | 237f writer, which has 6 ([[237f_limit_results]], assigned on 2027-01-02); ADR 236 S4 (D7), which plans a minor bump and a `validate()` arm | the next minor number is assigned when the PR is ready to merge, and recorded on #1118. Each change updates the schema text, `validate()` and fixtures together |
 | `SRC/material/nD/NDMaterial.cpp::OPS_clearAllNDMaterial` | carries the fork's process-wide resets | 237f, if the engine keeps process-wide state; ADR 236 INV-5 | one reset call per feature, order-independent, with a `vanilla/` ledger row |
 | `SRC/interpreter/LadrunoCommandTable.h` | 36 rows, no conditional rows | `limitAnalysis`; ADR 236 D2 (`ladrunoGetHistory`, `ladrunoSetHistory`, `ladrunoCommitState`, plus a flag on the existing `ladrunoSetNodeTrial`) | one row per command, with both columns matching what every build registers (§4.3) |
 | apeGmsh `FORK_PIN` | names one fork release; ADR 0134 requires its keys to move together | L4; D6 (ADR 0136 S4); other fork-backed bridge work | T sequences every move. One move may carry several features, and each member still needs its own `live-fork` pass |

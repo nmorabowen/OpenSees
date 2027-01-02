@@ -47,8 +47,8 @@ FORMAT_MINOR_VERSION_AEM_V4 = 4
 # particle-only stage's ON_DOMAIN stays empty (C2-EMPTY). Additive: FORMAT_VERSION stays 1.
 FORMAT_MINOR_VERSION_MPM_GLOBALS = 5
 # WP-237f: results of the limit-analysis engine, one MODEL_STAGE per result with MODEL/LIMIT_ANALYSIS
-# (Ladruno_implementation/237f_limit_results.md). Additive: FORMAT_VERSION stays 1. PLACEHOLDER: the number
-# is given when the PR is ready to merge (ADR 237 section 17.4) and is set only here.
+# (Ladruno_implementation/237f_limit_results.md). Additive: FORMAT_VERSION stays 1. Assigned on 2027-01-02
+# (#1118, ADR 237 section 17.4) and set only here.
 FORMAT_MINOR_VERSION_LIMIT = 6
 LIMIT_STAGE_ATTRS = ("LIMIT_BOUND", "LIMIT_QUERY_ID", "LIMIT_FORMULATION")
 LIMIT_GROUP_ATTRS = ("LAYOUT_VERSION", "RECORD_VERSION", "RECORD_ARRAYS", "PROBLEM_SHA256", "RESULT_SHA256",

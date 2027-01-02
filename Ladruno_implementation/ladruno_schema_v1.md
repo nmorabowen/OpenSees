@@ -632,7 +632,7 @@ deferred.** It covers the field-by-field layout, the rule codes, the crash rule 
 `OFFSETS` entry, and the fixtures under `tests/data/mpm/`. Its executable form is
 `ladruno_format.validate()` (`_validate_particles`).
 
-## 7.6 Limit-analysis results (`FORMAT_MINOR_VERSION = 6`, not assigned yet; WP-237f)
+## 7.6 Limit-analysis results (`FORMAT_MINOR_VERSION = 6`; WP-237f)
 
 The limit-analysis engine writes one `.ladruno` per problem and one `MODEL_STAGE` per result (one query with one
 formulation). Such a stage has `KIND = "static"`, the attributes `LIMIT_BOUND`, `LIMIT_QUERY_ID` and
@@ -1057,7 +1057,7 @@ in STKO). Fiber section as today.
   | 2 | MPM particle group | §7.5, [[232a_mpm_contracts]] |
   | 3, 4 | AEM blocks and interfaces; `ON_ELEMENTS/ACTIVE` | [[aem_contracts_v1_minor4]] |
   | 5 | global series of a particle stage | §7.5, [[232a_mpm_contracts]] §2.5a |
-  | 6, not assigned yet | limit-analysis results | §7.6, [[237f_limit_results]] |
+  | 6 | limit-analysis results | §7.6, [[237f_limit_results]] |
 - New element families (Bézier/IGA/Belytschko) opt in via self-declaration
   (`basisInfo`) without a version bump — that is the whole point of the inverted dispatch.
 - apeGmsh and `STKO_to_python` gate on `GENERATOR`/`FORMAT_VERSION` and SHOULD import

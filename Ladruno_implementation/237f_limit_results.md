@@ -78,7 +78,7 @@ passes over the rest.
 |---|---|---|
 | `GENERATOR` | text | `Ladruno`, checked |
 | `FORMAT_VERSION` | int32 | 1, checked |
-| `FORMAT_MINOR_VERSION` | int32 | 6; checked to be at least that. **Not assigned yet:** the number is fixed when the pull request is ready to merge |
+| `FORMAT_MINOR_VERSION` | int32 | 6, assigned on 2027-01-02 (#1118); checked to be at least that |
 | `SPATIAL_DIM` | int32 | 3, checked |
 | `STORED_PRECISION` | text | `f64`, checked |
 | `PARTITIONED` | int32 | 0, checked |
@@ -468,9 +468,10 @@ and stored without loss. The arrays, the mesh, the record and its hash need the 
 - **A failed solve keeps an earlier value (2027-01-02).** The first draft let the last solve win whatever its status. The rule is now that of §6.
 - **Not about this file.** How a consumer finds certificates, where its list of valid checker versions comes from, and how its rules for brackets and
   method reports are kept equal to the contract's stay open for the amendment of apeGmsh ADR 0147 (its D6).
-- **Steps.** When the pull request is ready: fix the minor version (6 is free today) in `ladruno_format.FORMAT_MINOR_VERSION_LIMIT`, here and in
-  [[ladruno_schema_v1]], write the two files of `tests/data/limit_results/` again, and record the number on #1118. With the C++ writer: reserve the
-  element tag in `SRC/classTags.h` with its manifest row. No `ELE_TAG` of 33030 or above exists in any remote branch this checkout knows.
+- **The numbers (2027-01-02, recorded on #1118).** Minor version 6 and element tag 33030. No remote branch used either on that day: the highest minor
+  version was 5, and the highest element tag 33029. Materials have a 33030 of their own in another registry. The minor version is set only in
+  `ladruno_format.FORMAT_MINOR_VERSION_LIMIT`.
+- **Left for the C++ writer.** It reserves the element tag in `SRC/classTags.h` with its manifest row. Until then only #1118 and this page hold it.
 
 ## 12. What was not tested
 
