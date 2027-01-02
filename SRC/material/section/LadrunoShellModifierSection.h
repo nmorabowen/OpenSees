@@ -112,6 +112,9 @@ class LadrunoShellModifierSection : public SectionForceDeformation
     // are deliberately NOT exposed as settable Parameters (out of scope).
     int setParameter(const char **argv, int argc, Parameter &param);
 
+    // WP-1797: its factors are constant, so its answers are kept as those of the inner section
+    bool ladrunoResponseStored(void) const { return theSection != 0 && theSection->ladrunoResponseStored(); }
+
     // Ladruno NOTE (WP-91): DDM sensitivity is NOT implemented for this
     // wrapper -- getStressResultantSensitivity / getSectionDeformationSensitivity
     // / getSectionTangentSensitivity / getRhoSensitivity / commitSensitivity

@@ -425,7 +425,7 @@ def test_initial_stiffness_follows_a_parameter():
     for e in ops.getEleTags():
         ops.parameter(e, 'element', e, 'fiber', 'E')
         ops.updateParameter(e, 6e7)
-    assert stored() == [0.0]
+    assert stored() == [1.0]                    # WP-1797: the section hears of the update; it was off for good before
     after = _initial_stiffness()
     assert abs(after - before).max() > 0.1 * abs(before).max()
     assert (after == _matrix(0.0, 0.0, 1.0)).all()              # the layers are elastic

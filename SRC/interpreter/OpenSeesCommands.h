@@ -252,6 +252,8 @@ int OPS_IGA();
 
 /* OpenSeesNDTestCommands.cpp */
 int OPS_NDTest();
+int OPS_SectionTest();            // Ladruno WP-1764
+void OPS_clearAllSectionTest();   // Ladruno WP-1764
 
 /* OpenSeesPatternCommands.cpp */
 int OPS_Pattern();
