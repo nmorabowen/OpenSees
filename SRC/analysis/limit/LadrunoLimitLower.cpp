@@ -48,7 +48,7 @@ double powerOfTwo(double v) { return v > 0.0 && std::isfinite(v) ? std::ldexp(1.
 }  // namespace
 
 LowerSolve::LowerSolve(const Problem &p, const Query &q)
-    : problem(p), query(q), ray(!q.isSupport()), footingArea(p.footings.size(), 0.0)
+    : problem(p), query(q), ray(!q.isSupport()), loads(footingLoads(p, q)), footingArea(p.footings.size(), 0.0)
 {
   double low[3], high[3];
   for (int c = 0; c < 3; c++) low[c] = high[c] = p.nodes[c];
@@ -77,7 +77,6 @@ LowerSolve::LowerSolve(const Problem &p, const Query &q)
     stressSize = std::max({stressSize, region.k, L_ref * norm(region.b0)});
     reference = std::max(reference, L_ref * norm(region.b1));
   }
-  const FootingLoads loads = footingLoads(p, q);
   double work = 0.0;   // o_unit
   for (std::size_t f = 0; f < p.footings.size(); f++) {
     const double area = footingArea[f];
@@ -133,10 +132,13 @@ double LowerSolve::referenceStress(const Candidate &field) const
   double size = std::max(largest(field.sigma), largest(problem.t0));
   size = std::max(size, factor * largest(problem.t1));
   for (const Region &region : problem.regions)
-    size = std::max({size, region.k, L_ref * norm(region.b0), L_ref * factor * norm(region.b1)});
+    size = std::max({size, region.k, L_ref * (norm(region.b0) + factor * norm(region.b1))});
   double speed = 0.0;
   for (std::size_t f = 0; f < footingArea.size(); f++) {
-    const double *R = &field.resultant[6 * f];
+    // The load on the footing: F0 + value F1, where a restrained component counts as zero. Only `support` has no other than
+    // the resultant of the field.
+    double R[6];
+    for (int c = 0; c < 6; c++) R[c] = ray ? loads.F0[f][c] + field.value * loads.F1[f][c] : field.resultant[6 * f + c];
     size = std::max({size, norm(R) / footingArea[f], norm(R + 3) / (footingArea[f] * L_ref)});
     if (!ray) speed += footingArea[f] * (norm(query.direction[f].data()) + L_ref * norm(query.direction[f].data() + 3));
   }

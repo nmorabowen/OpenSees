@@ -64,7 +64,7 @@ public:
 
   // The checker has the zero field as interior field only when there is no fixed load and every strength is positive.
   bool needsInterior() const { return interiorNeeded; }
-  // Neither strength nor fixed load: nothing to scale with, and no field is inside.
+  // False with neither strength nor fixed load: then no stress gives the clearance program its scale.
   bool hasStress() const { return stressSize > 0.0; }
 
   // In place: the units, then the equality rows divided by their largest stress coefficient.
@@ -97,6 +97,7 @@ private:
   double stressSize = 0.0;   // s_unit before rounding, which is also cap_L
   double sUnit = 1.0, vUnit = 1.0;
   double L_ref = 0.0;
+  const FootingLoads loads;
   std::vector<double> footingArea;
 };
 

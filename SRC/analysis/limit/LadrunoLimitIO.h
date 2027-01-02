@@ -58,12 +58,17 @@ struct Target {
   std::string stage;               // the name of the new one
   std::string earlier;             // the stage of the earlier result of the same query and formulation, if there is one
   bool earlierHasValue = false;
+  bool isNew = true;               // no file is there
 };
 
 // Refuses with limit_target, array_names or h5_shape whatever could keep a result out of the file at `path`, so that
 // nobody solves for an hour to find out. A refused file is left as it is.
 Target lookAtResults(const std::string &path, const Problem &problem, const Query &query, const Formulation &formulation,
                      const std::string &recordArrays);
+
+// Refuses with limit_target when no file can be made beside `path`, for instance because its folder does not exist. For the
+// look before a solve; it makes an empty file and deletes it.
+void mustBeWritable(const std::string &path);
 
 // Puts one result into <stem>.ladruno, beside the results of the other queries and formulations. Returns the name of its
 // stage, or an empty text when the result has no value and the file holds an earlier one that has: then the file is not

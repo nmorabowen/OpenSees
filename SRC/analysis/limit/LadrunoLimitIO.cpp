@@ -33,6 +33,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <cerrno>
 #include <cstring>
 #include <new>
 #include <random>
@@ -70,7 +72,13 @@ std::wstring wide(const std::string &s)
   return out;
 }
 
-bool exists(const std::string &path) { return GetFileAttributesW(wide(path).c_str()) != INVALID_FILE_ATTRIBUTES; }
+// False only when nothing is there for sure. A file that may not be looked at counts as one.
+bool exists(const std::string &path)
+{
+  if (GetFileAttributesW(wide(path).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+  const DWORD error = GetLastError();
+  return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
+}
 
 // Creates an empty file under a free name. False when the name is taken or the file cannot be created.
 bool createNew(const std::string &path)
@@ -93,11 +101,11 @@ bool renameOver(const std::string &from, const std::string &to)
   return MoveFileExW(wide(from).c_str(), wide(to).c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 #else
-// True also for a file that cannot be read and for a link to nothing.
+// False only when nothing is there for sure: a file that cannot be read and a link to nothing count.
 bool exists(const std::string &path)
 {
   struct stat s;
-  return lstat(path.c_str(), &s) == 0;
+  return lstat(path.c_str(), &s) == 0 || (errno != ENOENT && errno != ENOTDIR);
 }
 
 // Creates an empty file under a free name. False when the name is taken or the file cannot be created.
@@ -128,7 +136,7 @@ std::string createPartial(const std::string &path)
 {
   std::string partial = path + ".partial";
   for (int i = 2; !createNew(partial); i++) {
-    if (!exists(partial)) throw std::runtime_error("cannot create '" + partial + "'");
+    if (!exists(partial) || i > 1000) throw std::runtime_error("cannot create '" + partial + "'");
     partial = path + ".partial" + std::to_string(i);
   }
   return partial;
@@ -143,6 +151,15 @@ bool removeFile(const std::string &path)
 #else
   return std::remove(path.c_str()) == 0;
 #endif
+}
+
+void mustBeWritable(const std::string &path)
+{
+  try {
+    removeFile(createPartial(path));
+  } catch (const std::runtime_error &error) {
+    throw Refusal("limit_target", "no result can be written to '" + path + "': " + error.what());
+  }
 }
 
 #ifndef _HDF5
@@ -1054,7 +1071,8 @@ Target lookAtResults(const std::string &path, const Problem &problem, const Quer
   Target target;
   std::vector<std::string> names;   // RECORD_ARRAYS of the stages that stay
   i64 highest = 0;
-  if (exists(path)) {
+  target.isNew = !exists(path);
+  if (!target.isNew) {
     const Quiet quiet;
     try {
       Handle file(H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), H5Fclose);
@@ -1097,43 +1115,69 @@ Target lookAtResults(const std::string &path, const Problem &problem, const Quer
   return target;
 }
 
-std::string writeResult(const std::string &path, const Problem &problem, const Query &query, const Result &result)
-{
-  Target target;
-  std::string refused;
-  try {
-    target = lookAtResults(path, problem, query, *result.formulation, result.recordArrays);   // again: a solve takes time
-  } catch (const Refusal &error) {
-    if (!result.hasValue) throw;
-    refused = error.what();
-    target.stage = stageName(1);
-  }
-  if (refused.empty() && !result.hasValue && target.earlierHasValue) return std::string();
+namespace {
 
-  const Quiet quiet;
+// A new file with the result and copies of the stages `keep` of the file at `path`. Returns its name.
+std::string writePartial(const std::string &path, const Problem &problem, const Query &query, const Result &result,
+                         const std::string &stage, const std::vector<std::string> &keep)
+{
   const std::string partial = createPartial(path);
   Handle file(H5Fcreate(partial.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT), H5Fclose);
   try {
     if (file < 0) throw std::runtime_error("cannot create '" + partial + "'");
+    // The new result first, and onto the disk: H5Ocopy of HDF5 1.14.0 can end the process when the disk is full or the old
+    // file is damaged.
     writeInfo(file);
-    if (!target.keep.empty()) {
-      Handle old(H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), H5Fclose);
-      if (old < 0) throw std::runtime_error("cannot read '" + path + "'");
-      for (const std::string &name : target.keep)
-        if (H5Ocopy(old, name.c_str(), file, name.c_str(), H5P_DEFAULT, H5P_DEFAULT) < 0)
+    writeStage(file, stage, problem, query, result);
+    mustWork(H5Fflush(file, H5F_SCOPE_GLOBAL) >= 0, "'" + partial + "'");
+    if (!keep.empty()) {
+      std::error_code unknown, unknownToo;
+      const std::filesystem::path old = std::filesystem::absolute(std::filesystem::u8path(path), unknown);
+      const auto size = std::filesystem::file_size(old, unknown);
+      const auto space = std::filesystem::space(old.parent_path(), unknownToo);
+      if (!unknown && !unknownToo && space.available < size + size / 16 + (1 << 20))
+        throw std::runtime_error("the disk has no room for a copy of the earlier results in '" + path + "'");
+      Handle source(H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), H5Fclose);
+      if (source < 0) throw std::runtime_error("cannot read '" + path + "'");
+      for (const std::string &name : keep)
+        if (H5Ocopy(source, name.c_str(), file, name.c_str(), H5P_DEFAULT, H5P_DEFAULT) < 0)
           throw std::runtime_error("cannot copy " + name + " of '" + path + "'");
     }
-    writeStage(file, target.stage, problem, query, result);
     mustWork(file.closeNow(), "'" + partial + "'");
   } catch (...) {
     file.closeNow();   // Windows does not delete an open file
     removeFile(partial);
     throw;
   }
-  const std::string stays = "the finished result stays in '" + partial + "'";
-  if (!refused.empty()) throw std::runtime_error(refused + "; " + stays);
-  if (!renameOver(partial, path))
-    throw std::runtime_error("cannot put the finished file in place of '" + path + "' (another program may have it open); " + stays);
+  return partial;
+}
+
+}  // namespace
+
+std::string writeResult(const std::string &path, const Problem &problem, const Query &query, const Result &result)
+{
+  Target target;
+  std::string refused;   // why the result cannot take its place
+  try {
+    target = lookAtResults(path, problem, query, *result.formulation, result.recordArrays);   // again: a solve takes time
+  } catch (const Refusal &error) {
+    refused = error.what();
+    target.stage = stageName(1);
+  }
+  if (refused.empty() && !result.hasValue && target.earlierHasValue) return std::string();
+
+  const Quiet quiet;
+  std::string partial;
+  try {
+    partial = writePartial(path, problem, query, result, target.stage, target.keep);
+  } catch (const std::exception &error) {
+    if (target.keep.empty()) throw;
+    refused = error.what();   // then the result alone, which needs less
+    partial = writePartial(path, problem, query, result, target.stage, {});
+  }
+  if (refused.empty() && !(target.isNew ? renameToFree(partial, path) : renameOver(partial, path)))
+    refused = "cannot put the finished file in place of '" + path + "' (another program may have it open, or has just made it)";
+  if (!refused.empty()) throw std::runtime_error(refused + "; the finished result stays in '" + partial + "'");
   return target.stage;
 }
 

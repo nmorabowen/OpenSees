@@ -20,8 +20,8 @@ import limit_result_file as results
 import test_limit_contract as contract
 from _cxx import cxx_runtime_flags
 from _tcl_exe import REPO
-from ladruno_limit_engine_harness import (CONTROL, FORMULATIONS, JUMP, LOWER, captured, export, load, ops, program, refusal,
-                                          run_tcl, sealed)
+from ladruno_limit_engine_harness import (CONTROL, FORMULATIONS, JUMP, LOWER, captured, export, load, ops, problem_on, program,
+                                          ray, refusal, run_tcl, sealed)
 from test_limit_engine import FORMS, Mesh, mixed
 
 pytestmark = pytest.mark.zone_a
@@ -56,7 +56,8 @@ def fake(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
-    for name in ("LADRUNO_LIMIT_ADAPTER", "LADRUNO_FAKE_ANSWER", "LADRUNO_FAKE_LOG", "LADRUNO_RUN_ID", "SLURM_JOB_ID"):
+    for name in ("LADRUNO_LIMIT_ADAPTER", "LADRUNO_FAKE_ANSWER", "LADRUNO_FAKE_LOG", "LADRUNO_FAKE_PROGRAM",
+                 "LADRUNO_FAKE_COPY", "LADRUNO_RUN_ID", "SLURM_JOB_ID"):
         monkeypatch.delenv(name, raising=False)
     ops.limitAnalysis("reset")
     yield
@@ -71,6 +72,7 @@ class Bench:
         self.file, self.log, self.count = folder / "p.ladruno", folder / "log.txt", 0
         load(folder, doc, arrays)
         monkeypatch.setenv("LADRUNO_FAKE_LOG", str(self.log))
+        monkeypatch.setenv("LADRUNO_FAKE_PROGRAM", str(folder / "sent"))
 
     def answer(self, *calls):
         """Each call: (x or None, status, word, iterations, solve_time, return value)."""
@@ -111,6 +113,19 @@ class Bench:
         return out
 
 
+    def sent(self, call):
+        """(A, b, c) of a call since the last `answer`, as the solver got them. Calls count from 1."""
+        raw = (self.folder / f"sent.{call}").read_bytes()
+        n, m = np.frombuffer(raw, "<i8", 2)
+        indptr = np.frombuffer(raw, "<i8", n + 1, 16)
+        at, entries = 16 + 8 * (n + 1), indptr[-1]
+        indices, data = np.frombuffer(raw, "<i8", entries, at), np.frombuffer(raw, "<f8", entries, at + 8 * entries)
+        b, c = np.split(np.frombuffer(raw, "<f8", m + n, at + 16 * entries), [m])
+        A = np.zeros((m, n))
+        A[indices, np.repeat(np.arange(n), np.diff(indptr))] = data
+        return A, b, c
+
+
 def solved(x, status=SOLVED, word="Solved", iterations=12, seconds=0.5, value=OK):
     return x, status, word, iterations, seconds, value
 
@@ -143,8 +158,8 @@ def two_to(v):
     return 2.0 ** math.floor(math.log2(v))
 
 
-def units(doc, arrays):
-    """(s_unit, l_unit) or, for support, (s_unit, s_unit o_unit) of 237f_solve_steps.md 4.3, as powers of two."""
+def unit_sizes(doc, arrays):
+    """The stress that gives s_unit, and the value that gives l_unit or, for support, o_unit (237f_solve_steps.md 4.3)."""
     L = float(np.linalg.norm(np.ptp(arrays["nodes"], axis=0)))
     used = [doc["regions"][r] for r in np.unique(arrays["element_region"])]
     q, nF, size = doc["queries"][0], len(doc["footings"]), np.linalg.norm
@@ -165,8 +180,14 @@ def units(doc, arrays):
             out += [size(loads[f, :3]) / area[f], size(loads[f, 3:]) / area[f] / L]
     if q["form"] == "support":
         work = sum(area[f] * (size(F1[f, :3]) + L * size(F1[f, 3:])) for f in range(nF))
-        return two_to(max(stress)), two_to(max(stress)) * two_to(work)
-    return two_to(max(stress)), two_to(max(stress) / max(rate))
+        return max(stress), work
+    return max(stress), max(stress) / max(rate)
+
+
+def units(doc, arrays):
+    """(s_unit, l_unit) or, for support, (s_unit, s_unit o_unit), as powers of two."""
+    stress, value = unit_sizes(doc, arrays)
+    return two_to(stress), two_to(value) * (two_to(stress) if doc["queries"][0]["form"] == "support" else 1.0)
 
 
 def lower_vector(sigma, lam, doc, arrays):
@@ -182,6 +203,63 @@ def as_vector(formulation, fields, value, doc, arrays, junk=0.0):
     head = np.concatenate([fields["element_velocity" if formulation == JUMP else "velocity"].ravel(),
                            fields["footing_velocity"].ravel()])
     return np.concatenate([head, np.full(n_variables(formulation, doc, arrays) - len(head), junk)])
+
+
+# --- the program that the solver gets ------------------------------------------------------------------------------------
+
+def noise(formulation, doc, arrays, seed=5):
+    return np.random.default_rng(seed).normal(size=n_variables(formulation, doc, arrays, doc["queries"][0]["form"] != "support"))
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_the_program_of_a_lower_in_its_units(form, bench, tmp_path):
+    """Every number of 237f_solve_steps.md 4.3, and of the clearance program of 4.6, from the exported program."""
+    doc, arrays = two_regions(form, 0.2)
+    P = program(tmp_path, doc, arrays, LOWER)
+    b = bench(doc, arrays)
+    b.answer(solved(noise(LOWER, doc, arrays)))  # fails the tests five times; then the other program, which has one more column
+    assert b.solve(LOWER)["interior"] == "missing" and len(b.calls()) == 6
+    (s, value), ray = units(doc, arrays), form != "support"
+    assert s != 1.0 and value != 1.0
+    A, n_zero = P.A.toarray(), P.n_zero
+    column = np.full(A.shape[1], s)
+    if ray:
+        column[0] = value
+    row = np.ones(len(A))
+    row[:n_zero] = 1.0 / np.abs(A[:n_zero, int(ray):]).max(axis=1)
+    A1, b1, c1 = A * column * row[:, None] / s, P.b * row / s, P.c if ray else P.c * s / value
+    for call in (1, 5):
+        for got, expected in zip(b.sent(call), (A1, b1, c1)):
+            np.testing.assert_allclose(got, expected, rtol=1e-12, atol=0)
+
+    new = np.zeros(len(A))
+    new[n_zero::6] = S2
+    cap = unit_sizes(doc, arrays)[0] / s
+    A2 = np.block([[A1, new[:, None]], [np.zeros((1, A.shape[1])), np.ones((1, 1))]])
+    for got, expected in zip(b.sent(6), (A2, np.append(b1, cap), np.append(0.0 * c1, -1.0))):
+        np.testing.assert_allclose(got, expected, rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("formulation", (CONTROL, JUMP))
+@pytest.mark.parametrize("form", FORMS)
+def test_the_program_of_an_upper(form, formulation, bench, tmp_path):
+    """As exported. For `support` the prescribed velocity is divided by its size."""
+    doc, arrays = two_regions(form, 0.0)
+    if form == "support":
+        doc["queries"][0]["direction"] = (1e-3 * np.array(doc["queries"][0]["direction"])).tolist()
+        doc, arrays = sealed(doc, arrays)
+    P = program(tmp_path, doc, arrays, formulation)
+    b = bench(doc, arrays)
+    b.answer(solved(noise(formulation, doc, arrays)))
+    b.solve(formulation)
+    d = np.abs(doc["queries"][0].get("direction", 1.0))
+    size = max(d[:, :3].max(), d[:, 3:].max() * doc["length_scale"]) if form == "support" else 1.0
+    A, right, c = b.sent(1)
+    np.testing.assert_array_equal(A, P.A.toarray())
+    np.testing.assert_array_equal(c, P.c)
+    np.testing.assert_allclose(right[:P.n_zero], P.b[:P.n_zero] / size, rtol=1e-14, atol=0)
+    np.testing.assert_array_equal(right[P.n_zero:], P.b[P.n_zero:])
+    assert np.abs(right[:P.n_zero]).max() == 1.0
 
 
 # --- from the vector to the fields and their value ---------------------------------------------------------------------
@@ -440,6 +518,19 @@ def test_the_settings_and_the_attempts_are_those_of_the_page(formulation, ladder
     assert [step["overrides"] for step in steps] == [
         {"max_threads": 1, **{key: value for key, value in settings.items() if key != "direct_solve_method"}} for settings in ladder]
 
+    other = next(i for i, settings in enumerate(ladder) if "direct_solve_method" in settings)
+    b.answer(*[broken] * other, solved(plate_x(formulation)))
+    b.solve(formulation)
+    (record, _), = b.records().values()  # the record names the linear solver whose field it holds
+    assert record["solver"]["settings"]["direct_solve_method"] == "qdldl"
+
+
+@pytest.mark.parametrize("formulation", (LOWER, JUMP))
+def test_another_attempt_after_the_iteration_limit(formulation, bench):
+    b = bench(*plate())
+    b.answer((None, ITERATIONS, "MaxIterations", 200, 0.1, OK), solved(plate_x(formulation)))
+    assert b.solve(formulation)["status"] == "solved" and len(b.calls()) == 2
+
 
 def test_a_lower_asks_twice_before_it_reports_an_infeasibility(bench):
     b = bench(*plate())
@@ -458,6 +549,9 @@ def test_the_time_limit_belongs_to_the_whole_run(bench):
     b.solve(LOWER, "-timeLimit", "50")
     first, second = (call["time_limit"] for call in b.calls())
     assert 0.0 < second < first <= 50.0
+    # the second solve had less than 50 s, and it used them up
+    b.answer((None, NUMERICAL, "NumericalError", 3, 0.1, OK), solved(plate_x(LOWER), ALMOST_SOLVED, "AlmostSolved", seconds=50.0 - 1e-9))
+    assert b.solve(LOWER, "-timeLimit", 50, file=b.folder / "used.ladruno")["status"] == "time_limit"
     b.answer((None, NUMERICAL, "NumericalError", 3, 0.1, OK))
     out = b.solve(LOWER, "-timeLimit", 1e-9, file=b.folder / "late.ladruno")
     assert out["status"] in ("not_run", "time_limit") and "value" not in out
@@ -485,6 +579,14 @@ def strip():
 def rest(sigma):
     """The same fixed load at a load factor of zero: the solution without its 0.7 of the uniform reference shear."""
     return sigma - 0.7 * np.array([0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+
+
+def yield_of(doc, arrays, sigma):
+    """g at every vertex."""
+    strength = np.array([(r["k"], r.get("alpha", 0.0)) for r in doc["regions"]])[arrays["element_region"]]
+    deviator = sigma - sigma[:, :, :3].mean(axis=2, keepdims=True) * [1, 1, 1, 0, 0, 0]
+    J2 = 0.5 * (deviator[:, :, :3] ** 2).sum(axis=2) + (deviator[:, :, 3:] ** 2).sum(axis=2)
+    return np.sqrt(J2) + strength[:, 1:] * sigma[:, :, :3].sum(axis=2) - strength[:, :1]
 
 
 def test_numbers_that_the_engine_gives_about_a_lower(bench, tmp_path):
@@ -515,9 +617,38 @@ def test_numbers_that_the_engine_gives_about_a_lower(bench, tmp_path):
     rows = A[:P.n_zero]
     omega = np.abs(rows @ x - P.b[:P.n_zero]) / (np.abs(rows) @ [lam, *[size] * sigma.size] + np.abs(P.b[:P.n_zero]))
     assert tests["r_eq"] == pytest.approx(omega.max(), rel=1e-3) and 1e-12 < tests["r_eq"] < 1e-8
-    deviator = sigma - sigma[:, :, :3].mean(axis=2, keepdims=True) * [1, 1, 1, 0, 0, 0]
-    J2 = 0.5 * (deviator[:, :, :3] ** 2).sum(axis=2) + (deviator[:, :, 3:] ** 2).sum(axis=2)
-    assert tests["r_cone"] == pytest.approx((np.sqrt(J2) - k).max() / size, abs=1e-15)
+    assert tests["r_cone"] == pytest.approx(yield_of(doc, arrays, sigma).max() / size, abs=1e-15)
+
+
+@pytest.mark.parametrize("weight", (0.01, 1.0, 30.0))  # the footing decides in the first
+@pytest.mark.parametrize("form", FORMS)
+def test_the_stress_that_the_numbers_are_measured_by(form, weight, bench, tmp_path):
+    """S_ref of contract 17.7 where the loads decide: small stresses, a large load factor, and fixed with reference weight."""
+    doc, arrays = two_regions(form, 0.2)
+    for region in doc["regions"]:
+        region["b0"], region["b1"] = [(weight * np.array(region[key])).tolist() for key in ("b0", "b1")]
+    doc, arrays = sealed(doc, arrays)
+    P = program(tmp_path, doc, arrays, LOWER)
+    sigma, lam = 1e-3 * np.random.default_rng(4).normal(size=(len(arrays["tets"]), 4, 6)), 5.0 if form != "support" else None
+    b = bench(doc, arrays)
+    b.answer(solved(lower_vector(sigma, lam, doc, arrays)))
+    value = b.solve(LOWER)["value"]
+    (record, got), = b.records().values()
+    query = dict(doc["queries"][0])
+    if form == "fixed_components":  # the same load as a ray
+        F0 = np.zeros((2, 6))
+        for f, c, v in query["fixed"]:
+            F0[f, c] = v
+        query.update(F0=F0.tolist(), F1=query["direction"])
+    size = contract.reference_stress({**doc, "queries": [query]}, arrays, value, sigma, got["resultant"])
+    assert size > 1.1 * max(region["k"] for region in doc["regions"])
+    g = yield_of(doc, arrays, sigma)
+    tests = record["solver"]["settings"]["tests"]
+    assert tests["r_cone"] == pytest.approx(g.max() / size, rel=1e-10)
+    rows, right = P.A.toarray()[:P.n_zero], P.b[:P.n_zero]
+    head = [] if lam is None else [lam]
+    residual = np.abs(rows @ np.concatenate([head, sigma.ravel()]) - right)
+    assert tests["r_eq"] == pytest.approx((residual / (np.abs(rows) @ [*head, *[size] * sigma.size] + np.abs(right))).max(), rel=1e-10)
 
 
 @pytest.mark.parametrize("fault, word", ((1e-5, "r_eq"), (None, "r_cone"), ("gap", "gap_rel")))
@@ -552,6 +683,139 @@ def test_a_field_that_passes_wins_over_one_that_fails(bench):
     assert out["status"] == "solved" and out["value"] == 1.001
 
 
+def with_gap(x, rows, gap, slope=0.0):
+    """The same answer with a dual and two objectives. A dual of nothing but noise makes gap_est large."""
+    return np.concatenate([x, slope * np.random.default_rng(2).normal(size=rows), [-1.0, -1.0 - gap]])
+
+
+def test_the_higher_of_two_fields_that_pass(bench, tmp_path):
+    """Half of the solution is a solution: the plate has no fixed load. The second attempt is the last one."""
+    good = plate_x(LOWER)
+    rows = program(tmp_path, *plate(), LOWER).A.shape[0]
+    b = bench(*plate())
+    for first, second in ((0.5, 1.0), (1.0, 0.5)):
+        b.answer(solved(with_gap(first * good, rows, 0.0, slope=1.0)), solved(second * good))
+        assert b.solve(LOWER)["value"] == 1.0 and len(b.calls()) == 2
+
+
+def test_the_last_attempt_may_leave_a_gap_of_two_percent(bench, tmp_path):
+    rows = program(tmp_path, *plate(), LOWER).A.shape[0]
+    b = bench(*plate())
+    for gap, passed in ((1e-2, True), (3e-2, False)):
+        b.answer(solved(with_gap(plate_x(LOWER), rows, gap)))
+        b.solve(LOWER)
+        (record, _), = b.records().values()
+        tests = record["solver"]["settings"]["tests"]
+        assert len(b.calls()) == 5 and tests["passed"] is passed and (not passed or tests["gap_rel_limit"] == 2e-2)
+
+
+@pytest.mark.parametrize("code", (FAILED, BAD_SETTING))
+@pytest.mark.parametrize("passes", (True, False))
+def test_an_adapter_that_fails_later_never_costs_a_field(passes, code, bench, tmp_path):
+    good, rows = plate_x(LOWER), program(tmp_path, *plate(), LOWER).A.shape[0]
+    b = bench(*plate())
+    b.answer(solved(with_gap(good, rows, 0.0, slope=1.0) if passes else 1.001 * good), (None, SOLVED, "Solved", 3, 0.1, code))
+    out = b.solve(LOWER)
+    assert out["status"] == "solved" and out["value"] == (1.0 if passes else 1.001) and len(b.calls()) == 2
+    (record, _), = b.records().values()
+    assert f"told to answer {code}" in record["solver"]["settings"]["steps"][-1]["failed"]
+
+
+def block(cells):
+    """A cube of clay under a footing, 6 cells^3 tetrahedra."""
+    vertices, tets = contract.kuhn_tet4((0, 0, 0), (1, 1, 1), (cells,) * 3)
+    sets = [({"name": "base", "kind": "fixed"}, lambda x: x[:, 2] < 1e-9), ({"name": "top", "kind": "footing", "footing": 0}, lambda x: x[:, 2] > 1 - 1e-9),
+            ({"name": "sides", "kind": "free"}, lambda x: True)]
+    clay = {"name": "clay", "criterion": "von_mises", "k": 1.0, "b0": [0.0] * 3, "b1": [0.0] * 3}
+    footing = {"name": "A", "x_ref": [0.5, 0.5, 1.0], "interface_law": "bonded"}
+    return problem_on(vertices, vertices, tets, sets, [clay], [footing], [ray(1, F1=[[0.0, 0.0, -1.0, 0.0, 0.0, 0.0]])])
+
+
+def test_the_attempts_and_threads_of_a_larger_mesh(bench):
+    """Above 1,500 tetrahedra `eps` comes first and up to four threads work, or as many as the user says."""
+    b = bench(*block(7))
+    b.answer((None, NUMERICAL, "NumericalError", 3, 0.1, OK))
+    for options, threads in (((), max(1, min(4, os.cpu_count()))), (("-threads", 3), 3)):
+        b.log.unlink(missing_ok=True)
+        b.solve(LOWER, *options)
+        ladder = [EPS, {**EPS, "static_regularization_constant": 1e-7}, {**EPS, "direct_solve_method": "qdldl"}, ROUGH]
+        assert b.calls() == [{**ALWAYS, "max_threads": threads, **settings} for settings in ladder]
+
+
+@pytest.mark.parametrize("cells, calls", ((9, 4), (10, 1)))
+def test_one_field_is_enough_above_5000_tetrahedra(cells, calls, bench):
+    """A field that fails the engine's tests: another attempt costs hours there."""
+    doc, arrays = block(cells)
+    b = bench(doc, arrays)
+    b.answer(solved(noise(LOWER, doc, arrays)))
+    assert b.solve(LOWER)["status"] == "solved" and len(b.calls()) == calls
+
+
+@pytest.fixture(scope="session")
+def fake_with_mkl(tmp_path_factory):
+    return compile_adapter(tmp_path_factory.mktemp("mkl"), "mkl", "-DFAKE_MKL")
+
+
+@pytest.mark.parametrize("formulation, alpha, pivots", ((LOWER, 0.2, {}), (JUMP, 0.0, {}),
+                                                        (JUMP, 0.2, {"pardiso_iparm[9]": 8, "pardiso_iparm[20]": 0})))
+def test_mkl_is_used_where_it_is(formulation, alpha, pivots, bench, fake_with_mkl):
+    """It counts its threads itself, and the program of an Upper with friction needs two settings of its own (3.2)."""
+    b = bench(*two_regions("ray", alpha))
+    b.adapter = fake_with_mkl
+    b.answer((None, NUMERICAL, "NumericalError", 3, 0.1, OK))
+    b.solve(formulation)
+    for call in b.calls():
+        mkl = call["direct_solve_method"] == "mkl"
+        assert mkl or call["direct_solve_method"] == "faer"
+        assert call["max_threads"] == (0 if mkl else 1)
+        assert {key: value for key, value in call.items() if "iparm" in key} == (pivots if mkl else {})
+    assert b.calls()[0]["direct_solve_method"] == "mkl" and len({call["direct_solve_method"] for call in b.calls()}) == 2
+    assert "MKL_NUM_THREADS" in solve_refusal(b, formulation, "-threads", 2)[0] and not b.log.exists()
+    b.solve(formulation, "-threads", 2, "-linearSolver", "faer")
+    assert b.calls()[0]["max_threads"] == 2
+
+
+def _nothing(doc, arrays):
+    pass
+
+
+def _weight(doc, arrays):
+    doc["regions"][0]["b0"] = [0.0, 0.0, -0.1]
+
+
+def _surcharge(doc, arrays):
+    row = next(i for i, s in enumerate(arrays["facet_set"]) if doc["boundary_sets"][s]["kind"] == "traction")
+    arrays["t0"][row, 0, 1] = 0.1
+
+
+def _dead_force(doc, arrays):
+    doc["queries"][0]["F0"][0][2] = 0.1
+
+
+def _dead_moment(doc, arrays):
+    doc["queries"][0]["F0"][1][3] = 0.1
+
+
+def _no_strength(doc, arrays):
+    doc["regions"][0]["k"] = 0.0
+
+
+@pytest.mark.parametrize("change", (_nothing, _weight, _surcharge, _dead_force, _dead_moment, _no_strength))
+def test_when_an_interior_field_is_needed(change, bench):
+    """Every reason of 4.6 alone, on a problem that has none of them. Without one the checker takes zero stress."""
+    doc, arrays = two_regions("ray", 0.2)
+    for region in doc["regions"]:
+        region["b0"] = [0.0] * 3
+    arrays["t0"][:] = 0.0
+    doc["queries"][0]["F0"] = [[0.0] * 6, [0.0] * 6]
+    change(doc, arrays)
+    doc, arrays = sealed(doc, arrays)
+    b = bench(doc, arrays)
+    b.answer(solved(noise(LOWER, doc, arrays)))
+    out = b.solve(LOWER)
+    assert (out["interior"], len(b.calls())) == (("not needed", 5) if change is _nothing else ("missing", 6))
+
+
 def test_the_interior_field(bench):
     """A strictly admissible stress that carries the fixed loads. Its load factor is zero, so the mean with the solution is stored."""
     doc, arrays, sigma = strip()
@@ -581,7 +845,35 @@ def test_an_interior_field_with_a_load_of_its_own_is_stored_as_it_is(bench):
     np.testing.assert_array_equal(got["interior_sigma"], half)
 
 
+@pytest.mark.parametrize("room, interior, calls", ((3e-5, "stored", 2), (3e-6, "stored", 6), (1e-7, "missing", 6)))
+def test_how_much_room_an_interior_field_needs(room, interior, calls, bench):
+    """The three classes of 4.6: sure, weak (stored, after a search for a better one) and refused."""
+    doc, arrays, sigma = strip()
+    goal, low, high = -room * contract.reference_stress(doc, arrays, 0.7, sigma), 0.0, 1.0
+    for _ in range(80):  # the part of the way from the solution to the field at rest that gives this room
+        part = 0.5 * (low + high)
+        field = sigma + part * (rest(sigma) - sigma)
+        low, high = (part, high) if yield_of(doc, arrays, field).max() > goal else (low, part)
+    b = bench(doc, arrays)
+    b.answer(solved(lower_vector(sigma, 0.7, doc, arrays)),
+             solved(np.concatenate([lower_vector(field, 0.7 * (1.0 - part), doc, arrays), [0.5]])))
+    assert b.solve(LOWER)["interior"] == interior and len(b.calls()) == calls
+    (record, _), = b.records().values()
+    notes = record["solver"]["settings"]["interior"]
+    if interior == "stored":
+        assert notes["sure"] is (calls == 2) and notes["g_int"] == pytest.approx(-room, rel=1e-3)
+
+
+def out_of_balance(x):
+    """A field with room to the yield surface that does not meet the equilibrium rows."""
+    doc, arrays, sigma = strip()
+    sigma = rest(sigma)
+    sigma[0, 0, 0] += 1e-3
+    return lower_vector(sigma, 0.0, doc, arrays)
+
+
 @pytest.mark.parametrize("answer, word, calls", (
+    (lambda x: solved(np.concatenate([out_of_balance(x), [0.5]])), "does not meet the equilibrium rows", 6),
     (lambda x: (None, NUMERICAL, "NumericalError", 3, 0.1, OK), "without an answer", 6),
     (lambda x: (None, TIME, "MaxTime", 3, 60.0, OK), "time limit", 2),
     (lambda x: (None, SOLVED, "Solved", 3, 0.1, FAILED), "told to answer", 2),
@@ -731,6 +1023,35 @@ def test_a_finished_result_survives_a_file_that_a_viewer_holds(bench):
     partial = b.folder / "p.ladruno.partial"
     assert str(partial) in message and len(b.records()) == 1
     assert [doc["formulation"] for doc, _ in b.records(partial).values()] == [LOWER, JUMP]
+
+
+@pytest.mark.parametrize("valued", (True, False))
+def test_a_finished_result_survives_a_change_during_the_solve(valued, bench):
+    """Somebody wrote another file to the same place. That file stays, and the result is beside it, alone."""
+    b = bench(*plate())
+    b.answer(solved(plate_x(LOWER)))
+    b.solve(LOWER)
+    theirs = b.folder / "theirs.txt"
+    theirs.write_text("their file")
+    b.patch.setenv("LADRUNO_FAKE_COPY", f"{theirs}|{b.file}")
+    b.answer(solved(plate_x(JUMP)) if valued else (None, PRIMAL, "PrimalInfeasible", 9, 0.1, OK))
+    message, _ = solve_refusal(b, JUMP)
+    partial = b.folder / "p.ladruno.partial"
+    assert str(partial) in message and "limit_target" in message and b.file.read_text() == "their file"
+    (record, _), = b.records(partial).values()
+    assert record["formulation"] == JUMP and record["solver_status"] == ("solved" if valued else "primal_infeasible")
+    assert ("value 1" in message) if valued else ("primal_infeasible" in message and "nothing has proved it" in message)
+
+
+def test_a_place_where_no_file_can_be_written(bench):
+    """Before the solve, and nothing is left behind."""
+    b = bench(*plate())
+    b.answer(solved(plate_x(LOWER)))
+    message, code = solve_refusal(b, file=b.folder / "no folder" / "p.ladruno")
+    assert code == "limit_target" and "no result can be written" in message and not b.log.exists()
+    before = sorted(p.name for p in b.folder.iterdir())
+    assert refusal("solve", "-query", "q", "-formulation", LOWER, "-file", str(b.folder / "no folder" / "p.ladruno"), "-adapter",
+                   str(b.adapter))[1] == "limit_target" and sorted(p.name for p in b.folder.iterdir()) == before
 
 
 def test_somebody_elses_partial_stays(bench):
@@ -887,6 +1208,7 @@ def test_arguments(bench):
     for options, word in ((("-timeLimit", "soon"), "positive number"), (("-timeLimit", -1.0), "positive number"),
                           (("-timeLimit", "nan"), "positive number"), (("-timeLimit", "inf"), "positive number"),
                           (("-timeLimit",), "needs a number"), (("-threads", "0"), "whole number"), (("-threads", 1.5), "whole number"),
+                          (("-timeLimit", "9" * 128), "needs a number"), (("-timeLimit", "9" * 300), "needs a number"),
                           (("-cores", "2"), "not understood")):
         message, code = solve_refusal(b, LOWER, *options)
         assert word in message, message

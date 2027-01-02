@@ -444,56 +444,56 @@ void findInterior(const Problem &problem, const Query &query, const LowerSolve &
   Json &record = out.settings["interior"];
   out.interiorReason = "no solve of it gave a field";
   if (!lower.hasStress()) {
-    out.interiorReason = "the problem has neither strength nor fixed loads, so no stress field is inside the yield surface";
+    out.interiorReason = "the problem has neither strength nor fixed loads, so the program for it has no scale, and none was solved";
     record["refused"] = out.interiorReason;
     return;
   }
-  lower.toClearance(program);
   InteriorField best;
-  for (const Attempt &attempt : attempts) {
-    if (session.methodOf(attempt).empty()) continue;
-    if (session.outOfTime()) {
-      if (best.clearance == Clearance::Refused) out.interiorReason = "the time limit ended the run before it";
-      break;
-    }
-    Session::Answer answer;
-    try {
-      answer = session.run(program, attempt, "interior field", false);
-    } catch (const std::exception &error) {
-      out.interiorReason = error.what();
-      break;
-    }
-    if (answer.status == "not_run") break;
-    Json &step = answer.step;
-    if (!answer.hasField()) {
+  try {
+    lower.toClearance(program);
+    for (const Attempt &attempt : attempts) {
+      if (session.methodOf(attempt).empty()) continue;
+      if (session.outOfTime()) {
+        if (best.clearance == Clearance::Refused) out.interiorReason = "the time limit ended the run before it";
+        break;
+      }
+      Session::Answer answer = session.run(program, attempt, "interior field", false);
+      if (answer.status == "not_run") break;
+      Json &step = answer.step;
+      if (!answer.hasField()) {
+        steps.push(step);
+        if (best.clearance == Clearance::Refused) out.interiorReason = answer.reason;
+        if (answer.status != "numerical_error" && answer.status != "iteration_limit") break;
+        continue;
+      }
+      const double clearance = answer.x.back();   // in units of stress, which are about the strength
+      answer.x.pop_back();
+      Candidate inside;
+      std::vector<double> x = answer.x;
+      lower.restore(x);
+      candidateOf(problem, query, *program.formulation, x, inside);
+      answer.x.push_back(clearance);
+      const LowerTests own = lower.test(program, answer.x, {}, 0.0, 0.0, inside);
+      step["clearance"] = clearance * lower.stressUnit();
+      step["r_eq"] = number(own.rEq);
+      if (inside.claims && own.rEq <= EQUALITY_LIMIT) {
+        InteriorField field = lower.interiorOf(out.field, tests, inside, own.sRef);
+        step["g_int"] = number(field.largestYield);
+        if (field.clearance != Clearance::Refused && (best.clearance == Clearance::Refused || field.largestYield < best.largestYield))
+          best = std::move(field);
+      }
       steps.push(step);
-      if (best.clearance == Clearance::Refused) out.interiorReason = answer.reason;
-      if (answer.status != "numerical_error" && answer.status != "iteration_limit") break;
-      continue;
+      if (best.clearance == Clearance::Sure) break;
+      if (best.clearance == Clearance::Weak && problem.numTets() > E_LARGE) break;   // another attempt costs hours
+      if (best.clearance == Clearance::Refused)
+        out.interiorReason = !(own.rEq <= EQUALITY_LIMIT) ? "the field that was found does not meet the equilibrium rows"
+                             : clearance <= 1e-6 ? "every stress field of this mesh that meets the loads touches the yield surface somewhere. "
+                                                   "No Lower of this problem on this mesh can be certified"
+                                                 : "the field that was found is too close to the yield surface";
+      if (clearance <= 1e-6) break;
     }
-    const double clearance = answer.x.back();   // in units of stress, which are about the strength
-    answer.x.pop_back();
-    Candidate inside;
-    std::vector<double> x = answer.x;
-    lower.restore(x);
-    candidateOf(problem, query, *program.formulation, x, inside);
-    answer.x.push_back(clearance);
-    const LowerTests own = lower.test(program, answer.x, {}, 0.0, 0.0, inside);
-    step["clearance"] = clearance * lower.stressUnit();
-    step["r_eq"] = number(own.rEq);
-    if (inside.claims && own.rEq <= EQUALITY_LIMIT) {
-      InteriorField field = lower.interiorOf(out.field, tests, inside, own.sRef);
-      step["g_int"] = number(field.largestYield);
-      if (field.clearance != Clearance::Refused && (best.clearance == Clearance::Refused || field.largestYield < best.largestYield))
-        best = std::move(field);
-    }
-    steps.push(step);
-    if (best.clearance == Clearance::Sure) break;
-    if (best.clearance == Clearance::Refused)
-      out.interiorReason = clearance <= 1e-6 ? "every stress field of this mesh that meets the loads touches the yield surface somewhere. "
-                                               "No Lower of this problem on this mesh can be certified"
-                                             : "the field that was found is too close to the yield surface";
-    if (clearance <= 1e-6) break;
+  } catch (const std::exception &error) {   // the adapter or the memory: a field that was found stays
+    if (best.clearance == Clearance::Refused) out.interiorReason = error.what();
   }
   if (best.clearance == Clearance::Refused) {
     record["refused"] = out.interiorReason;
@@ -605,7 +605,7 @@ void solve(const Problem &problem, const Query &query, ConicProgram &program, co
     out.reason = answer.reason;
     out.iterations = answer.said.iterations;
     out.wallTime = answer.wallTime;
-    for (const char *key : {"status_raw", "iterations", "linear_solver", "linear_solver_threads", "overrides"})
+    for (const char *key : {"status_raw", "iterations", "direct_solve_method", "linear_solver", "linear_solver_threads", "overrides"})
       record[key] = Json(answer.step)[key];
     record["tolerances"] = answer.tolerances;
   };
@@ -619,7 +619,18 @@ void solve(const Problem &problem, const Query &query, ConicProgram &program, co
       }
       break;
     }
-    Session::Answer answer = session.run(program, attempt, "main solve", !upper);
+    Session::Answer answer;
+    try {
+      answer = session.run(program, attempt, "main solve", !upper);
+    } catch (const std::exception &error) {
+      if (!kept) throw;
+      Json step = Json::object();   // a further attempt never costs the field of an earlier one
+      step["purpose"] = "main solve";
+      step["preset"] = attempt.name;
+      step["failed"] = error.what();
+      steps.push(step);
+      break;
+    }
     if (answer.status == "not_run") {   // no setting changes that
       if (!kept) {
         out.status = answer.status;

@@ -113,9 +113,9 @@ struct Option {
 bool nextAsText(std::string &out)
 {
   char buffer[128] = "";
-  if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetStringFromAll(buffer, (int)sizeof(buffer)) == 0) return false;
+  if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetStringFromAll(buffer, (int)sizeof(buffer) - 1) == 0) return false;   // Python's writes no final zero
   out = buffer;
-  return !out.empty() && out != "Invalid String Input!";
+  return !out.empty() && out.size() < sizeof(buffer) - 2 && out != "Invalid String Input!";   // a longer one may be cut
 }
 
 // Reads `-name value` pairs in any order: every option once, and nothing else.
@@ -249,6 +249,7 @@ int cmdSolve()
     result.problemSha256 = problem.sha256;
     result.recordArrays = recordArraysName(g_loaded->path, query.id, formulation);
     const std::string earlier = lookAtResults(path, problem, query, formulation, result.recordArrays).earlier;
+    mustBeWritable(path);
     std::string library;
     const ladruno_limit_adapter &adapter = loadAdapter(options[3].value, library);
 
@@ -270,7 +271,14 @@ int cmdSolve()
     result.hasWallTime = solution.solved;
     result.wallTime = solution.wallTime;
     result.seal();
-    const std::string stage = writeResult(path, problem, query, result);
+    std::string stage;
+    try {
+      stage = writeResult(path, problem, query, result);
+    } catch (const std::exception &error) {   // the answer of the solve appears at least here
+      throw std::runtime_error(std::string(error.what()) + ". The solve ended with " + result.status +
+                               (result.hasValue ? ", value " + digits(result.value, "%.17g") : " (" + solution.reason + ")") +
+                               ", after " + digits(solution.wallTime, "%.3g") + " s");
+    }
 
     GenericDict out;
     out["file"] = path;

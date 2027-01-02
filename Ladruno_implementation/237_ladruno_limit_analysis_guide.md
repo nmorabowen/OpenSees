@@ -85,15 +85,18 @@ The command returns a dictionary:
 | `reason` | why there is no value |
 | `interior` | Lowers only: `stored`, `not needed`, or `missing` (see below) |
 | `stored`, `stage`, `resultSha256` | `stored` is 1 when the result is in the file, and then the other two say where and with which hash |
-| `statusRaw`, `iterations`, `wallTime`, `adapter`, `file` | the solver's own word, its iterations, the seconds of the whole run, and the two paths |
+| `statusRaw`, `iterations`, `wallTime` | the solver's own word, its iterations and its seconds, of the one solve that gave the status. The other attempts and the interior field are in the file's `SOLVER_SETTINGS`, under `steps` |
+| `adapter`, `file` | the two paths |
 
 - **The value is computed from the stored field**, not taken from the solver's objective.
 - **A solve without a value is not an error.** It prints a warning with the status, the reason and the time. An earlier result with a value stays
   in the file, the warning says so, and `stored` is 0.
-- **`-timeLimit`** holds for the whole run with all its attempts. The solver looks at its clock only between iterations, so a run can last one
-  iteration longer. A solution that is only almost converged when a limit ends the run gives no value.
+- **`-timeLimit`** holds for the whole run with all its attempts. The solver looks at its clock only between iterations, and late, so a run can
+  last two iterations longer, and never less than its setup. A solution that is only almost converged when a limit ends the run gives no value.
 - **`-linearSolver`** is a name the adapter knows: `mkl` when the computer has Intel MKL, else `faer`, unless you name another. When the one you name is
   missing, the status is `not_run`. On Windows the adapter finds MKL through `PATH`, `MKLROOT` or `MKL_PARDISO_PATH` (the folder of `mkl_rt*.dll`).
+  The rest of MKL must lie beside `mkl_rt`; otherwise the adapter
+  leaves MKL out, because MKL ends the whole program when it misses a part.
 - **`-threads`** is for `faer`. Without it the engine uses one thread up to 1,500 tetrahedra and at most four above. More did not pay: on a busy
   24-thread workstation a Lower of 768 tetrahedra took 1.9 s with one thread and 11 s with all of them. `mkl` takes its number from `MKL_NUM_THREADS`.
 - **A Lower with fixed loads, or with a strength `K` of zero, needs a second stress field**, one that carries the same fixed loads strictly inside the
@@ -103,7 +106,7 @@ The command returns a dictionary:
 - **The solver runs inside OpenSees.** If it runs out of memory, the whole program can end. The results that earlier commands stored are safe.
 
 `<stem>.ladruno` holds all results of one problem. [[237f_limit_results]] describes it, and lists the refusals for a file that belongs to another
-problem or to no limit analysis (`limit_target`). `array_names` is the refusal for names that could not be told apart or written as files; it also
+problem or to no limit analysis, and for a place where no file can be written (`limit_target`, before the solve). `array_names` is the refusal for names that could not be told apart or written as files; it also
 asks that the problem file is called `<stem>.la.h5`.
 
 ## The files

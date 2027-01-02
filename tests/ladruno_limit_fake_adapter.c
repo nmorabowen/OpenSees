@@ -6,8 +6,11 @@
  *                         the file of x holds n_variables doubles, little-endian. It may go on with n_rows doubles of the
  *                         dual and the two objectives
  *   LADRUNO_FAKE_LOG      every call is appended: the sizes, the cones and the settings as they arrived
+ *   LADRUNO_FAKE_PROGRAM  call k writes <this>.<k>: n_variables, n_rows, A_indptr, A_indices, A_data, b and c, 8 bytes each
+ *   LADRUNO_FAKE_COPY     <from>|<to>: every call copies that file, as if somebody else wrote during the solve
  *
- * Compile with -DFAKE_ABI=<n> for another interface version, and with -DFAKE_NO_GET for a library that is no adapter.
+ * Compile with -DFAKE_ABI=<n> for another interface version, with -DFAKE_NO_GET for a library that is no adapter, and with
+ * -DFAKE_MKL for a computer that has MKL.
  */
 
 #include "LadrunoLimitAdapter.h"
@@ -49,6 +52,38 @@ static int32_t failed(ladruno_limit_solution *out, const char *why)
   return LADRUNO_LIMIT_FAILED;
 }
 
+static void write_program(const ladruno_limit_program *p, const char *prefix)
+{
+  char path[1100];
+  FILE *file;
+  const size_t n = (size_t)p->n_variables, m = (size_t)p->n_rows, entries = (size_t)p->A_indptr[n];
+  snprintf(path, sizeof(path), "%s.%d", prefix, calls);
+  if ((file = fopen(path, "wb")) == NULL) return;
+  fwrite(&p->n_variables, 8, 1, file);
+  fwrite(&p->n_rows, 8, 1, file);
+  fwrite(p->A_indptr, 8, n + 1, file);
+  fwrite(p->A_indices, 8, entries, file);
+  fwrite(p->A_data, 8, entries, file);
+  fwrite(p->b, 8, m, file);
+  fwrite(p->c, 8, n, file);
+  fclose(file);
+}
+
+static void copy_file(char *from)
+{
+  char *to = strchr(from, '|');
+  FILE *in, *out;
+  int c;
+  if (to == NULL) return;
+  *to++ = 0;
+  if ((in = fopen(from, "rb")) == NULL) return;
+  if ((out = fopen(to, "wb")) != NULL) {
+    while ((c = fgetc(in)) != EOF) fputc(c, out);
+    fclose(out);
+  }
+  fclose(in);
+}
+
 static int32_t fake_solve(const ladruno_limit_program *p, const ladruno_limit_setting *settings, int64_t n_settings,
                           ladruno_limit_solution *out)
 {
@@ -78,6 +113,8 @@ static int32_t fake_solve(const ladruno_limit_program *p, const ladruno_limit_se
     calls = 0;
   }
   calls++;
+  if (variable("LADRUNO_FAKE_PROGRAM", x_path, sizeof(x_path))) write_program(p, x_path);
+  if (variable("LADRUNO_FAKE_COPY", x_path, sizeof(x_path))) copy_file(x_path);
   if ((file = fopen(path, "r")) == NULL) return failed(out, "no answer file");
   for (i = 0; i < calls; i++) {
     int a, s;
@@ -124,7 +161,12 @@ static int32_t fake_solve(const ladruno_limit_program *p, const ladruno_limit_se
   return LADRUNO_LIMIT_OK;
 }
 
-static const ladruno_limit_adapter ADAPTER = {"fake", "1", "fake-solver", "0.0", "faer,qdldl", fake_solve};
+#ifdef FAKE_MKL
+#  define LINEAR_SOLVERS "faer,qdldl,mkl"
+#else
+#  define LINEAR_SOLVERS "faer,qdldl"
+#endif
+static const ladruno_limit_adapter ADAPTER = {"fake", "1", "fake-solver", "0.0", LINEAR_SOLVERS, fake_solve};
 
 EXPORT int32_t ladruno_limit_adapter_abi(void) { return FAKE_ABI; }
 #ifndef FAKE_NO_GET
