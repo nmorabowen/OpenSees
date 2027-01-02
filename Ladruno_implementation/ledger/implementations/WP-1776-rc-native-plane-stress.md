@@ -1,6 +1,7 @@
 ---
 wp: WP-1776
 title: "WP-1776 — LadrunoRCConcrete in plane stress without the search (-nativePlaneStress, opt-in)"
+pr: "#1783"
 date: 2027-01-01
 status: "draft"
 section: "table"

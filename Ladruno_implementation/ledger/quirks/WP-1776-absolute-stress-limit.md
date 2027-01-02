@@ -1,6 +1,7 @@
 ---
 wp: WP-1776
 title: "LadrunoRCConcrete cracks in plain compression: a tensile limit below round-off in Pa, and below the rest of the search in every unit"
+pr: "#1783"
 date: 2027-01-01
 ---
 ### LadrunoRCConcrete cracks a compressed point falsely: in Pa always, in MPa through the search for the strain across

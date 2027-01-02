@@ -1,6 +1,7 @@
 ---
 wp: WP-1776
 title: "WP-1776: opt-in `-nativePlaneStress` in LadrunoRCConcrete"
+pr: "#1783"
 date: 2027-01-01
 files: ["`SRC/material/nD/CMakeLists.txt`", "`SRC/{tcl/tclMain.cpp,interpreter/PythonModule.cpp}`"]
 ---

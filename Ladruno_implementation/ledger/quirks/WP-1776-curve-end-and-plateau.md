@@ -1,6 +1,7 @@
 ---
 wp: WP-1776
 title: "RC concrete curves: a plateau at ft that falls to zero with damage 1 can give an infinite effective stress; the plateau is a tie"
+pr: "#1783"
 date: 2027-01-01
 ---
 ### A concrete curve with a plateau exactly at ft gives NaN past its end, or an answer that depends on units
