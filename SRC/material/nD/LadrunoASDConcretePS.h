@@ -102,8 +102,7 @@ class LadrunoASDConcretePS : public NDMaterial
     double d[ND] = {};
     int nct = 0, ncc = 0;
     bool control = false, clockStep = false, autoReg = false;
-    // Before regularization. They never go through the storage of the 3D law, which keeps one law per tag for the whole
-    // process: after a restore that can be another concrete's.
+    // Before regularization.
     ASDConcrete3DMaterial::HardeningLaw ht, hc;
     ASDConcrete3DMaterial::CrackPlanes pt, pc;           // the planes of the 3D law, for the outputs
 

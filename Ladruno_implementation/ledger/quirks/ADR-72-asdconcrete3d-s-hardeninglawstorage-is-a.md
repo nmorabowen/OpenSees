@@ -28,5 +28,6 @@ diverged in an elastic step. File-unique tags remain good hygiene but are no
 longer load-bearing across a `wipe`. Regression:
 `tests/test_asdconcrete3d_wipe_storage.py`. `ASDConcrete1D` carried the same
 registry and is cleared from `OPS_clearAllUniaxialMaterial()`
-(`tests/test_asdconcrete1d_wipe_storage.py`). Known residual: OpenSeesSP's
-`ActorSubdomain::clearAll` does not reset the stores.
+(`tests/test_asdconcrete1d_wipe_storage.py`). Since WP-1575 a law
+carries its own original, so what is stored under a tag decides nothing any more, also where
+no `wipe` clears it (OpenSeesSP's `ActorSubdomain::clearAll`).

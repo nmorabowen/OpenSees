@@ -214,7 +214,7 @@ LadrunoASDConcretePS* LadrunoASDConcretePS::create(ASDConcrete3DMaterial& a)
   o.autoReg = a.auto_regularize;
   o.ht = a.ht;
   o.hc = a.hc;
-  // The 3D constructor's expression, from the laws: a restored 3D material has the default ratio (#1414).
+  // The 3D constructor's expression, from the laws.
   const double ftmax = o.ht.computeMaxStress();
   o.d[Options::FCFT] = ftmax > 0.0 ? std::max(5.0, o.hc.computeMaxStress() / ftmax) : 1.0;
   o.pt = ASD::CrackPlanes(o.nct);

@@ -59,7 +59,7 @@ Matrix J2PlateFiber :: tangent_matrix(5,5) ;
 
 //null constructor
 J2PlateFiber ::  J2PlateFiber( ) : 
-J2Plasticity( ) 
+J2Plasticity(0, ND_TAG_J2PlateFiber, 0.0, 0.0)   // Ladruno WP-1575 (#1497): with its class tag, or a second save cannot be restored
 {
   commitEps22 =0.0;
 }
@@ -410,6 +410,13 @@ J2PlateFiber::recvSelf (int commitTag, Channel &theChannel,
   xi_nplus1        = xi_n;
 
   strain(2,2) = commitEps22;
+
+  // Ladruno WP-1575 (#1497): of the plane stress state, as getInitialTangent()
+  this->setElasticTangent();
+  const double c = tangent[2][2][2][2] != 0.0 ? tangent[0][0][2][2] * tangent[2][2][0][0] / tangent[2][2][2][2] : 0.0 ;
+  for (int i=0; i<2; i++)
+    for (int k=0; k<2; k++)
+      tangent[i][i][k][k] -= c ;
 
   return 0;
 }

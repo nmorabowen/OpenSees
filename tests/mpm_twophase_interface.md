@@ -179,7 +179,7 @@ equations. Its projection parameter (β, default 1 = incremental, `mpm_semi_impl
 used at `assembler…:296-317`) has no counterpart: the elimination is exact, so solving for p or
 for p − p̂ gives the same p^{n+1}.
 - **Δt limit.** Δt_S = 2/ω_max of the drained pencil M_L⁻¹K_d (lumped grid mass, the particle
-  tangents, constrained components removed): `mpm criticalTimeStep drainedPencil` (power iteration,
+  tangents (since 2027-01-01 their elastic tangents, §7c (3) as amended), constrained components removed): `mpm criticalTimeStep drainedPencil` (power iteration,
   200 iterations) is T7's yardstick, the discrete pencil as ADR-73 P0 item 3 rules. The run-time
   refusal stays today's estimator, Δt ≤ s·h / max_p(c_d + |v_p|), c_d = √(M_d/ρ_mix) — no fluid term
   (`LadrunoMPMCore.h:745-760`). `mpm criticalTimeStep undrainedPencil` (D_u = D + α²Q̄ m mᵀ at each
@@ -634,7 +634,8 @@ projection.
   iterations, warm start p̂; drained p₀ on the right side. Non-convergence refuses the step.
 - `mpm info gridPressure` returns [id, p, p̂] per p-active node of the last accepted step
   (T0 iii). `mpm criticalTimeStep drainedPencil | undrainedPencil`: 200 power iterations on
-  M_L⁻¹K at the committed state; the undrained one adds α²Q̄ m mᵀ at two-phase particles.
+  M_L⁻¹K at the committed state, with the elastic tangents of now (§7c (3), amended 2027-01-01); the
+  undrained one adds α²Q̄ m mᵀ at two-phase particles.
 - **Proposed amendment A7 (not applied silently):** route S refuses fix 2's affine image term
   (an impervious B-spline face with a normal fluid drive) in this build. No gated route-S case
   (T0 iii, T5, T6, T7) has one. Carrying π and the q + π invariant into mode F is offered as a
@@ -688,7 +689,8 @@ particles; ruling 9064acca3 (2) is amended accordingly).**
   the estimator.
 - Δt_d = 2/√λ, with λ the Rayleigh quotient after 200 power iterations on M_L⁻¹K_d: lumped W mass on
   the u-active free components and the plate unknown, K_d = Σ_p V_p Bᵀ D_p B from the particles'
-  current tangents on the per-component folded supports. Fixed, stray and dropped components are
+  current tangents (*replaced on 2027-01-01 by their elastic tangents at the committed stress, see the
+  amendment below*) on the per-component folded supports. Fixed, stray and dropped components are
   removed, under the u-activity rule of the step.
 - Refusal text: `ERROR mpm analyze -- dt = <dt> exceeds s * dt_pencil = <s> * <dt_d> = <limit>
   (route S: the drained pencil, interface §7c); step refused, nothing changed`.
@@ -723,8 +725,92 @@ particles; ruling 9064acca3 (2) is amended accordingly).**
     (0.8 x on bspline2); interface §7c amendment. Step refused, nothing changed`.
   - Mode A and the single-phase mode-F path keep `mpm safety` as before (T10).
 - **Δt_d is computed once per epoch** (the first route-S step after `mpm reset`, or the first ever).
-  It is recomputed only when the particle-to-cell map changes. That map gives, for every particle,
-  the grid cell that holds its centre: floor((x − x₀)/h) per axis. The refusal text of 7c (3) stands.
+  It is recomputed only when the particle-to-cell map changes (*replaced on 2027-01-01,
+  see the next amendment*). That map gives, for every particle, the grid cell that holds its centre: floor((x − x₀)/h) per axis. The refusal text of 7c (3) stands.
+
+### 7c (3), amended on 2027-01-01 (owner's decision, #1615): the limit comes from the elastic stiffness
+
+This replaces "K_d = Σ_p V_p Bᵀ D_p B from the particles' current tangents" in 7c (3), and "It is recomputed only when
+the particle-to-cell map changes" in the amendment after T7. s stays: 0.5, and at most 0.7.
+
+- **The stiffness.** D_p is the elastic tangent of the particle's law at its committed stress, with its stage and its
+  numbers of now: D_p = K 1⊗1 + 2G I_dev. `drainedPencil` and `undrainedPencil` are made from the same one.
+  | Law | K and G |
+  |---|---|
+  | ElasticIsotropic, LadrunoJ2 | the numbers of the law |
+  | DruckerPrager | the numbers of the law; after `mpm stage` 1, times √(1 + p/p_atm) at the stress of its first step there, which the law then keeps |
+  | LadrunoHS | stage 0: G_ur, and K with a Poisson ratio not below K0nc/(1 + K0nc). Stage 1: K and G of E_ur and ν_ur, or of G_0 and ν_ur with small strain, times ((σ_3 + c cot φ)/(p_ref + c cot φ))^m; with `-stiffStress p` p stands for σ_3, the sum above is not below `-pMinRatio` · p_ref, and with φ = 0 the factor is 1 |
+  | LadrunoSANISAND | G_0 p_atm (2.97 − e)²/(1 + e) with the initial void ratio e, in stage 1 times √(p/p_atm), where p is p + `-pRe` and not below `-Pmin`; K from G and ν |
+
+  A law that is admitted later needs its line in `LadrunoMPMPattern::elasticNow`. Without one it is taken by
+  `getInitialTangent()`, which is right only where that answers the stiffness of now.
+- **When it is made anew.** When a particle changes its cell, after 100 steps, after `mpm stage`, a restore and `mpm reset`,
+  as before. New: with r the largest K/K_then and G/G_then of all particles since the limit in use was made, no eigenvalue of
+  K_d has grown by more than r, so the limit of now is not below Δt_d/√r. A step above s · Δt_d/√r gets a new limit (r up to
+  1.1, which is 5 % of the limit, is let go), and so does a step that would be refused. So a stiffness that an update, a
+  stage or a load raises is seen in the next step, and one that falls gives the longer step at once.
+- **The message.** Where the limit is shorter than the one of the last step because the soil got stiffer, the refusal says so: `…
+  (route S: the drained pencil, interface §7c); the last step had the limit <s Δt_d>, made <n> steps ago, and since then the
+  soil got up to <r> times stiffer, by a load, an update or a stage; step refused, nothing changed`. s is the `mpm safety` that
+  the last step had, also when it was changed since. n counts complete steps. It can be 100, and r is the rise since that limit
+  was made.
+- **Why not the current tangent.** It is the one of the last step, and the next step can have another. It is softer than the
+  elastic one while the soil yields, and the elastic one is back as soon as the strain turns. After an update, a stage or a
+  restore it is not known before a step is made. Measured on the build before this change, and on this one (the peak of a
+  velocity is first order in the step, so it is below the one of the finer run; before, all of them were above it):
+
+  | Case, 99 steps of 0.499 of the limit in use | Before: largest velocity | Now | A tenth of the step |
+  |---|---|---|---|
+  | LadrunoHS with small strain at rest under 100 kPa, E_ur times 3 in the run | 0.23 m/s, stopped after 13 steps | 0.018 | 0.021 |
+  | The same, φ from 38 to 35 | 0.37 m/s, stopped after 13 steps | 0.013 | 0.015 |
+  | The same, M_sf 1.5 in one jump | 0.36 m/s, stopped after 13 steps | 0.025 | 0.027 |
+  | LadrunoHS, 200 kPa that come in 0.1 s, no update | 1.43 m/s, settlement 0.110 m for 0.018 m | the 2nd step is refused | 0.18 |
+  | LadrunoSANISAND at 100 g, right after `mpm stage` 1 (#1656) | 1.48 m/s | 0.0144 | 0.0146 |
+  | DruckerPrager at 200 kPa, from stage 0 to 1 | 10.4 m/s, stopped after 5 steps | 1.9 | 2.7 |
+  | DruckerPrager opened at its tension cut-off and closed by its weight (#1459), 9e-4 s | 403 kPa for 71 kPa | refused | 71 kPa |
+
+- **What the limit does not promise.**
+  - It holds for the stress at the start of the step. Where a load raises the stress, the
+    limit falls from step to step, and a step close to it is refused soon: LadrunoHS with 1 kPa of cohesion that gets 200 kPa
+    in 0.1 s takes one step at 0.499 of its first limit. One step can also be up to 1.17 times too long in LadrunoHS
+    right after an update that lowers E50 to a tenth, because the law then moves the stress within that step.
+  - **LadrunoSANISAND that starts in stage 1 from zero stress** is not covered. Its first limit is the one at `-Pmin`, the soil
+    gets much stiffer within the next steps, and the settlements are wrong with return code 0: in 72 decks, with 0.4 of the pencil
+    asked every 5 steps, between 0.24 and 3.9 times those of a twentieth of the step (0.47 to 10.3 times before this change).
+    A smaller step is no sure way out: with IntScheme 1, the default, a point that is loaded from zero stress can lock at a wrong
+    stress, which a smaller step makes rarer and does not cure (#1732). Start it in stage 0 under its weight and then walk to
+    stage 1.
+  - **Particles that move inside their cells** (#1731) change K_d and the grid mass without a new limit, as before, and in elastic
+    soil too. The jump comes when a row of nodes at a surface passes the mass cut, or when a particle reaches one more node:
+    the limit of now then fell by up to 1.35 times in one step. Largest accepted step over that limit, with s = 0.5, in two sets
+    of random models: `gimp` 0.58 (3000 models) and 0.62 (3358 models), `bspline2` 0.70, `linear` 0.96 in 3D and 1.17 in 2D
+    (both in the second set). With the basis `linear` a step can thus pass the stability limit itself. Two saturated elastic blocks
+    that only fly through the grid reached 1.41 and 1.44 on `linear`. The first did not grow in 200 steps; the second (the deck of
+    #1731) had its velocity 103 % off after 284 steps, and 1.1 % with `mpm safety 0.2`, as with a tenth of the step.
+  - **A dry body on a saturated one** is unstable at every step that was tried, 0.05 to 0.5 of the pencil (#1733), and some columns
+    with the saturated body on top are too. In a step with pressure the particles of the two bodies take their strain from different
+    grid velocities, and no limit repairs that.
+- **The price** is more steps for soil that yields. The old limit over the new one is about the square root of the elastic
+  stiffness over the one of the path. So it grows with E_ur/E_oed and G_0/G_ur, and it does not fall at rest while the soil stays on
+  its loading path. Mean over the steps, and the largest one, at the same states on columns of 1 m × 2 m. These are examples and not
+  maxima:
+
+  | Soil | While the load comes | At rest |
+  |---|---|---|
+  | elastic soil; LadrunoSANISAND | 1.00 | 1.00 |
+  | LadrunoJ2, DruckerPrager (two decks each) | 1.00 to 1.13, largest 1.19 | 1.00 to 1.05, largest 1.11 |
+  | LadrunoHS, E_ur/E_50 and E_ur/E_oed 3 (three decks) | 1.24 to 1.29, largest 1.31 | 1.01 to 1.24, largest 1.30 |
+  | LadrunoHS, E_ur/E_oed 10 and 30 | 1.46 and 1.57, largest 1.63 and 1.99 | 1.07 and 1.61, largest 1.44 and 1.68 |
+  | LadrunoHS with small strain, G_0/G_ur 2, E_ur/E_oed 10 | 2.01, largest 2.20 | 1.15, largest 2.03 |
+  | LadrunoHS with small strain, G_0/G_ur 4, E_ur/E_oed 3 | 2.08, largest 2.48 | 2.48, largest 2.59 |
+  | LadrunoHS with small strain, G_0/G_ur 6.9, E_ur/E_oed 3, own weight and 100 kPa | 1.59 and 3.13, largest 1.78 and 3.42 | 1.41 and 1.91, largest 1.88 and 3.42 |
+  | LadrunoHS with small strain, G_0/G_ur 10, E_ur/E_oed 6 | 2.50, largest 4.25 | 4.20, largest 4.24 |
+
+  Steps to the same end, at 0.4 of the pencil asked every 5 steps, over those before: LadrunoJ2 1.03, DruckerPrager and
+  LadrunoSANISAND 1.00, LadrunoHS 1.15 (3D 1.17), with small strain 1.81 (G_0/G_ur 4) and 2.49 (G_0/G_ur 10).
+  Two numbers per particle are compared in every step: 0 to 1.4 % of the time of a step. One new limit takes the time of 3 to 5
+  steps, and with it the mean step takes 1 to 5 % longer (quiet node, 512 to 640 particles). In our decks 1 to 9 % of the
+  steps made a new limit.
 
 ### 7c (1), corrected after the ready-flip review (2026-11-19; wp-briefs "232l", "Ready-flip review of record on d77caf8fd")
 

@@ -426,13 +426,13 @@ ParallelMaterial::recvSelf(int cTag, Channel &theChannel,
     this->setTag(int(data(0)));
     int numMaterialsSent = int(data(1));
     if (numMaterials != numMaterialsSent) { 
-      numMaterials = numMaterialsSent;
       if (theModels != 0) {
 	for (int i=0; i<numMaterials; i++)
 	  delete theModels[i];
 
 	delete [] theModels;
       }
+      numMaterials = numMaterialsSent;   // Ladruno WP-1571: after the old ones are deleted by their old number
 
       theModels = new UniaxialMaterial *[numMaterials];      
       if (theModels == 0) {
@@ -444,6 +444,10 @@ ParallelMaterial::recvSelf(int cTag, Channel &theChannel,
 	theModels[i] = 0;
     }
 
+    if (theFactors != 0) {   // Ladruno WP-1571: a restore in place, and this one had factors
+        delete theFactors;
+        theFactors = 0;
+    }
     if (data(2) == 1) {
         theFactors = new Vector(numMaterials);
         if (theChannel.recvVector(dbTag, cTag, *theFactors) < 0) {
@@ -479,6 +483,7 @@ ParallelMaterial::recvSelf(int cTag, Channel &theChannel,
 	    return -5;
 	}    	    
       }
+      theModels[i]->setDbTag(classTags(i+numMaterials));   // Ladruno WP-1571: also where it stays, in a restore in place
       if (theModels[i]->recvSelf(cTag, theChannel, theBroker) < 0) {
 	opserr << "ParallelMaterial::recvSelf - failed to receive material" << endln;
 	return -6;
