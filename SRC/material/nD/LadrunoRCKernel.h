@@ -1608,11 +1608,16 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             for (int a = 0; a < 6; ++a)
                 for (int c = 0; c < 6; ++c)
                     WB[a][c] = (a == c ? 1.0 : 0.0) - dt_bar * D.PT[a][c] - wc * D.PC[a][c];
+            if (P.nativePS) {   // Ladruno WP-1776: C0 is isotropic
+                for (int a = 0; a < 6; ++a) {
+                    const double tr = C0[0][1] * (WB[a][0] + WB[a][1] + WB[a][2]);
+                    for (int c = 0; c < 6; ++c) Dtan6[a][c] = c < 3 ? tr + (C0[0][0] - C0[0][1]) * WB[a][c] : C0[3][3] * WB[a][c];
+                }
+            } else
             for (int a = 0; a < 6; ++a) {
                 for (int c = 0; c < 6; ++c) {
                     double acc = 0.0;
-                    if (!P.nativePS) { for (int k = 0; k < 6; ++k) acc += WB[a][k] * C0[k][c]; }
-                    else acc = c < 3 ? C0[0][1] * (WB[a][0] + WB[a][1] + WB[a][2]) + (C0[0][0] - C0[0][1]) * WB[a][c] : C0[3][3] * WB[a][c];   // WP-1776: C0 is isotropic
+                    for (int k = 0; k < 6; ++k) acc += WB[a][k] * C0[k][c];
                     Dtan6[a][c] = acc;
                 }
             }

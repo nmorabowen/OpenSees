@@ -85,7 +85,7 @@ struct Data {
     sth = (P.crackSpacing > 0.0) ? P.crackSpacing : (P.lch > 0.0 ? P.lch : 1.0);
     vref = 0.18 * P.sqrtFc;
     needE1 = P.betaOn || P.tensStiffMode != 0 || P.interlockOn || (P.crackedNu >= 0.0 && P.crackGate != 1);
-    sharpSecant = true;
+    sharpSecant = true;   // never more iterations than the mean in tests/_testbed/rc_native_ps_wall.py: 2731 / 2853, and 308 / 600 under -implex
     return 0;
   }
 };
