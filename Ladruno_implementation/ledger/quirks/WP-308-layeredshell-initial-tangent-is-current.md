@@ -34,5 +34,6 @@ status: "fixed-by WP-1499"
 - **It uncovered two more:** the initial stiffness of a `-drillingNL` shell took the drilling
   damage, and `getInitialStiff()` of an enhanced `ASDShellQ4` left its condensation matrices
   for the next update. Both fixed there.
+- Since WP-1797 it is a matrix of the section, made from the virgin layers, also for the laws that only give the current one.
 - The same line is still in `MembranePlateFiberSection`, `DoubleMembranePlateFiberSection`
   and the two thermal sections: issue #1574.

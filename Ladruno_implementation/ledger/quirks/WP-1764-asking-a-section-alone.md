@@ -21,8 +21,9 @@ Anyone who drives a section from a probe, a C++ test or a new command needs all 
 The sizes are in `tests/test_section_contract.py`. What has no issue yet:
 
 - **After `revertToLastCommit` or `recvSelf` no section answers for the strain it went back to** before a new strain comes.
-  `update()` of a shell always sends one, so a model does not see it. A probe does.
-- **nan goes in, nan comes out, and the code says success,** in every section and nearly every law.
+  `update()` of a shell always sends one, so a model does not see it. A probe does. `LayeredShell` does since WP-1797.
+- **nan goes in, nan comes out, and the code says success,** in every section and nearly every law. `LayeredShell`
+  refuses it since WP-1797.
 - **`getCopy` of a used `PlateFiber` or `DoublePlateFiber` section gives every point the state of the first point**
   (`*theFibers[0]`): 6 times the cracking force with a concrete, 22 times with `-implex`.
 - **`getCopy` of a used `LayeredShell` or `LayeredMembraneSection` makes each layer anew,** with `getCopy("PlateFiber")` or
