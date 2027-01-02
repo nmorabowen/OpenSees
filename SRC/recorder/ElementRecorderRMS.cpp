@@ -370,7 +370,9 @@ ElementRecorderRMS::~ElementRecorderRMS()
       opserr << "ElementRMS DESTRUCTOR - runin\n" << runningTotal->Size() << "\n";
 
       for (int j=0; j<runningTotal->Size(); j++)
-	if (count != 0) {
+	if (this->stopped(j))   // Ladruno (issue 1389)
+	  (*runningTotal)(j) = this->stoppedValue(j);
+	else if (count != 0) {
 	  double value = (*runningTotal)(j);
 	  (*runningTotal)(j) = sqrt(value/(count));
 	}
@@ -427,6 +429,10 @@ ElementRecorderRMS::record(int commitTag, double timeStamp)
     }
   }
 
+  // Ladruno (issue 1389): the Response objects of a removed element point into freed memory
+  if (recorded.outOfDate(*theDomain))
+    this->stopRemoved();
+
   int result = 0;
   // where relDeltaTTol is the maximum reliable ratio between analysis time step and deltaT
   // and provides tolerance for floating point precision (see floating-point-tolerance-for-recorder-time-step.md)
@@ -463,13 +469,16 @@ ElementRecorderRMS::record(int commitTag, double timeStamp)
 	    }
 	  }
 	}
-      }
+      } else
+	loc = recorded.fill(i, *currentData, loc);   // Ladruno (issue 1389)
     }
 
     // add data contribution to runningTotal
     count++;
     int sizeData = currentData->Size();
     for (int i=0; i<sizeData; i++) {
+      if (this->stopped(i))   // Ladruno (issue 1389)
+	continue;
       double value = (*currentData)(i);
       (*runningTotal)(i) += value*value;
     } 
@@ -479,11 +488,46 @@ ElementRecorderRMS::record(int commitTag, double timeStamp)
   return result;
 }
 
+// Ladruno (issue 1389): the columns of a removed element stop at the steps it was there for.
+// More steps in the divisor, or a value for the steps without the element, would change a
+// root mean square that is complete.
+void
+ElementRecorderRMS::stopRemoved(void)
+{
+  if (recorded.drop(*theDomain, theResponses, "ElementRMS", this->getTag(),
+		    "keep the root mean square of the steps until now") == 0)
+    return;
+
+  countAtRemoval.resize(runningTotal->Size(), -1);
+  size_t loc = 0;
+  for (int i=0; i<numEle; i++)
+    for (int j=0; j<recorded.numColumns(i); j++, loc++)
+      if (recorded.isRemoved(i) && loc < countAtRemoval.size() && countAtRemoval[loc] < 0)
+	countAtRemoval[loc] = count;
+}
+
+bool
+ElementRecorderRMS::stopped(int column) const
+{
+  return !countAtRemoval.empty() && countAtRemoval[column] >= 0;
+}
+
+double
+ElementRecorderRMS::stoppedValue(int column) const
+{
+  const int n = countAtRemoval[column];
+  return (n > 0) ? sqrt((*runningTotal)(column)/n) : LadrunoRecordedElements::noValue();
+}
+
 int
 ElementRecorderRMS::restart(void)
 {
-  runningTotal->Zero();
+  if (runningTotal != 0)   // Ladruno (issue 1389): 0 until the first record()
+    runningTotal->Zero();
   count = 0;
+  for (size_t i=0; i<countAtRemoval.size(); i++)   // Ladruno (issue 1389)
+    if (countAtRemoval[i] > 0)
+      countAtRemoval[i] = 0;
   return 0;
 }
 
@@ -778,6 +822,8 @@ ElementRecorderRMS::initialize(void)
   }
 
   int numDbColumns = 0;
+  recorded.start(*theDomain);   // Ladruno (issue 1389)
+  countAtRemoval.clear();
 
   //
   // Set the response objects:
@@ -842,6 +888,7 @@ ElementRecorderRMS::initialize(void)
 	  Information &eleInfo = theResponses[i]->getInformation();
 	  const Vector &eleData = eleInfo.getData();
 	  int dataSize = eleData.Size();
+	  recorded.set(i, theEle, (numDOF == 0) ? dataSize : numDOF);   // Ladruno (issue 1389)
 	  if (numDOF == 0)
 	    numDbColumns += dataSize;
 	  else
@@ -905,6 +952,7 @@ ElementRecorderRMS::initialize(void)
 	// from the response type determine no of cols for each
 	Information &eleInfo = theResponses[numResponse]->getInformation();
 	const Vector &eleData = eleInfo.getData();
+	recorded.set(numResponse, theEle, (numDOF == 0) ? eleData.Size() : numDOF);   // Ladruno (issue 1389)
 	numDbColumns += eleData.Size();
 
 	numResponse++;
@@ -941,6 +989,12 @@ double ElementRecorderRMS::getRecordedValue(int clmnId, int rowOffset, bool rese
 		return res;
 	if (clmnId >= runningTotal->Size())
 		return res;
+	if (this->stopped(clmnId)) {   // Ladruno (issue 1389)
+	  res = this->stoppedValue(clmnId);
+	  if (reset)
+	    count = 0;
+	  return res;
+	}
 	res = (*runningTotal)(clmnId);
 	if (count != 0)
 	  res = sqrt(res/count);

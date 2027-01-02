@@ -31,6 +31,7 @@
 #include <ID.h>
 #include "Response.h"
 #include <Recorder.h>
+#include <LadrunoRecordedElements.h>   // Ladruno (issue 1389)
 #include <vector>
 #include <cstdint>
 #include "hdf5.h"
@@ -222,6 +223,9 @@ private:
     // 2DStrain3
     int current_Strain2D3Offset;
     std::vector<Response *> strain2D3Responses; // specific to 2DStrain3 responses
+
+    LadrunoRecordedElements recorded;   // Ladruno (issue 1389): the elements that these four point into
+    void dropRemoved(void);             // Ladruno (issue 1389)
 
 
 

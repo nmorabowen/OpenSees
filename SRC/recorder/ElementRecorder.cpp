@@ -422,6 +422,11 @@ ElementRecorder::record(int commitTag, double timeStamp)
     }
   }
   
+  // Ladruno (issue 1389): the Response objects of a removed element point into freed memory
+  if (recorded.outOfDate(*theDomain))
+    recorded.drop(*theDomain, theResponses, "Element", this->getTag(),
+		  "stay in the output and are nan from now on");
+
   int result = 0;
   // where relDeltaTTol is the maximum reliable ratio between analysis time step and deltaT
   // and provides tolerance for floating point precision (see floating-point-tolerance-for-recorder-time-step.md)
@@ -460,7 +465,8 @@ ElementRecorder::record(int commitTag, double timeStamp)
 	    }
 	  }
 	}
-      }
+      } else
+	loc = recorded.fill(i, *data, loc);   // Ladruno (issue 1389)
     }
 
     //
@@ -783,6 +789,7 @@ ElementRecorder::initialize(void)
   }
 
   int numDbColumns = 0;
+  recorded.start(*theDomain);   // Ladruno (issue 1389)
 
   // Set the response objects:
   //   1. create an array of pointers for them
@@ -857,6 +864,7 @@ ElementRecorder::initialize(void)
 	  Information &eleInfo = theResponses[i]->getInformation();
 	  const Vector &eleData = eleInfo.getData();
 	  int dataSize = eleData.Size();
+	  recorded.set(i, theEle, (numDOF == 0) ? dataSize : numDOF);   // Ladruno (issue 1389)
 	  if (numDOF == 0)
 	    numDbColumns += dataSize;
 	  else
@@ -927,6 +935,7 @@ ElementRecorder::initialize(void)
 	// from the response type determine no of cols for each
 	Information &eleInfo = theResponses[numResponse]->getInformation();
 	const Vector &eleData = eleInfo.getData();
+	recorded.set(numResponse, theEle, (numDOF == 0) ? eleData.Size() : numDOF);   // Ladruno (issue 1389)
 	numDbColumns += eleData.Size();
 
 	numResponse++;

@@ -37,6 +37,7 @@
 // What: "@(#) DamageRecorder.h, revA"
 
 #include <Recorder.h>
+#include <LadrunoRecordedElements.h>   // Ladruno (issue 1389)
 #include <fstream>
 using std::ofstream;
 
@@ -74,6 +75,7 @@ class DamageRecorder: public Recorder
     ID sectionTags;
 
     Response **theResponses;
+    LadrunoRecordedElements recorded;   // Ladruno (issue 1389): the element they point into
     DamageModel **theDamageModels;
 
     Domain *theDomain;

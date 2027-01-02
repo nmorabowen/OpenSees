@@ -131,6 +131,7 @@ GLOBS = [
     "SRC/recorder/LadrunoRecorder.*",
     "SRC/recorder/Ladruno_*.cpp", "SRC/recorder/Ladruno_*.h",
     "SRC/recorder/LadrunoMonitor*.cpp", "SRC/recorder/LadrunoMonitor*.h",
+    "SRC/recorder/LadrunoRecordedElements.*",   # issue 1389: the elements whose Response objects a recorder keeps
     "SRC/recorder/EnergyBalanceRecorder.*", "SRC/recorder/EnergyBalanceKernel.h", "SRC/recorder/LadrunoEnergyBalanceMPI.*",
     "SRC/convergenceTest/LadrunoStabilizedUnbalance.*",
     "SRC/analysis/handler/LadrunoProjectionHandler.*",

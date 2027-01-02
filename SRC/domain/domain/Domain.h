@@ -342,6 +342,11 @@ class Domain
     virtual int activateElements(const ID& elementList);
     virtual int deactivateElements(const ID& elementList);
 
+    // Ladruno (issue 1389): a number that changes at the moment an element is added or
+    // removed. hasDomainChanged() tells only the analysis, and only at its next step; an
+    // object that keeps pointers into elements (a recorder) asks here before it uses them.
+    int ladrunoElementGeneration(void) const { return ladrunoEleGeneration; }
+
   protected:    
 
     virtual int buildEleGraph(Graph *theEleGraph);

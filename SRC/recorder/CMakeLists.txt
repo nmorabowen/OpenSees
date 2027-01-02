@@ -18,6 +18,7 @@ target_sources(OPS_Recorder
       EnvelopeNodeRecorder.cpp
       GSA_Recorder.cpp
       GmshRecorder.cpp
+      LadrunoRecordedElements.cpp
       MaxNodeDispRecorder.cpp
       NodeRecorder.cpp
       NodeRecorderRMS.cpp
@@ -40,6 +41,7 @@ target_sources(OPS_Recorder
       EnvelopeNodeRecorder.h
       GSA_Recorder.h
       GmshRecorder.h
+      LadrunoRecordedElements.h
       MaxNodeDispRecorder.h
       NodeRecorder.h
       NodeRecorderRMS.h

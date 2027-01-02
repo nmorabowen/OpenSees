@@ -30,6 +30,7 @@
 // What: "@(#) ElementRecorderRMS.h, revA"
 
 #include <Recorder.h>
+#include <LadrunoRecordedElements.h>   // Ladruno (issue 1389)
 #include <Information.h>
 #include <OPS_Globals.h>
 #include <ID.h>
@@ -71,6 +72,9 @@ class ElementRecorderRMS: public Recorder
     
   private:	
     int initialize(void);
+    void stopRemoved(void);                   // Ladruno (issue 1389)
+    bool stopped(int column) const;           // Ladruno (issue 1389)
+    double stoppedValue(int column) const;    // Ladruno (issue 1389)
 
     int numEle;
     int numDOF;
@@ -79,6 +83,7 @@ class ElementRecorderRMS: public Recorder
     ID *dof;
 
     Response **theResponses;
+    LadrunoRecordedElements recorded;   // Ladruno (issue 1389): the elements they point into
 
     Domain *theDomain;
     OPS_Stream *theHandler;
@@ -90,6 +95,7 @@ class ElementRecorderRMS: public Recorder
     Vector *runningTotal;
     Vector *currentData;
     int count;
+    std::vector<int> countAtRemoval;   // Ladruno (issue 1389): by column; -1, or empty: still recorded
 
     bool initializationDone;
     char **responseArgs;
