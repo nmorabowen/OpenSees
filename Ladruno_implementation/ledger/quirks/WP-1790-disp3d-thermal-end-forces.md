@@ -1,0 +1,33 @@
+---
+wp: WP-1790
+title: "dispBeamColumnThermal in 3-D counted the thermal force twice after every new load"
+date: 2027-01-02
+---
+### `dispBeamColumnThermal` in 3-D: twice the reaction in a fire, and a wrong shape when pushed
+
+- **Bites:** a clamped bar reported `2 EA alpha T` in its reactions and no thermal moment under a gradient, while its
+  sections were right. Three more results were wrong, all with `analyze` = 0. (1) With `DisplacementControl`,
+  `ArcLength` or `MinUnbalDispNorm` and a heated member the converged displacements and section forces were wrong.
+  (2) So was every static step with the `Linear` algorithm, and every dynamic analysis with one residual per step,
+  explicit included; there only an element with `-mass` was right, because it asks for its forces twice. (3) With
+  yielding steel `Newton` often failed.
+- **Why:** a new load sets `counterTemperature` = 1. The next `getResistingForce` then updated the sections, whose
+  forces hold the thermal part from that moment, and added the fixed-end thermal force of the last section on top: axial
+  twice, moments cancelled. Only that one call was wrong. An ordinary `LoadControl` step asks again, so it converged
+  to the right state. `reactions` applies the loads again, and a path-following integrator does so in every iteration.
+- **Hidden where:** `eleForce` after `analyze` was right, and `reactions` itself used up the wrong call. With
+  `ElasticThermal -SteelSoft` everything was right, because that material reports a tangent of 0 there.
+- **Why the 2-D element is right:** it does not update its sections in `getResistingForce`, and its section gives the
+  fixed-end force of the change of temperature, which is zero when the same load is applied again.
+- **Fix:** nothing is added. The sections are updated only where the temperatures are new. An update is not free of
+  effect: `Steel01Thermal`, updated from its committed state at the same strain and temperature, can change its stress,
+  by up to 3 % of `EA alpha T` (100 degrees) in a reaction.
+- **Not fixed:** in 2-D the first residual has the change of temperature twice with the `Transformation` handler, which
+  updates the elements after the load. `Linear` then gives twice the elongation in the first step, and `Newton` needs
+  one iteration more.
+- **Not fixed:** `load -nodalThermal` is never given to its node (`setNodalThermalActionPtr` has no caller). So
+  `eleLoad -beamThermal -source -node` ends the program, and `-ThermalWrapper` refuses. With the pointer set in a
+  trial build both loads had the same fault and are right now. Behind that the 3-D element writes the nodal
+  temperatures through a pointer without a vector, and reads the 18 values of a beam as 25.
+- **Rule:** compare the reactions with the integral of the section forces, not with `eleForce`, and run a case in which
+  the loads are applied more than once per step.

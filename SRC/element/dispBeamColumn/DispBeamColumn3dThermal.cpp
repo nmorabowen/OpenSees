@@ -191,11 +191,6 @@ Q(12), q(6), rho(r), parameterID(0)
 
 
 
-  residThermal[0] = 0.0;
-  residThermal[1] = 0.0;
-  residThermal[2] = 0.0;
-  residThermal[3] = 0.0;
-  residThermal[4] = 0.0;
 
 
   counterTemperature = 0;
@@ -234,11 +229,6 @@ Q(12), q(6), rho(0.0), parameterID(0)
 
 
 
-  residThermal[0] = 0.0;
-  residThermal[1] = 0.0;
-  residThermal[2] = 0.0;
-  residThermal[3] = 0.0;
-  residThermal[4] = 0.0;
 
 
   counterTemperature = 0;
@@ -368,6 +358,7 @@ int
 DispBeamColumn3dThermal::revertToLastCommit()
 {
     int retVal = 0;
+    ladrunoHeat.clear();   // Ladruno #1790: the sections go back, so the same temperatures are new to them
 
     // Loop over the integration points and revert to last committed state
     for (int i = 0; i < numSections; i++)
@@ -382,6 +373,7 @@ int
 DispBeamColumn3dThermal::revertToStart()
 {
     int retVal = 0;
+    ladrunoHeat.clear();   // Ladruno #1790: the sections go back, so the same temperatures are new to them
 
     // Loop over the integration points and revert states to start
     for (int i = 0; i < numSections; i++)
@@ -835,10 +827,6 @@ else if (type == LOAD_TAG_Beam3dThermalAction) {
 	 //factors += loadFactor;
 	// return this->addLoad(theLoad, factors);
    /// This code block is added by LJ and copied from DispBeamColumn2d(Modified edition) for 'FireLoadPattern'--08-May-2012--//[END]
-    counterTemperature = 1;
-	for(int i=0; i<5; i++){
-		residThermal[i]=0;
-		}
 	double ThermalN, ThermalMz, ThermalMy;
     ThermalN = 0.;
     ThermalMz = 0;
@@ -863,23 +851,7 @@ else if (type == LOAD_TAG_Beam3dThermalAction) {
 #endif
 	// Loop over the integration points
 	for (int i = 0; i < numSections; i++) {
-		// Get section stress resultant
-		const Vector &s = theSections[i]->getTemperatureStress(*dataMixV);
-		//opserr<< "Temperature  Stress "<<s<<endln;
-
-		//apply temp along y
-		residThermal[0] = -s(0);
-		residThermal[1] = -s(1);
-		residThermal[2] = s(1);
-		residThermal[3] = -s(2);
-		residThermal[4] = s(2);
-   // opserr<<residThermal[1]<<" "<<residThermal[2]<<"  "<<residThermal[3]<<" "<<residThermal[4]<<endln;
-  //apply temp along z
-	//residThermal[0] = -s(0);
-	//residThermal[1] = -0.;
-	//residThermal[2] = -0.;
-	//residThermal[3] = -s(1);
-	//residThermal[4] = s(1);
+		this->ladrunoHeatSection(i, *dataMixV);
 	SectionThermalElong[i]=0;
   }
 	AverageThermalElong=0;
@@ -893,9 +865,6 @@ else if (type == LOAD_TAG_NodalThermalAction) {
   //factors += loadFactor;
 
 	AverageThermalElong=0.0;
-	for(int i=0; i<5; i++){
-		residThermal[i]=0;
-		}
 
 	NodalThermalAction* theNodalThermal0 = theNodes[0]->getNodalThermalActionPtr();
 	NodalThermalAction* theNodalThermal1 = theNodes[1]->getNodalThermalActionPtr();
@@ -983,36 +952,20 @@ else if (type == LOAD_TAG_NodalThermalAction) {
 		(*dataMixV)(3*m+12)=(*Loc)(m+5);///////5 (*Loc)s through Z
 	 }
 	}
-	const Vector &s = theSections[i]->getTemperatureStress(*dataMixV);
+	this->ladrunoHeatSection(i, *dataMixV);
 #ifdef _BDEBUG
 	if(this->getTag()==1){
 	opserr<<"Tag: "<<this->getTag()<< "Beam3D::dataMixv "<<endln<<dataMixV<<endln;
 		}
 #endif
 	SectionThermalElong[i]= theSections[i]->getThermalElong()(0);
-	//opserr<< "Beam3D::Temperature  Stress "<<s<<endln;
-	//apply temp along y
-	residThermal[0] = -s(0);
-	residThermal[1] = -s(1);
-	residThermal[2] = s(1);
-	residThermal[3] = -s(2);
-	residThermal[4] = s(2);
-    // opserr<<residThermal[1]<<" "<<residThermal[2]<<"  "<<residThermal[3]<<" "<<residThermal[4]<<endln;
-    //apply temp along z
-    //residThermal[0] = -s(0);
-    //residThermal[1] = -0.;
-    //residThermal[2] = -0.;
-    //residThermal[3] = -s(1);
-    //residThermal[4] = s(1);
 	double ThermalEloni = SectionThermalElong[i]*wt[i];
 	AverageThermalElong+=ThermalEloni;
 
   }
-	counterTemperature = 1;
 }
 //----------------------------------------------
   else if(type == LOAD_TAG_ThermalActionWrapper) {
-    counterTemperature = 1;
 	double ThermalN, ThermalMz, ThermalMy;
 	ThermalN =  0;
 	ThermalMz = 0;
@@ -1050,26 +1003,12 @@ else if (type == LOAD_TAG_NodalThermalAction) {
 	  //NodalThermalActions attached with the wrapper would have been updated by pattern;
 	  Vector dataMixV = ((ThermalActionWrapper*) theLoad)->getIntData(theIntCrds);
 
-      const Vector &s = theSections[i]->getTemperatureStress(dataMixV);    //contribuited by ThermalElongation
+      this->ladrunoHeatSection(i, dataMixV);
 	  if(theSections[i]->getClassTag()==SEC_TAG_FiberSection3dThermal)
 		  SectionThermalElong[i]= ((FiberSection3dThermal*)theSections[i])->getThermalElong()(0);
 	  else if(theSections[i]->getClassTag()==SEC_TAG_FiberSectionGJThermal)
 		  SectionThermalElong[i]= ((FiberSectionGJThermal*)theSections[i])->getThermalElong()(0);
 
-	  //opserr<<"Thermal Stress "<<s<<endln;
-     //apply temp along y
-	  residThermal[0] = -s(0);
-	  residThermal[1] = -s(1);
-	  residThermal[2] = s(1);
-	  residThermal[3] = -s(2);
-	  residThermal[4] = s(2);
-    // opserr<<residThermal[1]<<" "<<residThermal[2]<<"  "<<residThermal[3]<<" "<<residThermal[4]<<endln;
-    //apply temp along z
-    //residThermal[0] = -s(0);
-    //residThermal[1] = -0.;
-    //residThermal[2] = -0.;
-    //residThermal[3] = -s(1);
-    //residThermal[4] = s(1);
 	double ThermalEloni = SectionThermalElong[i]*wt[i];
 	AverageThermalElong+=ThermalEloni;
     }
@@ -1086,6 +1025,27 @@ else if (type == LOAD_TAG_NodalThermalAction) {
 }
 
 
+// Ladruno #1790: gives a section its temperatures. The sections need an update only where these are new: the loads
+// are applied again for every output of reactions, and an update from the committed state can change the stress of a
+// steel that yields (Steel01Thermal), although neither strain nor temperature changed.
+void
+DispBeamColumn3dThermal::ladrunoHeatSection(int i, const Vector &field)
+{
+  theSections[i]->getTemperatureStress(field);   // stores the fiber temperatures; its fixed-end force is not used
+
+  const size_t n = field.Size();
+  if (ladrunoHeat.size() != n*numSections) {
+    ladrunoHeat.assign(n*numSections, 0.0);
+    counterTemperature = 1;
+  }
+  for (size_t j = 0; j < n; j++) {
+    double &known = ladrunoHeat[i*n + j];
+    if (known != field(int(j))) {
+      known = field(int(j));
+      counterTemperature = 1;
+    }
+  }
+}
 
 int
 DispBeamColumn3dThermal::addInertiaLoadToUnbalance(const Vector &accel)
@@ -1134,8 +1094,10 @@ DispBeamColumn3dThermal::getResistingForce()
   q.Zero();
 
  if (counterTemperature == 1) {
-	 // to consider material softening
+	 // Ladruno #1790: the temperatures are new, so the sections take them in here. Their forces then hold
+	 // the whole thermal part, and nothing may be added to q for it.
   this->update();
+  counterTemperature++;
   }
 
   // Loop over the integration points
@@ -1179,14 +1141,6 @@ DispBeamColumn3dThermal::getResistingForce()
     }
 
   }
-  if (counterTemperature == 1)//thermal load at first step
-	{
-	for ( int i=0; i<5; i++)
-    q(i) +=residThermal[i];
-
-	counterTemperature++;
-	}
-
 
   q(0) += q0[0];
   q(1) += q0[1];
@@ -1197,7 +1151,6 @@ DispBeamColumn3dThermal::getResistingForce()
 #ifdef _DEBUG
   if (this->getTag() == 601 || this->getTag() == 602) {
 	  opserr << "Tag: " << this->getTag() << " DispBeam3d::q  " << q << endln;
-	  opserr << " ResidThermal  " << residThermal[0]<<" , "<< residThermal[1]<<" ," << residThermal[2] << endln;
   }
 
 
@@ -1365,6 +1318,7 @@ DispBeamColumn3dThermal::recvSelf(int commitTag, Channel &theChannel,
   //
   int dbTag = this->getDbTag();
   int i;
+  ladrunoHeat.clear();   // Ladruno #1790
 
   static ID idData(9); // one bigger than needed so no clash with section ID
 
