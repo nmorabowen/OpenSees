@@ -8,13 +8,18 @@ related:
   - "[[LadrunoConcrete3D_dev_handoff]]"   # the implementer's brief
   - "[[31_ladruno_concrete3d_adr]]"
   - "[[19_ladruno_rc_shell_adr]]"          # LadrunoRCConcrete (shell/MCFT sibling)
-updated: 2026-06-19
+updated: 2027-01-01
 ---
 
 # LadrunoConcrete3D — user guide (short)
 
 > [!info] This is the short API spec. The **complete reference** (theory · architecture · usage ·
 > quirks) is **[[LadrunoConcrete3D_guide]]**.
+
+> [!warning] Not released for design (2027-01-01)
+> "Shipped" below means that the code is there and tested as code. Against structural tests the material is good where cracking
+> governs, and **too strong where concrete crushes or is confined**: by 9 to 25 % in most cases (columns: small slices only), and by up to
+> 72 % in one-element panels that crush beside open cracks. That is the unsafe side. Read §1.1 first.
 
 > [!success] Build status (2026-06-19) — SHIPPED
 > `nDMaterial LadrunoConcrete3D` (classTag 33017) is **callable from Tcl and Python** on `ladruno`. The
@@ -41,14 +46,62 @@ a compression cap) + **dual scalar damage** (tension/compression). It is the mod
 
 | Need | Use |
 |---|---|
-| Solid continuum, confined columns/joints/deep beams, varying triaxiality, high confinement, smeared confinement | **`LadrunoConcrete3D`** (this) |
-| In-plane RC walls / shells, MCFT membrane shear | `LadrunoRCConcrete` (33015) — the shell sibling |
+| Solid continuum with varying triaxiality. Confined columns, joints and deep beams are what it was written for. Small slices of columns come out too strong so far (§1.1); joints and deep beams have not been compared with tests | **`LadrunoConcrete3D`** (this) |
+| In-plane RC walls / shells, MCFT membrane shear | `LadrunoRCConcrete` (33015) — the shell sibling, with its own limits ([[LadrunoRCConcrete_guide]] §17.1) |
 | Robust general 3D concrete, calibrated-band confinement (`p/fc ≲ 0.2`), already good | `ASDConcrete3D` (upstream) |
 
 vs **ASDConcrete3D**: ASD captures confinement *emergently* (calibrated band, ≈Mander ±5% to
 `p/fc=0.2`) but is single-meridian, capless, with no dilation knob. `LadrunoConcrete3D` makes
 confinement **constitutive** — the **ductility measure** is the mechanism generalization of Mander's
 pressure→ductility law, so it extrapolates across triaxiality and high confinement.
+
+### 1.1 Where it stands against tests (2027-01-01)
+
+**Not released for design.** It is usable for monotonic loading of members governed by cracking, with every run checked for
+force balance.
+
+| Case | Governed by | Model / test |
+|---|---|---|
+| Notched beam, Kormeling & Reinhardt | cracking | 1.39 kN, test 1.24 to 1.56 |
+| Beam 5 of Leonhardt & Walther, first peak | diagonal cracking | 1.06; 1.14 with `-implex` |
+| Panels PV19 and PV20 | cracking and steel | 0.93 and 1.03 |
+| Beam C3 (Vecchio & Shim), at the deflection of the test's peak | bending with crushing | **1.10**, still rising |
+| Beam B1 (Vecchio & Shim), at the deflection of the test's peak | shear with crushing | **1.15**, still rising |
+| Panel PV27 | crushing of the concrete | **1.25**, the concrete never crushes |
+| Panels PV25 and PV23 (compressed as well as sheared) | crushing beside open cracks | **1.61 and 1.72**, one element |
+| Columns 2A1-1, 4B3-19 and 4D6-24 (Sheikh & Uzumeri) | confinement | **1.09 to 1.12**, small slices of the columns |
+
+Engines `4b82b4f8b` (notched beam, PV19, PV20, PV27), `fc7702e4f` (beams) and `3116cf9d8` (PV23, PV25, columns); the law is the same in
+all three. Coarse meshes. In the beams the balance was checked at every step, so the excess does not come from the solver; part of
+it may come from the model of the beams. The full columns have not been run yet with the inputs used in the slices.
+
+**Known errors**
+
+- **A strut beside an open crack crushes too late or not at all.** While the crack stays open or keeps opening, the strut peaked at
+  1.3 to 6 times `fc` in one-element checks, and in the worst of them it had not crushed at a strain of 8e-3. The elastic stress
+  across the open crack delays or prevents the compressive damage. If the crack is released, the strut crushes at `fc`.
+- **Cracking does not weaken a compression strut** with the default `-tcTemper proj`. With `none`, the literal CDPM2, it
+  weakens it far too much: PV20 loses nearly all its load.
+- **Slices of confined columns are too strong.** With the stiffness taken from a code formula, the excess is there before the cover
+  spalls. Its cause is not known.
+- **A lower `ft` makes confined concrete stronger,** because the friction of the surface follows `fc/ft`. Against the triaxial tests of
+  Imran & Pantazopoulou (`fc` 47.4 MPa) at pressures of 2 to 9 MPa, the strength is 3 to 4 % high with `ft` = 0.10 `fc` and 9 to 15 %
+  high with `ft` = 0.074 `fc`. So a cautious `ft` is not on the safe side here.
+- **Cracks close too early on reversal:** after opening to a strain of 1.5e-4, 3e-4 and 1e-3, the stress at zero strain is
+  already 1.3, 5.2 and 22.8 MPa of compression.
+- **An open crack carries no shear** once it is wide (50 times the cracking strain), unless it is compressed.
+- **Plain compression is refused at some step sizes** (#1234); the run then stops.
+
+**Do not use it for**
+
+- walls, panels or beams whose web or compression zone crushes, unless the result is only an upper estimate;
+- the strength of confined columns;
+- cyclic loading, although that path runs (§5);
+- `-implex` under `DisplacementControl`; impose the displacement with a load pattern instead;
+- `-eta` to add strength at high rates.
+
+**If you use it:** test on force (`NormUnbalance` or `NormDispAndUnbalance`); cut a refused step by 0.6 and allow 100
+iterations; compare `-implex` with an implicit run at first cracking, where it was up to 8 % off.
 
 ## 2. Command
 
@@ -145,7 +198,7 @@ no runtime *enforcement*, but the parser **prints a warning at material creation
   stays inviscid; the composition is deferred) and inert (with a warning, once per tag) in the confined-fiber
   (`BeamFiber`) view, which always runs Tier-1 implicit regardless of `-implex`/`-eta`. `-eta` has no
   `Parameter` hook. The Tier-3 explicit demo runs the same kernel with no global tangent.
-- **Cyclic (shipped):** the full CDPM2 `β_c` (Eq.50), **monotone no-heal damage** (`ω` driven by the
+- **Cyclic (shipped as code, not usable for results yet, §1.1):** the full CDPM2 `β_c` (Eq.50), **monotone no-heal damage** (`ω` driven by the
   running-max history so an elastic unload follows the degraded secant `(1−ω)σ̄` and does NOT heal), and
   **`-ctTemper {none|alphat|proj}`** — the compression→tension damage-coupling temper (`none` = literal
   CDPM2; `alphat`/`proj` restore tensile strength after a compression excursion).

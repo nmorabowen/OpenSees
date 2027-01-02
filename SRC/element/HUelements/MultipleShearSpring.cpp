@@ -255,7 +255,6 @@ void* OPS_MultipleShearSpring()
 // initialize the class wide variables
 Matrix MultipleShearSpring::theMatrix(12,12);
 Vector MultipleShearSpring::theVector(12);
-Vector MultipleShearSpring::theLoad(12);
 
 
 MultipleShearSpring::MultipleShearSpring(int Tag, int Nd1, int Nd2,
@@ -267,7 +266,8 @@ MultipleShearSpring::MultipleShearSpring(int Tag, int Nd1, int Nd2,
     connectedExternalNodes(2),
     nSpring(NSpring), limDisp(LimDisp), oriX(OriX), oriYp(OriYp), mass(Mass),
     Tgl(12,12), Tlb(6,12),
-    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6)
+    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6),
+    theLoad(12)   // Ladruno #1760
 {
   
   // ensure the connectedExternalNode ID is of correct size & set values
@@ -387,7 +387,8 @@ MultipleShearSpring::MultipleShearSpring(int Tag, int Nd1, int Nd2,
     connectedExternalNodes(2),
     nSpring(NSpring), limDisp(LimDisp), oriX(OriX), oriYp(OriYp), mass(Mass),
     Tgl(12,12), Tlb(6,12),
-    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6)
+    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6),
+    theLoad(12)   // Ladruno #1760
 {
   
   // ensure the connectedExternalNode ID is of correct size & set values
@@ -504,7 +505,8 @@ MultipleShearSpring::MultipleShearSpring()
     connectedExternalNodes(2),
     nSpring(0), limDisp(0), oriX(0), oriYp(0), mass(0.0),
     Tgl(12,12), Tlb(6,12),
-    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6)
+    basicDisp(6), localDisp(12), basicForce(6), basicStiff(6,6), basicStiffInit(6,6),
+    theLoad(12)   // Ladruno #1760
 {	
 
 
