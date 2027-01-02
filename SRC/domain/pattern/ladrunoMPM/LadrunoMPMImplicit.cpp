@@ -38,6 +38,7 @@
 // with nothing to undo; one that fails after a commit began aborts (W17).
 
 #include "LadrunoMPMPattern.h"
+#include "LadrunoMPMFaceLoad.h"   // #1669: tiedBoxNodes
 
 #include <Domain.h>
 #include <Node.h>
@@ -1251,11 +1252,18 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
     double lo[3], hi[3];
     gv.boxAt(t, lo, hi);                            // WP-232k (D17): track / translate
     const double fac = gv.stepFactor(t, hStep);     // WP-232k (D17): 1 without a profile
+    int r0[3] = {0, 0, 0}, r1[3] = {0, 0, 0};       // #1669: the nodes of the box on a tied axis
+    for (int d = 0; d < nd; d++)
+      if (G.isTied(d)) ladruno_mpm::tiedBoxNodes(G, d, lo[d], hi[d], tol, r0[d], r1[d]);
     for (long x : want) {
       int ijk[3];
       G.extIJK(x, ijk);
       bool in = true;
       for (int d = 0; d < nd; d++) {
+        if (G.isTied(d)) {
+          in = in && G.inRing(d, ijk[d], r0[d], r1[d]);
+          continue;
+        }
         const double c = G.x0[d] + ijk[d] * G.h;
         in = in && c >= lo[d] - tol && c <= hi[d] + tol;
       }
@@ -1588,6 +1596,10 @@ int
 LadrunoMPMPattern::debugAffineCheck(const double *A, const double *b, std::vector<double> &out,
                                     std::string &err)
 {
+  if (eng.grid.tied != 0u) {                    // #1669: the nodes at both ends of a linear velocity are one
+    err = "a linear velocity is not the same at both ends of a tie";
+    return -1;
+  }
   if (theMode == MODE_EXPLICIT) {               // C2: the production helper of advance()
     std::vector<double> o;
     engineAffineCheck(A, b, o);
@@ -1938,6 +1950,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
     if (rc != 0) break;
     stepped = true;
     advanceBase(stepT0, dom->getCurrentTime());                // #1639
+    tieStepCheck();                                            // #1669
     noStepSinceRestore = false;               // #1578
     if (eng.par.antiLocking) eng.countAntiLocking(alPend);     // WP-232j (F1)
     done++;
@@ -2052,9 +2065,10 @@ void getParticles(Unpacker &u, ladruno_mpm::Particles &P)
 // warnOldBackStress). #1639: 12, + the rows of `mpm baseAcceleration` (axis, factor, start, whether a step was
 // accepted with the row, class and db tag of its series) and the velocity of the base; the series send
 // themselves after the host's own (LadrunoMPMPattern::sendSelf). An older pack restores with no rows and the
-// base at rest; rows need 12. Each block is read in the order of its version: 7, the seam rows, the opening,
-// the tangent, the tallies, the base.
-const int MPM_PACK_VERSION = 12;
+// base at rest; rows need 12. #1669: 13, + the tied axes of `mpm tie` as one number, bit d = axis d. An older pack
+// restores with free sides; a tie needs 13. Each block is read in the order of its version: 7, the seam rows, the
+// opening, the tangent, the tallies, the base, the tie.
+const int MPM_PACK_VERSION = 13;
 
 namespace {
 bool packVersionKnown(int v) { return v >= 1 && v <= MPM_PACK_VERSION; }
@@ -2108,6 +2122,11 @@ LadrunoMPMPattern::setPackVersion(int v)
   if (v < 12 && baseMoves()) {                      // #1639
     opserr << "WARNING mpm debug packVersion " << v << " -- refused with `mpm baseAcceleration`: the restart pack"
               " needs version 12 (its rows and the velocity of the base)\n";
+    return -1;
+  }
+  if (v < 13 && eng.grid.tied != 0u) {              // #1669
+    opserr << "WARNING mpm debug packVersion " << v << " -- refused with `mpm tie`: the restart pack needs version 13"
+              " (the tied sides)\n";
     return -1;
   }
   packVersionOut = (v == MPM_PACK_VERSION) ? 0 : v;
@@ -2168,6 +2187,11 @@ LadrunoMPMPattern::packState(Vector &out)
   if (ver < 12 && baseMoves()) {          // #1639: a model that no longer shakes looks right
     opserr << "WARNING mpm restart pack -- version " << ver << " was requested, but `mpm baseAcceleration` needs"
               " version 12 (its rows and the velocity of the base): writing version " << MPM_PACK_VERSION << "\n";
+    ver = MPM_PACK_VERSION;
+  }
+  if (ver < 13 && G.tied != 0u) {         // #1669: free sides look right too
+    opserr << "WARNING mpm restart pack -- version " << ver << " was requested, but `mpm tie` needs version 13 (the"
+              " tied sides): writing version " << MPM_PACK_VERSION << "\n";
     ver = MPM_PACK_VERSION;
   }
   k.put(ver);
@@ -2316,7 +2340,7 @@ LadrunoMPMPattern::packState(Vector &out)
     k.put((double)c.nFbGradient); k.put((double)c.nFbCentroid); k.put((double)eng.ctFallbackCum);
     k.put((double)c.nHeldFlat);
   }
-  if (ver >= 12) {                                  // #1639: `mpm baseAcceleration`, the last versioned block
+  if (ver >= 12) {                                  // #1639: `mpm baseAcceleration`
     k.put((double)baseRows.size());
     for (const BaseRow &r : baseRows) {
       k.put(r.axis); k.put(r.factor); k.put(r.t0); k.put(r.entered ? 1 : 0);
@@ -2324,6 +2348,7 @@ LadrunoMPMPattern::packState(Vector &out)
     }
     for (double q : baseVel) k.put(q);
   }
+  if (ver >= 13) k.put((double)G.tied);             // #1669: `mpm tie`, the last versioned block
   // WP-1483: written only with `-precond twoLevel`, and always the LAST record, after those of any later
   // version: a reader that does not know it (an older build) stops before it and runs on node blocks.
   if (ver >= 7 && mfCfg.twoLevel) {
@@ -2372,6 +2397,7 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   for (int d = 0; d < 3; d++) n[d] = (int)u.get();
   std::string err;
   eng.clearParticles();
+  const unsigned tieHad = eng.grid.tied;            // #1669: of a live host; setGrid clears it for every version
   if (!eng.setGrid(ndm, x0, h, n, err)) return -1;
   {
     const int b = (int)u.get();
@@ -2710,6 +2736,17 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     }
     for (double &q : baseVel) q = u.get();
   }
+  if (ver >= 13) {                                  // #1669
+    const double m = u.get();
+    bool good = m >= 0.0 && m < (double)(1u << ndm) && m == std::floor(m);
+    for (int d = 0; d < ndm && good; d++)
+      if (((unsigned)m >> d) & 1u) good = n[d] == 1 || n[d] >= 4;
+    if (!u.bad && !good) {
+      opserr << "ERROR mpm restart pack -- the tied axes (" << m << ") do not fit this grid: refused as corrupt\n";
+      return -1;
+    }
+    if (!u.bad) eng.grid.tied = (unsigned)m;
+  }
   if (mfCfg.twoLevel) {                             // WP-1483: the last record of the pack (packState)
     mfCfg.coarseIncrements = u.get() != 0.0;
     mfCfg.coarseAfter = (int)u.get();
@@ -2737,6 +2774,9 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   if (!baseHad.empty() && baseRowsIn.empty())      // #1639: a model that no longer shakes looks right
     opserr << "WARNING mpm restart pack -- the saved model has no `mpm baseAcceleration`: the rows on "
            << baseHad.c_str() << " are removed; give them again\n";
+  if (tieHad != 0u && eng.grid.tied == 0u)         // #1669: the run would go on with free sides, and look right
+    opserr << "WARNING mpm restart pack -- the saved model has no mpm tie: the tie on " << tieAxes(tieHad).c_str()
+           << " is removed; give it again after mpm reset\n";
   for (int f = 0; f < 6; f++) if (plateTag[f] != 0) liveTags.insert(plateTag[f]);
   // review item 3: a pack older than 4 has no stage record; relinkElements refuses it if the
   // restored particle materials are soil (they are reachable only after the relink)

@@ -151,6 +151,13 @@ def _stretch(ops, drv):
             "ref", 0.0, 0.0)
 
 
+def _a_slope_on_xmin(ops, drv):
+    """The block fills the grid from ymin to ymax. Turned by a right angle it is a layer that stands on xmin, with gravity a
+    little along y: tied, it is the slope without ends."""
+    ops.mpm("fix", "xmin", "xy")
+    ops.mpm("gravity", -9.81, 2.0)
+
+
 def _make_the_first_step_fail(ops, drv):
     """The assembled drivers have a hook for it. Matrix-free: a lid that crushes the top cells in
     one step, and does not in two."""
@@ -203,6 +210,7 @@ RECIPES = {
         "H5DRM", 9, "none.h5drm", 1.0, 1.0, 0.01, 1, *(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0), 0.0, 0.0, 0.0)),
     "fix": Recipe(_mpm("fix", "ymax", "x")),
     "wall": Recipe(_mpm("wall", "ymin", 0.3), deck={"floor": False}),
+    "tie": Recipe(_mpm("tie", "y"), deck={"floor": False}, both=_a_slope_on_xmin),
     "contact": Recipe(_mpm("contact", 1, 2, "-mu", 0.3), deck={"stack": True}),
     "gridvel": Recipe(_mpm("gridvel", "lid", "box", -0.1, 0.99, 1.1, 1.01, "v", "free", -0.05)),
     # between two rows of nodes, and over nodes 0.5 m away from every body

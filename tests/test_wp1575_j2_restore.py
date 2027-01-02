@@ -226,9 +226,10 @@ def _yields(rows):
 
 # --- shells on the J2 layers ---------------------------------------------------------------------------------------------------
 
-# ASDShellQ4 with its enhanced strains, its default, needs the repair of #1573 to come back to these limits
+# ASDShellQ4 with its enhanced strains, its default, comes back to these limits since #1613 (#1573)
 SHELLS = {
-    'ShellMITC4': (), 'ShellMITC9': (), 'ShellDKGQ': (), 'ASDShellQ4': ('-noeas',), 'ASDShellT3': (),
+    'ShellMITC4': (), 'ShellMITC9': (), 'ShellDKGQ': (), 'ASDShellQ4': (), 'ASDShellQ4 -noeas': ('-noeas',),
+    'ASDShellT3': (),
 }
 
 
@@ -236,7 +237,7 @@ SHELLS = {
 @pytest.mark.parametrize('layer', LAYERS)
 @pytest.mark.parametrize('element', SHELLS)
 def test_a_shell_goes_on_after_a_restore(element, layer, section, tmp_path):
-    model = _shell(element, layer, section, *SHELLS[element])
+    model = _shell(element.split()[0], layer, section, *SHELLS[element])
     _start(model)
     whole = _go(0)
     _yields(whole)

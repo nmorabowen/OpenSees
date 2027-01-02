@@ -651,7 +651,7 @@ changes: the skeleton strain's velocity, the u-activity rule, and the run-time l
 `pfix` or a traction. A route-S step is a *two-phase step* when the model has at least one two-phase
 body. The two changes below marked "two-phase step" apply only then; a route-S step without a
 two-phase body (a plate or a traction on single-phase particles) keeps the u cutoff `massCutoff`
-and MUSL's v** for every particle.
+and MUSL's v** for every particle. In a two-phase step every particle takes v₁ (amended 2027-01-01, #1733).
 
 **1. The u-activity rule (two-phase step; replaces §7a Q4 "inactive node" and the 3d3699a50 rule
 "keep the correction on light u components").**
@@ -680,6 +680,7 @@ particles; ruling 9064acca3 (2) is amended accordingly).**
   at ε_n + Δε, as before.
 - A single-phase particle in a two-phase step keeps MUSL: L from the conditioned second projection
   v** of the updated particle momentum, with the same u-activity rule (a dropped node gives 0).
+  *Replaced on 2027-01-01 (#1733): it takes v₁ like the two-phase ones, see the amendment at the end of §7c.*
 - G2P of p (P5a) is unchanged.
 
 **3. The run-time limit (every route-S step; owner's decision, T7 "allow measuring it").**
@@ -782,14 +783,14 @@ the particle-to-cell map changes" in the amendment after T7. s stays: 0.5, and a
     stage 1.
   - **Particles that move inside their cells** (#1731) change K_d and the grid mass without a new limit, as before, and in elastic
     soil too. The jump comes when a row of nodes at a surface passes the mass cut, or when a particle reaches one more node:
-    the limit of now then fell by up to 1.35 times in one step. Largest accepted step over that limit, with s = 0.5, in two sets
+    the pencil of now then fell by up to 1.35 times in one step. Largest accepted step over that pencil, with s = 0.5, in two sets
     of random models: `gimp` 0.58 (3000 models) and 0.62 (3358 models), `bspline2` 0.70, `linear` 0.96 in 3D and 1.17 in 2D
-    (both in the second set). With the basis `linear` a step can thus pass the stability limit itself. Two saturated elastic blocks
+    (both in the second set). With the basis `linear` a step can thus pass the pencil itself, and with it the bound of 0.7071 (7c (2) as amended below). Two saturated elastic blocks
     that only fly through the grid reached 1.41 and 1.44 on `linear`. The first did not grow in 200 steps; the second (the deck of
     #1731) had its velocity 103 % off after 284 steps, and 1.1 % with `mpm safety 0.2`, as with a tenth of the step.
-  - **A dry body on a saturated one** is unstable at every step that was tried, 0.05 to 0.5 of the pencil (#1733), and some columns
-    with the saturated body on top are too. In a step with pressure the particles of the two bodies take their strain from different
-    grid velocities, and no limit repairs that.
+  - **Dry and two-phase bodies in one model** have this same limit. Before #1733 such a model could grow at every step that was
+    tried, and no limit repairs that; since then every particle of the step takes its strain from v₁ (7c (2), amended below).
+  - **Soil that yields** has no proven bound. The one of 7c (2) as amended below is for elastic soil and the pencil of now.
 - **The price** is more steps for soil that yields. The old limit over the new one is about the square root of the elastic
   stiffness over the one of the path. So it grows with E_ur/E_oed and G_0/G_ur, and it does not fall at rest while the soil stays on
   its loading path. Mean over the steps, and the largest one, at the same states on columns of 1 m × 2 m. These are examples and not
@@ -839,7 +840,7 @@ applies to two-phase steps and also to a route-S step without a two-phase body, 
    (per component, Σ W m_p over the kept entries; *amended (review of record): Σ S′_c m_p for a
    plate axis's normal component*), momentum and forces; the predictor; M⁻¹; Q's u rows
    (∂_i S′_{i,a} renormalised); the correction; MUSL G2P; and L (v₁ for two-phase particles,
-   v** for the rest).
+   v** for the rest; *since 2027-01-01 v₁ for every particle of a two-phase step, #1733*).
 
 **Consequence for T0 (iii).** From step 3 the ghost row j = −1 (m_a ≈ 1e-8 m_p) is dropped, and each
 particle that touched it is renormalised over its remaining nodes. Steps 1–2 change only by the
@@ -848,6 +849,25 @@ round-off of σ = 1.
 **T13 (new gate, pre-registered by the orchestrator): translation patch.** A free two-phase block in
 rigid translation keeps v, σ′ and p to rel 1e-10 for 200 steps. It runs on both routes, gimp and
 bspline2, with and without a `plate` face.
+
+### 7c (2), amended on 2027-01-01 (#1733): one velocity for the strain of every particle
+
+This replaces "A single-phase particle in a two-phase step keeps MUSL" in 7c (2). Derivation and numbers:
+`Ladruno_implementation/1733_mpm_dry_on_saturated.md`. The step as a matrix: `tests/mpm_mixed_step_reference.py`.
+
+- **The rule.** In a two-phase step **every** particle takes L from v₁, the dry ones too, near the water or far from it. In a route-S step
+  without a two-phase body, and in `advance`, every particle takes v\*\*. No step has both.
+- **Why.** v₁ = v\*\* − Δt R F, with F the inner force at the nodes and R = M⁻¹ − M⁻¹ M_c M⁻¹ ⪰ 0. The extra strain of v₁ does the work −Δt² Fᵀ R F if all
+  particles have it, which is never positive. If only the two-phase ones have it, the cross term −Δt² F_wᵀ R F_d remains. It can be positive and
+  is of the same order in Δt, so such a step grows at every Δt. v\*\* for all is no way out: the fluid balance keeps v₁ (the Mandel case above).
+- **Not only near the water.** v₁ only for dry particles that share a node with a two-phase one moves the cross term to the next dry ones.
+- **The bound (#1127).** With v₁ for all, elastic particles that stay in place, a symmetric D, any basis, any mix, any K_f, k and stabilisation, held faces, a plate and a FLIP
+  share from 0 to 1, no motion grows for Δt ≤ Δt_d/√2 = 0.7071 Δt_d, with Δt_d the pencil of now. The cap s ≤ 0.7 is below it.
+  The limit in use can be longer than the one of now (7c (3) as amended): by up to 5 % after a rise of the stiffness, so that s = 0.7 is then up to 0.73 of the pencil of now
+  (above the bound: small elastic blocks picked for it grew in the program, `1733_mpm_dry_on_saturated.md`) and s = 0.5 up to 0.52, and by more where particles move inside their cells (#1731). T7's column failed between 0.7 and 0.8 (gimp) and between 0.8 and 0.9 (bspline2), which agrees. T7 stays a recorded miss.
+- **Unchanged by this:** models of one kind, to the last bit; the limit s · Δt_d, which held for every body before (its stiffness is the elastic one since #1615, above); the restart pack; every other part of the step.
+- **Gate.** `tests/test_ladruno_mpm_dry_on_saturated.py`: one step against the matrix (stress to 1e-8, velocity to 1e-12), no growth in blocks and in the column of the
+  issue, its settlement to 5 % of the value by hand, and the recorded numbers of models of one kind.
 
 ## 8. Proposed amendments and objections (none applied)
 
