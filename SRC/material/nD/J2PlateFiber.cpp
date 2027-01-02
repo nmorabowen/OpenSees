@@ -50,6 +50,7 @@
 //
 
 #include <J2PlateFiber.h>
+#include <float.h>   // Ladruno WP-1746: DBL_EPSILON
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 
@@ -154,12 +155,20 @@ int J2PlateFiber :: setTrialStrain( const Vector &strain_from_element )
 
   //enforce the plane stress condition sigma_22 = 0 
   //solve for epsilon_22 
+  // Ladruno WP-1746: in Pa the round-off of the stress is above 1e-8. So stop too when the
+  // correction is round-off of the strains, total and plastic. In MPa 1e-8 is reached before.
+  double correction, largest ;
   iteration_counter = 0 ;  
   do {
 
      this->plastic_integrator( ) ;
     
-     strain(2,2) -= stress(2,2) / tangent[2][2][2][2] ;
+     correction = stress(2,2) / tangent[2][2][2][2] ;
+     largest = 0.0 ;
+     for ( i = 0; i < 3; i++ )
+       for ( j = 0; j < 3; j++ )
+         largest = fmax( largest, fmax( fabs(strain(i,j)), fabs(epsilon_p_n(i,j)) ) ) ;
+     strain(2,2) -= correction ;
 
      //opserr << stress(2,2) << endln ;
 
@@ -170,7 +179,8 @@ int J2PlateFiber :: setTrialStrain( const Vector &strain_from_element )
        break ;
      }// end if 
 
-  } while ( fabs(stress(2,2)) > tolerance ) ;
+  } while ( fabs(stress(2,2)) > tolerance
+            && fabs(correction) > ( iteration_counter < 8 ? 4.0 : 32.0 )*DBL_EPSILON*largest ) ;
 
   //modify tangent for plane stress 
   for ( ii = 0; ii < 5; ii++ ) {

@@ -525,7 +525,9 @@ void J2Plasticity :: plastic_integrator( )
      gamma = 0.0 ;
      resid = 1.0 ;
      iteration_counter = 0 ;
-     while ( fabs(resid) > tolerance ) {
+     // Ladruno WP-1746: one pass always. The first resid is 1.0, and the tolerance is above it
+     // when the yield stress is above 1e8 (steel in Pa): gamma stayed 0 and the law elastic.
+     do {
 
         resid = norm_tau 
 	  - (2.0*shear) * gamma 
@@ -548,7 +550,7 @@ void J2Plasticity :: plastic_integrator( )
 	    break ;
 	} //end if 
 	
-     } //end while resid
+     } while ( fabs(resid) > tolerance ) ; //end while resid
 
      gamma *= (1.0 - 1e-08) ;
 

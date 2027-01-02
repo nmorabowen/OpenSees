@@ -442,6 +442,9 @@ void J2PlasticityThermal :: plastic_integrator( )
   const double tolerance = (1.0e-8)*sigma_y ;
 
   const double dt = ops_Dt ; //time step
+  // Ladruno WP-1746: as in J2Plasticity. dt is 0 after a commit, so a law that had yielded gave 0/0 = nan
+  // to whoever asked again, as the reactions do, and the next step failed
+  const double eta_dt = ( eta > 0.0 && dt > 0.0 ) ? eta/dt : 0.0 ;
 
   static Matrix dev_strain(3,3) ; //deviatoric strain
 
@@ -522,16 +525,18 @@ void J2PlasticityThermal :: plastic_integrator( )
      gamma = 0.0 ;
      resid = 1.0 ;
      iteration_counter = 0 ;
-     while ( fabs(resid) > tolerance ) {
+     // Ladruno WP-1746: one pass always. The first resid is 1.0, and the tolerance is above it
+     // when the yield stress is above 1e8 (steel in Pa): gamma stayed 0 and the law elastic.
+     do {
 
         resid = norm_tau 
               - (2.0*shear) * gamma 
               - root23 * q( xi_n + root23*gamma ) 
-              - (eta/dt) * gamma ;
+              - eta_dt * gamma ;
 
         tang =  - (2.0*shear)  
                 - two3 * qprime( xi_n + root23*gamma )
-                - (eta/dt) ;
+                - eta_dt ;
 
         gamma -= ( resid / tang ) ;
 
@@ -543,7 +548,7 @@ void J2PlasticityThermal :: plastic_integrator( )
 	    break ;
 	} //end if 
 	
-     } //end while resid
+     } while ( fabs(resid) > tolerance ) ; //end while resid
 
      gamma *= (1.0 - 1e-08) ;
 
@@ -561,7 +566,7 @@ void J2PlasticityThermal :: plastic_integrator( )
 
      theta =  (2.0*shear)  
            +  two3 * qprime( xi_nplus1 )
-           +  (eta/dt) ;
+           +  eta_dt ;
 
      theta_inv = 1.0/theta ;
 
