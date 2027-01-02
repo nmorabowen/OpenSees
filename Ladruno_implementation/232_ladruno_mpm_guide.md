@@ -1071,8 +1071,19 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
     ndf = ndm + 1 in a two-phase epoch. **Newmark only**: HHT and GeneralizedAlpha are refused, as
     are `quasiStatic` (no S or Qᵀ terms, so it cannot consolidate) and symmetric-storage systems.
   - **Route S, mode F (`mpm mode explicit`):** an explicit skeleton with an implicit pressure solve
-    (Jacobi-PCG) and a velocity correction. Two-phase particles take the skeleton strain from the
+    (Jacobi-PCG) and a velocity correction. Every particle takes its strain from the
     corrected grid velocity v₁ (USL, §7c). Particles carry p only.
+- **Dry and saturated soil in one explicit run** (a slope or an embankment with a water table: one body above it, one below).
+  - **Run such models again if they were made before 2027-01-01 (#1733).** The dry particles had another velocity rule than the saturated
+    ones, and that fed energy in at every step size: velocities that grow without a message, or a surface that heaves. 3 m of dry soil on 3 m of saturated
+    soil went from 0.31 to 11.6 m/s in 4 s; now it goes from 0.25 to 0.19 m/s and settles by 4.0 mm, as by hand. Dry on wet was the worst. Some
+    columns with the saturated body on top grew too, and some models with the two bodies side by side. Strong damping hid it: with `mpm damping local 0.05` the velocity fell, more slowly than it should.
+  - Not touched: runs in which every body is two-phase or none is, and mode A (`mpm mode implicit`).
+  - The two bodies meet in the grid that they share, without slip: `mpm contact` is refused here.
+  - The step limit is the same for all bodies (below). The dry body gets a damping of its own in such a run, and short waves get much of it. With `gimp` at 0.5 of the
+    pencil, in % of critical: about 0.5 with 16 cells per wavelength, 1 with 12, 3 to 5 with 8, 10 with 5. `bspline2` has 1.5 to 2 times as much.
+    Give the shortest wave that matters in the dry soil at least 16 cells (in the first mode of a layer on a fixed base that is 4 cells in its height), or take a smaller step.
+    With `gimp` a tenth of the step leaves 0.1 to 0.3 of the damping. With `bspline2` it can help less: in a layer 2 cells high it falls only from 8.5 to 6.4 % of critical.
 - **Conditions.**
   - `mpm pfix <face> <p0>`: a drained face. On B-spline faces only p0 = 0 is accepted.
   - `mpm plate <face> <F>`: a rigid, frictionless plate, one normal unknown. F is the total force,
@@ -1088,7 +1099,9 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
     dropped, and each particle's u weights are renormalised over its remaining nodes (mode A's
     `renormalize`), so a free block translates exactly (T13).
 - **Route S's time step.** The step must satisfy dt ≤ s·Δt_d, where Δt_d is the drained pencil
-  (`mpm criticalTimeStep drainedPencil`) and s is `mpm safety`.
+  (`mpm criticalTimeStep drainedPencil`) and s is `mpm safety`. Keep s at 0.67 or below when the soil can get stiffer in the
+  run: the limit is made anew only after a rise of 10 % or after 100 steps, and with s = 0.7 small elastic blocks then grew,
+  with return code 0 (#1733). The default of 0.5 is far below that.
   - s defaults to 0.5. Values in (0.5, 0.7] run with a warning once per epoch, and s > 0.7 is
     refused (T7's measured USL limit: gimp 0.7×, bspline2 0.8×).
   - **Δt_d comes from the elastic stiffness of now** (since 2027-01-01, WP-1615): the one that each particle has at its
@@ -1113,12 +1126,13 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
     step and a new limit the time of 3 to 5 steps (512 to 640 particles).
   - **What the limit does not promise.**
     - **The basis `linear` can pass it (#1731).** Particles that move inside their cells change the limit before it is made anew. On
-      `gimp` and `bspline2` the largest accepted step in our random models was 0.62 and 0.70 of the stability limit of its moment.
+      `gimp` and `bspline2` the largest accepted step in our random models was 0.62 and 0.70 of the drained pencil of its moment.
       On `linear` it was 1.17, and 1.41 and 1.44 in two saturated elastic blocks that only fly through the grid. The second one had
       its velocity 103 % off after 284 steps, with return code 0. Take `gimp` or `bspline2`. With `linear` take `mpm safety 0.2` or
       less: that block was then right (1.1 % off, as with a tenth of the step).
-    - **A dry body on a saturated one is unstable at every step that we tried (#1733)**, also at a tenth of the limit: the velocity
-      grows without a message. Some columns with the saturated body on top do the same. The issue has two ways around it.
+    - **Soil that yields: run, not proven.** For elastic soil whose particles stay in place no motion grows up to 0.7071 of the drained
+      pencil of now, also with dry and saturated bodies in one model (§7c). Before #1733 such a model could grow at every step that we
+      tried: see "Dry and saturated soil in one explicit run" above.
   - `mpm criticalTimeStep undrainedPencil` reports the undrained limit. Route S is not bound by it,
     but at the default cap it runs below it anyway: on the gated soil (T2's), Δt_d / Δt_u = 1.414,
     so s 0.5 admits 0.707 × the undrained pencil.
@@ -1145,7 +1159,7 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
   - **A7:** route S refuses fix 2's term. An impervious B-spline face under a normal fluid drive,
     such as gravity over a fixed base, needs mode A, gimp / linear, or a drained face.
   - **T7 is a recorded miss:** with the USL skeleton, route S is stable only to 0.7× (gimp) / 0.8×
-    (bspline2) the drained pencil, hence the cap above.
+    (bspline2) the drained pencil, hence the cap above. For elastic soil whose particles stay in place 0.7071× is a proven bound (§7c, #1733).
   - **No drainage switch:** a face is drained or impervious for the whole epoch.
   - Porosity is constant (no J-update).
 - **The particle-pressure motion residual.** Particles carry p with FLIP increments on a consistent
