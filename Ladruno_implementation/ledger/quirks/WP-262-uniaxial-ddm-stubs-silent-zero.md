@@ -121,3 +121,16 @@ Current list (this supersedes the WP-267 list above):
 The parameters of an ELEMENT LOAD had the same silent zero, in vanilla beams. The beams that compute the derivative now
 have it, the others warn (quirk `WP-1674-ddm-leaves-element-loads-to-the-element`). `elasticBeamColumn` differentiates its
 loads only: a parameter `E`, `A`, `I` or `rho` of it is still a silent 0.
+
+#### Follow-up (WP-1788)
+
+`ElasticIsotropic` has `getRhoSensitivity` now, so its density is no longer a silent zero where the element asks for it:
+
+- **`LadrunoUP` in 3D:** `parameter ... rho` agrees with central differences to 5e-8 under nodal loads, with and without
+  body forces. Under a ground motion it is 35 % off: the element has no `addInertiaLoadSensitivityToUnbalance`, and the
+  base class drops the term without a message. It was 0 in both cases before. Do not use it there.
+
+`bbarBrickWithSensitivity` had a `getMassSensitivity` that returned 0. It now returns the derivative of its mass,
+consistent or `-lumped`, and covers the ground motion (`addInertiaLoadSensitivityToUnbalance`). The gate is
+`tests/test_wp1788_brick_density_sensitivity.py`. Every other nD material still answers 0 for its density, also those
+that take a parameter `rho` (`J2Plasticity`, `LadrunoJ2`, `LadrunoHS`, `CapPlasticity`, `ElasticOrthotropic`, ...).

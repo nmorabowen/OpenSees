@@ -120,6 +120,7 @@ class BbarBrickWithSensitivity : public Element {
 	const Matrix & getKiSensitivity            (int gradNumber);
 	const Matrix & getMassSensitivity          (int gradNumber);
 	int            commitSensitivity           (int gradNumber, int numGrads);
+	int            addInertiaLoadSensitivityToUnbalance(const Vector &accel, bool somethingRandomInMotions);   // Ladruno #1788
 // AddingSensitivity:END ///////////////////////////////////////////
   private :
 
@@ -154,7 +155,7 @@ class BbarBrickWithSensitivity : public Element {
     int applyLoad;          // flag for body force in load, C.McGann, U.Washington
 
     //inertia terms
-    void formInertiaTerms( int tangFlag ) ;
+    void formInertiaTerms( int tangFlag, int gradNumber = -1 ) ;   // Ladruno #1788: gradNumber >= 0 gives the derivative
 
     //form residual and tangent
     void formResidAndTangent( int tang_flag ) ;
@@ -171,6 +172,7 @@ class BbarBrickWithSensitivity : public Element {
     Matrix transpose( int dim1, int dim2, const Matrix &M ) ;
 
     Vector *load;
+    Vector *loadSens;       // Ladruno #1788: derivative of load, for one parameter
     Matrix *Ki;
     
     int massType;

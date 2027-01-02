@@ -1,4 +1,4 @@
-"""#1753: with -lumped, stdBrick and bbarBrick use one mass, in the residual as in the matrix.
+"""#1753, #1788: with -lumped, stdBrick, bbarBrick and bbarBrickWithSensitivity use one mass, in the residual as in the matrix.
 
 getMass gave the lumped mass and the residual kept the consistent one. Newton then crawled or failed in a linear
 model, and a run that did converge had converged to the consistent mass.
@@ -28,7 +28,7 @@ from _tcl_exe import tcl_exe
 
 pytestmark = [pytest.mark.zone_a]
 
-KINDS = ["stdBrick", "bbarBrick"]
+KINDS = ["stdBrick", "bbarBrick", "bbarBrickWithSensitivity"]
 E, NU, RHO = 1000.0, 0.3, 2.0
 SIGNS = [(-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1), (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
 BOX = [(0.5 + 0.5 * a, 0.5 + 0.5 * b, 0.5 + 0.5 * c) for a, b, c in SIGNS]
@@ -263,7 +263,7 @@ def test_explicit_integrators_give_the_history_of_the_lumped_mass(kind, integrat
 
 
 @pytest.mark.parametrize("live", [False, True], ids=["new model", "live model"])
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", KINDS[:2])   # the object broker does not know the third
 def test_one_mass_after_a_restore(tmp_path, kind, live):
     _one(kind, True, SKEW)
     ops.database("File", str(tmp_path / "db"))
