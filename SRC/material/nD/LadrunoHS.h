@@ -79,6 +79,9 @@ class LadrunoHS : public NDMaterial {
 
   const Matrix& getTangent(void) override;
   const Matrix& getInitialTangent(void) override;
+  // Ladruno #1615: K and G that the next update starts from, at the committed stress (with -smallStrain the G0 of a strain
+  // that turns). getInitialTangent() is not below its value at p_ref, and does not know the Poisson ratio of stage 0.
+  void ladrunoElasticModuliNow(double& K, double& G);
   const Vector& getStress(void) override;
   const Vector& getStrain(void) override;
   double getStressZZ(void) override;

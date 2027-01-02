@@ -738,6 +738,8 @@ J2BeamFiber3d::recvSelf (int commitTag, Channel &theChannel,
   epsPn[1] = data(7);
   epsPn[2] = data(8);  
   alphan = data(9);
+
+  this->revertToLastCommit();   // Ladruno WP-1575 (#1497)
   
   return res;
 }

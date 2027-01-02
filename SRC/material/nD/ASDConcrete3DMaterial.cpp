@@ -41,6 +41,7 @@
 #include <MaterialResponse.h>
 #include <Parameter.h>
 #include <algorithm>
+#include <cstring>   // Ladruno WP-1575: std::memcmp
 #include <limits>
 #include <string>
 #include <sstream>
@@ -1029,7 +1030,7 @@ ASDConcrete3DMaterial::HardeningLaw::HardeningLaw(
 	// this will store the real (non-regularized) fracture energy
 	computeFractureEnergy();
 	// store it
-	HardeningLawStorage::instance().store(*this);
+	m_original = HardeningLawStorage::instance().store(*this);   // Ladruno WP-1575 (#1575)
 }
 
 void ASDConcrete3DMaterial::HardeningLaw::regularize(double lch, double lch_ref, bool from_storage)
@@ -1091,9 +1092,11 @@ void ASDConcrete3DMaterial::HardeningLaw::regularize(double lch, double lch_ref,
 
 void ASDConcrete3DMaterial::HardeningLaw::deRegularize()
 {
-	auto source = HardeningLawStorage::instance().recover(m_tag, m_type);
-	if (source)
+	auto source = m_original;   // Ladruno WP-1575 (#1575): not the one stored under the tag, which can be another concrete's
+	if (source) {
 		*this = *source;
+		m_original = source;
+	}
 }
 
 ASDConcrete3DMaterial::HardeningLawPoint ASDConcrete3DMaterial::HardeningLaw::evaluateAt(double x) const
@@ -1151,6 +1154,26 @@ double ASDConcrete3DMaterial::HardeningLaw::computeMaxStress() const
 	return smax;
 }
 
+bool ASDConcrete3DMaterial::HardeningLaw::isSameLaw(const HardeningLaw& b) const
+{
+	// Ladruno WP-1575 (#1575): by bits, so that a NaN does not make a law differ from itself
+	auto same = [](double x, double y) { return std::memcmp(&x, &y, sizeof(double)) == 0; };
+	if (!(m_tag == b.m_tag && m_type == b.m_type && m_valid == b.m_valid &&
+		m_fracture_energy_is_bounded == b.m_fracture_energy_is_bounded &&
+		m_softening_begin == b.m_softening_begin && m_softening_end == b.m_softening_end &&
+		same(m_fracture_energy, b.m_fracture_energy) &&
+		same(m_xtolerance, b.m_xtolerance) && same(m_ytolerance, b.m_ytolerance) &&
+		m_points.size() == b.m_points.size()))
+		return false;
+	for (std::size_t i = 0; i < m_points.size(); ++i) {
+		const auto& p = m_points[i];
+		const auto& q = b.m_points[i];
+		if (!(same(p.x, q.x) && same(p.y, q.y) && same(p.d, q.d) && same(p.q, q.q)))
+			return false;
+	}
+	return true;
+}
+
 int ASDConcrete3DMaterial::HardeningLaw::serializationDataSize(bool with_original) const
 {
 	// number of points (variable, 4 components each)
@@ -1158,7 +1181,9 @@ int ASDConcrete3DMaterial::HardeningLaw::serializationDataSize(bool with_origina
 	// number of fixed data
 	int nn = 10;
 	// we need to save 2 copies
-	return (nn + np * 4) * (with_original ? 2 : 1);   // Ladruno WP-260s
+	// Ladruno WP-1575 (#1575): each with its own number of points (the same, as regularization adds none)
+	int np0 = static_cast<int>(original().m_points.size());
+	return nn + np * 4 + (with_original ? nn + np0 * 4 : 0);   // Ladruno WP-260s
 }
 
 void ASDConcrete3DMaterial::HardeningLaw::serialize(Vector& data, int& pos, bool with_original)
@@ -1215,13 +1240,32 @@ void ASDConcrete3DMaterial::HardeningLaw::deserialize(Vector& data, int& pos, bo
 	};
 	// recover the current
 	lam(*this);
+	m_original.reset();   // Ladruno WP-1575 (#1575)
 	if (!with_original)   // Ladruno WP-260s
 		return;
 	// recover the original
 	HardeningLaw original;
 	lam(original);
+	// Ladruno WP-1575 (#1575): a database of an older build can have the law of another concrete here, and fc/ft comes from
+	// this one. Regularization moves neither the points up to the first peak nor their damage, nothing of a law that does not soften,
+	// and not the tolerances, so they tell. The law of the point itself is then the nearest to its original. A later change of its
+	// size scales it twice.
+	auto agree = [](double a, double b) { return a == b || std::abs(a - b) <= 1.0e-6 * b; };
+	bool ours = m_fracture_energy_is_bounded == original.m_fracture_energy_is_bounded &&
+		m_softening_begin == original.m_softening_begin && m_points.size() == original.m_points.size() &&
+		agree(m_xtolerance, original.m_xtolerance) && agree(m_ytolerance, original.m_ytolerance);
+	std::size_t fixed = m_fracture_energy_is_bounded ? m_softening_begin + 1 : m_points.size();
+	for (std::size_t i = 0; ours && i < fixed && i < m_points.size(); ++i) {
+		const auto& p = m_points[i];
+		const auto& p0 = original.m_points[i];
+		ours = agree(p.x, p0.x) && agree(p.y, p0.y) && agree(p.q, p0.q);
+	}
+	if (!ours) {
+		m_original = std::make_shared<const HardeningLaw>(*this);
+		return;
+	}
 	// store if necessary
-	HardeningLawStorage::instance().store(original);
+	m_original = HardeningLawStorage::instance().store(original);   // Ladruno WP-1575 (#1575)
 }
 
 void ASDConcrete3DMaterial::HardeningLaw::adjust()
@@ -1353,33 +1397,16 @@ ASDConcrete3DMaterial::HardeningLawStorage& ASDConcrete3DMaterial::HardeningLawS
 	return _instance;
 }
 
-void ASDConcrete3DMaterial::HardeningLawStorage::store(const HardeningLaw& hl)
+ASDConcrete3DMaterial::HardeningLawStorage::PointerType ASDConcrete3DMaterial::HardeningLawStorage::store(const HardeningLaw& hl)
 {
-	if (hl.type() == HardeningLawType::Tension) {
-		auto& item = m_tension[hl.tag()];
-		if (item == nullptr)
-			item = std::make_shared<HardeningLaw>(hl);
+	// Ladruno WP-1575 (#1575): found by its numbers, not by the tag alone
+	auto& items = (hl.type() == HardeningLawType::Tension ? m_tension : m_compression)[hl.tag()];
+	for (const auto& item : items) {
+		if (item->isSameLaw(hl))
+			return item;
 	}
-	else {
-		auto& item = m_compression[hl.tag()];
-		if (item == nullptr)
-			item = std::make_shared<HardeningLaw>(hl);
-	}
-}
-
-ASDConcrete3DMaterial::HardeningLawStorage::PointerType ASDConcrete3DMaterial::HardeningLawStorage::recover(int tag, HardeningLawType type)
-{
-	if (type == HardeningLawType::Tension) {
-		auto it = m_tension.find(tag);
-		if (it != m_tension.end())
-			return it->second;
-	}
-	else {
-		auto it = m_compression.find(tag);
-		if (it != m_compression.end())
-			return it->second;
-	}
-	return nullptr;
+	items.push_back(std::make_shared<const HardeningLaw>(hl));
+	return items.back();
 }
 
 void ASDConcrete3DMaterial::HardeningLawStorage::clear()
@@ -1404,16 +1431,17 @@ void ASDConcrete3DMaterial::CrackPlanesStorage::clear()
 }
 
 // Ladruno #2044: `wipe` forgets the process-wide ASDConcrete3D registries.
-// HardeningLawStorage keeps the ORIGINAL (un-regularized) law per material tag,
-// stores only into an empty slot, and HardeningLaw::regularize() copies it back
-// over the instance (deRegularize). Without this reset the FIRST ASDConcrete3D
-// ever defined with tag N owned tag N for the life of the process: a later
+// HardeningLawStorage kept ONE original (un-regularized) law per material tag,
+// the first, and HardeningLaw::regularize() copied it back over the instance
+// (deRegularize). Without this reset the FIRST ASDConcrete3D ever defined
+// with tag N owned tag N for the life of the process: a later
 // model's material with the same tag silently took the earlier backbones,
 // elastic modulus included (apeGmsh #2044: E=3e6 then E=30e6 gave
 // sigma_zz = -720 for -7200, and Newton diverged in the elastic first step).
-// Nothing live points INTO either map (laws are copied by value; crack-plane
-// lists are shared_ptr), so the clear cannot dangle. recvSelf re-registers the
-// original law it receives, so database restore is unaffected. Called from
+// Ladruno WP-1575 (#1575): a law now keeps its own original, so what is stored
+// under a tag decides nothing any more, and this reset only frees the memory.
+// What is live holds its laws and crack-plane lists by shared_ptr, so the clear
+// cannot dangle. Called from
 // OPS_clearAllNDMaterial(), the nD wipe hook of OpenSees.exe and both Python
 // interpreters (same idiom as ladrunoSanisandResetImplexGlobals).
 void ladrunoAsdConcrete3DResetStorage(void)
@@ -1712,12 +1740,19 @@ ASDConcrete3DMaterial::ASDConcrete3DMaterial(
 	for (int i = 0; i < 6; ++i)
 		PT_commit(i, i) = 0.5;
 
+	computeStrengthRatio();   // Ladruno WP-1575 (#1414)
+}
+
+// Ladruno WP-1575 (#1414): moved out of the constructor, for recvSelf. Of the laws before regularization, which can
+// lower a peak that comes after the first softening.
+void ASDConcrete3DMaterial::computeStrengthRatio()
+{
 	// compute fc/ft ratio.
 	// Note that the Lubliner surface, being developed for concrete-like materials, assumes fc > ft!
 	// do not allow fc/ft < 5
 	fcft_ratio = 1.0; // start with the default
-	double fcmax = hc.computeMaxStress();
-	double ftmax = ht.computeMaxStress();
+	double fcmax = hc.original().computeMaxStress();
+	double ftmax = ht.original().computeMaxStress();
 	if (ftmax > 0.0) {
 		fcft_ratio = std::max(5.0, fcmax / ftmax);
 	}
@@ -2252,6 +2287,7 @@ int ASDConcrete3DMaterial::recvSelf(int commitTag, Channel & theChannel, FEM_Obj
 	svc.deserialize(ddata, counter);
 	svc_commit.deserialize(ddata, counter);
 	svc_commit_old.deserialize(ddata, counter);
+	computeStrengthRatio();   // Ladruno WP-1575 (#1414): not in the record
 
 	// done
 	return 0;

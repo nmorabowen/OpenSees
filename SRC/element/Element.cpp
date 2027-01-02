@@ -133,6 +133,11 @@ Element::Element(int tag, int cTag)
 
 Element::~Element() 
 {
+  // Ladruno WP-1494: the materials ask this pointer for the size of their element on the first trial. After wipe or remove
+  // element it must not lead to a deleted one. The threads of a loop over the elements set their own before they read it
+  if (ops_TheActiveElement == this)
+    ops_TheActiveElement = 0;
+
   if (Kc != 0)
     delete Kc;
 
@@ -276,7 +281,7 @@ Element::setDamping(Domain *theDomain, Damping *theDamping)
 const Matrix &
 Element::getDamp(void) 
 {
-  if (index  == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -314,7 +319,7 @@ Element::getMass(void)
 const Vector &
 Element::getResistingForceIncInertia(void) 
 {
-  if (index == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -390,7 +395,7 @@ Element::getRayleighDampingForces(void)
   // call lets the base allocate its own scratch slot unconditionally; the
   // stored factors are untouched, so an element that ignores Rayleigh simply
   // reports a zero damping force, which is what it means.
-  if (index == -1) {
+  if (index == -1 || (Kc == 0 && betaKc != 0.0)) {   // Ladruno WP-1571
     this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);   // Ladruno
   }
 
@@ -968,14 +973,15 @@ Vector Element::getRayleighDampingFactors() const
 bool
 Element::ladrunoPrepareThreadedForm(void)
 {
-  if (index != -1)
-    return true;
   // Allocating the slot is pure bookkeeping, EXCEPT that the base
   // setRayleighDampingFactors also captures Kc = getTangentStiff() when
   // betaKc != 0 -- an evaluation whose timing the serial loop decides. Leave
   // that element to the serial path rather than move the capture.
+  // Ladruno WP-1571: asked first, for a restore in place can leave a slot without Kc
   if (betaKc != 0.0 && Kc == 0)
     return false;
+  if (index != -1)
+    return true;
   this->Element::setRayleighDampingFactors(alphaM, betaK, betaK0, betaKc);
   return index != -1;
 }
