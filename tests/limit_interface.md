@@ -3318,7 +3318,8 @@ round alike everywhere, and keeps a room of 32 u inside each limit, u = 2^-53. T
 unit normal, a share of L_ref for a distance from a symmetry plane, and 32 u h^3, or 3.6e-5 of the limit, for a volume. It holds
 every rounding that `validate_problem` can make, as long as both form a cross product in single operations, as numpy does. So 0.3.3 gives one answer on every processor, and takes no problem that
 `validate_problem` refuses on any. The price is a certificate for a problem in that room, which `validate_problem` may take. The
-domain claim at the ground plane (14) has no such room, because a record must carry the claim that the contract finds. The
+domain claim at the ground plane (14) has no such room, because a record must carry the claim that the contract finds, so within
+a few roundings of its limit that claim can still depend on the processor. The
 limits themselves do not move, and the plain numbers enter no certified value. Of 72,000 altered problems 0.3.3 takes none that
 `validate_problem` refuses (`tests/limit_altered_problems.py`).
 

@@ -53,7 +53,8 @@ a false bound could be certified. A node is a vertex or the mid-edge node of one
 only in a region that has elements. Every limit on the geometry of a problem is decided in single operations, whose rounding is the same on every
 processor, and with room for the rounding of any other way to compute the same numbers (``ROUNDING_ROOM``): numpy's norms, powers and
 determinants round differently from one processor to another, and so can the contract's answer within a few roundings of a limit.
-There this version refuses. For a problem that it takes, it computes what 0.3.2 computed; 0.3.1 has the same rules and acceptance tests, but another elimination order, so its
+There this version refuses. Only the test that a unit normal has length one has no room: no element that passes the others comes near
+its limit. For a problem that it takes, it computes what 0.3.2 computed; 0.3.1 has the same rules and acceptance tests, but another elimination order, so its
 numbers can differ by rounding and a proof can end differently. So a record of 0.3.1 or 0.3.2 still counts, but only together with
 its problem, which ``gate_failures`` and ``bracket`` then hold to the rules of this version: the record itself does not show
 whether its problem has such a fault.
