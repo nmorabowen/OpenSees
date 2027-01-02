@@ -1,7 +1,7 @@
 ---
 title: "WP-1733 — MPM route S: a dry body and a saturated body in one grid"
 program: "#1075 (MPM)"
-status: "repaired 2027-01-01; the numbers below are measured on this branch"
+status: "repaired 2027-01-01; the numbers below were measured before the merge with WP-1615 (#1615)"
 ---
 
 # WP-1733 — a dry body and a saturated body in one grid (explicit mode)
@@ -10,6 +10,10 @@ status: "repaired 2027-01-01; the numbers below are measured on this branch"
 pressure. Until now only the two-phase particles did, and the dry ones took theirs from v\*\*, the projection of the new
 particle velocities. Where the two kinds share grid nodes, that pair of rules feeds energy in with every step, at any step
 size. A dry elastic layer on a saturated one shook itself apart.
+
+**The pencil in this note.** The runs below took their steps from the drained pencil of the particles' current tangents. Since WP-1615 it is made from
+the elastic tangents of now. For elastic soil that is the same number. For soil that yields it is as a rule shorter, and the same share of it is then a shorter step.
+Those runs were not repeated with it.
 
 The rule is one line of `Engine::advanceUP` (`LadrunoMPMRouteS.h`, step 5). Interface: `tests/mpm_twophase_interface.md` §7c.
 The step as a matrix: `tests/mpm_mixed_step_reference.py`. Tests: `tests/test_ladruno_mpm_dry_on_saturated.py`.
@@ -73,8 +77,9 @@ So no motion grows for **Δt ≤ √2/ω = 0.7071 × the drained pencil**. That 
 do not see at all (a = 0); for a motion with one a it is the pencil over √(2 − a) with FLIP share 1, and the pencil times √((1 + a)/2) with share 0. The cap `mpm safety` 0.7 is below it, and the scan of T7
 (gimp runs at 0.7 and fails at 0.8, bspline2 0.8 and 0.9) agrees with it.
 
-**What the proof leaves out:** soil that yields (an unsymmetric tangent), particles that move through the grid, large stress against the stiffness, and a limit that is
-older than the stiffness (#1615). Section 4 has runs for the first. Local damping is not linear; it was run only.
+**What the proof leaves out:** soil that yields (an unsymmetric tangent), particles that move through the grid, large stress against the stiffness, and a limit in use that is
+longer than the one of now. After a rise of the stiffness WP-1615 lets go up to 5 % of the limit, so `mpm safety` 0.7 is then up to 0.73 of the pencil of now (by calculation, not run).
+Particles that move inside their cells can make it more (#1731). Section 4 has runs for the first. Local damping is not linear; it was run only.
 
 ## 3. Growth per step of the matrix
 
@@ -141,7 +146,7 @@ fixed for an epoch.
 
 What it means:
 
-- **A dry body far from the water** takes v₁ too. Its step is not shorter than before: route S already held all bodies to 0.5 (at most 0.7) of the drained pencil,
+- **A dry body far from the water** takes v₁ too. Its step is not shorter by this change (WP-1615 makes it shorter for soil that yields, in every body): route S already held all bodies to 0.5 (at most 0.7) of the drained pencil,
   while v\*\* alone would allow 1.0. What changes is the damping. A motion of frequency ω gets the damping ratio ½ ω Δt (1 − a), and 1 − a falls with
   the square of the number of cells per wave. The fixed base of a bar adds to it, with the old rule too. Measured on a dry bar that stands beside a saturated block, first mode, gimp, 0.499 of the pencil: 0.59 % with 4 cells in the height, 0.028 % with 10 and 0.003 %
   with 20 (before: 0.20, 0.006 and 0.0006 %). bspline2: 1.05, 0.052 and 0.005 %. The period changes by less than 0.2 % with gimp and 0.5 % with bspline2.

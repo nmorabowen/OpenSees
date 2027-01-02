@@ -1124,12 +1124,13 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
     step and a new limit the time of 3 to 5 steps (512 to 640 particles).
   - **What the limit does not promise.**
     - **The basis `linear` can pass it (#1731).** Particles that move inside their cells change the limit before it is made anew. On
-      `gimp` and `bspline2` the largest accepted step in our random models was 0.62 and 0.70 of the stability limit of its moment.
+      `gimp` and `bspline2` the largest accepted step in our random models was 0.62 and 0.70 of the drained pencil of its moment.
       On `linear` it was 1.17, and 1.41 and 1.44 in two saturated elastic blocks that only fly through the grid. The second one had
       its velocity 103 % off after 284 steps, with return code 0. Take `gimp` or `bspline2`. With `linear` take `mpm safety 0.2` or
       less: that block was then right (1.1 % off, as with a tenth of the step).
-    - **A dry body on a saturated one is unstable at every step that we tried (#1733)**, also at a tenth of the limit: the velocity
-      grows without a message. Some columns with the saturated body on top do the same. The issue has two ways around it.
+    - **Soil that yields: run, not proven.** For elastic soil whose particles stay in place no motion grows up to 0.7071 of the drained
+      pencil of now, also with dry and saturated bodies in one model (§7c). Before #1733 such a model could grow at every step that we
+      tried: see "Dry and saturated soil in one explicit run" above.
   - `mpm criticalTimeStep undrainedPencil` reports the undrained limit. Route S is not bound by it,
     but at the default cap it runs below it anyway: on the gated soil (T2's), Δt_d / Δt_u = 1.414,
     so s 0.5 admits 0.707 × the undrained pencil.
@@ -1156,7 +1157,7 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
   - **A7:** route S refuses fix 2's term. An impervious B-spline face under a normal fluid drive,
     such as gravity over a fixed base, needs mode A, gimp / linear, or a drained face.
   - **T7 is a recorded miss:** with the USL skeleton, route S is stable only to 0.7× (gimp) / 0.8×
-    (bspline2) the drained pencil, hence the cap above. For elastic soil 0.7071× is a proven bound (§7c, #1733).
+    (bspline2) the drained pencil, hence the cap above. For elastic soil whose particles stay in place 0.7071× is a proven bound (§7c, #1733).
   - **No drainage switch:** a face is drained or impervious for the whole epoch.
   - Porosity is constant (no J-update).
 - **The particle-pressure motion residual.** Particles carry p with FLIP increments on a consistent

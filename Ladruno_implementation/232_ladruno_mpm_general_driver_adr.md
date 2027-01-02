@@ -1002,8 +1002,9 @@ Slice column: **S1** = slice 1; **P*n*** = phase *n* of §9.
 >     - u weights are renormalised over the u-active nodes; light nodes below
 >       max(massCutoff, pressureCutoff) are dropped.
 >     - The run-time limit is s·Δt_d (the drained pencil), with s ≤ 0.5 by default and ≤ 0.7 warned.
->     - Δt_d is cached per epoch and refreshed on a cell change, a stage walk, a parameter update,
->       or after 100 steps.
+>     - Δt_d is cached per epoch and refreshed on a cell change, a stage walk or after 100 steps, and since
+>       2027-01-01 when the soil got so much stiffer, by a load or a parameter update, that the step may be too
+>       long. It comes from the elastic tangents of now (§7c (3) as amended, WP-1615).
 >   - **Shared.**
 >     - The particle pressure carrier P5a: FLIP on a consistent L2 projection, with a probe-guarded
 >       singularity refusal.
