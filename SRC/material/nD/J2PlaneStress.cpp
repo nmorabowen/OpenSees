@@ -59,8 +59,10 @@ Matrix J2PlaneStress :: tangent_matrix(3,3) ;
 
 //null constructor
 J2PlaneStress ::  J2PlaneStress( ) : 
-J2Plasticity( ) 
-{  }
+J2Plasticity(0, ND_TAG_J2PlaneStress, 0.0, 0.0)   // Ladruno WP-1575 (#1497): with its class tag, or a second save cannot be restored
+{
+  commitEps22 = 0.0;   // Ladruno WP-1575 (#1497)
+}
 
 
 //full constructor
@@ -77,7 +79,7 @@ J2PlaneStress(   int    tag,
 J2Plasticity(tag, ND_TAG_J2PlaneStress, 
              K, G, yield0, yield_infty, d, H, viscosity, rho)
 { 
-
+  commitEps22 = 0.0;   // Ladruno WP-1575 (#1497)
 }
 
 
@@ -88,7 +90,7 @@ J2PlaneStress(   int    tag,
                  double G ) :
 J2Plasticity(tag, ND_TAG_J2PlaneStress, K, G )
 { 
-
+  commitEps22 = 0.0;   // Ladruno WP-1575 (#1497)
 }
 
 
@@ -385,6 +387,13 @@ J2PlaneStress::recvSelf (int commitTag, Channel &theChannel,
   epsilon_p_nplus1 = epsilon_p_n;
   xi_nplus1        = xi_n;
   strain(2,2) = commitEps22;
+
+  // Ladruno WP-1575 (#1497): of the plane stress state, as getInitialTangent()
+  this->setElasticTangent();
+  const double c = tangent[2][2][2][2] != 0.0 ? tangent[0][0][2][2] * tangent[2][2][0][0] / tangent[2][2][2][2] : 0.0 ;
+  for (int i=0; i<2; i++)
+    for (int k=0; k<2; k++)
+      tangent[i][i][k][k] -= c ;
 
   return 0;
 }
