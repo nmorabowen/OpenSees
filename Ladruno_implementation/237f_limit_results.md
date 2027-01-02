@@ -144,8 +144,8 @@ One group with this exact name holds all elements. Its attributes describe a str
 
 **What the class name means.** OpenSees has no such element. The name says that these tetrahedra are cells of a conic program, that no element with
 stiffness or material existed, and that the shape is given by the attributes above. The number is the next free element tag of the fork.
-It must be a non-negative integer, because a reader drops a group whose name does not start with one. It is reserved in `SRC/classTags.h` when the
-writer is merged (§11).
+It must be a non-negative integer, because a reader drops a group whose name does not start with one. `SRC/classTags.h` holds it as
+`ELE_TAG_LadrunoLimitTet10`.
 
 ### 3.3 The order of the ten nodes
 
@@ -305,6 +305,8 @@ group, and the four `RESULTS` groups are empty. Not even the last iterate is sto
      not above the writer's own, no links (§1), only stages that have a `MODEL/LIMIT_ANALYSIS` with the writer's `LAYOUT_VERSION` and this
      `PROBLEM_SHA256`, and a free number for the new stage. Anything else, the results of another problem included, is refused with `limit_target` and
      left as it is. So an edited problem needs another name for its results.
+   - **The place.** An empty `.partial` can be made beside it, and is deleted again. Otherwise `limit_target`: a mistyped folder must not show only
+     after the solve. A name that cannot be looked at, for instance for want of rights, counts as taken and not as free.
    - **Both.** No stage that stays has the same `RECORD_ARRAYS` when A to Z count as a to z (`array_names`). The queries `q` and `Q` of one problem
      cannot share a file.
 2. Solve, and build the record: final fields, `value` and `objective`, document, hash (contract §15.1, negative zero as zero).
@@ -312,8 +314,9 @@ group, and the four `RESULTS` groups are empty. Not even the last iterate is sto
    the file is not touched, no `.partial` is made, and the engine reports the failure (below). This is no refusal and has no code of §7.
 4. Create `<stem>.ladruno.partial`, and only if no file has that name (`H5F_ACC_EXCL`). Otherwise it is somebody else's: take `.partial2`, then
    `.partial3`.
-5. Write `INFO`. Copy every stage of the old file except the one of the same query and formulation, whole and unread (`H5Ocopy`). Then write the new
-   stage. The order inside it is free, because nobody reads this file yet, and so are HDF5's library version bounds. Check the status of every HDF5
+5. Write `INFO` and the new stage, and flush them. Then copy every stage of the old file except the one of the same query and formulation, whole and
+   unread (`H5Ocopy`). In this order because `H5Ocopy` of HDF5 1.14.0 ends the process, and returns no error, when the disk is full or the old file is
+   damaged. So look at the free space before it. If the copy cannot be made, the new result stays alone under its `.partial` name. The order inside it is free, because nobody reads this file yet, and so are HDF5's library version bounds. Check the status of every HDF5
    call, the closing ones included: a small dataset reaches the disk only there.
 6. Close both files, then rename the new one over `<stem>.ladruno` with a call that replaces a file: `std::filesystem::rename`, or `MoveFileExW` with
    `MOVEFILE_REPLACE_EXISTING`. The C function `rename` does not replace on Windows, so every solve after the first would fail.
@@ -469,13 +472,13 @@ and stored without loss. The arrays, the mesh, the record and its hash need the 
 - **Not about this file.** How a consumer finds certificates, where its list of valid checker versions comes from, and how its rules for brackets and
   method reports are kept equal to the contract's stay open for the amendment of apeGmsh ADR 0147 (its D6).
 - **The numbers (2027-01-02, recorded on #1118).** Minor version 6 and element tag 33030. No remote branch used either on that day: the highest minor
-  version was 5, and the highest element tag 33029. Materials have a 33030 of their own in another registry. The minor version is set only in
-  `ladruno_format.FORMAT_MINOR_VERSION_LIMIT`.
-- **Left for the C++ writer.** It reserves the element tag in `SRC/classTags.h` with its manifest row. Until then only #1118 and this page hold it.
+  version was 5, and the highest element tag 33029. Materials have a 33030 of their own in another registry. The minor version is set in two
+  places, `ladruno_format.FORMAT_MINOR_VERSION_LIMIT` and `RESULTS_MINOR` of `LadrunoLimitIO.cpp`; a test compares them.
+- **The C++ writer** is `writeResult` in `SRC/analysis/limit/LadrunoLimitIO.cpp`. The element tag is in `SRC/classTags.h`, with its manifest row.
 
 ## 12. What was not tested
 
-- No C++ wrote this file. The encoding of the fork's helper (arrays of length 1, fixed-length texts without a closing zero) was imitated in Python and
+- When this page was written, no C++ wrote the file; `tests/test_limit_engine_solve.py` now compares the engine's file with that of the Python writer. The encoding of the fork's helper (arrays of length 1, fixed-length texts without a closing zero) was imitated in Python and
   read.
 - The fields of the optional arrays, of the queries beside the first, and of the results without a value are numbers made for the test, not solutions.
   The 15 stored results are small (at most 48 tetrahedra), and all their queries are of the form `ray`.
@@ -484,8 +487,8 @@ and stored without loss. The arrays, the mesh, the record and its hash need the 
   costs one reading and one writing of the whole file per solve.
 - The viewer's window was not started, only its file reader and its pairing. That velocities land on other nodes when the ids differ is read from its
   source.
-- The second look of §6, step 3, and the `.partial` that stays after its refusal are only on this page: the Python writer solves nothing, so nothing
-  can happen between the two looks. That a failed solve keeps an earlier value is in the writer and tested, but not the report that the engine owes.
+- The second look of §6, step 3, and the `.partial` that stays after its refusal are in the C++ writer and tested there. The Python writer solves
+  nothing, so nothing can happen between the two looks. That a failed solve keeps an earlier value is in the writer and tested, but not the report that the engine owes.
 - The rename over a file that another program holds open was run with a Python reader on Windows: it fails, and the complete `.partial` stays. The
-  calls of §6, step 6, were not run from C++. A power failure between closing and renaming was not considered: the writer does not force the data to
+  C++ writer does the same with `MoveFileExW`. A power failure between closing and renaming was not considered: the writer does not force the data to
   the disk.

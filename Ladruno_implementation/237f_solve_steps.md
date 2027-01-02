@@ -464,8 +464,8 @@ cap_L  =  max( max k ,  max |t0| ,  L_ref max |b0| ,  max_f |F0_f| / A_f ,  max_
 
 - In the form of §15.4: one more column with `+sqrt2` in the first row of every cone and 1 in one last nonnegative row with right side `cap_L`;
   objective `-1` on `clr` and 0 elsewhere. `lambda` is free.
-- Without the cap the program is unbounded where walls confine frictional soil. `cap_L = 0` means neither strength nor dead load: no interior field
-  exists.
+- Without the cap the program is unbounded where walls confine frictional soil. `cap_L = 0` means neither strength nor dead load: the
+  program has no scale and is not solved.
 - Use the shift of 4.2, the unit `s_unit` and the row factors of 4.3 if the main solve used them. Start with the settings that solved the main
   program, then follow 4.4. `almost_solved` is as good as `solved` here.
 - The field must pass `r_eq` (4.5). Then apply (5) to it, with this field and its own value in the place of `sigma0` and `lambda0`, and the table

@@ -5,14 +5,17 @@
 #
 #==============================================================================
 # The limit-analysis engine (Ladruno fork, WP-237f, ADR 237): the `limitAnalysis` command (one LadrunoCommandTable.h
-# row). The kernel, the strength registry, the problem and the assembler have no OpenSees type; LadrunoLimitIO.cpp is the
-# only file that knows HDF5, and OPS_LadrunoLimit.cpp the only one that knows the interpreter.
+# row). Only OPS_LadrunoLimit.cpp knows the interpreter, only LadrunoLimitIO.cpp HDF5 (and classTags.h), and only
+# LadrunoLimitSolver.cpp loads a library. No conic solver is linked: LadrunoLimitAdapter.h is the C interface of one.
 # See Ladruno_implementation/237_ladruno_limit_analysis_guide.md.
 target_sources(OPS_Analysis
     PRIVATE
     LadrunoLimitProblem.cpp         # Ladruno (WP-237f): the record of contract 15.2, its refusals and its hash
     LadrunoLimitAssembler.cpp       # Ladruno (WP-237f): the conic programs of contract 15.4
-    LadrunoLimitIO.cpp              # Ladruno (WP-237f): .la.h5 reader, .program.h5 writer
+    LadrunoLimitResult.cpp          # Ladruno (WP-237f): the result record of contract 15.3 and its hash
+    LadrunoLimitLower.cpp           # Ladruno (WP-237f): units, tests and interior field of a Lower
+    LadrunoLimitSolver.cpp          # Ladruno (WP-237f): loads a solver adapter at run time, settings, statuses
+    LadrunoLimitIO.cpp              # Ladruno (WP-237f): .la.h5 reader, .program.h5 and .ladruno writers
     OPS_LadrunoLimit.cpp            # Ladruno (WP-237f): the `limitAnalysis` command
     PUBLIC
     LadrunoLimitKernel.h
@@ -20,6 +23,11 @@ target_sources(OPS_Analysis
     LadrunoLimitSha256.h
     LadrunoLimitProblem.h
     LadrunoLimitAssembler.h
+    LadrunoLimitRecord.h
+    LadrunoLimitResult.h
+    LadrunoLimitLower.h
+    LadrunoLimitAdapter.h
+    LadrunoLimitSolver.h
     LadrunoLimitIO.h
 )
 

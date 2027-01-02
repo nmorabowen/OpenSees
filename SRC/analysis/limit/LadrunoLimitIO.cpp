@@ -27,9 +27,17 @@
 
 #include "LadrunoLimitIO.h"
 
+#include <classTags.h>
+
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <cerrno>
+#include <cstring>
 #include <new>
+#include <random>
 #include <set>
 #include <stdexcept>
 
@@ -64,7 +72,13 @@ std::wstring wide(const std::string &s)
   return out;
 }
 
-bool exists(const std::string &path) { return GetFileAttributesW(wide(path).c_str()) != INVALID_FILE_ATTRIBUTES; }
+// False only when nothing is there for sure. A file that may not be looked at counts as one.
+bool exists(const std::string &path)
+{
+  if (GetFileAttributesW(wide(path).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+  const DWORD error = GetLastError();
+  return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
+}
 
 // Creates an empty file under a free name. False when the name is taken or the file cannot be created.
 bool createNew(const std::string &path)
@@ -80,12 +94,18 @@ bool renameToFree(const std::string &from, const std::string &to)
 {
   return MoveFileExW(wide(from).c_str(), wide(to).c_str(), 0) != 0;
 }
+
+// Renames and replaces.
+bool renameOver(const std::string &from, const std::string &to)
+{
+  return MoveFileExW(wide(from).c_str(), wide(to).c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
 #else
-// True also for a file that cannot be read and for a link to nothing.
+// False only when nothing is there for sure: a file that cannot be read and a link to nothing count.
 bool exists(const std::string &path)
 {
   struct stat s;
-  return lstat(path.c_str(), &s) == 0;
+  return lstat(path.c_str(), &s) == 0 || (errno != ENOENT && errno != ENOTDIR);
 }
 
 // Creates an empty file under a free name. False when the name is taken or the file cannot be created.
@@ -106,7 +126,21 @@ bool renameToFree(const std::string &from, const std::string &to)
   }
   return !exists(to) && std::rename(from.c_str(), to.c_str()) == 0;
 }
+
+// Renames and replaces.
+bool renameOver(const std::string &from, const std::string &to) { return std::rename(from.c_str(), to.c_str()) == 0; }
 #endif
+
+// An empty file <path>.partial, .partial2, ...: another file keeps its name, and this one is ours to delete.
+std::string createPartial(const std::string &path)
+{
+  std::string partial = path + ".partial";
+  for (int i = 2; !createNew(partial); i++) {
+    if (!exists(partial) || i > 1000) throw std::runtime_error("cannot create '" + partial + "'");
+    partial = path + ".partial" + std::to_string(i);
+  }
+  return partial;
+}
 
 }  // namespace
 
@@ -117,6 +151,15 @@ bool removeFile(const std::string &path)
 #else
   return std::remove(path.c_str()) == 0;
 #endif
+}
+
+void mustBeWritable(const std::string &path)
+{
+  try {
+    removeFile(createPartial(path));
+  } catch (const std::runtime_error &error) {
+    throw Refusal("limit_target", "no result can be written to '" + path + "': " + error.what());
+  }
 }
 
 #ifndef _HDF5
@@ -134,6 +177,16 @@ void writeProgram(const std::string &, const ConicProgram &)
 }
 
 Occupant occupantOf(const std::string &path) { return exists(path) ? Occupant::Other : Occupant::Nothing; }
+
+Target lookAtResults(const std::string &, const Problem &, const Query &, const Formulation &, const std::string &)
+{
+  throw Refusal("no_hdf5", "this build has no HDF5 library (1.12 or later), which the .ladruno results file needs");
+}
+
+std::string writeResult(const std::string &, const Problem &, const Query &, const Result &)
+{
+  throw Refusal("no_hdf5", "this build has no HDF5 library (1.12 or later), which the .ladruno results file needs");
+}
 
 #else
 
@@ -648,11 +701,7 @@ void readProblem(const std::string &path, Problem &problem)
 void writeProgram(const std::string &path, const ConicProgram &program)
 {
   const Quiet quiet;
-  std::string partial = path + ".partial";
-  for (int i = 2; !createNew(partial); i++) {   // another file keeps its name, and from here on this one is ours to delete
-    if (!exists(partial)) throw std::runtime_error("cannot create '" + partial + "'");
-    partial = path + ".partial" + std::to_string(i);
-  }
+  const std::string partial = createPartial(path);
   Handle file(H5Fcreate(partial.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT), H5Fclose);
   try {
     if (file < 0) throw std::runtime_error("cannot create '" + partial + "'");
@@ -680,6 +729,456 @@ Occupant occupantOf(const std::string &path)
   } catch (const Refusal &) {
     return Occupant::Other;
   }
+}
+
+// --- the results file (237f_limit_results.md) ------------------------------------------------------------------------
+
+namespace {
+
+const int RESULTS_FORMAT = 1;
+const int RESULTS_MINOR = 6;    // ladruno_format.FORMAT_MINOR_VERSION_LIMIT
+const int RESULTS_LAYOUT = 1;
+const std::size_t MAX_TEXT = 60000;   // bytes of an attribute text
+const std::string ELEMENT_CLASS = std::to_string(ELE_TAG_LadrunoLimitTet10) + "-LadrunoLimitTet10";
+// Position a of a file row holds the contract's local node FILE_ORDER[a]: the format orders the last two edges otherwise.
+const int FILE_ORDER[10] = {0, 1, 2, 3, 4, 5, 6, 7, 9, 8};
+
+herr_t findLink(hid_t, const char *name, const H5L_info2_t *info, void *found)
+{
+  if (std::strncmp(name, "MODEL_STAGE[", 12) != 0 || info->type == H5L_TYPE_HARD) return 0;
+  try {
+    *static_cast<std::string *>(found) = name;
+    return 1;
+  } catch (const std::bad_alloc &) {
+    return -1;
+  }
+}
+
+// The number of MODEL_STAGE[<k>]: at most nine digits without leading zeros. -1 for another name.
+i64 stageNumber(const std::string &name)
+{
+  const std::string head = "MODEL_STAGE[";
+  if (name.size() < head.size() + 2 || name.compare(0, head.size(), head) != 0 || name.back() != ']') return -1;
+  const std::string digits = name.substr(head.size(), name.size() - head.size() - 1);
+  if (digits.size() > 9 || (digits.size() > 1 && digits[0] == '0')) return -1;
+  for (char c : digits)
+    if (c < '0' || c > '9') return -1;
+  return std::stoll(digits);
+}
+
+std::string stageName(i64 number) { return "MODEL_STAGE[" + std::to_string(number) + "]"; }
+
+// A to Z as a to z and nothing else, so that every reader can have the same rule.
+std::string caseless(std::string name)
+{
+  for (char &c : name)
+    if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+  return name;
+}
+
+void writeValues(hid_t group, const char *name, hid_t file, hid_t memory, const std::vector<hsize_t> &dims, const void *values)
+{
+  for (hsize_t d : dims)
+    if (d == 0) return;   // a dataset without rows is left out
+  Handle space(H5Screate_simple((int)dims.size(), dims.data(), NULL), H5Sclose);
+  Handle data(H5Dcreate2(group, name, file, space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT), H5Dclose);
+  mustWork(data >= 0 && H5Dwrite(data, memory, H5S_ALL, H5S_ALL, H5P_DEFAULT, values) >= 0, name);
+  mustWork(data.closeNow(), name);
+}
+
+void writeReals(hid_t group, const char *name, const std::vector<hsize_t> &dims, const std::vector<double> &values)
+{
+  writeValues(group, name, H5T_IEEE_F64LE, H5T_NATIVE_DOUBLE, dims, values.data());
+}
+
+void writeInts(hid_t group, const char *name, const std::vector<hsize_t> &dims, const std::vector<int> &values)
+{
+  writeValues(group, name, H5T_STD_I32LE, H5T_NATIVE_INT, dims, values.data());
+}
+
+// Arrays of length 1, as the recorder writes them.
+void numberAttribute(hid_t group, const char *name, hid_t file, hid_t memory, hsize_t count, const void *values)
+{
+  Handle space(H5Screate_simple(1, &count, NULL), H5Sclose);
+  Handle a(H5Acreate2(group, name, file, space, H5P_DEFAULT, H5P_DEFAULT), H5Aclose);
+  mustWork(a >= 0 && H5Awrite(a, memory, values) >= 0 && a.closeNow(), name);
+}
+void intAttribute(hid_t group, const char *name, const std::vector<int> &values)
+{
+  numberAttribute(group, name, H5T_STD_I32LE, H5T_NATIVE_INT, values.size(), values.data());
+}
+void realAttribute(hid_t group, const char *name, double value)
+{
+  numberAttribute(group, name, H5T_IEEE_F64LE, H5T_NATIVE_DOUBLE, 1, &value);
+}
+void optionalText(hid_t group, const char *name, const std::string &value)
+{
+  if (!value.empty()) writeText(group, name, value);
+}
+
+Handle makeGroup(hid_t parent, const std::string &path)
+{
+  Handle links(H5Pcreate(H5P_LINK_CREATE), H5Pclose);
+  H5Pset_create_intermediate_group(links, 1);
+  Handle group(H5Gcreate2(parent, path.c_str(), links, H5P_DEFAULT, H5P_DEFAULT), H5Gclose);
+  mustWork(group >= 0, path);
+  return group;
+}
+
+// One step of a result in the recorder's layout: (1, rows, columns), compressed without loss.
+void writeSeries(hid_t group, const char *name, hsize_t rows, hsize_t columns, const std::vector<double> &values)
+{
+  const hsize_t dims[3] = {1, rows, columns}, most[3] = {H5S_UNLIMITED, rows, columns};
+  const hsize_t fit = std::max<hsize_t>(1, std::min<hsize_t>(rows, ((hsize_t)1 << 20) / (8 * columns)));
+  const hsize_t chunk[3] = {1, fit, columns};
+  Handle layout(H5Pcreate(H5P_DATASET_CREATE), H5Pclose);
+  bool ok = H5Pset_chunk(layout, 3, chunk) >= 0;
+  if (8 * rows * columns >= 4096 && H5Zfilter_avail(H5Z_FILTER_DEFLATE) > 0)
+    ok = ok && H5Pset_shuffle(layout) >= 0 && H5Pset_deflate(layout, 1) >= 0;
+  Handle space(H5Screate_simple(3, dims, most), H5Sclose);
+  Handle data(H5Dcreate2(group, name, H5T_IEEE_F64LE, space, H5P_DEFAULT, layout, H5P_DEFAULT), H5Dclose);
+  mustWork(ok && data >= 0 && H5Dwrite(data, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) >= 0, name);
+  mustWork(data.closeNow(), name);   // the chunks are compressed and written only here
+}
+
+// A record array that has a result bucket (page 4).
+struct Bucket {
+  const char *array, *place;
+  int points;   // blocks of columns per element; 0 for the nodal bucket
+  const char *components;
+  int level;
+  const char *display, *dimension, *description;
+  int dataType;
+};
+
+const char *const ELEMENT_VELOCITY_COLUMNS =
+    "Vx_1,Vy_1,Vz_1,Vx_2,Vy_2,Vz_2,Vx_3,Vy_3,Vz_3,Vx_4,Vy_4,Vz_4,Vx_5,Vy_5,Vz_5,"
+    "Vx_6,Vy_6,Vz_6,Vx_7,Vy_7,Vz_7,Vx_8,Vy_8,Vz_8,Vx_9,Vy_9,Vz_9,Vx_10,Vy_10,Vz_10";
+
+const Bucket BUCKETS[] = {
+    {"sigma", "ON_ELEMENTS/material.stress", 4, "sigma11,sigma22,sigma33,sigma12,sigma23,sigma13", 4, "Stress (candidate)",
+     "F/L^2", "Candidate field of an optimiser, not certified. Tension positive.", 2},
+    {"velocity", "ON_NODES/VELOCITY", 0, "Vx,Vy,Vz", 0, "Velocity (candidate)", "L/t",
+     "Candidate field of an optimiser, not certified. Its size is a normalisation, not a predicted motion.", 1},
+    {"element_velocity", "ON_ELEMENTS/elementVelocity", 1, ELEMENT_VELOCITY_COLUMNS, 0, "Element velocity (candidate)", "L/t",
+     "Candidate field of an optimiser, not certified. Its size is a normalisation, not a predicted motion. Each element has its "
+     "own ten nodal values.", 1},
+};
+
+// The dataset of MODEL/LIMIT_ANALYSIS for a record array without a bucket.
+const char *groupDataset(const std::string &array)
+{
+  if (array == "resultant") return "RESULTANT";
+  if (array == "footing_velocity") return "FOOTING_VELOCITY";
+  if (array == "interior_sigma") return "INTERIOR_SIGMA";
+  throw std::logic_error("the results file has no place for the array '" + array + "'");
+}
+
+// Rows of ten nodes in the order of the file.
+std::vector<double> inFileOrder(const std::vector<double> &values)
+{
+  std::vector<double> out(values.size());
+  for (std::size_t row = 0; row < values.size(); row += 30)
+    for (int a = 0; a < 10; a++)
+      for (int c = 0; c < 3; c++) out[row + 3 * a + c] = values[row + 3 * FILE_ORDER[a] + c];
+  return out;
+}
+
+std::vector<int> oneTo(hsize_t n)
+{
+  std::vector<int> ids((std::size_t)n);
+  for (std::size_t i = 0; i < ids.size(); i++) ids[i] = (int)i + 1;
+  return ids;
+}
+
+void writeBucket(hid_t results, const Bucket &bucket, const ResultArray &array)
+{
+  const hsize_t rows = (hsize_t)array.shape[0], columns = array.values.size() / rows;
+  const bool nodal = bucket.points == 0;
+  const Handle group = makeGroup(results, bucket.place + (nodal ? std::string() : "/" + ELEMENT_CLASS + "[0:0:0]"));
+  writeText(group, "DISPLAY_NAME", bucket.display);
+  optionalText(group, "DIMENSION", bucket.dimension);
+  writeText(group, "DESCRIPTION", bucket.description);
+  writeText(group, "PARTITION_REDUCTION", "NONE");
+  intAttribute(group, "TYPE", {0});
+  intAttribute(group, "DATA_TYPE", {bucket.dataType});
+  if (nodal) {
+    writeText(group, "COMPONENTS", bucket.components);
+  } else {
+    const Handle map = makeGroup(group, "COLUMN_MAP");
+    const std::size_t n = (std::size_t)bucket.points;
+    std::string names = bucket.components;
+    for (std::size_t i = 1; i < n; i++) names += std::string("\n") + bucket.components;
+    writeText(map, "COMP_NAMES", names);
+    std::vector<int> gauss(n, -1);
+    if (bucket.level != 0)
+      for (std::size_t i = 0; i < n; i++) gauss[i] = (int)i;
+    const std::vector<hsize_t> shape = {(hsize_t)n, 1};
+    writeInts(map, "LEVELS", shape, std::vector<int>(n, bucket.level));
+    writeInts(map, "GAUSS_ID", shape, gauss);
+    writeInts(map, "SECTION_TAG", shape, std::vector<int>(n, -1));
+    writeInts(map, "FIBER_ID", shape, std::vector<int>(n, -1));
+    writeInts(map, "NUM_COMP", shape, std::vector<int>(n, (int)columns / bucket.points));
+    writeInts(map, "MULTIPLICITY", shape, std::vector<int>(n, 1));
+    intAttribute(group, "NUM_COLUMNS", {(int)columns});
+  }
+  writeInts(group, "ID", {rows, 1}, oneTo(rows));
+  writeSeries(group, "DATA", rows, columns, array.name == "element_velocity" ? inFileOrder(array.values) : array.values);
+  writeInts(group, "STEP", {1}, {0});
+  writeReals(group, "TIME", {1}, {0.0});
+}
+
+// Where the run id comes from: the rule of the recorder (WP-165).
+void runId(std::string &id, std::string &scope)
+{
+  const auto variable = [](const char *name) {
+    const char *value = std::getenv(name);
+    return std::string(value && validUtf8(value) ? value : "");
+  };
+  id = variable("LADRUNO_RUN_ID");
+  scope = "user";
+  if (!id.empty()) return;
+  scope = "launcher";
+  id = variable("SLURM_JOB_ID");
+  if (!id.empty()) {
+    const std::string step = variable("SLURM_STEP_ID");
+    id = "slurm-" + id + (step.empty() ? "" : "." + step);
+    return;
+  }
+  scope = "process";
+  std::random_device random;
+  char buffer[64];
+  std::snprintf(buffer, sizeof(buffer), "proc-%llx-%08x%08x",
+                (unsigned long long)std::chrono::system_clock::now().time_since_epoch().count(), (unsigned)random(),
+                (unsigned)random());
+  id = buffer;
+}
+
+void writeInfo(hid_t root)
+{
+  const Handle info = makeGroup(root, "INFO");
+  std::string id, scope;
+  runId(id, scope);
+  writeText(info, "GENERATOR", "Ladruno");
+  writeText(info, "SOLVER_NAME", "OpenSees");
+  writeText(info, "STORED_PRECISION", "f64");
+  writeText(info, "RUN_ID", id);
+  writeText(info, "RUN_ID_SCOPE", scope);
+  intAttribute(info, "FORMAT_VERSION", {RESULTS_FORMAT});
+  intAttribute(info, "FORMAT_MINOR_VERSION", {RESULTS_MINOR});
+  intAttribute(info, "SOLVER_VERSION", {3, 5, 1});
+  intAttribute(info, "SPATIAL_DIM", {3});
+  intAttribute(info, "PARTITIONED", {0});
+  intAttribute(info, "PARTITION_ID", {0});
+  intAttribute(info, "NUM_PARTITIONS", {1});
+  makeGroup(info, "PROVENANCE");   // the consumer's
+}
+
+void writeMesh(hid_t stage, const Problem &problem)
+{
+  const hsize_t N = (hsize_t)problem.numNodes(), E = (hsize_t)problem.numTets();
+  const Handle nodes = makeGroup(stage, "MODEL/NODES");
+  writeInts(nodes, "ID", {N, 1}, oneTo(N));
+  writeReals(nodes, "COORDINATES", {N, 3}, problem.nodes);
+  const Handle group = makeGroup(stage, "MODEL/ELEMENTS/" + ELEMENT_CLASS + "[0:0]");
+  writeText(group, "TOPOLOGY", "tet");
+  writeText(group, "FAMILY", "lagrange");
+  writeText(group, "PARAM_DOMAIN", "bary");
+  intAttribute(group, "ORDER", {2});
+  intAttribute(group, "RATIONAL", {0});
+  intAttribute(group, "NUM_CTRL", {10});
+  intAttribute(group, "NUM_GP", {4});
+  intAttribute(group, "NDIR", {3});
+  std::vector<int> connectivity;
+  std::vector<double> corners;
+  connectivity.reserve(11 * (std::size_t)E);
+  corners.reserve(12 * (std::size_t)E);
+  for (i64 e = 0; e < (i64)E; e++) {
+    connectivity.push_back((int)e + 1);
+    for (int a : FILE_ORDER) connectivity.push_back((int)problem.tet(e)[a] + 1);
+    for (int i = 0; i < 4; i++) corners.insert(corners.end(), problem.node(problem.tet(e)[i]), problem.node(problem.tet(e)[i]) + 3);
+  }
+  writeInts(group, "CONNECTIVITY", {E, 11}, connectivity);
+  writeReals(group, "GLOBAL_GP_COORDS", {E, 12}, corners);
+  const Handle rule = makeGroup(group, "QUADRATURE");
+  writeReals(rule, "GP_PARAM", {4, 3}, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0});
+  writeReals(rule, "GP_WEIGHT", {4}, std::vector<double>(4, 1.0 / 24.0));
+}
+
+void writeRecord(hid_t stage, const Problem &problem, const Query &query, const Result &result)
+{
+  const Handle group = makeGroup(stage, "MODEL/LIMIT_ANALYSIS");
+  intAttribute(group, "LAYOUT_VERSION", {RESULTS_LAYOUT});
+  intAttribute(group, "RECORD_VERSION", {RECORD_VERSION});
+  intAttribute(group, "N_FOOTINGS", {(int)problem.footings.size()});
+  writeText(group, "RECORD_ARRAYS", result.recordArrays);
+  writeText(group, "PROBLEM_SHA256", result.problemSha256);
+  writeText(group, "RESULT_SHA256", result.sha256);
+  writeText(group, "SOLVER_STATUS", result.status);
+  writeText(group, "QUERY_FORM", query.form);
+  optionalText(group, "PRODUCER_NAME", PRODUCER_NAME);
+  optionalText(group, "PRODUCER_VERSION", producerVersion());
+  optionalText(group, "SOLVER_NAME", result.solverName);
+  optionalText(group, "SOLVER_VERSION", result.solverVersion);
+  optionalText(group, "PROBLEM_NAME", problem.name);
+  optionalText(group, "UNITS_LENGTH", problem.unitsLength);
+  optionalText(group, "UNITS_FORCE", problem.unitsForce);
+  if (result.hasValue) {
+    realAttribute(group, "VALUE", result.value);
+    if (result.formulation->kind != FormulationKind::Lower) realAttribute(group, "OBJECTIVE", result.objective);
+  }
+  if (result.hasInterior) realAttribute(group, "INTERIOR_VALUE", result.interiorValue);
+  if (result.hasWallTime) realAttribute(group, "WALL_TIME_S", result.wallTime);
+
+  const std::string settings = result.settings.text();   // the tree that was hashed
+  Handle type(H5Tcopy(H5T_C_S1), H5Tclose);
+  H5Tset_size(type, settings.size());
+  H5Tset_cset(type, H5T_CSET_UTF8);
+  H5Tset_strpad(type, H5T_STR_NULLPAD);
+  writeValues(group, "SOLVER_SETTINGS", type, type, {1}, settings.data());
+}
+
+void writeStage(hid_t root, const std::string &name, const Problem &problem, const Query &query, const Result &result)
+{
+  const Handle stage = makeGroup(root, name);
+  intAttribute(stage, "STEP", {0});
+  realAttribute(stage, "TIME", 0.0);
+  writeText(stage, "KIND", "static");
+  writeText(stage, "LIMIT_BOUND", result.formulation->bound);
+  writeText(stage, "LIMIT_QUERY_ID", result.queryId);
+  writeText(stage, "LIMIT_FORMULATION", result.formulation->id);
+  writeMesh(stage, problem);
+  writeRecord(stage, problem, query, result);
+  const Handle results = makeGroup(stage, "RESULTS");
+  for (const char *item : {"ON_NODES", "ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS"}) makeGroup(results, item);
+  const Group record = child(Group{Handle(H5Gopen2(stage, "MODEL", H5P_DEFAULT), H5Gclose), "MODEL"}, "LIMIT_ANALYSIS");
+  for (const ResultArray &array : result.arrays) {
+    const Bucket *bucket = NULL;
+    for (const Bucket &item : BUCKETS)
+      if (array.name == item.array) bucket = &item;
+    if (bucket) writeBucket(results, *bucket, array);
+    else writeReals(record.id, groupDataset(array.name), std::vector<hsize_t>(array.shape.begin(), array.shape.end()), array.values);
+  }
+}
+
+}  // namespace
+
+Target lookAtResults(const std::string &path, const Problem &problem, const Query &query, const Formulation &formulation,
+                     const std::string &recordArrays)
+{
+  for (const std::string *item : {&query.id, &problem.name, &problem.unitsLength, &problem.unitsForce, &recordArrays})
+    require(item->size() <= MAX_TEXT, "h5_shape", "a text of more than 60000 bytes: '" + item->substr(0, 40) + "...'");
+  Target target;
+  std::vector<std::string> names;   // RECORD_ARRAYS of the stages that stay
+  i64 highest = 0;
+  target.isNew = !exists(path);
+  if (!target.isNew) {
+    const Quiet quiet;
+    try {
+      Handle file(H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), H5Fclose);
+      if (file < 0) throw std::runtime_error("it is no HDF5 file, or another program has it open");
+      const Group root = {Handle(H5Gopen2(file, "/", H5P_DEFAULT), H5Gclose), "/"};
+      const Group info = child(root, "INFO");
+      require(text(info, "GENERATOR") == "Ladruno", "h5_format");
+      require(int32Attribute(info, "FORMAT_VERSION") == RESULTS_FORMAT, "h5_version");
+      require(int32Attribute(info, "FORMAT_MINOR_VERSION") <= RESULTS_MINOR, "h5_version", "a newer fork wrote this file");
+      std::string link;
+      if (H5Lvisit2(root.id, H5_INDEX_NAME, H5_ITER_NATIVE, findLink, &link) < 0) throw std::runtime_error("its items cannot be read");
+      require(link.empty(), "h5_storage", link + " is a soft link or leads to another file");
+      for (const std::string &name : linkNames(root)) {
+        if (name == "INFO") continue;
+        const i64 number = stageNumber(name);
+        require(number >= 0, "h5_unknown", name);
+        const Group stage = child(root, name);
+        const Group group = child(child(stage, "MODEL"), "LIMIT_ANALYSIS");
+        require(int32Attribute(group, "LAYOUT_VERSION") == RESULTS_LAYOUT, "h5_version", name + ": LAYOUT_VERSION");
+        require(text(group, "PROBLEM_SHA256") == problem.sha256, "limit_problem", name + " is of another problem");
+        highest = std::max(highest, number);
+        if (text(stage, "LIMIT_QUERY_ID") != query.id || text(stage, "LIMIT_FORMULATION") != formulation.id) {
+          target.keep.push_back(name);
+          names.push_back(text(group, "RECORD_ARRAYS"));
+        } else if (!target.earlierHasValue) {
+          target.earlier = name;
+          target.earlierHasValue = hasAttribute(group, "VALUE");
+        }
+      }
+      require(highest < 999999999, "h5_unknown", "no number is left for a stage");
+    } catch (const std::bad_alloc &) {
+      throw;
+    } catch (const std::exception &error) {
+      throw Refusal("limit_target", "'" + path + "' is not a results file of this problem, and is left as it is: " + error.what());
+    }
+  }
+  for (std::size_t i = 0; i < names.size(); i++)
+    require(caseless(names[i]) != caseless(recordArrays), "array_names", target.keep[i] + " already has the name " + names[i]);
+  target.stage = stageName(highest + 1);
+  return target;
+}
+
+namespace {
+
+// A new file with the result and copies of the stages `keep` of the file at `path`. Returns its name.
+std::string writePartial(const std::string &path, const Problem &problem, const Query &query, const Result &result,
+                         const std::string &stage, const std::vector<std::string> &keep)
+{
+  const std::string partial = createPartial(path);
+  Handle file(H5Fcreate(partial.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT), H5Fclose);
+  try {
+    if (file < 0) throw std::runtime_error("cannot create '" + partial + "'");
+    // The new result first, and onto the disk: H5Ocopy of HDF5 1.14.0 can end the process when the disk is full or the old
+    // file is damaged.
+    writeInfo(file);
+    writeStage(file, stage, problem, query, result);
+    mustWork(H5Fflush(file, H5F_SCOPE_GLOBAL) >= 0, "'" + partial + "'");
+    if (!keep.empty()) {
+      std::error_code unknown, unknownToo;
+      const std::filesystem::path old = std::filesystem::absolute(std::filesystem::u8path(path), unknown);
+      const auto size = std::filesystem::file_size(old, unknown);
+      const auto space = std::filesystem::space(old.parent_path(), unknownToo);
+      if (!unknown && !unknownToo && space.available < size + size / 16 + (1 << 20))
+        throw std::runtime_error("the disk has no room for a copy of the earlier results in '" + path + "'");
+      Handle source(H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), H5Fclose);
+      if (source < 0) throw std::runtime_error("cannot read '" + path + "'");
+      for (const std::string &name : keep)
+        if (H5Ocopy(source, name.c_str(), file, name.c_str(), H5P_DEFAULT, H5P_DEFAULT) < 0)
+          throw std::runtime_error("cannot copy " + name + " of '" + path + "'");
+    }
+    mustWork(file.closeNow(), "'" + partial + "'");
+  } catch (...) {
+    file.closeNow();   // Windows does not delete an open file
+    removeFile(partial);
+    throw;
+  }
+  return partial;
+}
+
+}  // namespace
+
+std::string writeResult(const std::string &path, const Problem &problem, const Query &query, const Result &result)
+{
+  Target target;
+  std::string refused;   // why the result cannot take its place
+  try {
+    target = lookAtResults(path, problem, query, *result.formulation, result.recordArrays);   // again: a solve takes time
+  } catch (const Refusal &error) {
+    refused = error.what();
+    target.stage = stageName(1);
+  }
+  if (refused.empty() && !result.hasValue && target.earlierHasValue) return std::string();
+
+  const Quiet quiet;
+  std::string partial;
+  try {
+    partial = writePartial(path, problem, query, result, target.stage, target.keep);
+  } catch (const std::exception &error) {
+    if (target.keep.empty()) throw;
+    refused = error.what();   // then the result alone, which needs less
+    partial = writePartial(path, problem, query, result, target.stage, {});
+  }
+  if (refused.empty() && !(target.isNew ? renameToFree(partial, path) : renameOver(partial, path)))
+    refused = "cannot put the finished file in place of '" + path + "' (another program may have it open, or has just made it)";
+  if (!refused.empty()) throw std::runtime_error(refused + "; the finished result stays in '" + partial + "'");
+  return target.stage;
 }
 
 #endif  // _HDF5
