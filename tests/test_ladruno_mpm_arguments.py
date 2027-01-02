@@ -66,6 +66,8 @@ FORMS = [
     (("plate", "ymax", 500.0), "implicit"),
     (("fix", "ymin", "xy"), "contact"),
     (("wall", "ymax", 0.3), "contact"),
+    (("tie", "x"), "sides"),
+    (("tie", "off"), "contact"),
     (("contact", 1, 2, "-mu", 0.3), "contact"),
     (("contact", "-clear"), "contact"),
     (("gridvel", "g", *_BOX, "v", "free", -0.05), "contact"),
@@ -150,6 +152,12 @@ def _form_deck(ops, drv):
         for t in (1, 2):
             ops.nDMaterial("ElasticIsotropic", t, 2.0e5, 0.3)
         ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.5, "-cells", 4, 4)
+        return
+    if drv == "sides":                                   # nothing acts on xmin or xmax, so they can be tied
+        _model(ops)
+        ops.mpm("body", 1, "box", 0.0, 0.0, 2.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", RHO)
+        ops.mpm("fix", "ymin", "xy")
+        ops.mpm("gravity", 2.0, -9.81)
         return
     run = {"stage": "explicit", "seam": "implicit"}.get(drv, drv)
     _build(ops, run, mat=2 if drv == "stage" else 1)

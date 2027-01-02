@@ -593,6 +593,25 @@ def _same_epoch_reuse(h):
     _second_stage(h, 0, np.arange(12))
 
 
+def _tie(axes=(1, 0), crossings=(3.0, 0.0), dtype="<i4", field=True):
+    """What `mpm tie` adds (#1669): GRID/TIED_AXES and the field SIDE_CROSSINGS. None: without the attribute."""
+    def f(h):
+        if axes is not None:
+            h[f"{MP}/GRID"].attrs["TIED_AXES"] = np.array(axes, dtype=dtype)
+        if not field:
+            return
+        g = h[OP].create_group("SIDE_CROSSINGS")
+        for k, v in (("DISPLAY_NAME", b"Side crossings"), ("COMPONENTS", b"nx,ny"), ("DESCRIPTION", b""),
+                     ("PARTITION_REDUCTION", b"NONE")):
+            g.attrs[k] = np.array([v])
+        for k, v in (("TYPE", 0), ("DATA_TYPE", 1)):
+            g.attrs[k] = np.array([v], dtype="<i4")
+        data = np.zeros((h[f"{OP}/ID"].shape[0], len(crossings)))
+        data[-1] = crossings                                # one particle, after the last output
+        g.create_dataset("DATA", data=data, maxshape=(None, data.shape[1]), chunks=(12, data.shape[1]))
+    return f
+
+
 C2_CASES = {
     "minor 1": (dict(minor=1), "C2-MINOR"),
     "minor 5 without its ON_DOMAIN series": (dict(minor=5), "C2-GLOB"),   # WP-309 (232a §2.5a)
@@ -643,6 +662,16 @@ C2_CASES = {
     "lowercase field name": (_h5(lambda h: h[OP].move("VOLUME", "volume")), "C2-NAME"),
     "stray dataset": (_h5(_extra_dataset), "C2-UNKNOWN"),
     "scale-offset filter": (_h5(_volume_scaleoffset), "C2-FILTER"),
+    # #1669 (`mpm tie`)
+    "TIED_AXES without SIDE_CROSSINGS": (_h5(_tie(field=False)), "C2-GRID"),
+    "SIDE_CROSSINGS without TIED_AXES": (_h5(_tie(axes=None)), "C2-GRID"),
+    "TIED_AXES all 0": (_h5(_tie(axes=(0, 0), crossings=(0.0, 0.0))), "C2-GRID"),
+    "TIED_AXES not 0 or 1": (_h5(_tie(axes=(2, 0))), "C2-GRID"),
+    "TIED_AXES of another length": (_h5(_tie(axes=(1, 0, 0))), "C2-GRID"),
+    "TIED_AXES float64": (_h5(_tie(dtype="<f8")), "C2-GRID"),
+    "half a crossing": (_h5(_tie(crossings=(0.5, 0.0))), "C2-CAT"),
+    "a crossing on an axis that is not tied": (_h5(_tie(crossings=(1.0, 1.0))), "C2-CAT"),
+    "SIDE_CROSSINGS with one column": (_h5(_tie(crossings=(1.0,))), "C2-COMP"),
 }
 
 
@@ -651,6 +680,15 @@ def test_contract2_refuses(tmp_path, case):
     kwargs, code = C2_CASES[case]
     problems = _c2(tmp_path, **kwargs)
     assert code in _codes(problems), (case, problems)
+
+
+@pytest.mark.parametrize("axes,crossings", [((1, 0), (3.0, 0.0)), ((1, 0), (-2.0, 0.0)), ((1, 1), (1.0, -1.0)),
+                                            ((0, 1), (0.0, 0.0))])
+def test_contract2_accepts_tied_sides(tmp_path, axes, crossings):
+    """#1669: both additions of `mpm tie`, at any minor version. The cases above change one thing each, and say only that."""
+    assert _c2(tmp_path, h5_mutate=_tie(axes, crossings)) == []
+    for bad, n in ((_tie(axes=None), 1), (_tie(field=False), 1), (_tie(crossings=(0.5, 0.0)), 1)):
+        assert len(_c2(tmp_path, h5_mutate=bad)) == n
 
 
 def test_contract2_major_version_bump_is_refused(tmp_path):
