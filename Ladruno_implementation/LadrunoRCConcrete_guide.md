@@ -883,7 +883,7 @@ view with the search):
 
 | Model in MPa | Gap | Gap with that limit at 1e-6 (a test build) |
 |---|---|---|
-| the wall above, 1 kN, same tangent, `-implex` | 2e-6 | not run |
+| the wall above, 1 kN, `-dualTangent`, `-implex` | 1e-14: no false tension here | not run |
 | the wall, 1 N, default tangent, `-implex` | 1.6e-2 | 1.3e-7 |
 | a panel in cyclic shear, `-beta -implex` | 2.9e-2 | 3.0e-8 |
 | a slab strip bent both ways, `-implex`, over three tolerances and two tangents | up to 3.4e-3 | 8.7e-6 |
