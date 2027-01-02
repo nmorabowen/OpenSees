@@ -6,11 +6,11 @@ WP-308 made the element faster without changing a single bit of its results:
     current trial state (the element asks for each more than once per update:
     residual, tangent, -drillingNL reference, Rayleigh Kc refresh). Every call
     that moves the state invalidates the cache (setTrialSectionDeformation,
-    commit, revert, revertToStart, updateParameter, recvSelf); a setParameter
-    registered on the section switches it off for good, because a parameter
-    that reaches a layer updates the layer behind the section's back. It is on
+    commit, revert, revertToStart, updateParameter, recvSelf). It is on
     only if every layer declares Material::ladrunoResponseStored(). The section
-    response `answersStored` (1 / 0) tells which.
+    response `answersStored` (1 / 0) tells which. A parameter of a layer
+    switched it off for good before WP-1797; now the section hears of every
+    update.
   * ASDShellQ4 caches its lumped mass, guarded by the four section densities
     and the twelve nodal coordinates (the LadrunoMassCache.h idea).
   * ASDShellQ4 skips structural zeros in T, B and the section rotation, adding
@@ -19,8 +19,8 @@ WP-308 made the element faster without changing a single bit of its results:
 
 So the oracle is EQUALITY of full-field digests, never a tolerance:
 
-  * cracking + yielding wall, cache on == cache off (setParameter switches
-    it off), implicit Newton and IMPL-EX Linear
+  * cracking + yielding wall, cache on == cache off (a layer without thickness
+    that declares nothing switches it off), implicit Newton and IMPL-EX Linear
   * eigen after setNodeCoord == a fresh model built at the new coordinates
     (the mass guard sees the new geometry), and the same for a new density
   * the same wall on the WP-192 threaded element loops (all shells threaded,
@@ -57,10 +57,11 @@ def _stored():
 
 
 def _switch_off():
-    """Any parameter that reaches a section switches its cache off for good."""
-    for e in ops.getEleTags():
-        ops.parameter(e, 'element', e, 'wp308')
-    assert not _stored()
+    """One layer more, of a law that does not declare its answers stored: the section asks
+    every time. It has no thickness, so it adds zeros and no result moves by a bit."""
+    ops.nDMaterial('ElasticIsotropic', 98, 3e7, 0.2)
+    ops.nDMaterial('PlateFiber', 99, 98)
+    return 99, 0.0
 
 
 def _build(height=4.0, implex=False, nocache=False, rho=2.4, nx=NX, nz=NZ, ft=3e3, planes=True):
@@ -83,16 +84,14 @@ def _build(height=4.0, implex=False, nocache=False, rho=2.4, nx=NX, nz=NZ, ft=3e
     ops.uniaxialMaterial('ASDSteel1D', 3, 200e6, 420e3, 540e3, 0.10)
     ops.nDMaterial('PlateRebar', 4, 3, 0.0)
     ops.nDMaterial('PlateRebar', 5, 3, 90.0)
-    ops.section('LayeredShell', 10, 6, 2, 0.04, 4, 0.0008, 5, 0.0008,
-                2, 0.1, 4, 0.0008, 2, 0.04)
+    layers = (2, 0.04, 4, 0.0008, 5, 0.0008, 2, 0.1, 4, 0.0008, 2, 0.04, *(_switch_off() if nocache else ()))
+    ops.section('LayeredShell', 10, len(layers) // 2, *layers)
     e = 1
     for k in range(nz):
         for i in range(nx):
             ops.element('ASDShellQ4', e, _tag(i, k, nx), _tag(i + 1, k, nx),
                         _tag(i + 1, k + 1, nx), _tag(i, k + 1, nx), 10, '-drillingNL')
             e += 1
-    if nocache:
-        _switch_off()
     assert _stored() == (not nocache)
     return [_tag(i, nz, nx) for i in range(nx + 1)]
 
@@ -291,6 +290,8 @@ def _strip(material, bars=None, nocache=False, element='ASDShellQ4'):
         ops.nDMaterial('PlateRebar', 21, 3, 0.0)
         ops.nDMaterial('PlateRebar', 22, 3, 90.0)
         layers[2:2] = [21, 0.001, 22, 0.001]
+    if nocache:
+        layers += _switch_off()
     ops.section('LayeredShell', 1, len(layers) // 2, *layers)
     for i in range(3):
         ops.node(1 + i, float(i), 0.0, 0.0)
@@ -298,8 +299,6 @@ def _strip(material, bars=None, nocache=False, element='ASDShellQ4'):
         ops.fix(1 + i, 1, 1, 1, 1, 1, 1)
     for i in range(2):
         ops.element(element, 1 + i, 1 + i, 2 + i, 12 + i, 11 + i, 1)
-    if nocache:
-        _switch_off()
 
 
 def _hs():
@@ -336,6 +335,7 @@ def test_parameter_reaches_the_answers(name, new):
     before = ops.eigen('-fullGenLapack', 2)
     for e in ops.getEleTags():
         ops.parameter(e, 'element', e, name)
+    assert _stored()                                 # the section hears of an update: no need to switch off
     assert ops.eigen('-fullGenLapack', 2) == before
     for e in ops.getEleTags():
         ops.updateParameter(e, new)
@@ -483,9 +483,9 @@ def test_reset_reaches_a_shell_without_update():
         assert max(map(abs, ops.eleResponse(1, 'stresses'))) == 0.0
 
 
-def test_restore_keeps_the_cache_off_behind_a_parameter(tmp_path):
+def test_a_parameter_still_reaches_the_answers_after_a_restore(tmp_path):
     """ShellMITC4 keeps its sections in a restore over the live model, and the
-    sections their layers, so a parameter still points at them."""
+    sections their layers, so a parameter still points at both."""
     freq = {}
     for restore in (False, True):
         _strip(_elastic, element='ShellMITC4')
@@ -495,7 +495,7 @@ def test_restore_keeps_the_cache_off_behind_a_parameter(tmp_path):
             ops.database('File', str(tmp_path / 'db'))
             ops.save(1)
             ops.restore(1)
-        assert not _stored()
+        assert _stored()
         before = ops.eigen('-fullGenLapack', 2)
         for e in ops.getEleTags():
             ops.updateParameter(e, 6e7)
@@ -511,7 +511,7 @@ def test_cache_after_restore(tmp_path):
     compared with the saved ones: they differ on this element (#1499)."""
     out = {}
     for nocache in (False, True):
-        top = _build()
+        top = _build(nocache=nocache)
         _load(top)
         _setup(top, 1e-3)
         for _ in range(4):
@@ -524,9 +524,7 @@ def test_cache_after_restore(tmp_path):
         ops.model('basic', '-ndm', 3, '-ndf', 6)
         ops.database('File', name)
         ops.restore(1)
-        assert _stored()
-        if nocache:
-            _switch_off()
+        assert _stored() == (not nocache)
         back = _all()
         assert [ops.nodeDisp(n) for n in ops.getNodeTags()] == saved
         _load(top, 9)

@@ -533,6 +533,7 @@ def restore(new, law, seed):
         yield "live, at once: strain", off_strain(e, s.strain())
         s.held(p[STEPS - 1])
         yield "live, asked again: force", apart(f, s.force())
+        yield "live: initial tangent", stiff(s.initial(), k0, k0)
         yield from alike(new, "live: path after", ref[STEPS:], s.walk(p[STEPS:]))
 
 
@@ -546,6 +547,7 @@ def copy(new, law, seed):
         s.walk(p[:STEPS])
         return s, s.copy()
     s, c = used()
+    yield "initial tangent of the copy", stiff(c.initial(), new.k0, new.k0)
     s.walk(-p[:2])
     yield from alike(new, "the copy goes on", ref, c.walk(p[STEPS:]))
     s, c = used()
@@ -605,6 +607,13 @@ def parameter(new, law, seed):
         ops.SectionTest("update", b.raw.parameter("E"), 1.1 * E1)
         b.walk(p[:3])
         yield "read before or not", max(apart(a[0], b.force()), stiff(a[1], b.tangent(), k0), stiff(a[2], b.initial(), k0))
+        a, b = new(), new()                                 # changed behind the crack, and asked before a new strain comes
+        a.walk(p[:STEPS])
+        b.walk(p[:STEPS], 0)
+        a.force(), a.tangent(), a.initial()
+        for x in a, b:
+            ops.SectionTest("update", x.raw.parameter("E"), 1.1 * E1)
+        yield "behind the crack, read before or not", max(apart(a.force(), b.force()), stiff(a.tangent(), b.tangent(), k0), stiff(a.initial(), b.initial(), k0))
 
 
 def mass(new, law, seed):
@@ -670,14 +679,14 @@ def shared(new, law, seed):
 
 
 def threads(new, law, seed):
-    """The section lets itself be run by several threads, and 32 copies on 1 and on 4 give the same bits."""
+    """The section lets itself be run by several threads, and 32 copies on 1 and on 8 give the same bits."""
     if seed > 2:
         return
     s = new()
     safe = s.raw.threads()
     yield "asks for one thread", 0. if safe else 1.
     if safe:
-        a, b = (s.raw.threads(32, n, *path(seed)[:8, :s.n].ravel()) for n in (1, 4))
+        a, b = (s.raw.threads(32, n, *path(seed)[:8, :s.n].ravel()) for n in (1, 8))
         yield "bits", 0. if a == b else 1.
 
 
@@ -765,9 +774,13 @@ PlateFiber | initial | after the path | 0.98 ladj2 j2; 0.87 one-asd one-implex
 PlateFiber | initial | in a trial | 0.99 ladj2 j2; 0.98 one-asd; 0.88 one-implex
 DoublePlateFiber | initial | after the path | 0.97 ladj2 j2; 0.86 one-asd one-implex
 DoublePlateFiber | initial | in a trial | 0.99 ladj2 j2; 0.98 one-asd; 0.87 one-implex
+PlateFiber | copy | initial tangent of the copy | 0.98 one-asd one-implex
+DoublePlateFiber | copy | initial tangent of the copy | 0.97 one-asd; 0.96 one-implex
 # #1574: K0 is the tangent of the moment, and a restored law has none of its path
 PlateFiber | restore | new: initial tangent | 49 ladj2; 4.6 j2; 1 one-asd; 1.1 one-implex
 DoublePlateFiber | restore | new: initial tangent | 36 ladj2; 5.1 j2; 0.61 one-asd; 1.2 one-implex
+PlateFiber | restore | live: initial tangent | 49 ladj2; 4.6 j2; 1.1 one-asd one-implex
+DoublePlateFiber | restore | live: initial tangent | 36 ladj2; 5.1 j2; 0.65 one-asd; 1.2 one-implex
 # no issue: getCopy gives every point a copy of the first point (*theFibers[0])
 PlateFiber | copy | the copy goes on | 1.3 ladj2 j2; 6.3 one-asd; 22 one-implex
 PlateFiber | copy | the copy goes on, tangent | 0.28 ladj2 j2; 0.57 one-asd; 0.76 one-implex
@@ -838,16 +851,14 @@ LayeredShell LadrunoShellModifier | units | kN-mm | 0.85 asd-dead; 0.011 asd-dea
 LayeredShell LadrunoShellModifier | units | kN-mm, tangent | 0.54 asd-dead; 0.0055 asd-dead-pf
 LayeredShell LadrunoShellModifier | units | MN-m | 0.00068 asd-dead
 LayeredShell LadrunoShellModifier | units | MN-m, tangent | 0.00013 asd-dead
-# no issue: no answer to an old strain before a new one comes, after a revert or a restore. In the section
-LayeredShell LadrunoShellModifier | revert | at once: force | 1e+02 elastic; 1.7e+02 many; 1.5 ladj2 j2; 1.3 uneven; 6.5 one-asd; 60 one-implex; 59 owner owner-pf native; 10 asd asd-tangent asd-dead hysteretic; 6.7 asd-pf rc rc-dual; 6.4 asd-dead-pf
-LayeredShell LadrunoShellModifier | revert | at once: strain | 7.3 elastic ortho many ladj2 j2 uneven one-asd one-implex owner owner-pf native asd asd-tangent asd-pf asd-dead asd-dead-pf hysteretic rc rc-dual
+# no issue: the wrapper shows the strain that it was given last, not the one of the section inside
+LadrunoShellModifier | revert | at once: strain | 7.3 elastic ortho many ladj2 j2 uneven one-asd one-implex owner owner-pf native asd asd-tangent asd-pf asd-dead asd-dead-pf hysteretic rc rc-dual
+LadrunoShellModifier | restore | new, at once: strain | 2 elastic ortho many ladj2 j2 uneven one-asd one-implex owner owner-pf native asd asd-tangent asd-pf asd-dead asd-dead-pf hysteretic rc rc-dual
+LadrunoShellModifier | restore | live, at once: strain | 4.9 elastic ortho many ladj2 j2 uneven one-asd one-implex owner owner-pf native asd asd-tangent asd-pf asd-dead asd-dead-pf hysteretic rc rc-dual
+# no issue: no answer to an old strain before a new one comes, after a revert or a restore. In the section. LayeredShell gives it to its layers since WP-1797
 PlateFiber | revert | at once: force | 1.1e+02 elastic; 1.6 ladj2 j2; 6.5 one-asd; 60 one-implex
 PlateFiber DoublePlateFiber | revert | at once: strain | 7.3 elastic ortho ladj2 j2 one-asd one-implex
 DoublePlateFiber | revert | at once: force | 97 elastic; 1.4 ladj2 j2; 3.1 one-asd; 42 one-implex
-LayeredShell LadrunoShellModifier | restore | new, at once: force | 29 elastic; 49 many; 1.3 ladj2 j2 uneven; 2.8 owner native asd asd-tangent asd-dead hysteretic; 9.6 rc rc-dual
-LayeredShell LadrunoShellModifier | restore | new, at once: strain | 2 elastic ortho many ladj2 j2 uneven one-asd one-implex owner owner-pf native asd asd-tangent asd-pf asd-dead asd-dead-pf hysteretic rc rc-dual
-LayeredShell LadrunoShellModifier | restore | live, at once: force | 70 elastic; 1.1e+02 many; 1.3 ladj2 uneven; 1.8 j2; 6.8 owner native asd asd-tangent asd-dead hysteretic; 9.6 rc rc-dual
-LayeredShell LadrunoShellModifier | restore | live, at once: strain | 4.9 elastic ortho many ladj2 j2 uneven one-asd one-implex owner owner-pf native asd asd-tangent asd-pf asd-dead asd-dead-pf hysteretic rc rc-dual
 PlateFiber | restore | new, at once: force | 31 elastic; 1.3 ladj2 j2
 PlateFiber DoublePlateFiber | restore | new, at once: strain | 2 elastic ortho ladj2 j2 one-asd one-implex
 PlateFiber | restore | live, at once: force | 75 elastic; 1.3 ladj2; 1.9 j2
@@ -856,7 +867,10 @@ DoublePlateFiber | restore | new, at once: force | 27 elastic; 1.1 ladj2 j2
 DoublePlateFiber | restore | live, at once: force | 66 elastic; 1.1 ladj2; 1.6 j2
 LayeredMembraneSection | restore | live, at once: force | 69 elastic; 67 ortho; 1.1e+02 many; 1.3 ladj2 j2; 7.9 one-asd; 16 one-implex
 LayeredMembraneSection | restore | live, at once: strain | 3.6 elastic ortho many ladj2 j2 one-asd one-implex
-# by design today: asked again with a time step of 0 an IMPL-EX law answers the corrected stress. In PlateFiber the strain across is solved for it once more
+# by design today: asked again with a time step of 0 an IMPL-EX law answers the corrected stress. In PlateFiber the strain across is solved for it once more. LayeredShell asks again by itself (at once)
+LayeredShell LadrunoShellModifier | revert | at once: force | 0.034 one-implex
+LayeredShell LadrunoShellModifier | restore | new, at once: force | 0.034 one-implex
+LayeredShell LadrunoShellModifier | restore | live, at once: force | 0.034 one-implex
 LayeredShell LadrunoShellModifier | revert | asked again: force | 0.034 one-implex
 PlateFiber | revert | asked again: force | 0.0052 one-implex
 DoublePlateFiber | revert | asked again: force | 0.0044 one-implex
@@ -868,20 +882,22 @@ PlateFiber | restore | live, asked again: force | 0.0052 one-implex
 DoublePlateFiber | restore | new, asked again: force | 0.0044 one-implex
 DoublePlateFiber | restore | live, asked again: force | 0.0044 one-implex
 LayeredMembraneSection | restore | live, asked again: force | 0.32 one-implex
-# #1603: the law computes the stress of the commit again. In the walls with -implex it is the bar, ASDSteel1D
+# #1603: the law computes the stress of the commit again. In the walls with -implex it is the bar, ASDSteel1D. LayeredShell asks again by itself (at once)
+LayeredShell LadrunoShellModifier | revert | at once: force | 0.091 one-asd asd-pf; 0.14 owner owner-pf native; 0.11 asd asd-tangent hysteretic; 0.079 asd-dead; 0.15 asd-dead-pf
+LayeredShell LadrunoShellModifier | restore | new, at once: force | 0.091 one-asd asd-pf; 0.14 owner owner-pf native; 0.11 asd asd-tangent hysteretic; 0.079 asd-dead; 0.15 asd-dead-pf
+LayeredShell LadrunoShellModifier | restore | live, at once: force | 0.091 one-asd asd-pf; 0.14 owner owner-pf native; 0.11 asd asd-tangent hysteretic; 0.079 asd-dead; 0.15 asd-dead-pf
 LayeredShell LadrunoShellModifier | revert | asked again: force | 0.091 one-asd asd-pf; 0.14 owner owner-pf native; 0.11 asd asd-tangent hysteretic; 0.079 asd-dead; 0.15 asd-dead-pf
 PlateFiber | revert | asked again: force | 0.079 one-asd
 DoublePlateFiber | revert | asked again: force | 0.062 one-asd
 LayeredMembraneSection | revert | asked again: force | 0.18 one-asd
-LayeredShell LadrunoShellModifier | restore | new, asked again: force | 0.1 one-asd; 0.14 owner owner-pf native; 0.13 asd asd-tangent hysteretic; 0.099 asd-pf; 0.091 asd-dead; 0.16 asd-dead-pf
+LayeredShell LadrunoShellModifier | restore | new, asked again: force | 0.091 one-asd asd-pf; 0.14 owner owner-pf native; 0.11 asd asd-tangent hysteretic; 0.079 asd-dead; 0.15 asd-dead-pf
 LayeredShell LadrunoShellModifier | restore | live, asked again: force | 0.091 one-asd asd-pf; 0.14 owner owner-pf native; 0.11 asd asd-tangent hysteretic; 0.079 asd-dead; 0.15 asd-dead-pf
 PlateFiber | restore | new, asked again: force | 0.089 one-asd
 PlateFiber | restore | live, asked again: force | 0.079 one-asd
 DoublePlateFiber | restore | new, asked again: force | 0.072 one-asd
 DoublePlateFiber | restore | live, asked again: force | 0.062 one-asd
 LayeredMembraneSection | restore | live, asked again: force | 0.18 one-asd
-# no issue: nan goes in, nan comes out, and the code says success. In the section and the law
-LayeredShell LadrunoShellModifier | wild | silent nan at nan | 1 elastic ortho many ladj2 j2 uneven one-asd one-implex owner owner-pf native asd asd-tangent asd-pf asd-dead asd-dead-pf hysteretic
+# no issue: nan goes in, nan comes out, and the code says success. In the section and the law. LayeredShell refuses it since WP-1797
 LayeredShell LadrunoShellModifier PlateFiber DoublePlateFiber LayeredMembraneSection | wild | silent nan at 1e200 | 1 j2
 PlateFiber DoublePlateFiber | wild | silent nan at nan | 1 elastic ortho ladj2 j2 one-asd one-implex
 LayeredMembraneSection | wild | silent nan at nan | 1 elastic ortho many ladj2 j2 one-asd one-implex
@@ -1099,7 +1115,7 @@ FAULTS = {                                                  # fault: one questio
     "initial tangent is the current one": ("initial", "native"),
     "tangent wrong for one sign of the curvature": ("tangent", "uneven"),
     "answers kept over a trial": ("tangent", "elastic"),
-    "revert does not reach the layers": ("wild", "ladj2"),
+    "revert does not reach the layers": ("revert", "elastic"),
     "restore gives virgin layers": ("restore", "native"),
     "copy is virgin": ("copy", "native"),
     "copy shares the layers": ("copy", "native"),
@@ -1256,8 +1272,8 @@ def test_a_model_does_not_feel_the_command():
             if beside:
                 h = ops.SectionTest("new", 10)
                 ops.SectionTest("clock", .3)
-                for e in (path(1)[k], (math.nan,) * 8):
-                    assert asked(h, e)[0] == 0 == ops.SectionTest("commit", h)         # also nan: this law refuses nothing, see `wild`
+                assert asked(h, path(1)[k])[0] == 0 == ops.SectionTest("commit", h)
+                assert asked(h, (math.nan,) * 8)[0] != 0 != ops.SectionTest("commit", h)        # the section refuses it, see `wild`
                 ops.SectionTest("revert", h)
             assert ops.analyze(1) == 0
             out += [*ops.eleResponse(1, "forces"), *ops.nodeDisp(2), *ops.nodeDisp(3)]
