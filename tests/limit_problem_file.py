@@ -11,6 +11,7 @@ converts both ways between these files and the version-0 records of ``tests/limi
 import contextlib
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -31,6 +32,9 @@ MESH_ARRAYS = {  # dataset -> (record array, dtype, trailing shape)
 LOAD_ARRAYS = {"T0": ("t0", "<f8", (3, 3)), "T1": ("t1", "<f8", (3, 3))}
 STORED_TYPES = {"<f8": h5py.h5t.IEEE_F64LE, "<i8": h5py.h5t.STD_I64LE, "<i4": h5py.h5t.STD_I32LE}
 CONVENTION_KEYS = ("sign", "stress_shear", "strain_rate_shear", "tet10", "facets", "footing_resultant")
+PROVENANCE_NAMES = ("generator", "generator_version", "generator_commit", "fem_hash", "region_strength", "footing_part")
+PROVENANCE_PATTERN = re.compile("[a-z][a-z0-9_]{0,63}")  # other names of this form are accepted too
+MAX_PROVENANCE_TEXTS, MAX_PROVENANCE_BYTES = 256, 2**20
 PROGRAM_ARRAYS = {"A_INDPTR": "A_indptr", "A_INDICES": "A_indices", "A_DATA": "A_data", "B": "b", "C": "c"}
 
 
@@ -142,16 +146,55 @@ def _check_texts(doc):
     texts = [doc["name"], doc["arrays"], *doc["units"].values(), *(item["id"] for item in doc["queries"])]
     texts += [item["name"] for key in ("regions", "footings", "boundary_sets") for item in doc[key]]
     for text in texts:
-        require(isinstance(text, str) and "\0" not in text, "h5_dtype", repr(text))
+        require(type(text) is str and "\0" not in text, "h5_dtype", repr(text))  # h5py cannot store a subclass such as numpy.str_
 
 
-def write_problem(path, doc, arrays):
-    """Write a valid version-0 problem record as ``.la.h5``."""
+def _provenance_names(names):
+    """The names of ``/PROVENANCE`` in the order in which their texts are checked. h5py gives a name that is not UTF-8 as bytes."""
+    require(len(names) <= MAX_PROVENANCE_TEXTS, "h5_shape", f"/PROVENANCE: more than {MAX_PROVENANCE_TEXTS} attributes")
+    for name in names:
+        require(isinstance(name, str) and PROVENANCE_PATTERN.fullmatch(name), "h5_unknown", f"/PROVENANCE@{name!r}")
+    return sorted(names)
+
+
+def _provenance_length(name, size):
+    require(size <= MAX_PROVENANCE_BYTES, "h5_shape", f"/PROVENANCE@{name}: more than {MAX_PROVENANCE_BYTES} bytes")
+
+
+def _check_provenance(provenance):
+    """The rules of ``_read_provenance``, before the file is opened."""
+    for name in _provenance_names(list(provenance)):
+        value = provenance[name]
+        require(type(value) is str and "\0" not in value, "h5_dtype", f"/PROVENANCE@{name}")
+        try:
+            size = len(value.encode("utf-8"))
+        except UnicodeEncodeError as error:
+            fail("h5_dtype", f"/PROVENANCE@{name}: {error}")
+        _provenance_length(name, size)
+
+
+def _read_provenance(root):
+    """The texts of the optional group ``/PROVENANCE``, or None without it. Their meaning is not checked (layout page 2.9)."""
+    if "PROVENANCE" not in root:
+        return None
+    group = _group(root, "PROVENANCE")
+    names = _provenance_names(list(group.attrs))
+    _names(group, names, ())
+    texts = {}
+    for name in names:
+        texts[name] = _text(group, name)
+        _provenance_length(name, len(texts[name].encode("utf-8")))
+    return texts
+
+
+def write_problem(path, doc, arrays, provenance=None):
+    """Write a valid version-0 problem record as ``.la.h5``. ``provenance`` holds the texts of ``/PROVENANCE``, by name."""
     try:
         contract.validate_problem(doc, arrays)
     except UnicodeEncodeError as error:  # half of a surrogate pair, which JSON can hold and UTF-8 cannot
         fail("h5_dtype", str(error))
     _check_texts(doc)
+    _check_provenance(provenance or {})
     n_f = len(doc["footings"])
     set_index = {item["name"]: i for i, item in enumerate(doc["boundary_sets"])}
     with h5py.File(path, "w") as root:
@@ -164,6 +207,11 @@ def write_problem(path, doc, arrays):
         _write_text(root, "UNITS_FORCE", doc["units"]["force"])
         root.attrs["LENGTH_SCALE"] = np.float64(doc["length_scale"])
         root.attrs["PROBLEM_SHA256"] = doc["problem_sha256"]
+
+        if any((provenance or {}).values()):
+            group = root.create_group("PROVENANCE")
+            for name, value in provenance.items():
+                _write_text(group, name, value)
 
         group = root.create_group("CONVENTIONS")
         for key in CONVENTION_KEYS:
@@ -249,7 +297,7 @@ def read_problem(path, validate=True):
         require(_numbers(root, "RECORD_VERSION", "<i4") == contract.FORMAT_VERSION, "format_version")
         _names(root, {"FORMAT", "FORMAT_VERSION", "RECORD_VERSION", "NAME", "RECORD_ARRAYS", "UNITS_LENGTH", "UNITS_FORCE",
                       "LENGTH_SCALE", "PROBLEM_SHA256"},
-               {"CONVENTIONS", "DOMAIN", "MESH", "LOADS", "REGIONS", "BOUNDARY_SETS", "FOOTINGS", "QUERIES"})
+               {"CONVENTIONS", "DOMAIN", "MESH", "LOADS", "REGIONS", "BOUNDARY_SETS", "FOOTINGS", "QUERIES", "PROVENANCE"})
 
         arrays = {}
         for name, table in (("MESH", MESH_ARRAYS), ("LOADS", LOAD_ARRAYS)):
@@ -312,9 +360,18 @@ def read_problem(path, validate=True):
             "queries": [_read_query(group, len(footings)) for group in _children(root, "QUERIES")],
             "problem_sha256": _text(root, "PROBLEM_SHA256"),
         }
+        _read_provenance(root)  # refused like the rest of the layout; the record has no place for it
     if validate:
         contract.validate_problem(doc, arrays)
     return doc, arrays
+
+
+def read_provenance(path):
+    """The texts of ``/PROVENANCE`` by name, or None when the file has no such group. Claims, which no hash covers."""
+    with _open(path) as root:
+        require(_text(root, "FORMAT") == FILE_FORMAT, "h5_format", _text(root, "FORMAT"))
+        require(_numbers(root, "FORMAT_VERSION", "<i4") == FILE_VERSION, "h5_version")
+        return _read_provenance(root)
 
 
 # --- program ---------------------------------------------------------------------------------------------------------

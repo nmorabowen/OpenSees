@@ -1156,7 +1156,8 @@ from 27 to 4 minutes and from 32 to 10 GB, with the same value to 2e-8. The cert
 - **The fork ships the checker with its releases, and the user runs it.** apeGmsh reads certificates and never writes one.
 - **The problem file gets an optional group `PROVENANCE`**, text attributes outside the hash that say where the problem came from: the program that wrote
   it, and the `c`, `phi` and mesh behind its numbers. It must be in before the first fork release with the engine: a released reader refuses
-  unknown names, so later it would cost a new format version. It is not in the layout or the engine yet, and until then a file with it is refused.
+  unknown names, so later it would cost a new format version. It is in the layout since 2027-01-02 ([[237f_limit_files]] §2.9). Attributes that the
+  page does not list are accepted in this group only, so a later one needs no new format version (proposed in #1805, to be confirmed by the owner).
 - **The bridge's file writer may land before that release.** Only the run script refuses an OpenSees without `limitAnalysis` (§17.2).
 - **The results file:** a class of its own for the mesh, and a solve without a value never removes an earlier value ([[237f_limit_results]] §11).
 

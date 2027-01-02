@@ -230,6 +230,54 @@ def test_the_reader_answers_the_engines_odd_files_as_the_page_says(item, tmp_pat
     assert error.value.code == item.code, str(error.value)
 
 
+TEXTS = {"generator": "apeGmsh", "generator_version": "1.2.0", "generator_commit": "unknown", "fem_hash": "ab" * 32,
+         "region_strength": '[{"c":10.0,"phi_deg":20.0,"match":"plane_strain"}]', "footing_part": "[0.25]", "apegmsh_note": "\u03c6"}
+
+
+def test_provenance_goes_through_the_file_and_changes_nothing_else(tmp_path):
+    doc, arrays = contract.load_document(contract.DATA / "vm_plate_shear.m0.problem.json")
+    files.write_problem(tmp_path / "without.la.h5", doc, arrays)
+    files.write_problem(tmp_path / "with.la.h5", doc, arrays, {**TEXTS, "apegmsh_empty": ""})
+    assert files.read_provenance(tmp_path / "without.la.h5") is None
+    assert files.read_provenance(tmp_path / "with.la.h5") == TEXTS
+    for name in ("without", "with"):
+        back, back_arrays = files.read_problem(tmp_path / f"{name}.la.h5")
+        assert back == doc and back["problem_sha256"] == doc["problem_sha256"]
+        same_arrays(back_arrays, arrays)
+        (tmp_path / name).mkdir()
+        files.main(["to-record", str(tmp_path / f"{name}.la.h5"), str(tmp_path / name)])
+    for record in (tmp_path / "with").glob("*.json"):  # the contract's record has no place for it
+        assert json.loads(record.read_text(encoding="utf-8")) == doc
+
+
+def test_a_provenance_without_a_text_is_not_written(tmp_path):
+    doc, arrays = contract.load_document(contract.DATA / "vm_plate_shear.m0.problem.json")
+    for texts in (None, {}, {"generator": ""}):
+        files.write_problem(tmp_path / "p.la.h5", doc, arrays, texts)
+        with h5py.File(tmp_path / "p.la.h5", "r") as root:
+            assert "PROVENANCE" not in root
+
+
+@pytest.mark.parametrize("texts, code", [
+    ({"Generator": "x"}, "h5_unknown"), ({"fem_hash\n": "x"}, "h5_unknown"), ({"n" * 65: "x"}, "h5_unknown"), ({3: "x"}, "h5_unknown"),
+    ({"c": 10.0}, "h5_dtype"), ({"c": None}, "h5_dtype"), ({"c": np.str_("x")}, "h5_dtype"), ({"c": "a\0b"}, "h5_dtype"), ({"c": "x\ud800"}, "h5_dtype"),
+    ({"c": "\u00e9" * (2**19 + 1)}, "h5_shape"), ({f"k{i}": "x" for i in range(257)}, "h5_shape")],
+    ids=["upper case", "newline", "65 characters", "number as name", "number", "null", "numpy text", "zero byte", "surrogate", "too long", "too many"])
+def test_a_provenance_that_readers_refuse_is_not_written(texts, code, tmp_path):
+    doc, arrays = contract.load_document(contract.DATA / "vm_plate_shear.m0.problem.json")
+    path = tmp_path / "p.la.h5"
+    path.write_bytes(b"an older file")
+    with pytest.raises(ContractError) as error:
+        files.write_problem(path, doc, arrays, texts)
+    assert error.value.code == code and path.read_bytes() == b"an older file"
+
+
+def test_the_page_lists_the_names_of_the_provenance():
+    section = LAYOUT.read_text(encoding="utf-8").split("### 2.9 ")[1].split("\n## 3.")[0]
+    assert tuple(re.findall(r"^\| `(\w+)` \|", section, flags=re.M)) == files.PROVENANCE_NAMES
+    assert f"More than {files.MAX_PROVENANCE_TEXTS} attributes" in section and f"{files.MAX_PROVENANCE_BYTES:,} bytes" in section
+
+
 def test_every_code_of_the_layout_has_a_case():
     codes = set(re.findall(r"^\| `(h5_\w+|hash_mismatch)` \|", LAYOUT.read_text(encoding="utf-8"), flags=re.M))
     assert codes == set(MALFORMED)

@@ -68,6 +68,10 @@ Strength criteria are `von_mises` (`K`) and `drucker_prager` (`K`, `ALPHA`), and
 - `tests/limit_problem_file.py to-h5 <stem>.problem.json` converts a record of the contract.
 - From Python, `limit_problem_file.write_problem(path, doc, arrays)` writes the record directly.
 
+A problem file may say where it came from, in the optional group `PROVENANCE`: the writing program, the `c` and `phi` behind `K` and `ALPHA`, the modelled
+fraction of a footing, the mesh. In Python it is the fourth argument of `write_problem`, and `read_provenance(path)` returns it. The hash does not cover it and
+the engine does not use it, so read it as a claim (files page, §2.9).
+
 The same script turns an exported program into the JSON and NPZ record: `limit_problem_file.py program <file>.program.h5`.
 
 The program is `minimise cᵀx` subject to `A x + s = b`, with `s` zero on the first `N_ZERO` rows and in the listed second-order cones on

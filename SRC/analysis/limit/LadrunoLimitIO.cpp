@@ -145,6 +145,8 @@ const char *const PROBLEM_FORMAT = "ladruno-limit-problem-h5";
 const char *const PROGRAM_FORMAT = "ladruno-limit-program-h5";
 const int FILE_VERSION = 1;
 const int RECORD_VERSION = 0;
+const hsize_t MAX_PROVENANCE_TEXTS = 256;
+const std::size_t MAX_PROVENANCE_BYTES = 1048576;
 
 // Silences the HDF5 error stack: a missing name is a refusal here, not a library error.
 class Quiet
@@ -217,6 +219,18 @@ std::vector<std::string> linkNames(const Group &group)
   std::vector<std::string> names;
   if (H5Literate2(group.id, H5_INDEX_NAME, H5_ITER_NATIVE, NULL, addName, &names) < 0)
     throw std::runtime_error("the names in " + group.path + " cannot be read");
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+herr_t addAttributeName(hid_t group, const char *name, const H5A_info_t *, void *names) { return addName(group, name, NULL, names); }
+
+// The names of a group's attributes, sorted, in one pass for the same reason.
+std::vector<std::string> attributeNames(const Group &group)
+{
+  std::vector<std::string> names;
+  if (H5Aiterate2(group.id, H5_INDEX_NAME, H5_ITER_NATIVE, NULL, addAttributeName, &names) < 0)
+    throw std::runtime_error("the attributes of " + group.path + " cannot be read");
   std::sort(names.begin(), names.end());
   return names;
 }
@@ -463,6 +477,29 @@ Query readQuery(const Group &group, std::size_t nF)
   return query;
 }
 
+// A letter a-z and then at most 63 of a-z, 0-9 and _.
+bool provenanceName(const std::string &name)
+{
+  if (name.empty() || name.size() > 64 || name[0] < 'a' || name[0] > 'z') return false;
+  for (char c : name)
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+  return true;
+}
+
+// The optional group of texts on where the problem came from (237f_limit_files.md 2.9). They are checked as texts and then
+// forgotten: the hash does not cover them, and nothing in the engine may depend on them.
+void checkProvenance(const Group &root)
+{
+  if (!hasLink(root, "PROVENANCE")) return;
+  const Group group = child(root, "PROVENANCE");
+  require(numAttributes(group.id) <= MAX_PROVENANCE_TEXTS, "h5_shape", group.path + ": more than 256 attributes");
+  const std::vector<std::string> names = attributeNames(group);
+  for (const std::string &name : names) require(provenanceName(name), "h5_unknown", group.attribute(name));
+  for (const std::string &name : linkNames(group)) throw Refusal("h5_unknown", group.item(name));
+  for (const std::string &name : names)
+    require(text(group, name.c_str()).size() <= MAX_PROVENANCE_BYTES, "h5_shape", group.attribute(name) + ": more than 1048576 bytes");
+}
+
 void readDocument(const Group &root, Problem &P)
 {
   const std::string format = text(root, "FORMAT");
@@ -472,7 +509,7 @@ void readDocument(const Group &root, Problem &P)
   require(P.recordVersion == RECORD_VERSION, "format_version");
   onlyNames(root, {"FORMAT", "FORMAT_VERSION", "RECORD_VERSION", "NAME", "RECORD_ARRAYS", "UNITS_LENGTH", "UNITS_FORCE",
                    "LENGTH_SCALE", "PROBLEM_SHA256"},
-            {"CONVENTIONS", "DOMAIN", "MESH", "LOADS", "REGIONS", "BOUNDARY_SETS", "FOOTINGS", "QUERIES"});
+            {"CONVENTIONS", "DOMAIN", "MESH", "LOADS", "REGIONS", "BOUNDARY_SETS", "FOOTINGS", "QUERIES", "PROVENANCE"});
 
   {
     const Group mesh = child(root, "MESH");
@@ -569,6 +606,7 @@ void readDocument(const Group &root, Problem &P)
   P.lengthScale = realAttribute(root, "LENGTH_SCALE");
   for (const Group &group : children(root, "QUERIES")) P.queries.push_back(readQuery(group, P.footings.size()));
   P.sha256 = text(root, "PROBLEM_SHA256");
+  checkProvenance(root);
 }
 
 // --- the writer -----------------------------------------------------------------------------------------------------
