@@ -1,7 +1,7 @@
 ---
 wp: WP-1733
 title: "two strain velocities in one explicit MPM step feed energy in, at every step size"
-pr: "TBD"
+pr: "#1792"
 date: 2027-01-01
 status: "fixed"
 ---
