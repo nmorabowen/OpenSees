@@ -885,10 +885,12 @@ view with the search):
 |---|---|---|
 | the wall above, 1 kN, `-dualTangent`, `-implex` | 1e-14: no false tension here | not run |
 | the wall, 1 N, default tangent, `-implex` | 1.6e-2 | 1.3e-7 |
+| the wall, 10 N, `-dualTangent`, implicit | 8.6e-3 | 1.5e-3, with 1 and 4 steps cut |
 | a panel in cyclic shear, `-beta -implex` | 2.9e-2 | 3.0e-8 |
 | a slab strip bent both ways, `-implex`, over three tolerances and two tangents | up to 3.4e-3 | 8.7e-6 |
 
-The last column shows the cause: with the limit raised above the rest, the two views agree. **With `-implex` the false threshold also acts while it
+The last column shows the cause: with the limit raised above the rest, the two views agree in the `-implex` runs. In the implicit wall
+a part of the gap stays; the two runs cut different steps there, and its cause was not traced. **With `-implex` the false threshold also acts while it
 is below `ft`, and then no response shows it**: stress and damage of the step are right, and the extrapolation of the next step
 is wrong. The sign is an `implexError` that jumps at a point that has not cracked. So use `-nativePlaneStress` with `-implex` for the
 answer too, and not only for the time. In the slab strip it gives the same forces within 1e-8 for all six runs.
