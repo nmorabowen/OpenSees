@@ -21,7 +21,7 @@ The step as a matrix: `tests/mpm_mixed_step_reference.py`. Tests: `tests/test_la
 ## 1. What was seen
 
 3 m of dry soil on 3 m of saturated soil, elastic, one column, its weight applied at once, no damping, 0.45 of the drained
-pencil. Largest velocity in the first and in the last of eight parts of the run, and the surface at the end:
+pencil. Largest velocity in the first and in the last of eight parts of the run, and the surface as the mean over the last of them:
 
 | column | before | now |
 |---|---|---|
@@ -78,7 +78,7 @@ do not see at all (a = 0); for a motion with one a it is the pencil over âˆš(2 â
 (gimp runs at 0.7 and fails at 0.8, bspline2 0.8 and 0.9) agrees with it.
 
 **What the proof leaves out:** soil that yields (an unsymmetric tangent), particles that move through the grid, large stress against the stiffness, and a limit in use that is
-longer than the one of now. After a rise of the stiffness WP-1615 lets go up to 5 % of the limit, so `mpm safety` 0.7 is then up to 0.73 of the pencil of now (by calculation, not run).
+longer than the one of now. After a rise of the stiffness WP-1615 lets go up to 5 % of the limit, so `mpm safety` 0.7 is then up to 0.73 of the pencil of now, above the bound. This is seen in the program too: in six small elastic blocks for which the matrix of the step predicts growth there, and made 9.9 % stiffer in the run, the stress grew in five, by up to 14 times over about 60 steps, with return code 0; without the change of stiffness it fell in all six.
 Particles that move inside their cells can make it more (#1731). Section 4 has runs for the first. Local damping is not linear; it was run only.
 
 ## 3. Growth per step of the matrix

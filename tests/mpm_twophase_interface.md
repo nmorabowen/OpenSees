@@ -863,8 +863,8 @@ This replaces "A single-phase particle in a two-phase step keeps MUSL" in 7c (2)
 - **Not only near the water.** v₁ only for dry particles that share a node with a two-phase one moves the cross term to the next dry ones.
 - **The bound (#1127).** With v₁ for all, elastic particles that stay in place, a symmetric D, any basis, any mix, any K_f, k and stabilisation, held faces, a plate and a FLIP
   share from 0 to 1, no motion grows for Δt ≤ Δt_d/√2 = 0.7071 Δt_d, with Δt_d the pencil of now. The cap s ≤ 0.7 is below it.
-  The limit in use can be longer than the one of now (7c (3) as amended): by up to 5 % after a rise of the stiffness, so that s = 0.7 is then up to 0.73 of the pencil of now (by
-  calculation, not run) and s = 0.5 up to 0.52, and by more where particles move inside their cells (#1731). T7's column failed between 0.7 and 0.8 (gimp) and between 0.8 and 0.9 (bspline2), which agrees. T7 stays a recorded miss.
+  The limit in use can be longer than the one of now (7c (3) as amended): by up to 5 % after a rise of the stiffness, so that s = 0.7 is then up to 0.73 of the pencil of now
+  (above the bound: small elastic blocks picked for it grew in the program, `1733_mpm_dry_on_saturated.md`) and s = 0.5 up to 0.52, and by more where particles move inside their cells (#1731). T7's column failed between 0.7 and 0.8 (gimp) and between 0.8 and 0.9 (bspline2), which agrees. T7 stays a recorded miss.
 - **Unchanged by this:** models of one kind, to the last bit; the limit s · Δt_d, which held for every body before (its stiffness is the elastic one since #1615, above); the restart pack; every other part of the step.
 - **Gate.** `tests/test_ladruno_mpm_dry_on_saturated.py`: one step against the matrix (stress to 1e-8, velocity to 1e-12), no growth in blocks and in the column of the
   issue, its settlement to 5 % of the value by hand, and the recorded numbers of models of one kind.

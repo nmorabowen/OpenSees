@@ -1099,7 +1099,9 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
     dropped, and each particle's u weights are renormalised over its remaining nodes (mode A's
     `renormalize`), so a free block translates exactly (T13).
 - **Route S's time step.** The step must satisfy dt ≤ s·Δt_d, where Δt_d is the drained pencil
-  (`mpm criticalTimeStep drainedPencil`) and s is `mpm safety`.
+  (`mpm criticalTimeStep drainedPencil`) and s is `mpm safety`. Keep s at 0.67 or below when the soil can get stiffer in the
+  run: the limit is made anew only after a rise of 10 % or after 100 steps, and with s = 0.7 small elastic blocks then grew,
+  with return code 0 (#1733). The default of 0.5 is far below that.
   - s defaults to 0.5. Values in (0.5, 0.7] run with a warning once per epoch, and s > 0.7 is
     refused (T7's measured USL limit: gimp 0.7×, bspline2 0.8×).
   - **Δt_d comes from the elastic stiffness of now** (since 2027-01-01, WP-1615): the one that each particle has at its
