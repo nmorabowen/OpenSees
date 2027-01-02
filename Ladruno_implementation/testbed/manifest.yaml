@@ -1641,7 +1641,7 @@ features:
   - feature: LadrunoLimitTet10                # WP-237f part 2a: `limitAnalysis solve` and the mesh class of its results file
     classtag: 33030          # ELE_TAG (element) family: a name in <stem>.ladruno, no Element class and no broker entry (numerically equals ND_TAG_LadrunoUniaxialFiber 33030 -- different registries, not a collision)
     tag_symbol: ELE_TAG_LadrunoLimitTet10
-    pr: 0
+    pr: 1813
     feature_class: command
     required_tiers: [T1]
     pytest: tests/test_limit_engine_solve.py
