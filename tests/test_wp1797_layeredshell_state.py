@@ -4,7 +4,7 @@
     that no layer knows is still refused;
   * the initial tangent is the one of the virgin layers, also for laws that can only give the current one, and it goes with
     the section into a copy and into a record;
-  * a strain that is not finite is refused once, and leaves nothing;
+  * a strain that is not finite is refused once, and leaves nothing; a shell that made it from a missing initial tangent goes on;
   * a database of a build before this one means what it meant, and a record of an unknown kind is refused;
   * all of it together gives the same bits on 1 and on 8 threads.
 
@@ -201,6 +201,79 @@ def test_the_initial_tangent_of_a_law_that_has_none(law, section):
         assert (h.restore(unstrained, False).initial() == k0).all()
 
 
+def test_a_copy_has_the_initial_tangent_of_its_own_layers():
+    """A copy makes its thicknesses anew, and they can differ in the last bit. The shells work on copies: an initial tangent of
+    the original moves ordinary walls by round-off. With elastic layers it is the tangent at a strain of 0, to the bit."""
+    lost = 0
+    for n in range(3, 9):
+        for t in .15, .2, .25, .3, .4:
+            ops.wipe()
+            ops.model("basic", "-ndm", 3, "-ndf", 6)
+            ops.nDMaterial("ElasticIsotropic", 1, C.E1, C.NU)
+            ops.nDMaterial("PlateFromPlaneStress", 2, 1, 1.1e7)
+            ops.uniaxialMaterial("Elastic", 3, C.ES)
+            ops.nDMaterial("PlateRebar", 4, 3, 0.)
+            layers = [.03, 4e-4, *[(t - .06) / n] * n, 4e-4, .03]
+            h = sum(layers)
+            lost += any(.5 * (2 * x / h) * h != x for x in layers)
+            new_one = C.Raw.new(C.layered([(4 if x == 4e-4 else 2, x) for x in layers]))
+            for s in new_one, new_one.copy(), new_one.copy().copy():
+                k0 = s.initial()
+                s.set([0.] * 8)
+                assert (s.tangent() == k0).all(), (n, t)
+    assert lost > 5                                                            # else the layouts above ask nothing
+
+
+@pytest.mark.parametrize("sequence", ["load", "displacement", "transient"])
+@pytest.mark.parametrize("law", ["cap", "tdp"])
+def test_a_triangle_that_reads_nan_before_the_first_strain(law, sequence):
+    """The initial tangent of CapPlasticity and TruncatedDP is nan until a strain came, and ASDShellT3 makes its first strain from
+    it: nan. That one is refused, and the section answers for the strain before it, or the shell never makes a step: a load step
+    asks for the tangent before it gives a second strain. So far below their limits both laws are elastic."""
+    def run(law):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        if law == "cap":
+            ops.nDMaterial("CapPlasticity", 1, 3, 2.4, 1.2e7, 1.6e7, 2e4, 4e-7, .11, 1e4, 4.43, 1.1e5, 4.6e-7, .42, 3e3)
+        elif law == "tdp":
+            ops.nDMaterial("TruncatedDP", 1, 3, 2.4, 1.2e7, 1.6e7, .1, 3e3, 1e3, 0.)
+        else:
+            ops.nDMaterial("ElasticIsotropic", 1, 2.88e7, .2, 2.4)
+        ops.nDMaterial("PlateFiber", 2, 1)
+        C.layered([(2, .05)] * 4)
+        s = C.Raw.new(10)
+        assert np.isnan(s.initial()).any() == (law != "elastic")
+        if law != "elastic":
+            assert s.set(np.full(8, math.nan)) == REFUSED
+            assert np.isfinite(s.initial()).all() and not s.strain().any() and not s.force().any()
+            assert s.tangent() == pytest.approx(s.initial(), abs=1e-9 * s.initial()[0])
+            assert s.set(np.full(8, math.nan)) == REFUSED and np.isnan(s.force()).all()       # a second one cannot come from there
+        for i, (x, z) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
+            ops.node(i + 1, float(x), 0., float(z))
+            ops.fix(i + 1, *[int(i < 2)] * 6)
+        for e, nodes in enumerate(((1, 2, 3), (1, 3, 4))):
+            ops.element("ASDShellT3", e + 1, *nodes, 10)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        for n in 3, 4:
+            if sequence == "displacement":
+                ops.sp(n, 1, 1e-6)
+            else:
+                ops.load(n, 10., 2., 0., 0., 0., 0.)
+        ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("FullGeneral")
+        ops.test("NormDispIncr", 1e-10, 20); ops.algorithm("Newton")
+        if sequence == "transient":
+            for n in 3, 4:
+                ops.mass(n, 1., 1., 1., .1, .1, .1)
+            ops.integrator("Newmark", .5, .25); ops.analysis("Transient")
+            assert ops.analyze(2, .01) == 0
+        else:
+            ops.integrator("LoadControl", .5); ops.analysis("Static")
+            assert ops.analyze(2) == 0
+        return [*ops.nodeDisp(3), *ops.nodeDisp(4)]
+    assert run(law) == pytest.approx(run("elastic"), rel=1e-7, abs=1e-13)
+
+
 @pytest.mark.parametrize("law", ["elastic", "asd"])
 def test_the_initial_tangent_of_a_changed_law_goes_along(law):
     """Changed behind the crack, then copied and saved: the copy and the restored one have the new one. And a live section
@@ -290,6 +363,47 @@ def test_shown_and_answered_after_a_revert_belong_together(law):
     assert not s.raw.strain().any() and not s.raw.force().any()
 
 
+@pytest.mark.parametrize("law", ["ladj2", "uneven", "native", "rc"])
+def test_the_tangent_may_be_asked_first(law):
+    """After a revert, a start and a restore: the same one as behind the force. A step begins with the tangent."""
+    p = C.path(2)
+    virgin = new(law)
+    s, t = virgin.twin(), virgin.twin()
+    for x in s, t:
+        x.walk(p[:6])
+        x.set(3 * p[6])
+    rec = s.save()
+
+    def same(what):
+        t.raw.force()
+        assert (s.raw.tangent() == t.raw.tangent()).all(), what
+        assert (s.raw.force() == t.raw.force()).all(), what
+    s.revert(), t.revert()
+    same("revert")
+    for live in False, True:
+        s, t = virgin.restore(rec, False), t.restore(rec, live)
+        same("restore")
+    s.start(), t.start()
+    same("start")
+    if law != "native":                                                       # IMPL-EX looks ahead: its first tangent is another question
+        virgin.held(np.zeros(8))
+        assert s.raw.tangent() == pytest.approx(virgin.raw.tangent(), rel=1e-12)
+
+
+def test_a_commit_that_is_refused_leaves_the_strain_before_it():
+    """By a caller that does not look at the code of the strain: the law refuses one of these strains, and the commit on it."""
+    s = new("refuses-commit")
+    last = np.zeros(8)
+    for e in C.path(1):
+        s.set(e)
+        if s.raw.commit() == REFUSED:
+            s.revert()
+            assert (s.raw.strain() == last).all() and last.any()
+            return
+        last = e
+    pytest.fail("no commit was refused")
+
+
 @pytest.mark.parametrize("law", ["elastic", "ladj2", "native"])
 def test_a_copy_of_a_used_section_shows_its_strain(law):
     """The trial strain, and after a revert the committed one; with a law whose copy keeps its state the force too."""
@@ -303,6 +417,35 @@ def test_a_copy_of_a_used_section_shows_its_strain(law):
         assert bits(c) == bits(s)
     c.revert()
     assert (c.raw.strain() == p[5]).all()
+
+
+@pytest.mark.parametrize("law", ["elastic", "ladj2", "native"])
+def test_a_record_made_in_a_trial(law):
+    """It holds the committed strain. Restored into a section that has just refused a strain, it ends the refusal."""
+    p = C.path(1)
+    s = new(law)
+    t = s.twin()
+    s.walk(p[:6]), t.walk(p[:6])
+    s.set(p[6])
+    rec, want = s.save(), t.restore(t.save(), False)
+    n = s.restore(rec, False)
+    assert (n.raw.strain() == p[5]).all() and bits(n) == bits(want)
+    assert s.set(np.full(8, math.nan)) == REFUSED
+    s = s.restore(rec, True)
+    assert (s.raw.strain() == p[5]).all() and np.isfinite(s.raw.force()).all()
+    assert s.raw.commit() == 0
+
+
+@pytest.mark.parametrize("law", ["native", "one-asd", "j2", "asd"])
+def test_a_restored_section_asks_its_layers_about_threads(law):
+    """Else it runs on one thread, in silence. SectionTest makes the restored one from nothing, as a database does."""
+    s = new(law)
+    may = ops.SectionTest("threads", s.raw.h)
+    assert may == (law in ("native", "one-asd"))
+    for live in False, True:
+        s = new(law)
+        r = s.restore(s.save(), live)
+        assert ops.SectionTest("threads", r.raw.h) == may and stored(r) == stored(s)
 
 
 # ---------------------------------------------------------------- the record
@@ -441,6 +584,50 @@ def test_what_a_restored_section_shows_and_answers_at_once(tmp_path):
     saved(old)
     patched(old, 1, 10, 0)
     assert back(old) == [[0.] * 32, force]
+    one_mitc4("one-asd")                                                      # and into a live model, that has a strain
+    ops.database("File", old)
+    ops.restore(1)
+    assert read() == [[0.] * 32, force]
+
+
+@pytest.mark.parametrize("law", ["one-asd", "ladj2", "native", "rc"])
+def test_an_old_record_has_no_strain_to_go_back_to(law, tmp_path):
+    """The 0 that is shown is not the strain: a refused step before the first commit must not give it to the cracked layers. And
+    who saves such a section again saves that it is not known."""
+    def read(what="forces"): return np.array([v for g in "1234" for v in ops.eleResponse(1, "material", g, what)])
+
+    def refused_step():
+        ops.wipeAnalysis()
+        ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("FullGeneral")
+        ops.test("NormDispIncr", 1e-30, 2, 0); ops.algorithm("Newton"); ops.integrator("LoadControl", .05); ops.analysis("Static", "-noWarnings")
+        assert ops.analyze(1) != 0
+        return read()
+
+    def back(tag):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.database("File", name)
+        ops.restore(tag)
+        return read()
+
+    name = str(tmp_path / "old")
+    one_mitc4(law)
+    force = read()
+    ops.database("File", name)
+    ops.save(1)
+    ops.wipe()
+    patched(name, 1, 10, 0)
+    first = back(1)
+    assert abs(refused_step() - force).max() < .1 * abs(force).max() and not read("deformations").any()
+    back(1)
+    ops.save(2)
+    assert (back(2) == first).all() and not read("deformations").any()
+    assert abs(refused_step() - force).max() < .1 * abs(force).max()
+    ops.integrator("LoadControl", .05); ops.test("FixedNumIter", 6)           # after a step it knows its strain again
+    assert ops.analyze(1) == 0
+    strain = read("deformations")
+    refused_step()
+    assert (read("deformations") == strain).all() and strain.any()
 
 
 # ---------------------------------------------------------------- everything at once, on threads
