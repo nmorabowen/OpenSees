@@ -2,7 +2,7 @@
 title: "ADR 237 — Certified finite-element limit analysis in the Ladruno fork (WP-237)"
 project: Ladruno
 type: ADR
-status: "Accepted by the owner (2026-12-23), proposed 2026-11-18 — design only, no engine code"
+status: "Accepted by the owner (2026-12-23), proposed 2026-11-18 — part 1 of the engine is merged (2027-01-01) and does not solve"
 priority: high
 owner: fork maintainer
 wp: "WP-237 (claimed by program issue #1118)"
@@ -14,12 +14,12 @@ related:
   - "Fork ADR 236 (draft PR #1117): material history transfer; not a dependency of Level A"
   - "apeGmsh ADR 0136 (apeGmsh#3052, accepted and merged 2026-12-14): adaptive mesh convergence; needed from P4"
 tags: [adr, limit-analysis, conic-optimization, bounds, certificate, apegmsh, wp-237]
-updated: 2027-01-01
+updated: 2027-01-02
 ---
 
 # ADR 237 — Certified finite-element limit analysis
 
-> **Status.** Accepted by the owner on 2026-12-23. No engine exists. Each decision carries one of two marks: **[owner]** was
+> **Status.** Accepted by the owner on 2026-12-23. Part 1 of the engine is merged (#1696): it exports programs and does not solve. Each decision carries one of two marks: **[owner]** was
 > decided by the owner separately, on 2026-11-18 or 2026-11-19 unless another date is given; **[proposed]** was a working default or a recommendation of this document.
 > With the acceptance, the [proposed] items are the design to build to. They keep their mark, so a reader can still see which
 > ones the owner decided one by one. In §19.2 the working defaults are still confirmed before the step each one names, and the
@@ -260,28 +260,40 @@ mesh `m` has the stem `<case>.m<m>`, and its records are:
 
 ## 6. Output [proposed]
 
-The engine writes `.ladruno` itself, following `ParticleWriter` and the schema process.
+The engine writes `<stem>.ladruno` itself, one file per problem. **The layout is [[237f_limit_results]]**, written before the C++ writer, with
+`tests/limit_result_file.py` as its executable form and [[ladruno_schema_v1]] §7.6 as the pointer in the schema.
 
 | Data | Location |
 |---|---|
+| Which result it is: bound, query, formulation | attributes of the stage |
 | Mesh | `MODEL/NODES`, `MODEL/ELEMENTS` |
-| Upper velocity | `RESULTS/ON_NODES/velocity` |
-| Lower stress at tet vertices | `RESULTS/ON_ELEMENTS`, vertices as points |
-| Upper strain rate and dissipation | `RESULTS/ON_ELEMENTS` |
-| Lower multipliers and recovered velocity | `RESULTS/ON_ELEMENTS` |
-| Multiplier, resultants, status, timings | `RESULTS/ON_DOMAIN/limitAnalysis` |
-| Raw solution, program hash, cone list | `MODEL/LIMIT_ANALYSIS` |
-| Provenance | `INFO` attributes |
+| Lower stress at tet vertices | `RESULTS/ON_ELEMENTS/material.stress`, vertices as points |
+| Velocity of the continuous P2 control | `RESULTS/ON_NODES/VELOCITY` |
+| Velocity of the jump Upper, ten nodes per element | `RESULTS/ON_ELEMENTS/elementVelocity`, 30 columns |
+| Upper strain rate and dissipation, optional | `RESULTS/ON_ELEMENTS` |
+| Value, resultants, interior fields, apex face, status, main-solve time, settings, hashes | `MODEL/LIMIT_ANALYSIS` |
 
-**D3 [proposed].** Lower and Upper are separate `MODEL_STAGE` groups with `KIND = "static"` (W1) and a new
-attribute naming the bound. The additions are optional groups and attributes, so the schema's §9 rules
-apply; the version bump is fixed by 237f.
+**D3 [proposed].** Lower and Upper are separate `MODEL_STAGE` groups with `KIND = "static"` (W1), one per query and formulation, and the attribute
+`LIMIT_BOUND` names the side. The additions are optional groups and attributes, so the schema's §9 rules apply: `FORMAT_VERSION` stays 1, and the minor
+version is 6 (§17.4).
 
-Three items stay open until tested on fixtures, and this ADR does not claim them: which element group
-name and class tag the writer uses; how today's readers treat `MODEL/LIMIT_ANALYSIS`; and how `ON_DOMAIN`
-is specified, given the note in §3.
+The first version of this section differed in these points. Tests on files settled them (2027-01-01):
 
-Certificate results are written on the consumer side, not by the engine.
+- **The velocity** was `ON_NODES/velocity`. apeGmsh reads only upper-case names there, and the default Upper has ten vectors per element, which no
+  nodal table can hold.
+- **The multiplier and resultants** were in `ON_DOMAIN/limitAnalysis`. They would be a second copy of numbers of the record, no reader shows that group,
+  and a solve without a value has none. `ON_DOMAIN` stays empty.
+- **The raw solver solution, the cone list and the program's hash** are not stored. Every array of the contract's result record is, so the record comes back
+  with its hash, and the program can be exported again. The contract gives a program no hash of its own.
+- **The recovered velocity of a Lower** is not stored, because the contract's record has no place for it.
+- **The Lower multipliers** are not written by the engine: the contract defines no sign, scale or unit for them. The file has a place for them.
+- **Provenance** is the producer, solver and settings of the record. `INFO/PROVENANCE` belongs to the consumer.
+
+The three items that were open: the element group has a class name and tag of its own (decided on 2027-01-02); today's
+readers pass over `MODEL/LIMIT_ANALYSIS` in silence; and `ON_DOMAIN` is not used, so its deferred text in the schema is not relied on.
+
+Certificate results are written on the consumer side, not by the engine. The value in the file is an estimate. Only a certificate of the classification
+`certified_bound` gives a bound, and the number is then the certificate's `value_certified`, not the one in the file.
 
 ---
 
@@ -758,7 +770,7 @@ proprietary, and the owner ruled that it is not a "licensed solver" in the sense
 - **D5.** The default build links no conic solver and needs no Rust.
 - **D6.** A run-time adapter with a small versioned C ABI connects a solver. `getLibraryFunction` is the precedent for loading it.
 - **D7.** `limitAnalysis export` always works where the engine is compiled, so a run can be solved outside the process and checked.
-- How users obtain an adapter is O15.
+- How users obtain an adapter is O15: from a small repository of its own (§19.2).
 
 ### 14.3 Candidates
 
@@ -915,9 +927,9 @@ certified Upper are kept only across meshes of exactly the same stated problem. 
 
 ### 17.2 apeGmsh bridge [proposed]
 
-A separate apeGmsh ADR, ratified by its maintainer, covers the bridge. ADR 0134 is the precedent: emission only, a sidecar written together with the deck or not at all, new
-census families by exact entry, primitives only after the fork feature is merged and in a release named by `FORK_PIN`, and a member Warranted only when its own `live-fork` test
-passes (ADR 0121 D2 and D3). All apeGmsh work goes through its T coordinator. Whether to use new families or a token under `analysis` is O6.
+A separate apeGmsh ADR, ratified by its maintainer, covers the bridge. It is ADR 0147 (apeGmsh#3576), still proposed. ADR 0134 is the precedent for emission only, for the run
+script after the feature is in a release named by `FORK_PIN`, and for a member Warranted only when its own `live-fork` test passes (ADR 0121 D2 and D3). Three things differ, by the
+owner's decision of 2027-01-02 (§19.2): there is no OpenSees deck, no new census family, and the file writer may land before that release. All apeGmsh work goes through its T coordinator.
 
 ### 17.3 Fork ADR 236 [proposed]
 
@@ -932,7 +944,7 @@ These are touched by more than one program, so changes to them merge one at a ti
 
 | Resource | State at `cfe478254` | Who needs it | Rule |
 |---|---|---|---|
-| `.ladruno` `FORMAT_MINOR_VERSION` and `ladruno_format.py::validate` | `LadrunoRecorder::initialize` writes minor 1; the MPM `createFile` writes minor 2; `validate` is the executable schema | 237f writer; ADR 236 S4 (D7), which plans a minor bump and a `validate()` arm | the next minor number is assigned when the PR is ready to merge, and recorded on #1118. Each change updates the schema text, `validate()` and fixtures together |
+| `.ladruno` `FORMAT_MINOR_VERSION` and `ladruno_format.py::validate` | `LadrunoRecorder::initialize` writes minor 1; the MPM `createFile` writes minor 2 (5 since WP-309); `validate` is the executable schema | 237f writer, which has 6 ([[237f_limit_results]], assigned on 2027-01-02); ADR 236 S4 (D7), which plans a minor bump and a `validate()` arm | the next minor number is assigned when the PR is ready to merge, and recorded on #1118. Each change updates the schema text, `validate()` and fixtures together |
 | `SRC/material/nD/NDMaterial.cpp::OPS_clearAllNDMaterial` | carries the fork's process-wide resets | 237f, if the engine keeps process-wide state; ADR 236 INV-5 | one reset call per feature, order-independent, with a `vanilla/` ledger row |
 | `SRC/interpreter/LadrunoCommandTable.h` | 36 rows, no conditional rows | `limitAnalysis`; ADR 236 D2 (`ladrunoGetHistory`, `ladrunoSetHistory`, `ladrunoCommitState`, plus a flag on the existing `ladrunoSetNodeTrial`) | one row per command, with both columns matching what every build registers (§4.3) |
 | apeGmsh `FORK_PIN` | names one fork release; ADR 0134 requires its keys to move together | L4; D6 (ADR 0136 S4); other fork-backed bridge work | T sequences every move. One move may carry several features, and each member still needs its own `live-fork` pass |
@@ -947,7 +959,7 @@ These are touched by more than one program, so changes to them merge one at a ti
 |---|---|---|---|
 | P0 | 237a to 237e | contract, Python reference, checker, solver study, external reference | §18.2 |
 | P1 | 237f | C++ kernel, assembler, command, export, writer, adapter | L0b identity for every P0-admitted formulation; checker certifies engine output; mutation lane fails on operator faults; a build without the engine differs only by the command's refusing entry point, and existing commands are unchanged; shipped interpreters handled or absence recorded |
-| P2 | L1 to L4, apeGmsh | bridge and reader | emitter parity; stock refusal; sidecar atomicity; `Results.limit` fixtures; `live-fork` proof on the pin |
+| P2 | L1 to L5 of apeGmsh ADR 0147 | bridge and reader | same problem hash as the contract's builder; stock refusal in the run script; problem file and script written together or not at all; `Results.limit` fixtures; `live-fork` proof on the pin |
 | P3 | 237g | V-H-M and 3D queries | strip V-H and V-M certified brackets; sliding correct for the stated interface; query reuse measured; one six-component 3D demonstration labelled by criterion and domain |
 | P4 | 237h | adaptive 3D | I3; certified gap falls at fixed budget on references, and the true-3D cases reach `MAX_GAP_3D_VM` 0.30 and `MAX_GAP_3D_DP` 0.50 at a fixed budget (OD5); K1 is judged here (§18.3); every counted iteration passes the checker and re-resolution; best bounds tracked correctly; 3D size-field fidelity proven |
 | P5 | 237i | semidefinite criteria and richer interfaces | cone maps agree with principal-stress evaluation; rough circular Tresca bracketed against its checked reference [ES60]; Mohr-Coulomb reduces correctly to plane-strain references; open-solver cost measured |
@@ -1133,7 +1145,20 @@ from 27 to 4 minutes and from 32 to 10 GB, with the same value to 2e-8. The cert
 - **O9: `limitAnalysis` also works in classic Tcl** (`OpenSees.exe`). It refuses in OpenSeesSP and OpenSeesMP.
 - **O8: yes, a model of another family reviews part 1** before its merge (ADR-87 D4). The reviewer is Gemini.
 
-O15, how users get a solver adapter, is decided with part 2.
+**Part 2 and the bridge, decided by the owner on 2027-01-02.**
+
+- **Part 2 comes in two pull requests.** 2a solves one program, with the adapter and the `.ladruno` writer. 2b adds the solves that friction needs. A new
+  author writes both, one who has read neither the reference nor the prototypes (#1118).
+- **O15: the solver adapter has a small repository of its own**, private at first. Clarabel's built-in linear solver is always in it, and it uses MKL
+  PARDISO when the computer has it. MKL is neither shipped nor required (§14.1). Proposed, not decided: built files for Windows and Linux.
+- **O6: no new apeGmsh family.** A limit problem uses no tag, node or material of a deck, so the bridge is a class outside the registry of commands
+  (apeGmsh ADR 0147, D2).
+- **The fork ships the checker with its releases, and the user runs it.** apeGmsh reads certificates and never writes one.
+- **The problem file gets an optional group `PROVENANCE`**, text attributes outside the hash that say where the problem came from: the program that wrote
+  it, and the `c`, `phi` and mesh behind its numbers. It must be in before the first fork release with the engine: a released reader refuses
+  unknown names, so later it would cost a new format version. It is not in the layout or the engine yet, and until then a file with it is refused.
+- **The bridge's file writer may land before that release.** Only the run script refuses an OpenSees without `limitAnalysis` (§17.2).
+- **The results file:** a class of its own for the mesh, and a solve without a value never removes an earlier value ([[237f_limit_results]] §11).
 
 **Working defaults, proposed, not decided one by one.** They are the design to build to since the acceptance, and each is still confirmed
 before the step it names. The acceptance does not start P1: the owner decided on 2026-12-23 that the C++ engine (237f) waits for P0 exit and
@@ -1151,7 +1176,7 @@ a provisional K1 table for the four angles, on 2026-12-25 that it waits for the 
 
 | ID | Question | Recommendation | Needed by |
 |---|---|---|---|
-| O6 | New apeGmsh families or a token under `analysis` | new families | L1 |
+| O6 | New apeGmsh families or a token under `analysis` | decided on 2027-01-02: neither, a class outside the registry (above) | L1 |
 | O7 | Amend apeGmsh#3052 before acceptance, or follow up | overtaken: #3052 was merged as accepted on 2026-12-14, so any further request is a follow-up | C0 |
 | O8 | Is an ADR-87 D4 out-of-family verdict required | decided yes on 2027-01-01, for part 1 of 237f (above) | 237f merge |
 | O9 | Classic Tcl wired or recorded absent | decided on 2027-01-01: wired (above) | 237f |
@@ -1159,7 +1184,7 @@ a provisional K1 table for the four angles, on 2026-12-25 that it waits for the 
 | O12 | Do fork merges stay with the owner, or are they delegated | owner unless the program issue says otherwise | first ready-flip |
 | O13 | ADR 236 §6 questions | decide in D0; coordinate S1 with MPM | D1 |
 | O14 | ADR 0136 questions: Level A first, driver location, Bezier gate | ADR 0136 was accepted on 2026-12-04 and merged on 2026-12-14; confirm that it settles all three | C0 |
-| O15 | How run-time solver adapters are distributed | separate from the default fork build; decide with part 2 of 237f | 237f part 2 |
+| O15 | How run-time solver adapters are distributed | decided on 2027-01-02: a small repository of its own (above) | 237f part 2 |
 | O17 | Make `limit-open-solver` a required check | decided yes on 2026-12-25 (above); the workflow is ready, the branch-protection setting is the last step | I1 |
 | O18 | Confirm the FEniCS reading rules of §15. (MKL PARDISO for the solve was ruled on by the owner on 2026-12-15; the toolchain reading came with the acceptance, §14.1) | as written | 237e |
 
@@ -1178,7 +1203,8 @@ a provisional K1 table for the four angles, on 2026-12-25 that it waits for the 
 - Square-footing references [Sal04, Lya07] are candidates only; values and conditions are unchecked.
 - A self-weight strip reference (Martin's `N_gamma`, IACMAG 2005) was not found in Crossref and is unverified.
 - Licences of FFCx and Mmg (GitHub reports no SPDX match) and gmsh, CVXOPT and Hypatia: not verified here.
-- Reader behaviour for new `.ladruno` element groups and for `MODEL/LIMIT_ANALYSIS`: untested.
+- Reader behaviour for the `.ladruno` of the engine: tested on files of the Python writer (2027-01-01, [[237f_limit_results]] §9), not on one of the C++
+  writer, and not in the viewer's window.
 
 ### 19.4 References
 
@@ -1262,7 +1288,10 @@ This records the method of the table in §10.1. It is not a reference implementa
 - **2027-01-01, the engine starts.** Two pull requests, the first without a solver; O3, O4, O8 and O9 decided (§19.2). The layout of `.la.h5` is fixed (§5.1).
 - **2027-01-01, contract amendment 7.** The engine's author reported where the contract was open or loose. The text is settled, the reference forms
   the arm of a mid-edge footing node from its vertices, and no value, limit or record changes.
+- **2027-01-01, the results file.** §6 corrected to the layout of [[237f_limit_results]], which is fixed before the writer is built.
+- **2027-01-02, part 2 and the bridge.** O6 and O15 decided, part 2 in two pull requests, an optional group `PROVENANCE` in `.la.h5`, and the checker ships
+  with the fork (§19.2).
 
 ## Implementation log
 
-Nothing built.
+- **Part 1 of the engine (237f): merged on 2027-01-01** (#1696, `3a069389c`). It reads the problem file and exports the program. Nothing solves yet.

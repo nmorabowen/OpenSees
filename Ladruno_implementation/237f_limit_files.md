@@ -42,6 +42,8 @@ below. Where this page and that code disagree, the code is the bug. Fix both in 
   zeros. That number is the index the other fields use, so the order is numeric, not the alphabetical order in which HDF5 lists names.
 - **An unknown name is refused**, attribute or item, as the contract refuses an unknown key. This holds for attributes of datasets too. A link that
   leads nowhere, or to itself, is a missing item.
+- **Planned, and not in version 1 yet:** an optional group `PROVENANCE` with text attributes outside the hash, which say where the problem came from
+  (owner, 2027-01-02; ADR 237, §19.2). Until this page lists it and the readers take it, a file that has it is refused.
 - **No text holds a zero byte.** A fixed-length string may end in zeros, which are padding, and a null-terminated one ends at its first zero: what
   follows is not part of it. Both interpreters cut a text at its first zero, so two ids could look the same.
 - **Every value is stored.** A dataset is contiguous (what `create_dataset(name, data=values)` writes) or compact, without external files, and
