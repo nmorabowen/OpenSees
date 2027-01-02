@@ -1,0 +1,45 @@
+# What every part of Zone-A does first (WP-1806): Python, the two caches, and OpenSees + OpenSeesPy in build/Release.
+name: Zone-A build
+description: Build OpenSees and OpenSeesPy in build/Release, from the Conan and ccache caches
+inputs:
+  save-ccache:
+    description: Save the compiler cache after the job. Only one part of a run does, each cache is about 1.1 GB.
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+    # Restore prebuilt Conan deps (HDF5/TCL/…) so `conan install` is a cache
+    # hit instead of rebuilding every dependency from source each run.
+    - name: Cache Conan packages
+      uses: actions/cache@v4
+      with:
+        path: ~/.conan2
+        key: conan2-${{ runner.os }}-${{ hashFiles('conanfile.py') }}
+        restore-keys: |
+          conan2-${{ runner.os }}-
+    # ccache caches compiled object files across runs: only changed TUs
+    # recompile, turning the cold ~20-40 min build into a few minutes warm.
+    - name: ccache
+      uses: hendrikmuhs/ccache-action@v1.2
+      with:
+        key: zone-a-${{ runner.os }}
+        max-size: 2G
+        save: ${{ inputs.save-ccache }}
+    - name: Install conan
+      shell: bash
+      run: |
+        pip install conan pytest pyyaml numpy sympy scipy h5py  # sympy: hex20 oracle (ADR-72 P0); scipy: CMS oracle (ADR-1000); h5py: MPM contracts (WP-232a, collected here)
+        conan profile detect --force
+    - name: Build OpenSees + OpenSeesPy
+      shell: bash
+      run: |
+        conan install . --build=missing
+        cmake -S . -B build/Release -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        cd build/Release
+        cmake --build . --target OpenSees -j8
+        cmake --build . --target OpenSeesPy -j8
+        mv OpenSeesPy.so opensees.so

@@ -426,6 +426,15 @@ it skipped, push a real commit (any `synchronize` on a non-draft runs Zone-A)
 or `gh workflow run ladruno.yml --ref <branch>`. Never merge on a skipped
 Zone-A — the ADR-87 warrant is a *run*, not a green badge.
 
+**The same trap when a job is split (WP-1806).** A required check that is a last
+job behind `needs:` of the parts has no check run until the parts end. Until
+then the *skipped* one of the draft run stands for it, so for 20 minutes after
+`gh pr ready` the PR reads mergeable. And if a part fails, a plain `needs:`
+skips the last job, which counts as passed for good. So `Zone-A (Ubuntu)` runs
+part 1 itself, is there from the start, and waits for the other parts as its last
+step (`ci/zone_a_parts.py wait`). A run that ends as `cancelled` at the time
+limit says nothing about the change: start it again.
+
 ---
 
 ## 9. GitHub's server-side merge IGNORES `merge=union`, so a locally-clean branch can read CONFLICTING — and then no workflow runs at all
