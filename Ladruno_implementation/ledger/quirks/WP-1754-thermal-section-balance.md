@@ -33,12 +33,13 @@ date: 2027-01-01
   100 degrees pass with `Newton`. The sections are not evaluated for it: that was tried, and stopped
   every clamped or propped member with concrete at the first cooling step (see below). Only the start of the
   iteration changes, not what is accepted.
-- **Not fixed, 2-D with `NormDispIncr` or `EnergyIncr`:** the 2-D element knows the elongation, not the softening. Where
-  the elongation moves nothing that is tested, a step can keep the deflection of the step before, with `analyze` = 0:
-  0.90 of the right one at 200 degrees (`EnergyIncr`, steps of 200), 0.93 at 770. 8 of 159 random 2-D fires had such
-  a step, and none with `NormUnbalance`. In 3-D 1 of 264 had one (before: 96 of 247): a held member that yields by the heat,
-  which an elastic force does not foresee. So use `NormUnbalance` in a fire, in 2-D and 3-D. The same repair as in 3-D cures it, but then
-  yielded and concrete members in 2-D stop earlier in the cooling, so it was left out.
+- **Not fixed, 2-D with `NormDispIncr` or `EnergyIncr`:** the 2-D element knows the elongation, not the softening.
+  Where the elongation moves nothing that is tested, a step can keep the deflection of the step before, with `analyze`
+  = 0: 0.90 of the right one at 200 degrees (`EnergyIncr`, steps of 200), 0.93 at 770. 8 of 159 random 2-D fires had
+  such a step, and none with `NormUnbalance`. In 3-D 1 of 264 had one (before: 96 of 247): a held member that yields
+  by the heat, which an elastic force does not foresee. So use `NormUnbalance` in a fire, in 2-D and 3-D. The same
+  repair as in 3-D cures it, but then yielded and concrete members in 2-D stop earlier in the cooling, so it was left
+  out.
 - **Use:** a coarse fire step that now fails was wrong before in most cases. Cut that step, or use `KrylovNewton`. A free
   steel bar heated by 100 degrees in a step is exact with this element; with `dispBeamColumnThermal` it still fails.
 - **Cooling of concrete was never right, and now fails more often:** the fibre sections pass 0 as the maximum
