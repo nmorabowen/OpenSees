@@ -718,6 +718,16 @@ void ASDShellT3::setDomain(Domain* theDomain)
         // initialized
         m_initialized = true;
     }
+    // Ladruno WP-1571: the damping of a received element has no domain and no size yet
+    else if (m_damping_received) {
+        for (int i = 0; i < 3; i++) {
+            if (m_damping[i] && m_damping[i]->setDomain(theDomain, 8)) {
+                opserr << "ASDShellT3::setDomain -- Error initializing damping\n";
+                exit(-1);
+            }
+        }
+    }
+    m_damping_received = false;
 
     // call base class implementation
     DomainComponent::setDomain(theDomain);
@@ -1174,6 +1184,7 @@ int  ASDShellT3::sendSelf(int commitTag, Channel& theChannel)
             vectData(counter++) = (*m_load)(i);
     }
     m_transformation->saveInternalData(vectData, counter);
+    counter += NT;   // Ladruno WP-1571 (#1571): the call above takes the position by value
     if (m_pdelta) {
         vectData(counter++) = m_pdelta_frozen ? 1.0 : 0.0;
         for (int i = 0; i < 3; ++i)
@@ -1249,9 +1260,12 @@ int  ASDShellT3::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
     for (int i = 0; i < 3; i++) {
         int matClassTag = idData(counter++);
         int matDbTag = idData(counter++);
-        if (m_sections[i])
+        // Ladruno WP-1571: one of the same class stays. Recorders and Parameters live through a restore in
+        // place, and would go on with a deleted object
+        if (m_sections[i] == nullptr || m_sections[i]->getClassTag() != matClassTag) {
             delete m_sections[i];
-        m_sections[i] = theBroker.getNewSection(matClassTag);
+            m_sections[i] = theBroker.getNewSection(matClassTag);
+        }
         if (m_sections[i] == 0) {
             opserr << "ASDShellT3::recvSelf() - Broker could not create NDMaterial of class type" << matClassTag << endln;;
             return -1;
@@ -1266,9 +1280,11 @@ int  ASDShellT3::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
     m_pdelta = static_cast<bool>(idData(counter++)); // Ladruno WP-205
 
     // create transformation
-    if (m_transformation)
+    // Ladruno WP-1571: one of the same kind stays, with its nodes
+    if (m_transformation == nullptr || m_transformation->isLinear() != linear_transform) {
         delete m_transformation;
-    m_transformation = linear_transform ? new ASDShellT3Transformation() : new ASDShellT3CorotationalTransformation();
+        m_transformation = linear_transform ? new ASDShellT3Transformation() : new ASDShellT3CorotationalTransformation();
+    }
     // create load
     if (has_load) {
         if (m_load == nullptr)
@@ -1346,6 +1362,7 @@ int  ASDShellT3::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
             (*m_load)(i) = vectData(counter++);
     }
     m_transformation->restoreInternalData(vectData, counter);
+    counter += NT;   // Ladruno WP-1571 (#1571)
     if (m_pdelta) {
         m_pdelta_frozen = (vectData(counter++) != 0.0);
         for (int i = 0; i < 3; ++i)
@@ -1367,6 +1384,10 @@ int  ASDShellT3::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
             return res;
         }
     }
+
+    // Ladruno WP-1571: setDomain() gives it the domain and its size, and starts its filters at zero. Their
+    // values are not in the record (#1742), and those of the state that a live model leaves are not the saved ones
+    m_damping_received = dmpTag != 0;
 
     if (dmpTag) {
         for (int i = 0; i < 3; i++) {
@@ -1409,6 +1430,11 @@ int  ASDShellT3::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
             }
         }
     }
+
+    // Ladruno WP-1571 (#1581): a restore into a live model does not call setDomain() after this, and a
+    // transformation made above has no nodes
+    if (this->getDomain() != nullptr)
+        this->setDomain(this->getDomain());
 
     // done
     return res;
@@ -1517,7 +1543,7 @@ ASDShellT3::setResponse(const char** argv, int argc, OPS_Stream& output)
         theResponse = new ElementResponse(this, 3, Vector(24));
     }
 
-    else if (m_damping && strcmp(argv[0], "dampingStresses") == 0) {
+    else if (m_damping[0] && strcmp(argv[0], "dampingStresses") == 0) {   // Ladruno WP-1571: not the array
 
         for (int i = 0; i < 3; i++) {
             output.tag("GaussPoint");
@@ -1607,6 +1633,11 @@ ASDShellT3::getResponse(int responseID, Information& eleInfo)
         for (int i = 0; i < 3; i++) {
 
             // Get material stress response
+            // Ladruno WP-1571: a restore in place can bring back a state without damping
+            if (m_damping[i] == nullptr) {
+                stresses.Zero();
+                break;
+            }
             const Vector& sigma = m_damping[m_reduced_integration ? 0 : i]->getDampingForce();
             int offset = i * 8;
             stresses(0 + offset) = sigma(0);
@@ -1644,15 +1675,20 @@ ASDShellT3::getResponse(int responseID, Information& eleInfo)
 int ASDShellT3::setParameter(const char** argv, int argc, Parameter& param)
 {
     int res = -1;
+    if (argc < 1)   // Ladruno WP-1571: `parameter 1 element 1` ended the process
+        return res;
 
     // damping
     if (strstr(argv[0], "damp") != 0) {
 
-        if (argc < 2 || !m_damping)
+        if (!m_damping[0])   // Ladruno WP-1571: not the array, which is always there
             return -1;
 
+        // Ladruno WP-1571: `damp dampingRatio`, as the frame elements have it, or the name alone. Only the name and
+        // some other word behind it was heard
+        int skip = (argc > 1 && (strcmp(argv[0], "damp") == 0 || strcmp(argv[0], "damping") == 0)) ? 1 : 0;
         for (int i=0; i<3; i++) {
-            int dmpRes =  m_damping[i]->setParameter(argv, argc, param);
+            int dmpRes =  m_damping[i]->setParameter(&argv[skip], argc - skip, param);
             if (dmpRes != -1)
                 res = dmpRes;
         }
