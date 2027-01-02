@@ -11,8 +11,9 @@ related:
 # The limit-analysis engine (`limitAnalysis`): user guide
 
 `limitAnalysis` turns a limit-analysis problem into the conic program whose optimum bounds the collapse load: a Lower bound from a
-stress field, or an Upper bound from a velocity field. **Part 1 stops at the program.** It writes the matrix to a file for a solver outside
-OpenSees, and it does not solve, certify or report a collapse load itself.
+stress field, or an Upper bound from a velocity field. It writes that program to a file for a solver outside OpenSees (`export`), or it hands
+the program to a solver adapter and stores the result (`solve`). **A value that it reports is an estimate.** Only the independent checker of the
+contract can certify it as a bound.
 
 The command needs no model, no analysis and no Domain. It works the same in Python (`opensees`) and in classic Tcl (`OpenSees.exe`).
 
@@ -37,6 +38,7 @@ limitAnalysis export -query q -formulation lower.p1d-vertex.v0 -file footing.q.l
 |---|---|
 | `limitAnalysis problem -file <path>` | reads and validates a `.la.h5` file, and returns its `PROBLEM_SHA256`. It replaces the problem that was loaded. If the file is refused, no problem is loaded |
 | `limitAnalysis export -query <id> -formulation <id> -file <path>` | writes the program of one query and one formulation. `<path>` is the whole name; nothing is added to it |
+| `limitAnalysis solve -query <id> -formulation <id> -file <stem>.ladruno [-adapter <path>] [-linearSolver <name>] [-timeLimit <seconds>]` | solves one program and stores the result in the file. See "Solving" below |
 | `limitAnalysis info` | a dictionary: `formulations`, `hdf5`, `loaded` and, with a problem loaded, `file`, `name`, `problem_sha256`, `queries`, and the numbers of `nodes`, `elements`, `interiorFacets`, `exteriorFacets`, `regions`, `boundarySets` and `footings` |
 | `limitAnalysis reset` | forgets the problem. `wipe` does it too |
 
@@ -60,6 +62,41 @@ value no velocity jump is admissible. The other two accept every `ALPHA` below 1
 
 Strength criteria are `von_mises` (`K`) and `drucker_prager` (`K`, `ALPHA`), and they belong to the problem file, not to `nDMaterial`. `tresca` and
 `mohr_coulomb` are refused with `criterion_reserved`.
+
+## Solving
+
+```python
+out = ops.limitAnalysis("solve", "-query", "q", "-formulation", "lower.p1d-vertex.v0", "-file", "footing.ladruno", "-timeLimit", 600)
+if "value" in out:
+    print(out["status"], out["value"])
+```
+
+**The solver is not a part of OpenSees.** It is a shared library behind a small C interface (`SRC/analysis/limit/LadrunoLimitAdapter.h`). The
+command takes the first of these that is given: the option `-adapter`, the environment variable `LADRUNO_LIMIT_ADAPTER`, and
+`ladruno_limit_adapter.dll` (`.so` on Linux) beside the program or the Python module. Without one, `solve` is refused with `no_adapter`, and every
+other command works as before.
+
+The command returns a dictionary:
+
+| Key | Meaning |
+|---|---|
+| `status` | the contract's status. Only `solved` and `almost_solved` come with a value |
+| `value` | the load factor, or `dᵀR` for a `support` query. **The key is absent when there is no value** |
+| `reason` | why there is no value |
+| `stored`, `stage`, `resultSha256` | `stored` is 1 when the result is in the file, and then the other two say where and with which hash |
+| `statusRaw`, `iterations`, `wallTime`, `adapter`, `file` | the solver's own word, its iterations, the seconds of the whole run, and the two paths |
+
+- **The value is computed from the stored field**, not taken from the solver's objective.
+- **A solve without a value is not an error.** It prints a warning with the status, the reason and the time. An earlier result with a value stays
+  in the file, the warning says so, and `stored` is 0.
+- **`-timeLimit`** holds for the whole run with all its attempts. The solver looks at its clock only between iterations, so a run can last one
+  iteration longer. A solution that is only almost converged when a limit ends the run gives no value.
+- **`-linearSolver`** is a name the adapter knows, `faer` by default. `mkl` needs Intel MKL on the computer. When it is missing, the status is `not_run`.
+- **The solver runs inside OpenSees.** If it runs out of memory, the whole program can end. The results that earlier commands stored are safe.
+
+`<stem>.ladruno` holds all results of one problem. [[237f_limit_results]] describes it, and lists the refusals for a file that belongs to another
+problem or to no limit analysis (`limit_target`). `array_names` is the refusal for names that could not be told apart or written as files; it also
+asks that the problem file is called `<stem>.la.h5`.
 
 ## The files
 
@@ -108,9 +145,9 @@ shared with other builds, a cube of 41,154 tetrahedra:
 | `upper.p2c-vertex.v0` | 1.17 million | 7.5 million | 0.2 s | 0.7 s | 0.2 s | 0.16 GiB |
 | `upper.p2d-jump-bernstein.v0` | 3.66 million | 17.7 million | 0.2 s | 1.7 s | 0.5 s | 0.39 GiB |
 
-## Limits of part 1
+## Limits
 
-- No solver, no certificate and no result file. The certificate checker of the contract up to version 0.3.2 could certify a false bound
+- No certificate. The certificate checker of the contract up to version 0.3.2 could certify a false bound
   for a file with a wrong row in `FACETS` (#1719). Version 0.3.3 refuses such a file, and takes a certificate of 0.3.1 or 0.3.2 only together
   with its problem.
 - Only the query forms `ray`, `fixed_components` and `support`, and only bonded footings.
@@ -127,5 +164,8 @@ reader and writer of the two files without the engine.
 
 `tests/test_limit_engine_identity.py` compares the exported programs with those of the Python reference, which was written separately. It is
 in Zone-A. Its meshes 2 and finer are in the slow tier (57 to 81 s on the workstation above), and no CI job runs them.
+
+`tests/test_limit_engine_solve.py` tests `solve` without a solver: it compiles a fake adapter that gives back stored solutions, and passes every
+file to the reader of `tests/limit_result_file.py`.
 
 The mutation family is `LIMIT`: four mutants change the program, and five switch off one rule of the problem file each.

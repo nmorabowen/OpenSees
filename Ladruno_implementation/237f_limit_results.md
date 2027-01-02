@@ -144,8 +144,8 @@ One group with this exact name holds all elements. Its attributes describe a str
 
 **What the class name means.** OpenSees has no such element. The name says that these tetrahedra are cells of a conic program, that no element with
 stiffness or material existed, and that the shape is given by the attributes above. The number is the next free element tag of the fork.
-It must be a non-negative integer, because a reader drops a group whose name does not start with one. It is reserved in `SRC/classTags.h` when the
-writer is merged (§11).
+It must be a non-negative integer, because a reader drops a group whose name does not start with one. `SRC/classTags.h` holds it as
+`ELE_TAG_LadrunoLimitTet10`.
 
 ### 3.3 The order of the ten nodes
 
@@ -471,7 +471,7 @@ and stored without loss. The arrays, the mesh, the record and its hash need the 
 - **The numbers (2027-01-02, recorded on #1118).** Minor version 6 and element tag 33030. No remote branch used either on that day: the highest minor
   version was 5, and the highest element tag 33029. Materials have a 33030 of their own in another registry. The minor version is set only in
   `ladruno_format.FORMAT_MINOR_VERSION_LIMIT`.
-- **Left for the C++ writer.** It reserves the element tag in `SRC/classTags.h` with its manifest row. Until then only #1118 and this page hold it.
+- **The C++ writer** is `writeResult` in `SRC/analysis/limit/LadrunoLimitIO.cpp`. The element tag is in `SRC/classTags.h`, with its manifest row.
 
 ## 12. What was not tested
 

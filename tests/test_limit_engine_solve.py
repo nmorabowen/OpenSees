@@ -169,9 +169,20 @@ def test_a_stored_result_comes_back(path, bench):
     assert set(got) == set(fields) - {"interior_sigma", "strain_rate", "dissipation"}
     for key in got:
         if key == "resultant":  # integrated anew from the stored stress
-            np.testing.assert_allclose(got[key], fields[key], rtol=0, atol=1e-9 * max(1.0, np.abs(fields[key]).max()))
+            np.testing.assert_allclose(got[key], fields[key], rtol=0, atol=1e-9 * np.abs(fields[key]).max(initial=1.0))
         else:
             np.testing.assert_array_equal(got[key], fields[key])
+
+
+def two_regions(form, alpha):
+    """`mixed` with friction in one region, or with none at all."""
+    doc, arrays, _ = mixed(form)
+    region = doc["regions"][0]
+    region["alpha"] = alpha
+    if alpha == 0.0:
+        region["criterion"] = "von_mises"
+        del region["alpha"]
+    return sealed(doc, arrays)
 
 
 def plain_dissipation(mesh, velocity, broken):
@@ -187,7 +198,7 @@ def plain_dissipation(mesh, velocity, broken):
         volume = np.linalg.det(x[1:4] - x[0]) / 6.0
         terms += [volume / 4.0 * density(contract.strain_rate_at_vertex(x, of(e), i), region["k"], region.get("alpha", 0.0))
                   for i in range(4)]
-    for e1, f1, e2, _ in (mesh.interior if broken else ()):
+    for (e1, f1), (e2, _) in (mesh.interior if broken else ()):
         region = mesh.region(e1)
         k, alpha = region["k"], region.get("alpha", 0.0)
         n, area = contract.facet_geometry(mesh.corners(e1), f1)
@@ -205,7 +216,7 @@ def plain_dissipation(mesh, velocity, broken):
 def test_the_value_of_any_velocity_field(formulation, form, alpha, bench, tmp_path):
     """Two regions, two footings, weight, tractions; a random field, far from admissible. The work of the loads comes from the
     exported program, whose rows test_limit_engine.py checks by quadrature."""
-    doc, arrays, _ = mixed(form, alpha)
+    doc, arrays = two_regions(form, alpha)
     P, mesh, broken = program(tmp_path, doc, arrays, formulation), Mesh(doc, arrays), formulation == JUMP
     n_head = (30 * len(arrays["tets"]) if broken else 3 * len(arrays["nodes"])) + 12
     rng = np.random.default_rng(5)
@@ -265,7 +276,7 @@ def test_the_resultant_is_the_integral_of_the_stored_stress(form, bench):
             want[item["footing"], :3] += area / 3.0 * t.sum(axis=0)
             want[item["footing"], 3:] += sum(area * (1 / 6 if p == q else 1 / 12) * np.cross(arm[p], t[q])
                                              for p in range(3) for q in range(3))
-    np.testing.assert_allclose(got["resultant"], want, rtol=0, atol=1e-13 * np.abs(want).max() * 10)
+    np.testing.assert_allclose(got["resultant"], want, rtol=0, atol=1e-12 * np.abs(want).max())
     value = 0.375 if form != "support" else float(np.sum(np.array(doc["queries"][0]["direction"]) * want))
     assert out["value"] == pytest.approx(value, rel=1e-12) and record["objective"] == -record["value"]
 
@@ -276,7 +287,7 @@ def test_a_large_common_velocity_costs_no_digits(formulation, bench):
     doc, arrays = plate()
     b = bench(doc, arrays)
     x = plate_x(formulation)
-    b.answer(solved(x), )
+    b.answer(solved(x))
     value = b.solve(formulation)["value"]
     n = (30 * len(arrays["tets"]) if formulation == JUMP else 3 * len(arrays["nodes"]))
     moved = x.copy()
@@ -287,7 +298,7 @@ def test_a_large_common_velocity_costs_no_digits(formulation, bench):
 
 def test_a_small_support_direction_reaches_the_solver_in_its_own_size(bench):
     """The problem is homogeneous in d: the solver sees d / d_unit, and its answer is multiplied back."""
-    doc, arrays, _ = mixed("support", 0.0)
+    doc, arrays = two_regions("support", 0.0)
     values = []
     for size in (1.0, 1e-6):
         small = json.loads(json.dumps(doc))
@@ -386,8 +397,7 @@ def test_the_settings_and_the_attempts_are_those_of_the_page(formulation, ladder
     (record, _), = b.records().values()
     steps = record["solver"]["settings"]["steps"]
     assert [step["status_raw"] for step in steps] == ["NumericalError"] * (len(ladder) - 1) + ["Solved"]
-    sent = [{key: value for key, value in step["overrides"].items()} for step in steps]
-    assert sent == [{key: value for key, value in settings.items() if key != "direct_solve_method"} for settings in ladder]
+    assert [step["overrides"] for step in steps] == [{key: value for key, value in settings.items() if key != "direct_solve_method"} for settings in ladder]
 
 
 def test_a_lower_asks_twice_before_it_reports_an_infeasibility(bench):
@@ -492,7 +502,7 @@ def test_the_file_is_what_the_python_writer_writes(bench):
             for key, value in node.attrs.items():
                 value = np.atleast_1d(value)
                 if key not in ("RUN_ID", "RUN_ID_SCOPE"):
-                    out[f"{name}@{key}"] = [v.decode() if isinstance(v, bytes) else v for v in value.tolist()], value.dtype.kind in "SO" or value.dtype
+                    out[f"{name}@{key}"] = [v.decode() if isinstance(v, bytes) else v for v in value.tolist()], "text" if value.dtype.kind in "SOU" else value.dtype
             if isinstance(node, h5py.Dataset):
                 if name.endswith("SOLVER_SETTINGS"):
                     out[name] = json.loads(node[0])
@@ -530,14 +540,18 @@ def test_a_body_without_a_footing(bench):
 
 
 def test_the_run_id_is_the_users(bench):
+    """In a process of its own: the run id is read as the recorder reads it, and a variable set later may not reach it."""
     b = bench(*plate())
-    b.patch.setenv("LADRUNO_RUN_ID", "my run")
     b.answer(solved(plate_x(LOWER)))
-    b.solve(LOWER)
+    b.patch.setenv("LADRUNO_RUN_ID", "my run")
+    run_tcl(f"limitAnalysis problem -file p.la.h5\nlimitAnalysis solve -query q -formulation {LOWER} -file p.ladruno "
+            f"-adapter {{{b.adapter.as_posix()}}}", b.folder)
     with h5py.File(b.file) as root:
-        assert results.files._text(root["INFO"], "RUN_ID_SCOPE") in ("user", "process")  # a static C library misses a late variable
+        info = root["INFO"]
+        assert (results.files._text(info, "RUN_ID"), results.files._text(info, "RUN_ID_SCOPE")) == ("my run", "user")
 
 
+# ci-coverage: local-only -- only Windows refuses to replace a file that another program holds open
 @pytest.mark.skipif(os.name != "nt", reason="only Windows keeps an open file from being replaced")
 def test_a_finished_result_survives_a_file_that_a_viewer_holds(bench):
     b = bench(*plate())
@@ -708,7 +722,8 @@ def test_arguments(bench):
         message, code = solve_refusal(b, LOWER, *options)
         assert word in message, message
     assert solve_refusal(b, "lower.p1d-vertex.v1")[1] == "formulation_not_admitted"
-    assert solve_refusal(b, query="p")[1] == "query_form" or solve_refusal(b, query="p")[1]
+    message, code = solve_refusal(b, query="p")
+    assert code == refusal("export", "-query", "p", "-formulation", LOWER, "-file", str(b.folder / "x"))[1] is not None
     ops.limitAnalysis("reset")
     assert "no problem is loaded" in solve_refusal(b)[0]
     assert not b.file.exists()
