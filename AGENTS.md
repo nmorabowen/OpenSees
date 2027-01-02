@@ -121,10 +121,13 @@ took about 7–10% of session usage, mostly through polling loops.
 - When the next step needs green, start **one** background watch on the
   actual Zone-A run, never `gh pr checks --watch`, which can exit before
   Zone-A registers:
-  `RID=$(gh run list --commit <head-sha> --workflow ladruno.yml --limit 1 --json databaseId -q '.[0].databaseId'); gh run watch $RID --exit-status >/dev/null 2>&1; gh run view $RID --json conclusion`
+  `RID=$(gh run list --commit <head-sha> --workflow ladruno.yml --limit 1 --json databaseId -q '.[0].databaseId'); gh run watch $RID -i 180 --exit-status >/dev/null 2>&1; gh run view $RID --json conclusion`
   (`run_in_background`). `--commit` pins the run to the head you pushed; an
   empty `RID` means the run has not registered yet, so read `get_status`
-  later rather than looping. Start no second watch while one runs. A long local
+  later rather than looping. Keep `-i 180`: the default is 3 s, and GitHub's limit
+  of 5,000 requests per hour counts for the whole account, so a few sessions use
+  it up. A watch that ends with HTTP 403 says nothing about CI.
+  Start no second watch while one runs. A long local
   build or test is the same: one background command, never `sleep N; cat <log>`.
 - A turn may end while every open PR has its monitor on or one watch running.
   Never end a turn with a PR that nothing is watching. Check once at the start

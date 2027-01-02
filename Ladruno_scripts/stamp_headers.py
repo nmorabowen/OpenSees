@@ -153,9 +153,11 @@ GLOBS = [
     "SRC/domain/pattern/ladrunoPorousOverlay/*.cpp", "SRC/domain/pattern/ladrunoPorousOverlay/*.h",
     "SRC/domain/pattern/ladrunoMPM/*.cpp", "SRC/domain/pattern/ladrunoMPM/*.h",   # WP-232
     "SRC/domain/pattern/ladrunoAEM/*.cpp", "SRC/domain/pattern/ladrunoAEM/*.h",   # Ladruno AEM Mode-F host
+    "SRC/analysis/limit/*.cpp", "SRC/analysis/limit/*.h",                         # WP-237f limit-analysis engine
     "SRC/domain/aem/*.cpp", "SRC/domain/aem/*.h",                                 # Ladruno AEM contact kernels + P4b block-stress pass
     "SRC/material/section/LadrunoShellModifierSection.*",
     "SRC/material/section/LadrunoNDFiberSection3d.*", "SRC/material/section/LadrunoFiberShearKernel.h",
+    "SRC/material/nD/LadrunoStressFreeStrain.h",   # WP-1741: the strains across of the layer wrappers
     "SRC/material/nD/LadrunoUniaxialFiber.*",
     "SRC/material/nD/LadrunoMCFTStrip.*", "SRC/material/nD/LadrunoMCFTKernel.h",   # WP-254
     "SRC/material/uniaxial/LadrunoMCFTSteel.*",   # WP-254

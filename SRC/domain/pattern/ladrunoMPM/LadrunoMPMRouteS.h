@@ -38,8 +38,8 @@
 //      drained p0 moved to the right side; Jacobi-PCG rel 1e-13, maxit 4 n + 1000, warm start p^.
 //      p^ is P5a's consistent L2 projection over the p-active nodes (probe-guarded PCG).
 //   4. Correction v1 = v* + dt M^-1 Q p on free components; a = (v1 - v^)/dt.
-//   5. MUSL: particle v, x from v1; second projection; dF = I + dt L (Delta eps = sym(dt L) under
-//      `small`); sigma'.
+//   5. Particle v, x from v1; second projection v**; dF = I + dt L (Delta eps = sym(dt L) under `small`),
+//      L from v1 for every particle when the step has a two-phase one, else from v** (7c (2), #1733); sigma'.
 //   6. G2P of p (P5a: FLIP on p - p^, blend alpha_p); commit.
 
 #ifndef LadrunoMPMRouteS_h
@@ -552,6 +552,10 @@ inline int Engine::advanceUP(double dt, double lambda, MaterialPoints &mats, UPS
   }
   for (int f = 0; f < 6; f++) gvsU[f] = (minvU[f] != 0.0) ? gvsU[f] / mU[f] : 0.0;
   // velocity gradient, F, the kernel, the constitutive update
+  // interface 7c (2), amended (#1733): one velocity for the strain of every particle of the step. With a two-phase
+  // particle it is v1 (USL), the one that Q^T v1 of the fluid balance sees, also for the dry particles; without one
+  // MUSL's v**. A mixed rule feeds energy in where the two kinds of particle share nodes, at any dt
+  const bool usl = up;
   tF.resize(P.F.size()); tR.resize(P.R.size()); tV.resize(N);
   teps.resize(P.eps.size()); tsh.resize(P.sigHat.size()); tsig.resize(P.sig.size());
   for (int p = 0; p < N; p++) {
@@ -560,9 +564,6 @@ inline int Engine::advanceUP(double dt, double lambda, MaterialPoints &mats, UPS
     for (long k = sS[p]; k < sS[p + 1]; k++) {
       const int i = eIdx[k];
       for (int c = 0; c < nd; c++) {
-        // interface 7c (2): a two-phase particle's skeleton strain from v1, the velocity the
-        // fluid balance's Q^T v1 sees (USL); a single-phase particle keeps MUSL's v**
-        const bool usl = u.tp[p] != 0;
         const double vv = (i >= 0) ? (usl ? v1[nd * i + c] : gvs[nd * i + c])
                                    : ((c == (-i - 1) / 2) ? (usl ? v1U[-i - 1] : gvsU[-i - 1]) : 0.0);
         if (vv == 0.0) continue;

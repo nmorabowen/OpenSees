@@ -47,6 +47,10 @@
 //   mpm stress <body> uniform <nv values> | geostatic <yTop> <rho> <g> <K0>   (2D)
 //   mpm fix <face> <components>          face xmin..zmax, components a string over xyz
 //   mpm wall <face> <mu>                  stationary Coulomb wall
+//   mpm tie <axes> | off                  #1669: the two sides across each axis are one (tied sides), for a
+//                                         level site. 1 cell along a tied axis, or 4 and more; before the
+//                                         first step; calls add up
+//   mpm info tie                          -> ndm numbers, 1 = tied
 //   mpm contact <bodyA> <bodyB> -mu <mu> | -clear   WP-232m: a frictional contact row between
 //                                         two bodies (mode F; tests/mpm_contact_interface.md)
 //   mpm gravity <g..>
@@ -575,6 +579,8 @@ int cmdFix(LadrunoMPMPattern *h, bool wall)
   if (!readText(wall ? "wall <face>" : "fix <face>", face)) return -1;
   const int f = ladruno_mpm::faceIndex(face);
   if (f < 0 || f >= 2 * nd) return fail("-- the face must be xmin, xmax, ymin, ymax[, zmin, zmax]");
+  const std::string oneSide = h->tiedFace(f);                              // #1669
+  if (!oneSide.empty()) return fail(std::string(wall ? "wall" : "fix") + " -- " + oneSide);
   if (wall) {
     double mu;
     if (!readDoubles(1, &mu) || !(mu >= 0.0)) return fail("wall -- mu must be >= 0");   // a NaN was no wall
@@ -603,6 +609,32 @@ int cmdFix(LadrunoMPMPattern *h, bool wall)
       return -1;
   }
   h->engine().fc.fixMask[f] |= mask;
+  return 0;
+}
+
+// #1669: mpm tie <axes> | off. Needs the grid, so OPS_LadrunoMPM sends it here before the common test for one.
+int cmdTie(Domain *dom)
+{
+  const std::string nothing = ". Refused, nothing changed";
+  LadrunoMPMPattern *h = ladrunoMPMFindHost(dom);
+  if (h == 0) return fail("tie -- define the grid first" + nothing);
+  const int nd = h->engine().ndm();
+  const std::string usage = "tie <axes> | off: axes is a string over x, y[, z], for example xy" + nothing;
+  if (OPS_GetNumRemainingInputArgs() < 1) return fail(usage);
+  std::string axes;
+  if (!readText("tie <axes | off>", axes)) return -1;
+  unsigned mask = 0u;
+  if (axes != "off")
+    for (char c : axes) {
+      const int a = c - 'x';
+      if (a < 0 || a >= nd) return fail(usage);
+      mask |= 1u << a;
+    }
+  if (leftover(axes == "off" ? "tie off takes nothing else"
+                             : "The axes are one string, for example `mpm tie xy`") < 0)
+    return -1;
+  std::string err;
+  if (h->setTie(mask, err) < 0) return fail("tie " + err + nothing);
   return 0;
 }
 
@@ -1239,7 +1271,7 @@ int cmdDebug(LadrunoMPMPattern *h)
     int v;
     const bool haveV = readInt(v);
     if (haveV && leftover() < 0) return -1;
-    if (!haveV || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6|7|8|9|10|11|12");   // WP-301: + 6; WP-303: + 7; WP-232n: + 8; WP-320: + 9; WP-318: + 10; WP-319: + 11; #1639: + 12
+    if (!haveV || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6|7|8|9|10|11|12|13");   // WP-301: + 6; WP-303: + 7; WP-232n: + 8; WP-320: + 9; WP-318: + 10; WP-319: + 11; #1639: + 12; #1669: + 13
     return 0;
   }
   if (what == "affineCheck") {                                         // WP-232j (L1)
@@ -1373,6 +1405,7 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
                                                      a[1] == "materials" ||
                                                      a[1] == "volume" ||       // WP-320
                                                      a[1] == "baseAcceleration" ||   // #1639
+                                                     a[1] == "tie" ||                // #1669
                                                      a[1] == "gridPressure")) ||  // WP-232l route S
                  (sub == "debug" && a.size() > 1 && a[1] == "contact" &&       // WP-232m (§7)
                   (a.size() == 2 || (a.size() == 3 && (a[2] == "rows" || a[2] == "nodes" ||
@@ -1431,7 +1464,7 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
     if (a.size() > 1 && (a[1] == "drainedPencil" || a[1] == "undrainedPencil")) {
       std::string err;
       if (refuseLeftover(a, 2) < 0) return -1;
-      const double v = h->pencilTimeStep(a[1] == "undrainedPencil", err, true);
+      const double v = h->pencilTimeStep(a[1] == "undrainedPencil", err);
       if (!err.empty()) return fail("criticalTimeStep " + a[1] + " -- " + err);
       out.assign(1, v);
       return 1;
@@ -1482,6 +1515,10 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
   if (a[1] == "gridNodeTags") { h->gridNodeTags(out); return 1; }
   if (a[1] == "materials") { h->materialsInfo(out); return 1; }       // WP-232k (D16)
   if (a[1] == "baseAcceleration") { h->baseInfo(out); return 1; }     // #1639
+  if (a[1] == "tie") {                                                 // #1669
+    for (int d = 0; d < E.ndm(); d++) out.push_back(E.grid.isTied(d) ? 1.0 : 0.0);
+    return 1;
+  }
   if (a[1] == "volume") {                                              // WP-320
     double v[4];
     h->volumeInfo(v);
@@ -1526,7 +1563,7 @@ int OPS_LadrunoMPM(void)
   g_nArgs = OPS_GetNumRemainingInputArgs();      // WP-1435 (R1): for the leftover check
   if (g_nArgs < 1)
     return fail("<grid|body|particles|units|output|shift|particle|velocity|particleVelocity|particleBodyForce|"
-                "stress|fix|wall|contact|gravity|timeSeries|baseAcceleration|damping|flip|"
+                "stress|fix|wall|tie|contact|gravity|timeSeries|baseAcceleration|damping|flip|"
                 "massCutoff|safety|criticalTimeStep|analyze|reset|info|particleData|debug|mode|solver|gridvel|"
                 "condForce|pforce|emptyNodes|cut|tagBase|rayleigh|antiLocking|opening|stage|particleResponse|"
                 "particleAcceleration|kinematics|tangent|plate|traction|twoPhase|particlePressure|porePressure|"
@@ -1544,6 +1581,7 @@ int OPS_LadrunoMPM(void)
     if (hs == 0) return fail("seam -- needs `mpm grid` first (the row is checked against the grid's ndm)");
     return cmdSeam(hs);
   }
+  if (sub == "tie") return cmdTie(dom);  // #1669: its own no-grid message too
 
   LadrunoMPMPattern *h = host(dom, sub.c_str());
   if (h == 0) return -1;
@@ -1616,6 +1654,8 @@ int OPS_LadrunoMPM(void)
           if (!f.empty() && f[0] == '-') { OPS_ResetCurrentInputArg(-1); break; }
           if (f.compare(0, 6, "STATE_") == 0)
             return fail("output -fields " + f + " -- v1 admits no STATE_ token (the guide lists the admitted ones)");
+          if (f == ladruno_mpm_io::SIDE_CROSSINGS)                         // #1669
+            return fail("output -- SIDE_CROSSINGS is written by itself when sides are tied. Refused, nothing changed");
           if (ladruno_mpm_io::ParticleWriter::components(f, nd).empty())
             return fail("output -fields " + f + " -- not a v1 particle field (POSITION VELOCITY STRESS "
                         "STRAIN VOLUME GIMP_HALF_LENGTH DEFORMATION_GRADIENT PORE_PRESSURE)");
@@ -2067,7 +2107,7 @@ int OPS_LadrunoMPM(void)
     if (ok && what.compare(0, 6, "mfWall") == 0) return outDouble((double)c);   // #1590: an int ends after 36 minutes
     if (ok) return outInt((int)c);
     return fail("info -- numParticles, epoch, basis, antiLocking, antiLockingCounts, opening, volume, time, summary, materials,"
-                " baseAcceleration,"
+                " baseAcceleration, tie,"
                 " g2p, acceptedSteps, retries, dtHistory, domainChanges, connectivityChanges,"
                 " gridNodes, gridNodeTags, gridPressure, twoPhase <body>, mode, tangent, matrixFree,"
                 " mfNewtonIters, mfKrylovIters, mfResEvals, mfMatVecs, mfFdFallbacks, mfNonMonotone,"

@@ -1,8 +1,8 @@
 # Limit analysis: the P0 interface (WP-237a)
 
 **Status:** **frozen at `03f59c1a4`** (2026-11-19, after the pre-freeze round), with **amendment 1** (section 19.1),
-**amendment 2** (section 19.2), **amendment 3** (section 19.3), **amendment 4** (section 19.4), **amendment 5** (section 19.5) and **amendment 6** (section 19.6)
-recorded after it. A change after the freeze is an amendment logged in section 19,
+**amendment 2** (section 19.2), **amendment 3** (section 19.3), **amendment 4** (section 19.4), **amendment 5** (section 19.5), **amendment 6** (section 19.6)
+and **amendment 7** (section 19.7) recorded after it. A change after the freeze is an amendment logged in section 19,
 never a silent edit; an amendment supersedes the passages it names by section. Section 18 separates accepted owner
 decisions from orchestrator P0 rulings.
 
@@ -133,6 +133,14 @@ grad N_ab = 4 grad L_b  if a = m;   4 grad L_a  if b = m;   0 otherwise
 - The mesh must be conforming: shared edges share their mid-edge node and no facet has three owners.
 - *Amendment 6.* The two owners of an interior facet lie on opposite sides of it: read in the order of 3.2, its vertices
   in `e+` are an odd permutation of those in `e-`. A fold is `mesh_nonconforming` (19.6.4).
+- *Amendment 7.* Every node is either a vertex or the mid-edge node of exactly one edge (19.7). The first rule that finds a
+  breach names it: `orphan_node` for a node of no element, `tet_index` for a node twice in one element, `element_curved` for a
+  mid-edge node away from the middle, and `mesh_nonconforming` for the rest. A row of `facets` is compared as a pair, not as the
+  number `4 element + local_facet`.
+- *Amendment 7.* These rules compare node numbers, never positions. Elements that touch without sharing nodes are separate
+  there: a doubled node, or a vertex that lies on an edge or a facet of its neighbour, also at the midpoint, because 3.5 gives
+  the long edge a mid-edge node of its own. Their facets have one owner, count as exterior and must be listed. No rule can tell
+  this from a real gap, so who writes the mesh answers for it, and a certificate is true for the stated problem only.
 
 ### 3.5 Structured Kuhn mesh
 
@@ -252,9 +260,10 @@ its three vertices. Body force is constant in a region. A region's strength is c
 | `interface` | reserved, refused in version 0 | reserved |
 
 **Tangent basis.** `m` is the index of the smallest `|n_m|`, the first if tied. `T1 = (e_m x n)/|e_m x n|`
-and `T2 = n x T1`.
+and `T2 = n x T1`. *Amendment 7:* `n` is the double that the formula of `n_S` below gives for the facet's own `a, b, c`; an
+interior facet takes them from `e-`. Where two components tie, rounding picks `m`, so another formula can turn the basis.
 
-**Symmetry sets** must be planar. All their facets share one normal and one plane within
+**Symmetry sets** must be planar. All their facets share one normal, and every vertex of them one plane, within
 `TOL_GEOM_PLANE`. The set's normal is the normal of its first facet in `facets` order.
 
 **Symmetry rows use the declared set normal (amendment 1, item 3).** In both bounds every symmetry row of set `S` uses
@@ -286,7 +295,8 @@ Version 0 admits `bonded`. `no_tension` and `coulomb` are reserved and refused.
 
   with `t_a = N(n) sigma_(e,a)`. Both are exact for linear traction on a flat facet.
 - **Upper.** Every node of a footing facet follows `v_a = u + w x (x_a - x_ref)` exactly. P2 contains the
-  linear rigid field, so the whole facet moves rigidly.
+  linear rigid field, so the whole facet moves rigidly. *Amendment 7:* at a mid-edge node the arm `x_a - x_ref` is the mean
+  of the two vertex arms, computed in that order, as in 19.6.2.
 - **Power.** `int t . v dA = F . u + M . w = R^T V`.
 - **Restrained components.** A query may list components as restrained. Then `V_c = 0`, and `R_c` is an
   unconstrained reaction. A symmetric half model needs this: the half footing of a strip with `z` upward and
@@ -307,9 +317,12 @@ fixed loads `b0`, `t0` applied. All forms take `restrained`, a list of `[footing
 
 Rules:
 
-- `F0`, `F1` and `direction` are exactly zero on restrained components.
-- For `fixed_components`, `direction` is zero on fixed components and non-zero somewhere.
-- A `ray` must have a non-zero reference load somewhere in `F1`, `t1` or `b1`.
+- `F0`, `F1` and `direction` are exactly zero on restrained components. *Amendment 7:* so a restrained component may appear
+  in `fixed` only with the value 0, and it adds no row.
+- For `fixed_components`, `direction` is zero on fixed components. It is the `F1` of a ray, so the next rule holds for it
+  (*amendment 7*: this line asked for a non-zero `direction` even when `t1` or `b1` carries the reference load).
+- A `ray` must have a non-zero reference load somewhere in `F1`, `t1` or `b1`. *Amendment 7:* `b1` counts only in a region
+  that has elements; the same holds where a `support` query asks for a zero `b1`.
 - A `support` query needs `n_f >= 1` and a non-zero `d`.
 - `d` has velocity units: translation, then angular velocity.
 - Problem `length_scale` `ell > 0` defines the reported coordinates `R_hat = (F, M/ell)` and
@@ -340,7 +353,8 @@ a case, and old ids keep their meaning.
 | `upper.p2c-vertex.v0` | Upper | admitted as the **control**; section 10. It is not proven for 3D isochoric flow |
 
 A case's `formulation` lines say which formulations its assertions and gates bind. A `control` line records
-a formulation for comparison and binds nothing. Any other id is refused with `formulation_not_admitted`.
+a formulation for comparison and binds nothing. Any other id is refused with `formulation_not_admitted`
+(*amendment 7*: a format validator writes `formulation_unknown` when the id does not start with the bound's name).
 
 ## 9. Lower problem, `lower.p1d-vertex.v0`
 
@@ -584,7 +598,8 @@ pi_J(j, n) =   k s                  when alpha = 0 and o = 0
                k o / (3 alpha)      when alpha > 0
 ```
 
-For `alpha >= 1/sqrt(12)`, the only admissible jump is zero. This formulation refuses such a problem with
+For `alpha > 1/sqrt(12)`, the only admissible jump is zero; at equality a pure opening is admissible too, but `tau` and `k_J` do
+not exist (*amendment 7*). For both, this formulation refuses such a problem with
 `formulation_not_applicable`. With the plane-strain match of section 4.4, `tau = tan(phi)` and slip with `o = s tan(phi)`
 dissipates `c s`, the associated Coulomb surface. **In 3D this remains the Drucker-Prager jump condition**; it
 needs no separate formulation.
@@ -880,7 +895,8 @@ Rows, in order:
 1. equilibrium, 3 per element: `[b1_e | sum N(grad L_i)]`, right side `-b0_e`;
 2. interior facets in section 3.4 order, 3 vertices, 3 components: `N(n) sigma_- - N(n) sigma_+ = 0`;
 3. exterior facets in `facets` order, 3 vertices: `free` and `traction`, 3 rows, `N(n) sigma - lambda t1 = t0`;
-   `symmetry`, rows `T1`, `T2` of the set normal `n_S` (section 5); none for others;
+   `symmetry`, rows `T1`, `T2` of the set normal `n_S` (section 5); none for others. *Amendment 7:* the vertices follow
+   section 3.2, which is also the order of `t0` and `t1`, and the rows go vertex by vertex, at a symmetry facet `T1` then `T2`;
 4. ray forms: for each footing and unrestrained component, `R - lambda F1 = F0`;
 5. cones, per `(e, i)`: rows `[sqrt2 alpha one^T ; -Q]` on `sigma_ei`, right side `(sqrt2 k, 0)`.
 
@@ -892,7 +908,7 @@ Rows, in order:
 3. `symmetry`: per set in order, nodes ascending, fixed nodes omitted, `n_S^T v = 0` with the set normal;
 4. `footing`: per footing, nodes ascending, 3 rows `v - u - w x (x_a - x_ref) = 0`;
 5. restrained components, in list order: `V = 0`;
-6. ray forms: `W1 = 1`; `support`: `V_fc = d_fc` over unrestrained `(f, c)`;
+6. ray forms: `W1 = 1`; `support`: `V_fc = d_fc` over unrestrained `(f, c)`, `f` ascending, then `c` (*amendment 7*);
 7. cones, per `(e, i)`: `-(r, z) + s = 0`. `cones = [{dim: 6, count: 4 E}]`.
 
 **Upper jump.** `x = [v_(e,a,c) (30 E), V (6 n_f), (r, z)_(e,i) (24 E), (rho, y1, y2)_(F,B) (18 F)]`, with `F` the
@@ -3257,3 +3273,65 @@ Lower's yield clearance and load defect and the Upper's defect; the stress cap i
 Lower claim, and both in the bracket rule; the note that
 no certificate of versions 0.1.0, 0.2.0 and 0.3.0 counts for P0; `not_comparable`; `checker_withdrawn` and the order `unchecked` before
 `estimate` in the verdicts.
+
+### 19.7 Amendment 7, 2027-01-01
+
+**Record.** Amendment 7 is the seventh change after the freeze at `03f59c1a4`, on top of amendment 6. The author of the C++
+engine (WP-237f) implemented section 15.4 from this text alone and reported every place where the text was open, loose or
+different from its executable form. This amendment settles them. No value, mesh, hash, tolerance, limit, gate line, problem
+definition or document format moves, and it needs no owner decision. Items E to I came after the first version of this text,
+from a review of #1696 by another model family and a comparison of the validator, the checker, the engine and the reference on
+12,398 altered problems. Three of them (E, F, G) refuse more than before, and F also accepts a `support` query whose only
+`b1` lies in a region without elements. No stored problem is affected.
+
+| Item | Change | Sections | Executable form |
+|---|---|---|---|
+| A | The arm of a mid-edge footing node is the mean of its two vertex arms. Section 19.6.2 said so for the defect only. `midpoint - x_ref` differs by rounding: on turned bodies 1e5 from the origin its rows were off by 0.7e-11 to 2.9e-11 of their size, 8 to 30 times what two writers may differ | 6, 15.4 | `Geometry.arms`; `test_the_footing_arms_keep_their_digits_far_from_the_origin` |
+| B | The normal behind every tangent basis comes from one formula, that of `n_S`. Any admissible choice gives a valid program, but two writers need the same one to produce the same rows | 5, 15.4 | the comparison of `tests/test_limit_engine_identity.py` |
+| C | The order of vertices in the facet rows, of the two symmetry rows and of the `support` rows is written out | 15.4 | the same |
+| D | The text follows the validators: `direction` may be zero when `t1` or `b1` is not; `formulation_unknown`; the jump cone at `alpha = 1/sqrt(12)` | 7, 8, 12.2 | `_validate_query`, `validate_formulation`, `jump_constants` |
+| E | A node that is both a vertex and a mid-edge node, or the mid-edge node of two edges, is refused. The stated problem has a slit where its author sees continuous soil | 3.4 | `_validate_problem_arrays`; `odd_t_junction`, `odd_shared_mid_node` in `ladruno_limit_bad_files.py` |
+| F | `b1` of a region without elements is no load. Such a problem passed, and its program read `0 = 1` | 7 | `_validate_query`; `odd_load_in_unused_region`, `odd_fixed_load_in_unused_region`, `odd_support_load_in_unused_region` |
+| G | Every vertex of a roller is tested against its plane. The validator tested one per facet, the checker all three | 5 | `odd_roller_last_vertex` |
+| H | A fixed 0 on a restrained component is allowed. The reference alone refused it | 7 | `test_a_zero_fixed_on_a_restrained_component_adds_no_row` |
+| I | A row of `facets` is compared as a pair | 3.4 | `facets_mismatch_alias`, `facets_mismatch_alias_below`; `Geometry._boundary` in `test_geometry_refuses_curved_inverted_and_reserved_input` |
+
+**Notes.**
+
+- The refusal codes of a problem are those of `validate_problem`. Sections 3 to 15 name only some of them. The checker may
+  answer with a coarser code or, for a curved or degenerate element, with a reason in an estimate (17.6).
+- Section 19.6.3 writes the continuity row with the opposite sign of 15.4. The set of fields is the same, and 15.4 rules for
+  the program.
+- ADR 237 §13 gives a `support` direction in the scaled coordinates `d_hat`. The `direction` of section 7 is `d` itself.
+
+**What stays open: the checker.** Nothing of this amendment, since checker version 0.3.3 (#1719). Version 0.3.2 measured the
+final field with the arms of item A already (19.6.2), and it had the rule of item G and the second half of item E. It lacked
+the first half of E, F and I. Without F it refused a valid `support` problem with `query_support_reference_load`, which cost a
+certificate and no truth. **Because of I it could certify a false bound**: it accepted the facet row `(e + 1, f - 4)` for
+`(e, f)` and then read another facet. Version 0.3.3 closes the three: it compares a row of `facets` as a pair, refuses a vertex
+that is also a mid-edge node, and counts `b1` only in a region that has elements. Version 0.3.2 also certified problems one
+rounding beyond a limit of the geometry, seen for the length scale, a mid-edge node and the volume of an element; the values were true.
+
+*Limits of the geometry.* Within a few roundings of such a limit the answer of `validate_problem` depends on the processor,
+because numpy's norms, powers and determinants do. So version 0.3.3 computes the tested numbers in single operations, which
+round alike everywhere, and keeps a room of 32 u inside each limit, u = 2^-53. The room is relative for a length, absolute for a
+unit normal, a share of L_ref for a distance from a symmetry plane, and 32 u h^3, or 3.6e-5 of the limit, for a volume. It holds
+every rounding that `validate_problem` can make, as long as both form a cross product in single operations, as numpy does. So 0.3.3 gives one answer on every processor, and takes no problem that
+`validate_problem` refuses on any. The price is a certificate for a problem in that room, which `validate_problem` may take. The
+domain claim at the ground plane (14) has no such room, because a record must carry the claim that the contract finds, so within
+a few roundings of its limit that claim can still depend on the processor. The
+limits themselves do not move, and the plain numbers enter no certified value. Of 72,000 altered problems 0.3.3 takes none that
+`validate_problem` refuses (`tests/limit_altered_problems.py`).
+
+A hash names a problem up to the conversion of its numbers to doubles (15.1): `0` and `0.0` share a hash, and so do an integer
+beyond 2^53 and the double it rounds to. So a refused `length_scale` one above its limit can share the hash of the limit itself.
+Version 0.3.3 takes neither, and older versions computed with the same double for both.
+
+*Records of versions 0.3.1 and 0.3.2.* For a problem that 0.3.3 takes it computes what 0.3.2 computed. Version 0.3.1 has the
+same rules, tolerances and acceptance tests; its numbers can differ by rounding, and a proof of conditioning can end
+differently. So neither is withdrawn. But a record does not show whether its problem has such a fault. The checker's gate and
+its `bracket` therefore count one only together with its problem, which must have the hash that the record names and pass the rules of 0.3.3; without it
+the code is `problem_missing`. `evaluate_case` needs no such step, because it holds every record against the problem that it
+builds from the case. Who calls `gate_admissible` or `validate_bracket` of the contract test alone with such a record runs
+`validate_problem` first. All 4,140 stored problem files were searched on 2027-01-01: none has such a row, such a node or a
+shared mid-edge node.

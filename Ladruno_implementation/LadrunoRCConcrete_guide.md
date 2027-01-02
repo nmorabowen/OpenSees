@@ -84,7 +84,7 @@ the forward plan (Phase 5 + remaining gates), see [[rc_shell_phase3plus_handout]
 - [[#16 The verification harness|16. The verification harness]]
 
 **Part III — Usage**
-- [[#17 Command grammar|17. Command grammar]], with [[#17.1 Where it stands in walls and panels (2026-12-24)|17.1 Where it stands in walls and panels]]
+- [[#17 Command grammar|17. Command grammar]], with [[#17.1 Where it stands in walls and panels (2027-01-01)|17.1 Where it stands in walls and panels]]
 - [[#18 Worked examples|18. Worked examples]]
 - [[#19 The cyclic quasi-static explicit recipe|19. The cyclic explicit recipe]]
 - [[#20 State recording|20. State recording]]
@@ -126,8 +126,9 @@ spine (§2), each a flag that is **OFF by default** so the baseline is byte-fait
 > [!warning] Not released for design of walls
 > The layers were written for squat, shear-controlled RC walls, and that is where the measured results are worst. On walls
 > and panels it had not been run on, 10 of 18 strengths missed on the weak side, and most squat walls reach their peak too early.
-> Read §17.1 before using it in a wall. Slabs/shells in bending, 2D membrane panels, and 3D continuum RC are the other
-> targets (Part III §18); no design release exists for them either.
+> A second option set failed on eight more walls, two of them up to 26 % too strong. What is left is the largest load of flat
+> walls governed by bending, as an estimate. Read §17.1 before using it in a wall. Slabs/shells in bending, 2D membrane
+> panels, and 3D continuum RC are the other targets (Part III §18); no design release exists for them either.
 
 ## 2. The inherited plastic-damage spine
 
@@ -998,15 +999,47 @@ nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 > `ASDConcrete3D`** (the reduce-to-baseline gate). Units must be consistent — the `v_ci,max =
 > 0.18√fc'/…` MCFT form is calibrated in **SI (MPa, mm)** (Quirk §22.2).
 
-### 17.1 Where it stands in walls and panels (2026-12-24)
+### 17.1 Where it stands in walls and panels (2027-01-01)
 
-**Not released for design.** Judged once, with limits fixed beforehand (0.85-1.15 for walls, 0.80-1.20 for panels, mean
-0.90-1.10), the option set below missed on the weak side in 10 of 18 strengths, 4 of them in runs of SW04 that stopped
-early. The mean of the other 14 was 0.87 of the test. Nothing was too strong in that round.
+**Not released for design.** Two option sets were judged on walls and panels they had not been run on, with limits fixed
+beforehand, and both failed. **Use it only for the largest load of flat walls governed by bending, as an estimate, and for
+nothing past the largest load.** For shear walls no set holds.
 
-`-beta -betaC 0.34/ec0 -lublinerReduced -crackedNu 0 -crackGate damage -dualTangent -crackShearLaw vc -agg <mm>
--crackSpacing <mm>`, without `-tensStiff` and without `-betaFloor`; engine `fc7702e4f`; plane-stress `LadrunoQuad` with
-trusses for the bars. Other options give other numbers, and the defaults are not this set.
+- **Set A:** `-beta -betaC 0.34/ec0 -lublinerReduced -crackedNu 0 -crackGate damage -dualTangent -crackShearLaw vc -agg <mm>
+  -crackSpacing <mm>`
+- **Set B:** the same without `-crackShearLaw vc -agg <mm> -crackSpacing <mm>`.
+
+Both without `-tensStiff` and without `-betaFloor`, in plane-stress `LadrunoQuad` with trusses for the bars. Other options
+give other numbers, and the defaults are neither set.
+
+**Bending walls, set B** (engine `d0c7ee5ff`, draft #1588 with its option off; 150 and 75 mm elements). The tests are S51
+(Tran 2012), PW4 (Birely 2012), M5 (Lu 2017) and B7 (Oesterle et al. 1979). The hooped concrete of the wall ends is a second
+element on the same nodes with its own curve, and two curves for it were tried. Not every run reached the end: on 75 mm all six
+of PW4 stopped, five after the largest load and one before it, which is left out.
+
+| Wall | Load height / length | Axial load / (`f'c` x area) | Largest load, model / test, + and - |
+|---|---|---|---|
+| S51 | 1.5 | 0.09 | 0.97 to 1.00 and 1.01 to 1.04 |
+| PW4 | 2.0 | 0.12 | 1.08 to 1.09 and 1.00 to 1.01 |
+| M5 | 2.1 | 0.04 | 0.89 to 0.92 and 0.94 to 0.96 |
+| B7, with end columns | 2.4 | 0.08 | 0.94 to 0.95 and 0.90 to 0.92 |
+
+- **An estimate and not a release.** These walls were first judged without their hoops, where three of the four had runs that
+  stopped; the hoops were added afterwards. Outside the range of the table, and for walls with flanges or openings, nothing is
+  known.
+- **Check by hand, before the run, that bending governs.** The model does not tell you. Of four shear walls that had not been run
+  before, MCN100C and MCN50C, with light web steel, came out at up to 1.26 times the test with set B.
+- **The displacement at the largest load is not right:** S51 reaches it at 14 to 28 mm (test 50 to 52), B7 at 51 and 76 mm
+  (test 127). Only M5 is not early.
+- **After the largest load nothing holds.** S51 loses its load far too early, and B7 does too on 75 mm. Both keep it with `-beta`
+  off, but then the model misses the crushing of the web that ended the test of B7. So switching `-beta` off is no repair. Limits
+  on `β`, holding its value after the crushing peak (draft #1588) and reading `ε1` over a longer length were tried, and none is
+  enough.
+- **A run that stops while its load is still rising gives no strength.** Repeat it with the largest step times 0.7 and 1.2.
+
+**Set A, judged first** (engine `fc7702e4f`; limits 0.85-1.15 for walls, 0.80-1.20 for panels, mean 0.90-1.10). It missed on the
+weak side in 10 of 18 strengths, 4 of them in runs of SW04 that stopped early. The mean of the other 14 was 0.87 of the test.
+Nothing was too strong in that round.
 
 | Test | Largest load, model / test |
 |---|---|
@@ -1021,23 +1054,26 @@ trusses for the bars. Other options give other numbers, and the defaults are not
 
 The softening of §3 was fitted by its authors to the PV panels, so those check the code and not the law.
 
-- **Do not use it for** anything past the largest load, squat walls governed by diagonal tension, bars in one direction
-  only, more than 1.8 % of steel each way, loads or stiffness below 0.5 % drift, or response history.
+- **Do not use it for** anything past the largest load, the displacement at which it is reached, walls governed by shear, bars in
+  one direction only, more than 1.8 % of steel each way, loads or stiffness below 0.5 % drift, or response history. This holds
+  for both sets.
 - **The finer the mesh, the weaker the wall:** 0.02 to 0.11 less from 150 to 75 mm, not shown to end there. `β`
   (§3) and the crack width of §4.5 are written for the average strain over several cracks, but read the strain of one
   element, also when all the opening sits in one row. The backbones are scaled to the element (§6), these are not.
   Without both, the mesh changes the peaks of SW02 and SW04 by 2 to 3 %.
 - **Why SW02 and SW04 fail:** `-beta` alone, without the crack-shear law and with a flat crushing curve, is enough to make
   SW02 lose its load. `-crackShearLaw vc` holds SW04 down: without it SW04 gives 0.92 to 0.97. With tension stiffening off,
-  no test so far shows that the law is needed; with it on, panel CB4 needs it (1.31 without, 1.07 with). A set without the
-  law has not been judged.
+  no test so far shows that the law is needed; with it on, panel CB4 needs it (1.31 without, 1.07 with). Set B is the
+  set without the law: it brings SW04 inside the limits and leaves the early loss of load.
 - **A low strength is safe for the wall and unsafe for what the wall loads,** such as its foundation. Run it a second time
   with `-tensStiff vc -tensStiffC 200`: mean 1.01 on the same tests, but three panels 21 to 28 % too strong, SE9 1.38, and
   still 0.86 in one direction of SW02, so it is no upper bound.
 - **Shells:** use `ASDShellQ4` with both `-noeas` and `-drillingNL`. By default its rotation (drilling) stiffness stays
   elastic, at 0.233 of the initial shear modulus, and carries shear that the damaged concrete no longer can: a wall that loses its load then
   seems to keep it. With both options the plane-stress peaks repeat within 2.3 % in three cases (SW9 on two meshes, RW2). SW9
-  loses its load in the same step; RW2 does not lose it with either element. Checked for flat walls loaded in their plane, not for bending.
+  loses its load in the same step; RW2 does not lose it with either element. Checked with set A,
+  for flat walls loaded in their plane, not for bending out of the plane. Set B and hooped ends were not run in shells: take
+  plane-stress elements there.
 - **Solver:** a force test (1 N for walls of 2000 to 3000 kN), steps of 0.1 mm, a refused step cut by 0.6. A test on
   displacement accepts steps that are not in balance. Many runs stop before the end; a run that stops before its peak is
   not a strength.
@@ -1074,8 +1110,8 @@ ops.section("LayeredShell", 1, nlay, *layers)
 ops.element("ASDShellQ4", 1, 1, 2, 3, 4, 1, "-noeas", "-drillingNL")   # both needed in a cracking wall (§17.1); add -corotational for large rotation
 ```
 
-The example shows the commands. For the strength of a wall use the options of §17.1 (`-crackShearLaw vc`, which refuses
-`-cyclic` and `-xcrack`) and read its limits.
+The example shows the commands. For a wall read the limits of §17.1 first and use one of its option sets; `-crackShearLaw vc`
+(set A) refuses `-cyclic` and `-xcrack`.
 
 ### 18.2 Membrane panel (PlaneStress view) — Tcl
 

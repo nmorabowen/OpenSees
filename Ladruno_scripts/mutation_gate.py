@@ -451,7 +451,22 @@ FAMILIES = {
                           "BASESIGN": ["test_ladruno_mpm_base_acceleration.py"],
                           "BASELAMBDA": ["test_ladruno_mpm_base_acceleration.py"],
                           "BASESTART": ["test_ladruno_mpm_base_acceleration.py"],
-                          "BASENOFLUID": ["test_ladruno_mpm_base_acceleration.py"]},
+                          "BASENOFLUID": ["test_ladruno_mpm_base_acceleration.py"],
+                          # #1669: `mpm tie`. TIEDROP: no node beyond a tied side; TIEPERIOD: node numbers modulo
+                          # n + 1; TIECORNER: the F-bar corner at node n is not node 0; TIEONE: one of the two
+                          # corners that are one node on a single cell. Measured 2027-01-01 on gcc mutants of
+                          # a2d0eaff4, module by PYTHONPATH, baseline 186 passing:
+                          #   TIEDROP   103/186 = 0.554. Survivors: one cell (no node is dropped there), messages and packs.
+                          #   TIEPERIOD 72/186 = 0.387. A lone block cannot see it: it is shorter than the ring, so
+                          #     one node more changes nothing. The block that is seeded across the side and the
+                          #     level sites on 4 cells do.
+                          #   TIECORNER 32/186 = 0.172: every F-bar row that compares numbers.
+                          #   TIEONE    14/186 = 0.075: only the tangent of the particle element and the threaded explicit
+                          #     step add over the corners; the matrix-free step (most rows) does not.
+                          "TIEDROP": ["test_ladruno_mpm_tie.py", "test_ladruno_mpm_tie_io.py"],
+                          "TIEPERIOD": ["test_ladruno_mpm_tie.py", "test_ladruno_mpm_tie_io.py"],
+                          "TIECORNER": ["test_ladruno_mpm_tie.py", "test_ladruno_mpm_tie_io.py"],
+                          "TIEONE": ["test_ladruno_mpm_tie.py", "test_ladruno_mpm_tie_io.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
@@ -558,7 +573,23 @@ FAMILIES = {
                                     "test_ladruno_mpm_base_acceleration::test_a4_",
                                     "test_ladruno_mpm_base_acceleration::test_a5_"],
                       "BASENOFLUID": ["test_ladruno_mpm_base_acceleration::test_a2_two_phase_",
-                                      "test_ladruno_mpm_base_acceleration::test_a8_"]},
+                                      "test_ladruno_mpm_base_acceleration::test_a8_"],
+                      # #1669
+                      "TIEDROP": ["test_ladruno_mpm_tie::test_t1_", "test_ladruno_mpm_tie::test_t3_",
+                                  "test_ladruno_mpm_tie::test_t8_", "test_ladruno_mpm_tie::test_t9_",
+                                  "test_ladruno_mpm_tie_io::test_t4_", "test_ladruno_mpm_tie_io::test_t10_a_sled_"],
+                      "TIEPERIOD": ["test_ladruno_mpm_tie::test_t1_", "test_ladruno_mpm_tie::test_t3_",
+                                    "test_ladruno_mpm_tie::test_t8_", "test_ladruno_mpm_tie::test_t9_",
+                                    "test_ladruno_mpm_tie_io::test_t4_a_block_that_lies_across_the_side",
+                                    "test_ladruno_mpm_tie_io::test_t10_a_sled_"],
+                      "TIECORNER": ["test_ladruno_mpm_tie::test_t2_the_numbers_of_the_reference_program[A-gimp-fbar]",
+                                    "test_ladruno_mpm_tie::test_t3_the_particles_of_one_row_are_alike[A-gimp-fbar]",
+                                    "test_ladruno_mpm_tie_io::test_t4_three_dimensions",
+                                    "test_ladruno_mpm_tie_io::test_t10_a_sled_"],
+                      "TIEONE": ["test_ladruno_mpm_tie::test_the_tangent_of_the_element_on_one_cell",
+                                 "test_ladruno_mpm_tie::test_the_explicit_step[gimp-fbar]",
+                                 "test_ladruno_mpm_tie_io::test_t11_threads_give_the_same_bits[explicit]",
+                                 "test_ladruno_mpm_tie_io::test_t11_threads_on_a_column_in_three_dimensions[explicit]"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.38, "NORMALFLIP": 0.52, "NOFRICTION": 0.48,
                       "RSTFRESH": 0.46, "RSTNOTALLY": 0.23, "RSTNOROWS": 0.29,   # whole file, see paths_by_mode
@@ -573,7 +604,42 @@ FAMILIES = {
                       "OLDNORMAL": 0.59, "NOFALLBACK": 0.15,   # WP-319: measured, see paths_by_mode
                       "HELDNOISE": 0.62,   # WP-319 (N17): measured, see paths_by_mode
                       # #1639: measured, see paths_by_mode
-                      "BASESIGN": 0.36, "BASELAMBDA": 0.05, "BASESTART": 0.29, "BASENOFLUID": 0.05},
+                      "BASESIGN": 0.36, "BASELAMBDA": 0.05, "BASESTART": 0.29, "BASENOFLUID": 0.05,
+                      # #1669: measured, see paths_by_mode
+                      "TIEDROP": 0.54, "TIEPERIOD": 0.37, "TIECORNER": 0.16, "TIEONE": 0.07},
+    },
+    # WP-237f: the limit-analysis engine (SRC/analysis/limit). It writes a program and solves nothing, so a mutant is a
+    # wrong matrix and every kill is a test that puts a known field through the exported rows (test_limit_engine.py). Five
+    # more modes switch off one rule of the problem file each, and the malformed file for that rule kills them
+    # (test_limit_engine_command.py, which the other four cannot change). A mode touches one operator or one rule, so the
+    # scores are small and the gate is must_kill.
+    # Floors just under the measured scores: NOTRACTION 3, NOGRAVITY 11, RESULTANTFLIP 4 and WEAKCONE 24 of 54 (run
+    # 53115641043); LAXSTORAGE 1, ZEROTEXT 6, SHAREDNODE 3, ONEVERTEX 1 and IDLELOAD 3 of 332. New refusal tests lower
+    # the last five, so these floors leave room.
+    "LIMIT": {
+        "paths": ["test_limit_engine.py"],
+        "paths_by_mode": {mode: ["test_limit_engine_command.py"]
+                          for mode in ("LAXSTORAGE", "ZEROTEXT", "SHAREDNODE", "ONEVERTEX", "IDLELOAD")},
+        "must_kill": {
+            "NOTRACTION": ["test_limit_engine::test_lower_rows_are_the_balance_of_a_stress_field"],
+            "NOGRAVITY": ["test_limit_engine::test_lower_rows_are_the_balance_of_a_stress_field",
+                          "test_limit_engine::test_upper_rows_are_the_rates_of_a_velocity_field",
+                          "test_limit_engine::test_a_stored_result_solves_the_exported_program[vm_dead_gravity_shear_layer"],
+            "RESULTANTFLIP": ["test_limit_engine::test_lower_rows_are_the_balance_of_a_stress_field",
+                              "test_limit_engine::test_a_stored_result_solves_the_exported_program[vm_plate_shear.m0.q.lower"],
+            "WEAKCONE": ["test_limit_engine::test_the_lower_cone_is_the_yield_surface",
+                         "test_limit_engine::test_upper_rows_are_the_rates_of_a_velocity_field"],
+            "LAXSTORAGE": ["test_a_malformed_file_is_refused_by_its_code[odd_gzip]"],
+            "ZEROTEXT": ["test_a_malformed_file_is_refused_by_its_code[odd_zero_in_name]",
+                         "test_a_malformed_file_is_refused_by_its_code[odd_zero_in_query_id]",
+                         "test_a_malformed_file_is_refused_by_its_code[odd_zero_in_kind]"],
+            "SHAREDNODE": ["test_a_malformed_file_is_refused_by_its_code[odd_t_junction]",
+                           "test_a_malformed_file_is_refused_by_its_code[odd_shared_mid_node]"],
+            "ONEVERTEX": ["test_a_malformed_file_is_refused_by_its_code[odd_roller_last_vertex]"],
+            "IDLELOAD": ["test_a_malformed_file_is_refused_by_its_code[odd_load_in_unused_region]"],
+        },
+        "min_score": {"NOTRACTION": 0.05, "NOGRAVITY": 0.18, "RESULTANTFLIP": 0.06, "WEAKCONE": 0.40,
+                      "LAXSTORAGE": 0.002, "ZEROTEXT": 0.015, "SHAREDNODE": 0.006, "ONEVERTEX": 0.002, "IDLELOAD": 0.006},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
@@ -589,10 +655,10 @@ FAMILIES = {
 # Families whose C++ call sites are live. WP-3 moves the rest across as it
 # inserts their gates; `run` refuses an ungated family so a 0.0 score can never
 # be mistaken for "this suite is worthless".
-GATED_FAMILIES = {"CONTINUUM", "SHELLMOD", "CPML", "MPM"}
+GATED_FAMILIES = {"CONTINUUM", "SHELLMOD", "CPML", "MPM", "LIMIT"}
 
 PROBE = (
-    "import json,sys\n"
+    "import json,os,sys\n"
     "try:\n"
     "    import opensees as ops\n"
     "except ImportError:\n"
@@ -606,6 +672,7 @@ PROBE = (
     "    out['build']=ops.ladrunoBuild()\n"
     "except Exception:\n"
     "    out['build']='<unknown>'\n"
+    "out['file']=os.path.abspath(ops.__file__) if getattr(ops,'__file__',None) else ''\n"
     "print('LADRUNO_PROBE '+json.dumps(out))\n"
 )
 
@@ -689,11 +756,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         if args.marker:
             cmd.extend(["-m", args.marker])
         print("running:", " ".join(cmd[:6]), f"... ({len(paths)} files)", flush=True)
-        subprocess.run(cmd, cwd=str(module_dir))   # exit code ignored: red is expected under mutation
+        # WP-237f: tests/_engine.py prefers dist/bin to PYTHONPATH and tests/, so it is told which binary was probed
+        env, probed = dict(os.environ), Path(info.get("file", ""))
+        if probed.name in ("opensees.pyd", "opensees.so"):
+            env["LADRUNO_DIST_BIN"] = str(probed.parent)
+        subprocess.run(cmd, cwd=str(module_dir), env=env)   # exit code ignored: red is expected under mutation
 
         if not xml_path.exists():
             raise SystemExit("FATAL: pytest produced no JUnit XML -- the run did not start.")
         results = parse_junit(xml_path)
+    if not results:
+        raise SystemExit(f"FATAL: pytest found no test in {module_dir}; a score of nothing means nothing.")
 
     payload = {
         "family": family,

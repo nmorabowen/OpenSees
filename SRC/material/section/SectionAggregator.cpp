@@ -212,9 +212,26 @@ void* OPS_UniaxialSection()
 #define maxOrder 10
 
 // Assumes section order is less than or equal to maxOrder.
-// Can increase if needed!!!
-double SectionAggregator::workArea[2*maxOrder*(maxOrder+1)];
-int    SectionAggregator::codeArea[maxOrder];
+
+// Ladruno #1752: one area per object. It was static, so an aggregator inside an
+// aggregator wrote its matrices over those of the outer one.
+void
+SectionAggregator::setUpWorkArea(int order)
+{
+  delete e;
+  delete s;
+  delete ks;
+  delete fs;
+  delete theCode;
+  delete [] workArea;
+
+  workArea = new double[2*order*(order+1)]();
+  e = new Vector(workArea, order);
+  s = new Vector(&workArea[order], order);
+  ks = new Matrix(&workArea[2*order], order, order);
+  fs = new Matrix(&workArea[order*(order+2)], order, order);
+  theCode = new ID(order);
+}
 
 // constructors:
 SectionAggregator::SectionAggregator (int tag, SectionForceDeformation &theSec,
@@ -223,7 +240,7 @@ SectionAggregator::SectionAggregator (int tag, SectionForceDeformation &theSec,
   SectionForceDeformation(tag, SEC_TAG_Aggregator), 
   theSection(0), theAdditions(0), matCodes(0), numMats(numAdds),
   e(0), s(0), ks(0), fs(0), theCode(0),
-  otherDbTag(0)
+  otherDbTag(0), workArea(0)
 {
     theSection = theSec.getCopy();
     
@@ -267,11 +284,7 @@ SectionAggregator::SectionAggregator (int tag, SectionForceDeformation &theSec,
       exit(-1);
     }
 
-    theCode = new ID(codeArea, order);
-    e = new Vector(workArea, order);
-    s = new Vector(&workArea[maxOrder], order);
-    ks = new Matrix(&workArea[2*maxOrder], order, order);
-    fs = new Matrix(&workArea[maxOrder*(maxOrder+2)], order, order);
+    this->setUpWorkArea(order);   // Ladruno #1752
     matCodes = new ID(addCodes);
 
     if (theCode == 0 || e == 0 || s == 0 || ks == 0 || fs == 0 || matCodes == 0) {
@@ -286,7 +299,7 @@ SectionAggregator::SectionAggregator (int tag, int numAdds,
   SectionForceDeformation(tag, SEC_TAG_Aggregator), 
   theSection(0), theAdditions(0), matCodes(0), numMats(numAdds),
   e(0), s(0), ks(0), fs(0), theCode(0),
-  otherDbTag(0)
+  otherDbTag(0), workArea(0)
 {
   if (!theAdds) {
     opserr << "SectionAggregator::SectionAggregator  " << tag << " -- null uniaxial material array passed\n";
@@ -324,11 +337,7 @@ SectionAggregator::SectionAggregator (int tag, int numAdds,
       exit(-1);
     }
 
-    theCode = new ID(codeArea, order);
-    e = new Vector(workArea, order);
-    s = new Vector(&workArea[maxOrder], order);
-    ks = new Matrix(&workArea[2*maxOrder], order, order);
-    fs = new Matrix(&workArea[maxOrder*(maxOrder+2)], order, order);
+    this->setUpWorkArea(order);   // Ladruno #1752
     matCodes = new ID(addCodes);
 
     if (theCode == 0 || e == 0 || s == 0 || ks == 0 || fs == 0 || matCodes == 0) {
@@ -342,7 +351,7 @@ SectionAggregator::SectionAggregator (int tag, SectionForceDeformation &theSec,
   SectionForceDeformation(tag, SEC_TAG_Aggregator),
   theSection(0), theAdditions(0), matCodes(0), numMats(1),
   e(0), s(0), ks(0), fs(0), theCode(0),
-  otherDbTag(0)
+  otherDbTag(0), workArea(0)
 {
   theSection = theSec.getCopy();
 
@@ -370,11 +379,7 @@ SectionAggregator::SectionAggregator (int tag, SectionForceDeformation &theSec,
     exit(-1);
   }
   
-  theCode = new ID(codeArea, order);
-  e = new Vector(workArea, order);
-  s = new Vector(&workArea[maxOrder], order);
-  ks = new Matrix(&workArea[2*maxOrder], order, order);
-  fs = new Matrix(&workArea[maxOrder*(maxOrder+2)], order, order);
+  this->setUpWorkArea(order);   // Ladruno #1752
   
   if (theCode == 0 || e == 0 || s == 0 || ks == 0 || fs == 0 || matCodes == 0) {
     opserr << "SectionAggregator::SectionAggregator   " << tag << " -- out of memory\n";
@@ -387,7 +392,7 @@ SectionAggregator::SectionAggregator():
   SectionForceDeformation(0, SEC_TAG_Aggregator),
   theSection(0), theAdditions(0), matCodes(0), numMats(0), 
   e(0), s(0), ks(0), fs(0), theCode(0),
-  otherDbTag(0)
+  otherDbTag(0), workArea(0)
 {
 
 }
@@ -422,6 +427,8 @@ SectionAggregator::~SectionAggregator()
 
    if (matCodes != 0)
      delete matCodes;
+
+   delete [] workArea;
 }
 
 int SectionAggregator::setTrialSectionDeformation (const Vector &def)
@@ -839,20 +846,8 @@ SectionAggregator::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &the
   numMats = data(4);
 
   if (order > 0) {
-    if (e == 0 || e->Size() != order) {
-      if (e != 0) {
-	delete e;
-	delete s;
-	delete ks;
-	delete fs;
-	delete theCode;
-      }
-      e = new Vector(workArea, order);
-      s = new Vector(&workArea[maxOrder], order);
-      ks = new Matrix(&workArea[2*maxOrder], order, order);
-      fs = new Matrix(&workArea[maxOrder*(maxOrder+2)], order, order);
-      theCode = new ID(codeArea, order);
-    }
+    if (e == 0 || e->Size() != order)
+      this->setUpWorkArea(order);   // Ladruno #1752
   }
 
   if (numMats > 0) {
@@ -984,6 +979,7 @@ SectionAggregator::setResponse(const char **argv, int argc, OPS_Stream &output)
 
     if (sectionCode != SECTION_RESPONSE_NONE) {
       int sectionOrder = (theSection == 0) ? 0 : theSection->getOrder();
+      this->getType();   // Ladruno #1752: fills theCode
       for (int i = 0; i < numMats; i++)
 	if (sectionCode == (*theCode)(sectionOrder + i))
 	  return theAdditions[i]->setResponse(&argv[2], argc-2, output);

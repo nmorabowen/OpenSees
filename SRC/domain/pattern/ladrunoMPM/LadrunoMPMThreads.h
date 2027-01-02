@@ -429,6 +429,7 @@ inline int Engine::advanceThreaded(double dt, double lambda, MaterialPoints &mat
   double b[3];
   for (int d = 0; d < 3; d++) b[d] = par.bodyAcc(lambda, d);
   const bool al = par.antiLocking != 0;
+  const unsigned one = grid.oneCell();             // #1669
   auto massNode = [&](long t) {
     const long i = touched[t];
     for (int e = tPtr[t]; e < tPtr[t + 1]; e++) {
@@ -463,9 +464,21 @@ inline int Engine::advanceThreaded(double dt, double lambda, MaterialPoints &mat
       if (avg && LADRUNO_MUTATE_MPM != MUT_ZERO && cornerOfEntry[k] >= 0) {
         const int c = cornerOfEntry[k];
         const double ac = (nd == 3) ? 0.25 / grid.h : 0.5 / grid.h;   // cellCorners' gN
-        for (int a = 0; a < nd; a++) {
-          const double gNa = ((c >> a) & 1) ? ac : -ac;
-          gfi[nd * i + a] -= Vp * pbar * gNa;
+        if (one == 0u) {
+          for (int a = 0; a < nd; a++) {
+            const double gNa = ((c >> a) & 1) ? ac : -ac;
+            gfi[nd * i + a] -= Vp * pbar * gNa;
+          }
+        } else {
+          // #1669: on a tied axis of one cell two corners are this node; both, in the order of the serial step
+          for (int q = 0; q < (1 << nd); q++) {
+            if ((((unsigned)(q ^ c)) & ~one) != 0u) continue;
+            if (LADRUNO_MUTATE_MPM == MUT_T_ONE && q != c) continue;   // MPM mutation family, TIEONE
+            for (int a = 0; a < nd; a++) {
+              const double gNa = ((q >> a) & 1) ? ac : -ac;
+              gfi[nd * i + a] -= Vp * pbar * gNa;
+            }
+          }
         }
       }
     }

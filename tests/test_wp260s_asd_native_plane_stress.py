@@ -142,7 +142,7 @@ def test_database_round_trip(clock, save_at, tmp_path):
 @pytest.mark.parametrize("view", ["wrapper", "native"])
 def test_restore_keeps_the_law_of_the_file(view, tmp_path):
     """The model that reads the database already has another concrete under the same tag. With `-autoRegularization` the
-    3D law finds its original by tag in a table of the process, and the native point did so too."""
+    3D law found its original by tag in a table of the process until WP-1575, and the native point did so too."""
     a = _run_panel(view, OPTIONS["deck"], "step", SCHED)
     b = _run_panel(view, OPTIONS["deck"], "step", SCHED, db=str(tmp_path / "db"), save_at=14, tag_taken=True)
     assert max(_gap(x, y) for x, y in zip(a, b)) < 1.0e-9

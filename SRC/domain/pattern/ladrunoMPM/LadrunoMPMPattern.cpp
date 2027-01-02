@@ -25,6 +25,7 @@
 // LadrunoMPMPattern — see the header for the design (WP-232, ADR 232 §5.2).
 
 #include "LadrunoMPMPattern.h"
+#include "LadrunoMPMFaceLoad.h"   // #1669: tiedBoxNodes
 
 #include <Domain.h>
 #include <Node.h>
@@ -109,6 +110,11 @@ static_assert(ladruno_mpm::MUT_B_SIGN == LADRUNO_MUT_BASESIGN, "MPM mutation cod
 static_assert(ladruno_mpm::MUT_B_LAMBDA == LADRUNO_MUT_BASELAMBDA, "MPM mutation code BASELAMBDA drifted");
 static_assert(ladruno_mpm::MUT_B_START == LADRUNO_MUT_BASESTART, "MPM mutation code BASESTART drifted");
 static_assert(ladruno_mpm::MUT_B_NOFLUID == LADRUNO_MUT_BASENOFLUID, "MPM mutation code BASENOFLUID drifted");
+// #1669: the mutants of the tied sides
+static_assert(ladruno_mpm::MUT_T_DROP == LADRUNO_MUT_TIEDROP, "MPM mutation code TIEDROP drifted");
+static_assert(ladruno_mpm::MUT_T_PERIOD == LADRUNO_MUT_TIEPERIOD, "MPM mutation code TIEPERIOD drifted");
+static_assert(ladruno_mpm::MUT_T_CORNER == LADRUNO_MUT_TIECORNER, "MPM mutation code TIECORNER drifted");
+static_assert(ladruno_mpm::MUT_T_ONE == LADRUNO_MUT_TIEONE, "MPM mutation code TIEONE drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -500,7 +506,18 @@ LadrunoMPMPattern::applyLoad(double pseudoTime)
       }
       for (const auto &tl : tractionLoads) {
         Node *n = dom->getNode(tl.first);
-        if (n == 0 || n->getNumberDOF() != (int)tl.second.size()) continue;
+        if (n == 0 || n->getNumberDOF() != (int)tl.second.size()) {
+          // #1614: a driver fault, never a user's. The elements read failNow in the update that follows, so the
+          // step fails before its commit instead of going on without the load
+          if (!loadLost)
+            opserr << "ERROR LadrunoMPMPattern " << this->getTag() << " -- internal: the traction has "
+                   << (int)tl.second.size() << " force components for grid node " << tl.first << ", but that node "
+                   << (n == 0 ? "is not in the Domain" : "has another number of DOFs")
+                   << ": the step fails, and the particles keep the last accepted step\n";
+          loadLost = true;
+          failNow = 1;
+          continue;
+        }
         Vector F(n->getNumberDOF());
         for (int a = 0; a < F.Size(); a++) F(a) = tl.second[a];
         n->addUnbalancedLoad(F, lambda);
@@ -924,6 +941,7 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
   pencilDt = -1.0;
   pencilAge = 0;
   pencilCell.clear();
+  stepPencil = -1.0;
   lastGridP.clear();
   if (hdr(4) >= 0) {
     TimeSeries *ts = theBroker.getNewTimeSeries(hdr(4));
@@ -972,6 +990,7 @@ LadrunoMPMPattern::Print(OPS_Stream &s, int)
     << ", damping " << eng.par.damping << ", antiLocking "
     << (eng.par.antiLocking ? "fbar" : "off");
   if (eng.par.opening) s << ", opening closed";      // WP-320
+  if (g.tied != 0u) s << ", tied " << tieAxes(g.tied).c_str();      // #1669
   s << endln;
 }
 
@@ -1657,11 +1676,22 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
           }
           cells[p] = c;
         }
-        // ... and after a stage walk or the first step after a restore (they reset pencilDt), and at least
-        // every 100 steps (review of record). Not after `updateParameter` of a material parameter: the
-        // materials answer it themselves, and nothing here hears of it (#1615)
-        if (pencilDt < 0.0 || cells != pencilCell || pencilAge >= 100) {
-          pencilAge = 0;
+        // ... and after a stage walk, a restore and a reset (they reset pencilDt), and at least every 100 steps
+        // (review of record).
+        // #1615: and when the soil got stiffer, by a load, an update or a stage, and the step is not safe for it any
+        // more. K = sum_p V B^T D B and D = K m m^T + 2 G I_dev, two parts without a negative eigenvalue, also when plane
+        // strain keeps 3 of the 6 rows and columns. With r the largest K / K_then and G / G_then of all particles no
+        // eigenvalue has grown more than r times, so the limit of now is at least pencilDt / sqrt(r). A longer step gets a
+        // new limit (r up to 1.1, 5 % of the limit, is let go), and so does a step that would be refused
+        bool renew = pencilDt < 0.0 || cells != pencilCell || pencilAge >= 100;
+        if (!renew && !routeSLimitOff) {
+          std::vector<double> KG;
+          elasticNow(KG);
+          const double r = stiffnessRise(KG, pencilKG);
+          renew = dt > eng.par.safety * pencilDt / (r > 1.1 ? std::sqrt(r) : 1.0);
+        }
+        if (renew) {
+          pencilAge = limitSteps = 0;
           std::string perr;
           pencilDt = pencilTimeStep(false, perr);
           if (!perr.empty()) {
@@ -1672,6 +1702,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
             break;
           }
           pencilCell.swap(cells);
+          elasticNow(pencilKG);
         }
         pencilAge++;
       }
@@ -1685,9 +1716,17 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         routeSWarned = true;
       }
       if (!routeSLimitOff && dt > eng.par.safety * dtd) {
+        std::string why;                                  // #1615: the limit fell since the one of the last step was made
+        const double r = stepPencil > 1.01 * dtd ? stiffnessRise(pencilKG, stepKG) : 1.0;
+        if (r > 1.01) {
+          char b[256];
+          snprintf(b, sizeof(b), "; the last step had the limit %.4g, made %d step%s ago, and since then the soil got up to"
+                   " %.3g times stiffer, by a load, an update or a stage", stepLimit, stepAge, stepAge == 1 ? "" : "s", r);
+          why = b;
+        }
         opserr << "ERROR mpm analyze -- dt = " << dt << " exceeds s * dt_pencil = " << eng.par.safety
                << " * " << dtd << " = " << eng.par.safety * dtd
-               << " (route S: the drained pencil, interface §7c); step refused, nothing changed\n";
+               << " (route S: the drained pencil, interface §7c)" << why.c_str() << "; step refused, nothing changed\n";
         rc = -1;
         break;
       }
@@ -1796,7 +1835,10 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
       break;
     }
     stepped = true;
-    if (noStepSinceRestore) pencilDt = -1.0;                  // route S: that limit came from the elastic tangent
+    if (routeS) {                                             // #1615
+      stepPencil = pencilDt; stepLimit = eng.par.safety * pencilDt;
+      stepKG = pencilKG; stepAge = ++limitSteps;
+    }
     noStepSinceRestore = false;                               // #1578
     // ---- 8. Domain::commit: committed time, commit tag, recorders ----------
     { OPS_PROFILE_SCOPE("commit");
@@ -2091,6 +2133,10 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
         const double fac = gv.stepFactor(t0, hActual);
         int ilo[3] = {0, 0, 0}, ihi[3] = {0, 0, 0};
         for (int d = 0; d < nd; d++) {
+          if (G.isTied(d)) {                                   // #1669: every node once, also of a box beyond the side
+            ladruno_mpm::tiedBoxNodes(G, d, lo[d], hi[d], tolCoord, ilo[d], ihi[d]);
+            continue;
+          }
           ilo[d] = std::max(-G.ghost, (int)std::ceil((lo[d] - G.x0[d] - tolCoord) / G.h));
           ihi[d] = std::min(G.n[d] + G.ghost, (int)std::floor((hi[d] - G.x0[d] + tolCoord) / G.h));
         }
@@ -2212,6 +2258,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
         }
       }
       advanceBase(t0, dom->getCurrentTime());        // #1639
+      tieStepCheck();                                // #1669
       OPS_PROFILE_STEP(dom->getCommitTag(), dom->getCurrentTime(), hActual, 1);
       if (writeAfterStep(err) < 0) {
         opserr << "ERROR mpm analyze (matrixFree) -- particle output: " << err.c_str() << "\n";
@@ -2310,6 +2357,7 @@ LadrunoMPMPattern::reset(void)
   routeSLimitOffWarned = false;
   pencilAge = 0;
   pencilDt = -1.0;                  // 7c amendment: the pencil is recomputed in the next epoch
+  stepPencil = -1.0;
   pencilCell.clear();
   pendValid = pendFirst = false;    // Fable audit finding 2: nothing pending
   pendPiPerp.clear();
@@ -2523,6 +2571,7 @@ LadrunoMPMPattern::openOutputStage(std::string &err)
     m.numCells[d] = eng.grid.n[d];
   }
   m.basis = ladruno_mpm::basisName(eng.par.basis);   // WP-232i: K3 / F1, Contract 2 amended
+  m.tied = outTied = eng.grid.tied;                  // #1669
   // WP-309: the stage's global series (RESULTS/ON_DOMAIN), what the engine already sums:
   // `mpm info summary` always; `mpm condForce` per gridvel in mode A; the `mpm debug
   // contact` tallies in mode F with contact rows. Fixed for the stage.
@@ -2621,12 +2670,25 @@ LadrunoMPMPattern::writeOutputNow(std::string &err)
   }
   ids.reserve(idOrder.size());
   for (int q : idOrder) ids.push_back((long long)P.id[q]);
-  std::vector<std::vector<double> > rows(cfg.fields.size());
-  for (size_t k = 0; k < cfg.fields.size(); k++) {
-    const std::string &f = cfg.fields[k];
+  // #1669: on a tied axis the file holds the position inside the grid box, as every reader expects, and beside it how
+  // often the particle went around: true position = POSITION + SIDE_CROSSINGS * NUM_CELLS * CELL_SIZE
+  auto around = [&](int q, int d) {
+    return ((outTied >> d) & 1u) ? std::floor((P.x[nd * q + d] - eng.grid.x0[d]) / (eng.grid.n[d] * eng.grid.h)) : 0.0;
+  };
+  const std::vector<std::string> fields = ladruno_mpm_io::ParticleWriter::stageFields(cfg, outTied);
+  std::vector<std::vector<double> > rows(fields.size());
+  for (size_t k = 0; k < fields.size(); k++) {
+    const std::string &f = fields[k];
     std::vector<double> &r = rows[k];
     for (int q : idOrder) {
-      if (f == "POSITION") r.insert(r.end(), &P.x[nd * q], &P.x[nd * q] + nd);
+      if (f == "POSITION" && outTied != 0u)
+        for (int d = 0; d < nd; d++) {
+          const double n = around(q, d);
+          r.push_back(n == 0.0 ? P.x[nd * q + d] : P.x[nd * q + d] - n * (eng.grid.n[d] * eng.grid.h));
+        }
+      else if (f == ladruno_mpm_io::SIDE_CROSSINGS)
+        for (int d = 0; d < nd; d++) r.push_back(around(q, d));
+      else if (f == "POSITION") r.insert(r.end(), &P.x[nd * q], &P.x[nd * q] + nd);
       else if (f == "VELOCITY") r.insert(r.end(), &P.v[nd * q], &P.v[nd * q] + nd);
       else if (f == "STRESS") r.insert(r.end(), &P.sig[nv * q], &P.sig[nv * q] + nv);
       else if (f == "STRAIN") r.insert(r.end(), &P.eps[nv * q], &P.eps[nv * q] + nv);
