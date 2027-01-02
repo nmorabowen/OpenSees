@@ -243,12 +243,12 @@ def member_load(ndm, load):
     ops.eleLoad("-ele", 1, "-type", "-beamUniform", load, *(() if ndm == 2 else (0.0,)))
 
 
-def static(step=1.0, tol=1.0e-6, algorithm="Newton"):
+def static(step=1.0, tol=1.0e-6, algorithm="Newton", test="NormUnbalance", handler="Plain"):
     ops.wipeAnalysis()
-    ops.constraints("Plain")
+    ops.constraints(handler)
     ops.numberer("Plain")
     ops.system("FullGeneral")
-    ops.test("NormUnbalance", tol, 50)
+    ops.test(test, tol, 50)
     ops.algorithm(algorithm)
     ops.integrator("LoadControl", step)
     ops.analysis("Static", "-noWarnings")
@@ -462,7 +462,7 @@ def test_a_loaded_steel_cantilever_softens_with_the_heat(ndm, warming):
         compare([np.array([0.0, moment * (1 - x)]) for x in POINTS], f"{t} degrees")
 
 
-@pytest.mark.parametrize("ndm, cut", ((2, 1), (2, 2), (2, 4), (3, 2), (3, 4)))
+@pytest.mark.parametrize("ndm, cut", ((2, 1), (2, 2), (2, 4), (3, 1), (3, 2), (3, 4)))
 def test_a_yielded_steel_cantilever_gets_through_a_fire_with_newton(ndm, cut):
     """With the old stress of Steel01Thermal a step of the cooling failed in 2-D, cut or not: the law had a
     jump at the strain of the last step, and the iteration went over it for ever."""
@@ -476,6 +476,180 @@ def test_a_yielded_steel_cantilever_gets_through_a_fire_with_newton(ndm, cut):
         bent = [ops.eleResponse(1, "section", i + 1, "deformation")[1] for i in range(5)]
         turn = end_displacement(ndm)[2]
         assert abs(L * np.dot(WEIGHTS, bent) - turn) <= 2e-3 * abs(turn), f"step {k}: {bent}, end {turn}"
+
+
+# -------------------------------------- Steel01Thermal by itself: what is a reversal, and what is not
+YIELD = HotSteel.command[2] / E
+ISOTROPIC = (0.1, 5.0, 0.1, 5.0)
+SIGNS = pytest.mark.parametrize("sign", (1, -1), ids=("tension", "compression"))
+HARDENS = pytest.mark.parametrize("isotropic", ((), ISOTROPIC), ids=("kinematic", "isotropic"))
+DISPLACEMENT = "dispBeamColumnThermal"
+
+
+def steel01(strains, isotropic, fy=HotSteel.command[2], b=HARDENING):
+    """Steel01 (Filippou) in the units of the yield stress; changes below 1e-15 are no change."""
+    a1, a2, a3, a4 = isotropic or (0.0, 1.0, 0.0, 1.0)
+    s = e = lowest = highest = 0.0
+    up = down = 1.0
+    way, out = 0, []
+    for x in strains:
+        if abs(x - e) > 1e-15:
+            trial = s + E * (x - e)
+            s = max(b * E * x - down * fy * (1 - b), min(b * E * x + up * fy * (1 - b), trial))
+            new = 1 if x > e else -1
+            if way == 1 and new == -1:
+                highest = max(highest, e)
+                down = 1 + a1 * ((highest - lowest) * E / (2 * a2 * fy)) ** 0.8
+            if way == -1 and new == 1:
+                lowest = min(lowest, e)
+                up = 1 + a3 * ((highest - lowest) * E / (2 * a4 * fy)) ** 0.8
+            way, e = new, x
+        out.append(s / fy)
+    return out
+
+
+@HARDENS
+def test_a_round_off_of_the_strain_is_no_reversal(isotropic):
+    """Strains that go up and down, each held for some steps in which only the last bits change."""
+    path, e = [], 0.0
+    for target in (2.0, -1.5, 3.0, 2.5, -4.0, 5.0):
+        start = e
+        for k in range(1, 5):
+            e = start + (target * YIELD - start) * k / 4
+            path += [e, e - 1e-18, e + 1e-17, e - 1e-16, e]
+    ops.wipe()
+    ops.uniaxialMaterial("Steel01Thermal", 1, HotSteel.command[2], E, HARDENING, *isotropic)
+    ops.testUniaxialMaterial(1)
+    for k, (e, wanted) in enumerate(zip(path, steel01(path, isotropic))):
+        ops.setStrain(e)
+        assert ops.getStress() / HotSteel.command[2] == pytest.approx(wanted, abs=1e-12), f"{k}: strain {e}"
+
+
+def test_a_slow_drift_counts_once_it_is_large_enough():
+    """Each change is below DBL_EPSILON, the sum is not: the strain is compared with the last one that counted."""
+    path = [3 * YIELD * k / 6 for k in range(1, 7)]
+    path += [3 * YIELD - 1e-16 * k for k in range(1, 50)] + [3.5 * YIELD, 4 * YIELD]
+    ops.wipe()
+    ops.uniaxialMaterial("Steel01Thermal", 1, HotSteel.command[2], E, HARDENING, *ISOTROPIC)
+    ops.testUniaxialMaterial(1)
+    for e in path:
+        ops.setStrain(e)
+    assert ops.getStress() / HotSteel.command[2] == pytest.approx(steel01(path, ISOTROPIC)[-1], abs=1e-9)
+    assert ops.getStress() > HotSteel.command[2] * (1.0 + 3 * HARDENING + 0.01)          # it did count
+
+
+def led_fibre(ndm, element, isotropic, pairs):
+    """Stress over yield stress for (strain without the thermal part, temperature); the end is led."""
+    expansion = Bilinear().expansion
+    member(ndm, type("Law", (), {"command": ("Steel01Thermal", 1, HotSteel.command[2], E, HARDENING, *isotropic)}),
+           element=element)
+    ops.fix(2, 0, *([1] * (ndf(ndm) - 1)))
+    heat([t for _, t in pairs], 1.0, 1.0)
+    ops.timeSeries("Path", 1, "-time", *range(len(pairs) + 1), "-values", 0.0,
+                   *((e + float(expansion(np.array(t)))) * L for e, t in pairs))
+    ops.pattern("Plain", 1, 1)
+    ops.sp(2, 1, 1.0)
+    static(handler="Transformation")
+    out = []
+    for _ in pairs:
+        assert ops.analyze(1) == 0
+        out.append(sections()[2][0] / AREA / HotSteel.command[2])
+    return out
+
+
+@SPACES
+@SIGNS
+@HARDENS
+@pytest.mark.parametrize("element", (ELEMENT, DISPLACEMENT))
+def test_a_change_of_temperature_at_constant_strain(ndm, element, isotropic, sign):
+    """It changes the stress at once, by the modulus, and is no reversal: the strength afterwards is that of
+    a fibre that was never held."""
+    warm = (20.0, 100.0, 200.0, 300.0, 400.0, 300.0, 150.0)
+    got = led_fibre(ndm, element, isotropic, [(sign * 0.3 * YIELD, t) for t in warm])
+    assert got == pytest.approx([sign * 0.3 * HotSteel.modulus(t) / E for t in warm], abs=1e-9)
+
+    way = [(0.5, 20.0), (1.0, 20.0), (2.0, 20.0), (2.0, 40.0), (2.0, 75.0), (2.0, 75.0), (2.0, 90.0), (3.0, 90.0), (4.0, 90.0)]
+    got = led_fibre(ndm, element, isotropic, [(sign * x * YIELD, t) for x, t in way])
+    assert got == pytest.approx([sign * min(x, 1.0 + HARDENING * (x - 1.0)) for x, _ in way], abs=1e-9)
+
+
+@SPACES
+@SIGNS
+@pytest.mark.parametrize("held", (1, 2))
+@pytest.mark.parametrize("element", (ELEMENT, DISPLACEMENT))
+def test_steps_that_hold_the_load_change_nothing(ndm, element, held, sign):
+    """A bar pulled or pushed to three times its yield strain. Steel01 itself takes the noise of the solution
+    for a reversal after some more of these steps, so there are few."""
+    member(ndm, type("Law", (), {"command": (*HotSteel.command[:4], HARDENING, *ISOTROPIC)}), element=element)
+    top = 1.0 + 2.0 * HARDENING
+    levels = [top * k / 8 for k in range(1, 9) for _ in range(held + 1)]
+    ops.timeSeries("Path", 1, "-time", *range(len(levels) + 1), "-values", 0.0, *levels)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, sign * HotSteel.command[2] * AREA, *([0.0] * (ndf(ndm) - 1)))
+    static(tol=1e-5)
+    for f in levels:
+        assert ops.analyze(1) == 0
+        wanted = f if f <= 1.0 else 1.0 + (f - 1.0) / HARDENING
+        assert ops.nodeDisp(2, 1) / L / YIELD == pytest.approx(sign * wanted, rel=1e-6), f"load {f}"
+
+
+# ------------------------------- tests on the increment: the first residual has to know the new temperature
+INCREMENT = pytest.mark.parametrize("test, tol", (("NormUnbalance", 1e-6), ("NormDispIncr", 1e-9), ("EnergyIncr", 1e-14)))
+HANDLERS = pytest.mark.parametrize("handler", ("Plain", "Transformation"))
+
+
+@SPACES
+@INCREMENT
+@HANDLERS
+def test_a_free_member_gets_longer_whatever_is_tested(ndm, test, tol, handler):
+    """In 3-D the step was accepted after one iteration in which nothing moved, and the element pushed."""
+    member(ndm, Elastic)
+    warm = (100.0, 200.0, 300.0, 400.0, 400.0, 150.0)
+    heat(warm, 1.0, 0.5)
+    static(test=test, tol=tol, handler=handler)
+    for t in warm:
+        assert ops.analyze(1) == 0
+        compare([np.zeros(2)] * 5, f"{t} degrees")
+        k = ALPHA * 0.5 * t / (2 * EDGE)
+        assert end_displacement(ndm) == pytest.approx([ALPHA * 0.75 * t * L, k * L * L / 2, k * L], rel=1e-9)
+
+
+@pytest.mark.parametrize("ndm, test, tol", ((2, "NormUnbalance", 1e-6), (3, "NormUnbalance", 1e-6),
+                                            (3, "NormDispIncr", 1e-9), (3, "EnergyIncr", 1e-14)))
+@HANDLERS
+def test_a_loaded_steel_cantilever_softens(ndm, test, tol, handler):
+    """Steel gets longer and softer, and between 750 and 860 degrees only softer. In 3-D the first residual
+    holds that too. In 2-D it does not: there a test on the increment can keep the old deflection (ledger)."""
+    moment = 0.01 * HotSteel.MP
+    steel_cantilever(ndm, moment)
+    static(test=test, tol=tol, handler=handler)
+    warm = (200.0, 400.0, 600.0, 750.0, 770.0, 790.0, 810.0, 830.0, 850.0)
+    heat(warm, 1.0, 1.0)
+    for t in warm:
+        assert ops.analyze(1) == 0
+        modulus = E * np.interp(t, [100.0 * k for k in range(1, 10)], [1.0, 0.9, 0.8, 0.7, 0.6, 0.31, 0.13, 0.09, 0.0675])
+        wanted = moment * L ** 2 / (3 * modulus * INERTIA)
+        assert ops.nodeDisp(2, 2) == pytest.approx(wanted, rel=1e-5), f"{t} degrees"
+
+
+@SPACES
+@INCREMENT
+def test_a_step_after_a_failed_one(ndm, test, tol):
+    """The same step again, with the thermal force that the failed one had already put in: not twice, not missing."""
+    def run(fail):
+        member(ndm, Elastic)
+        heat((100.0, 200.0, 300.0), 1.0, 0.5)
+        static(test=test, tol=tol)
+        assert ops.analyze(2) == 0
+        if fail:
+            ops.test(test, 1e-30, 1)
+            assert ops.analyze(1) != 0
+            ops.test(test, tol, 50)
+        assert ops.analyze(1) == 0
+        compare([np.zeros(2)] * 5, "300 degrees")
+        return end_displacement(ndm)
+
+    assert run(True) == pytest.approx(run(False), rel=1e-9)
 
 
 # ------------------------------------------------------------- at constant temperature, as #1697

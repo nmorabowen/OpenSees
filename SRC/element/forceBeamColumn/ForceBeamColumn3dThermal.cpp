@@ -670,6 +670,8 @@ ForceBeamColumn3dThermal::commitState()
   // commit the element variables state
   kvcommit = kv;
   Secommit = Se;
+  for (i = 0; i < NEBD; i++)   // Ladruno #1754
+    ladrunoFreeVcommit[i] = ladrunoFreeV[i];
   
   //   initialFlag = 0;  fmk - commented out, see what happens to Example3.1.tcl if uncommented
   //                         - i have not a clue why, ask remo if he ever gets in contact with us again!
@@ -707,6 +709,8 @@ int ForceBeamColumn3dThermal::revertToLastCommit()
   // revert the element state to last commit
   Se   = Secommit;
   kv   = kvcommit;
+  for (i = 0; i < NEBD; i++)   // Ladruno #1754
+    ladrunoFreeV[i] = ladrunoFreeVcommit[i];
   
   initialFlag = 0;
   // this->update();
@@ -744,6 +748,8 @@ int ForceBeamColumn3dThermal::revertToStart()
   
   Se.Zero();
   kv.Zero();
+  for (i = 0; i < NEBD; i++)   // Ladruno #1754
+    ladrunoFreeV[i] = ladrunoFreeVcommit[i] = 0.0;
   
   initialFlag = 0;
   // this->update();
@@ -1123,6 +1129,37 @@ ForceBeamColumn3dThermal::computeReactionSensitivity(double *dp0dh, int gradNumb
   }
 }
 
+// Ladruno #1754: end deformations of the element without the nodes, for the section forces and the
+// temperature that the sections have: thermal and elastic part. Only its change is used.
+void
+ForceBeamColumn3dThermal::ladrunoFreeDeformation(double *v)
+{
+  double L = crdTransf->getInitialLength();
+  double xi[maxNumSections];
+  beamIntegr->getSectionLocations(numSections, L, xi);
+  double wt[maxNumSections];
+  beamIntegr->getSectionWeights(numSections, L, wt);
+
+  Vector vFree(v, NEBD);
+  vFree.Zero();
+  for (int i = 0; i < numSections; i++) {
+    int order = sections[i]->getOrder();
+    Vector d(order);
+    if (ladrunoHeated)
+      d = sections[i]->getThermalElong();
+    const Matrix &f0 = sections[i]->getInitialFlexibility();
+    if (ladrunoIsInverse(sections[i]->getInitialTangent(), f0, 0))
+      d.addMatrixVector(1.0, f0, Ssr[i], 1.0);
+    for (int j = 0; j < order; j++)
+      if (!isfinite(d(j)))   // the thermal curvature of a section without width
+        d(j) = 0.0;
+
+    Matrix b(order, NEBD);
+    this->getForceInterpolatMatrix(xi[i], b, sections[i]->getType());
+    vFree.addMatrixTransposeVector(1.0, b, d, wt[i]*L);
+  }
+}
+
 const Vector &
 ForceBeamColumn3dThermal::getResistingForce(void)
 {
@@ -1133,8 +1170,26 @@ ForceBeamColumn3dThermal::getResistingForce(void)
   Vector p0Vec(p0, 5);
   p0Vec.Zero();
   
-  if (numEleLoads > 0)
+  if (numEleLoads > 0) {
+    // Ladruno #1754: computeReactions gives the sections a new temperature, and Se is that of the one before.
+    // The first residual has to hold the force of the nodes against the change, or a test on the increment
+    // accepts the step although nothing has moved.
+    if (!ladrunoHeated) {
+      this->ladrunoFreeDeformation(ladrunoFreeV);
+      for (int i = 0; i < NEBD; i++)
+        ladrunoFreeVcommit[i] = ladrunoFreeV[i];
+    }
     this->computeReactions(p0);
+    if (ladrunoHeated) {
+      Vector dv(NEBD);
+      for (int i = 0; i < NEBD; i++)
+        dv(i) = ladrunoFreeV[i];
+      this->ladrunoFreeDeformation(ladrunoFreeV);
+      for (int i = 0; i < NEBD; i++)
+        dv(i) -= ladrunoFreeV[i];
+      Se.addMatrixVector(1.0, kv, dv, 1.0);
+    }
+  }
   
   theVector =  crdTransf->getGlobalResistingForce(Se, p0Vec);
   
@@ -1699,6 +1754,8 @@ void
       return -1;
     }
 
+    if (ladrunoHeated)   // Ladruno #1754
+      this->ladrunoFreeDeformation(ladrunoFreeV);
     initialFlag = 1;
     ladrunoSolveAgain = numEleLoads > 0;   // Ladruno #1754: once more when the loads have gone
 
