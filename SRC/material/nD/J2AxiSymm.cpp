@@ -62,7 +62,7 @@ Matrix J2AxiSymm :: tangent_matrix(4,4) ;
 
 //null constructor
 J2AxiSymm ::  J2AxiSymm( ) : 
-J2Plasticity( ) 
+J2Plasticity(0, ND_TAG_J2AxiSymm, 0.0, 0.0)   // Ladruno WP-1575 (#1497): with its class tag, or a second save cannot be restored
 {  }
 
 
@@ -331,6 +331,8 @@ J2AxiSymm::recvSelf (int commitTag, Channel &theChannel,
 
   epsilon_p_nplus1 = epsilon_p_n;
   xi_nplus1        = xi_n;
+
+  this->setElasticTangent();   // Ladruno WP-1575 (#1497)
 
   return 0;
 }

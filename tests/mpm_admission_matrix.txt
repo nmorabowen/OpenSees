@@ -68,6 +68,8 @@ set H5DRM                   refuses  refuses  refuses  refuses  refuses     refu
 # ---- grid conditions ----------------------------------------------------------------------------
 set fix                     honours  honours  honours  honours  honours     honours    honours
 set wall                    honours  honours  refuses  refuses  refuses     refuses    refuses
+# #1669. Single-phase soil: two-phase bodies, plates, tractions and contact are not built with a tie yet
+set tie                     honours  refuses  refuses  honours  honours     honours    honours
 set contact                 honours  honours  refuses  refuses  refuses     refuses    refuses
 set gridvel                 honours  honours  honours  honours  honours     honours    honours
 set gridvel:empty           refuses  refuses  refuses  refuses  refuses     refuses    refuses

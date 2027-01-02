@@ -338,8 +338,8 @@ after `restore`, before any step) **and** after the last continued step, except 
    `grid` must be empty after the restore (D2).
 6. Derived, as cross-checks: `mpm info summary`, `mpm criticalTimeStep` (from the restored
    materials' initial tangents); route S adds `mpm info twoPhase <body>`, `mpm criticalTimeStep
-   drainedPencil` and `mpm info gridPressure` (steps only: `lastGridP`, the last step's grid
-   pressure, `Pattern.h:443`, is not packed — Q4); a gridvel adds `mpm condForce <name>`.
+   drainedPencil` (from the elastic tangents of the restored stress, since WP-1615) and `mpm info
+   gridPressure` (steps only: `lastGridP`, the last step's grid pressure, `Pattern.h:443`, is not packed — Q4); a gridvel adds `mpm condForce <name>`.
 
 Not compared: `mpm debug threads` (§6), the particle writer (D4), and warn-once flags.
 

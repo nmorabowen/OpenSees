@@ -854,6 +854,7 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
   int i;
   if (nLayers != iData(1))
   {
+    const int oldLayers = nLayers;   // Ladruno WP-1571: a restore in place, and this one had another number of layers
     nLayers = iData(1);
     if (sg != 0) delete [] sg;
     sg = new double[nLayers];
@@ -861,7 +862,7 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
     wg = new double[nLayers];
     if (theFibers !=0)
     {
-      for ( i = 0; i < nLayers; i++ )
+      for ( i = 0; i < oldLayers; i++ )   // Ladruno WP-1571
       {
         if (theFibers[i] != 0) delete theFibers[i] ;
       }

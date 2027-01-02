@@ -66,8 +66,7 @@ struct LadrunoASDConcretePS::Options {
   double d[ND] = {};
   int nct = 0, ncc = 0;
   bool control = false, clockStep = false, autoReg = false;
-  // Before regularization. They never go through the storage of the 3D law, which keeps one law per tag for the whole
-  // process: after a restore that can be another concrete's.
+  // Before regularization.
   ASD::HardeningLaw ht, hc;
   ASD::CrackPlanes pt, pc;           // the planes of the 3D law, for the outputs
 
@@ -264,7 +263,7 @@ LadrunoASDConcretePS* LadrunoASDConcretePS::create(ASDConcrete3DMaterial& a)
   o.autoReg = a.auto_regularize;
   o.ht = a.ht;
   o.hc = a.hc;
-  // The 3D constructor's expression, from the laws: a restored 3D material has the default ratio (#1414).
+  // The 3D constructor's expression, from the laws.
   const double ftmax = o.ht.computeMaxStress();
   o.d[Options::FCFT] = ftmax > 0.0 ? std::max(5.0, o.hc.computeMaxStress() / ftmax) : 1.0;
   o.pt = ASD::CrackPlanes(o.nct);

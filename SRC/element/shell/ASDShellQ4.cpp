@@ -1083,6 +1083,16 @@ void  ASDShellQ4::setDomain(Domain* theDomain)
         // initialized
         m_initialized = true;
     }
+    // Ladruno WP-1571: the damping of a received element has no domain and no size yet
+    else if (m_damping_received) {
+        for (int i = 0; i < 4; i++) {
+            if (m_damping[i] && m_damping[i]->setDomain(theDomain, 8)) {
+                opserr << "ASDShellQ4::setDomain -- Error initializing damping\n";
+                exit(-1);
+            }
+        }
+    }
+    m_damping_received = false;
 
     // call base class implementation
     DomainComponent::setDomain(theDomain);
@@ -1606,7 +1616,8 @@ int  ASDShellQ4::sendSelf(int commitTag, Channel& theChannel)
         idData(counter++) = 0;
         idData(counter++) = 0;
     }
-    idData(counter++) = static_cast<int>(static_cast<bool>(m_eas));
+    // Ladruno WP-1571: 1, or 3 if the shell is held (WP-1573); its forces depend on it
+    idData(counter++) = m_eas ? (m_eas->held_converged ? 3 : 1) : 0;
     idData(counter++) = static_cast<int>(static_cast<bool>(m_nldrill));
     idData(counter++) = static_cast<int>(static_cast<bool>(m_local_x));
     idData(counter++) = static_cast<int>(m_pdelta); // Ladruno WP-205
@@ -1687,6 +1698,7 @@ int  ASDShellQ4::sendSelf(int commitTag, Channel& theChannel)
             vectData(counter++) = (*m_load)(i);
     }
     m_transformation->saveInternalData(vectData, counter);
+    counter += NT;   // Ladruno WP-1571 (#1571): the call above takes the position by value
     if (m_pdelta) {
         vectData(counter++) = m_pdelta_frozen ? 1.0 : 0.0;
         for (int i = 0; i < 4; ++i)
@@ -1754,6 +1766,11 @@ int  ASDShellQ4::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
         return res;
     }
 
+    // Ladruno WP-1571: what was held in the state before is over, and a new one may be said again
+    const ASDShellQ4* self = this;
+    held_shell.compare_exchange_strong(self, nullptr);
+    held_said = false;
+
     counter = 0;
     setTag(idData(counter++));
     for (int i = 0; i < 4; ++i)
@@ -1765,9 +1782,12 @@ int  ASDShellQ4::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
     for (int i = 0; i < 4; i++) {
         int matClassTag = idData(counter++);
         int matDbTag = idData(counter++);
-        if (m_sections[i])
+        // Ladruno WP-1571: one of the same class stays. Recorders and Parameters live through a restore in
+        // place, and would go on with a deleted object
+        if (m_sections[i] == nullptr || m_sections[i]->getClassTag() != matClassTag) {
             delete m_sections[i];
-        m_sections[i] = theBroker.getNewSection(matClassTag);
+            m_sections[i] = theBroker.getNewSection(matClassTag);
+        }
         if (m_sections[i] == 0) {
             opserr << "ASDShellQ4::recvSelf() - Broker could not create NDMaterial of class type" << matClassTag << endln;;
             return -1;
@@ -1776,15 +1796,18 @@ int  ASDShellQ4::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
     }
     int dmpTag = idData(counter++);
     int dmpDbTag = idData(counter++);
+    bool held = idData(counter) == 3;   // Ladruno WP-1571
     bool use_eas = static_cast<bool>(idData(counter++));
     bool use_nldrill = static_cast<bool>(idData(counter++));
     bool use_local_x = static_cast<bool>(idData(counter++));
     m_pdelta = static_cast<bool>(idData(counter++)); // Ladruno WP-205
 
     // create transformation
-    if (m_transformation)
+    // Ladruno WP-1571: one of the same kind stays, with its nodes
+    if (m_transformation == nullptr || m_transformation->isLinear() != linear_transform) {
         delete m_transformation;
-    m_transformation = linear_transform ? new ASDShellQ4Transformation() : new ASDShellQ4CorotationalTransformation();
+        m_transformation = linear_transform ? new ASDShellQ4Transformation() : new ASDShellQ4CorotationalTransformation();
+    }
     // create load
     if (has_load) {
         if (m_load == nullptr)
@@ -1806,6 +1829,7 @@ int  ASDShellQ4::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
         m_eas = new EASData();
         m_eas->reverted = true;   // Ladruno WP-1499: an update at the received state follows
         m_eas->condensed = false;   // Ladruno WP-1573
+        m_eas->held = m_eas->held_converged = held;   // Ladruno WP-1571
     }
 
     // create non-linear drilling
@@ -1901,6 +1925,7 @@ int  ASDShellQ4::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
             (*m_load)(i) = vectData(counter++);
     }
     m_transformation->restoreInternalData(vectData, counter);
+    counter += NT;   // Ladruno WP-1571 (#1571)
     if (m_pdelta) {
         m_pdelta_frozen = (vectData(counter++) != 0.0);
         for (int i = 0; i < 4; ++i)
@@ -1922,6 +1947,10 @@ int  ASDShellQ4::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
             return res;
         }
     }
+
+    // Ladruno WP-1571: setDomain() gives it the domain and its size, and starts its filters at zero. Their
+    // values are not in the record (#1742), and those of the state that a live model leaves are not the saved ones
+    m_damping_received = dmpTag != 0;
 
   if (dmpTag) {
     for (int i = 0 ;  i < 4; i++) {
@@ -1965,6 +1994,11 @@ int  ASDShellQ4::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& 
     }
   }
     
+    // Ladruno WP-1571 (#1581): a restore into a live model does not call setDomain() after this, and a
+    // transformation made above has no nodes
+    if (this->getDomain() != nullptr)
+        this->setDomain(this->getDomain());
+
     // done
     return res;
 }
@@ -2163,15 +2197,21 @@ ASDShellQ4::getResponse(int responseID, Information &eleInfo)
       for (int i = 0; i < 4; i++) {
   
         // Get material stress response
+        // Ladruno WP-1571: a restore in place can bring back a state without damping
+        if (m_damping[i] == nullptr) {
+            stresses.Zero();
+            break;
+        }
         const Vector &sigma = m_damping[i]->getDampingForce();
-        stresses(0) = sigma(0);
-        stresses(1) = sigma(1);
-        stresses(2) = sigma(2);
-        stresses(3) = sigma(3);
-        stresses(4) = sigma(4);
-        stresses(5) = sigma(5);
-        stresses(6) = sigma(6);
-        stresses(7) = sigma(7);
+        int offset = i * 8;   // Ladruno WP-1571 (#1624)
+        stresses(0 + offset) = sigma(0);
+        stresses(1 + offset) = sigma(1);
+        stresses(2 + offset) = sigma(2);
+        stresses(3 + offset) = sigma(3);
+        stresses(4 + offset) = sigma(4);
+        stresses(5 + offset) = sigma(5);
+        stresses(6 + offset) = sigma(6);
+        stresses(7 + offset) = sigma(7);
       }
       return eleInfo.setVector(stresses);
       break;
@@ -2199,15 +2239,20 @@ ASDShellQ4::getResponse(int responseID, Information &eleInfo)
 int ASDShellQ4::setParameter(const char** argv, int argc, Parameter& param)
 {
     int res = -1;
+    if (argc < 1)   // Ladruno WP-1571: `parameter 1 element 1` ended the process
+        return res;
 
     // damping
     if (strstr(argv[0], "damp") != 0) {
 
-        if (argc < 2 || !m_damping)
+        if (!m_damping[0])   // Ladruno WP-1571: not the array, which is always there
             return -1;
 
+        // Ladruno WP-1571: `damp dampingRatio`, as the frame elements have it, or the name alone. Only the name and
+        // some other word behind it was heard
+        int skip = (argc > 1 && (strcmp(argv[0], "damp") == 0 || strcmp(argv[0], "damping") == 0)) ? 1 : 0;
         for (int i=0; i<4; i++) {
-            int dmpRes =  m_damping[i]->setParameter(argv, argc, param);
+            int dmpRes =  m_damping[i]->setParameter(&argv[skip], argc - skip, param);
             if (dmpRes != -1)
                 res = dmpRes;
         }

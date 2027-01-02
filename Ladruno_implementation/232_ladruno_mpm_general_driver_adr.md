@@ -525,7 +525,7 @@ right length.
 >   There are no new process statics.
 > - **Threads:** serial; no threaded two-phase path.
 > - **Stage walks:** these reach two-phase particles unchanged (232k). Route S also refreshes its
->   cached drained pencil after each one.
+>   cached drained pencil after each one, with the elastic tangents of the new stage (§7c, amended 2027-01-01).
 
 ---
 
@@ -996,13 +996,15 @@ Slice column: **S1** = slice 1; **P*n*** = phase *n* of §9.
 >     assembles LadrunoUP's blocks through `LadrunoUPKernel.h`, under Newmark only. T1 shows
 >     identity with LadrunoUP Q4/H8 when particles sit at the Gauss points (≤ 1.1e-15).
 >   - **Route S (mode F).** IMEX: an explicit skeleton, with the strain from the grid velocity v₁
->     for two-phase particles (USL; the owner's consistency fix), and an implicit pressure
+>     for two-phase particles (USL; the owner's consistency fix; since 2027-01-01 for every particle of
+>     a model with a two-phase body, `1733_mpm_dry_on_saturated.md`), and an implicit pressure
 >     [S* + Δt H + Δt² QᵀM⁻¹Q] p by Jacobi-PCG.
 >     - u weights are renormalised over the u-active nodes; light nodes below
 >       max(massCutoff, pressureCutoff) are dropped.
 >     - The run-time limit is s·Δt_d (the drained pencil), with s ≤ 0.5 by default and ≤ 0.7 warned.
->     - Δt_d is cached per epoch and refreshed on a cell change, a stage walk, a parameter update,
->       or after 100 steps.
+>     - Δt_d is cached per epoch and refreshed on a cell change, a stage walk or after 100 steps, and since
+>       2027-01-01 when the soil got so much stiffer, by a load or a parameter update, that the step may be too
+>       long. It comes from the elastic tangents of now (§7c (3) as amended, WP-1615).
 >   - **Shared.**
 >     - The particle pressure carrier P5a: FLIP on a consistent L2 projection, with a probe-guarded
 >       singularity refusal.
@@ -1048,7 +1050,7 @@ Slice column: **S1** = slice 1; **P*n*** = phase *n* of §9.
 >   - #1124: no fix-2 term in route S, refused (A7).
 >   - #1125: no drainage switch at particles; R row 5 not run.
 >   - #1126: a pressure-shape transient at the start of a mode-A translation.
->   - #1127: the USL limit as a bound.
+>   - #1127: the USL limit as a bound (0.7071 of the drained pencil for elastic soil, `1733_mpm_dry_on_saturated.md`).
 >   - Porosity is constant; serial only.
 
 **Mutation gate (ADR-87 D2)**, through the fork's existing mechanism: a new family `MPM` in the

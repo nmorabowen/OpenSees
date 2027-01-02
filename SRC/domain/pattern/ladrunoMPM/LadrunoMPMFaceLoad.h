@@ -41,13 +41,31 @@
 
 namespace ladruno_mpm {
 
+// #1669: the nodes of a box lo..hi on a TIED axis d, as the run i0..i1 of Grid::ring, for the box rule of every solver
+// (a node within `tol`, a length, of a bound is inside). A box may lie beyond the grid or be longer than it. false,
+// and a run that holds nothing, when there is no node in it.
+inline bool tiedBoxNodes(const Grid &g, int d, double lo, double hi, double tol, int &i0, int &i1)
+{
+  const double a = std::ceil((lo - g.x0[d] - tol) / g.h), b = std::floor((hi - g.x0[d] + tol) / g.h);
+  i0 = 0;
+  i1 = -1;
+  if (!(a <= b)) return false;
+  g.ring(d, a, b, i0, i1);
+  return true;
+}
+
 // The extended-lattice nodes in a box, i0..i1 per axis; false when it holds none. The one rule of
-// mode F's `gridvel` (buildPrescribed): a node within 1e-9 h of a bound is inside.
+// mode F's `gridvel` (buildPrescribed): a node within 1e-9 h of a bound is inside. On a tied axis i1 may
+// pass n - 1: extId takes the remainder, and Grid::inRing tells whether a node is in the run (#1669).
 inline bool gridBoxNodes(const Grid &g, const double *lo, const double *hi, int i0[3], int i1[3])
 {
   const double eps = 1e-9;
   i0[0] = i0[1] = i0[2] = i1[0] = i1[1] = i1[2] = 0;
   for (int d = 0; d < g.ndm; d++) {
+    if (g.isTied(d)) {
+      if (!tiedBoxNodes(g, d, lo[d], hi[d], eps * g.h, i0[d], i1[d])) return false;
+      continue;
+    }
     const double a = std::max((double)-g.ghost, std::ceil((lo[d] - g.x0[d]) / g.h - eps));
     const double b = std::min((double)(g.n[d] + g.ghost), std::floor((hi[d] - g.x0[d]) / g.h + eps));
     if (a > b) return false;
@@ -72,6 +90,7 @@ inline bool boxHasActiveNode(const Grid &g, Basis b, const FaceConditions &fc, c
   for (int p = 0; p < N; p++) {
     bool reach = true;                       // 2 h covers every basis' support
     for (int d = 0; d < nd && reach; d++) {
+      if (g.isTied(d)) continue;             // #1669: no distance along a ring
       const double x = (P.x[nd * p + d] - g.x0[d]) / g.h;
       reach = x > i0[d] - 2.0 && x < i1[d] + 2.0;
     }
@@ -84,7 +103,8 @@ inline bool boxHasActiveNode(const Grid &g, Basis b, const FaceConditions &fc, c
       int ijk[3];
       g.extIJK(node[k], ijk);
       bool in = true;
-      for (int d = 0; d < nd; d++) in = in && ijk[d] >= i0[d] && ijk[d] <= i1[d];
+      for (int d = 0; d < nd; d++)
+        in = in && (g.isTied(d) ? g.inRing(d, ijk[d], i0[d], i1[d]) : ijk[d] >= i0[d] && ijk[d] <= i1[d]);
       if (!in) continue;
       double &m = mass[node[k]];
       m += W[k] * mp;

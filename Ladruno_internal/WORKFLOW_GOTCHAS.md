@@ -174,7 +174,8 @@ before the final `_<Name>`), so e.g. `ELE_TAG_BezierTri6`=33000 and
   appears** (observed on #384/#385: watch exited 0, then `gh pr checks` showed Zone-A
   *pending*). For a code PR, confirm the ACTUAL Zone-A run instead:
   `gh pr checks <n>` must list Zone-A with a terminal `pass`, OR watch the run id directly
-  — `gh run watch <run-id> && gh run view <run-id> --json conclusion`. Merging on a
+  — `gh run watch <run-id> -i 180 && gh run view <run-id> --json conclusion` (the default of 3 s
+  uses up the account's 5,000 requests per hour, and then every `gh` call fails with HTTP 403). Merging on a
   premature watch-exit risks landing a Linux-only break on `ladruno` HEAD (the C4/D2 merges
   got lucky — Zone-A passed after the fact, but verify, don't assume).
 - **Put the `classTags.h` `#define`, the `manifest.yaml` row, AND the ledger row

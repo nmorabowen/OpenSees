@@ -10,9 +10,9 @@ record carries `ladrunoBuild`.
 
 - **Route E (mode A):** a monolithic u-p step. Each two-phase `LadrunoMPMPoint` assembles
   LadrunoUP's blocks (Q, H, S, H̃, f_seep) at its own weights under Newmark.
-- **Route S (mode F):** the explicit skeleton is USL for two-phase particles, and the pressure is
-  implicit: [S* + Δt H + Δt² QᵀM⁻¹Q] p by Jacobi-PCG, then the correction. The run-time limit is
-  s·Δt_d with s ≤ 0.5 (≤ 0.7 warned).
+- **Route S (mode F):** the explicit skeleton is USL for two-phase particles (since 2027-01-01 for every
+  particle of a model with a two-phase body, WP-1733), and the pressure is implicit: [S* + Δt H + Δt² QᵀM⁻¹Q] p by Jacobi-PCG, then the correction. The run-time limit is
+  s·Δt_d with s ≤ 0.5 (≤ 0.7 warned). Since 2027-01-01 Δt_d comes from the elastic tangents of now (WP-1615).
 - **Shared:**
   - The particle pressure carrier P5a: FLIP on a consistent L2 projection, probe-guarded.
   - p-activity on the two-phase mass against `pressureCutoff`.
@@ -71,7 +71,8 @@ against 1.00093 before (4b74bd335); measured on 69ffff490, whose route S equals 
   - The diagnosis: on bspline2, a linear instability (ρ 1.00093 at 0.30 × the drained pencil),
     because MUSL's v** fed the skeleton while the fluid balance saw v₁. On gimp, the light-node
     correction.
-  - **Owner:** the consistency fix (USL skeleton strain from v₁ for two-phase particles).
+  - **Owner:** the consistency fix (USL skeleton strain from v₁ for two-phase particles; since 2027-01-01 for every particle of the
+    step, WP-1733).
   - The orchestrator withdrew its 3d3699a50 ruling: light u nodes are dropped whole in two-phase
     steps.
 - **2026-11-19, T7 — recorded miss (owner: "record miss, cap at 0.5"):**

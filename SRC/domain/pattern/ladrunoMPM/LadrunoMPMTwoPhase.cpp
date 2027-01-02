@@ -44,6 +44,9 @@
 #include <ElementIter.h>
 #include <SP_Constraint.h>
 #include <NDMaterial.h>
+#include <LadrunoHS.h>               // #1615: elasticNow
+#include <LadrunoSANISAND.h>         // #1615
+#include <DruckerPrager.h>           // #1615
 #include <Vector.h>
 #include <TimeSeries.h>
 #include <Matrix.h>
@@ -109,6 +112,8 @@ int
 LadrunoMPMPattern::setPfix(int face, double p0, std::string &err)
 {
   if (face < 0 || face >= 2 * eng.ndm()) { err = "the face must be xmin, xmax, ymin, ymax[, zmin, zmax]"; return -1; }
+  err = tiedFace(face);                            // #1669
+  if (!err.empty()) return -1;
   if (!std::isfinite(p0)) { err = "p0 must be finite"; return -1; }
   if (ladruno_mpm::isBSpline(eng.par.basis) && p0 != 0.0) {
     err = "a prescribed p0 != 0 on a B-spline face is refused in phase 6 (its image is odd about 0;"
@@ -125,6 +130,8 @@ int
 LadrunoMPMPattern::setPlate(int face, double F, std::string &err)
 {
   if (face < 0 || face >= 2 * eng.ndm()) { err = "the face must be xmin, xmax, ymin, ymax[, zmin, zmax]"; return -1; }
+  err = tiedFace(face);                            // #1669
+  if (!err.empty()) return -1;
   if (!std::isfinite(F)) { err = "F must be finite"; return -1; }
   if (stepped || !eles.empty()) {
     // the force may change between calls; the plate itself is fixed at the first step
@@ -147,6 +154,8 @@ LadrunoMPMPattern::addTraction(const std::string &name, int face, const double *
 {
   const int nd = eng.ndm();
   if (face < 0 || face >= 2 * nd) { err = "the face must be xmin, xmax, ymin, ymax[, zmin, zmax]"; return -1; }
+  err = tiedFace(face);                            // #1669
+  if (!err.empty()) return -1;
   if (ladruno_mpm::isBSpline(eng.par.basis)) {
     err = "`mpm traction` is GIMP / linear only in phase 6 (interface P10b); use `mpm plate`";
     return -1;
@@ -796,11 +805,18 @@ LadrunoMPMPattern::prepareStepUP(double hStep, std::string &err)
     double lo[3], hi[3];
     gv.boxAt(t, lo, hi);
     const double fac = gv.stepFactor(t, hStep);
+    int r0[3] = {0, 0, 0}, r1[3] = {0, 0, 0};       // #1669: the nodes of the box on a tied axis
+    for (int d = 0; d < nd; d++)
+      if (G.isTied(d)) ladruno_mpm::tiedBoxNodes(G, d, lo[d], hi[d], tol, r0[d], r1[d]);
     for (long x : want) {
       int ijk[3];
       G.extIJK(x, ijk);
       bool in = true;
       for (int d = 0; d < nd; d++) {
+        if (G.isTied(d)) {
+          in = in && G.inRing(d, ijk[d], r0[d], r1[d]);
+          continue;
+        }
         const double c = G.x0[d] + ijk[d] * G.h;
         in = in && c >= lo[d] - tol && c <= hi[d] + tol;
       }
@@ -1243,17 +1259,57 @@ LadrunoMPMPattern::routeSLoads(ladruno_mpm::UPStep &u)
   }
 }
 
+// #1615: the elastic stiffness that the next update of a particle starts from: the numbers of its law as they are now, at
+// the committed stress. Every admitted law is isotropic there, so K and G are all of it. A law that is admitted later needs
+// its line here: getInitialTangent() serves only where it answers exactly this, as in ElasticIsotropic and LadrunoJ2. In the
+// three soils it does not (ladrunoElasticModuliNow() of each says why).
+void
+LadrunoMPMPattern::elasticNow(NDMaterial *m, double &K, double &G, double *D) const
+{
+  const int ct = m->getClassTag(), nv = eng.nv(), nd = eng.ndm();
+  if (isHSTag(ct)) static_cast<LadrunoHS *>(m)->ladrunoElasticModuliNow(K, G);
+  else if (isSanisandTag(ct)) static_cast<LadrunoSANISAND *>(m)->ladrunoElasticModuliNow(K, G);
+  else if (isDruckerPragerTag(ct)) static_cast<DruckerPrager *>(m)->ladrunoElasticModuliNow(K, G);
+  else {
+    const Matrix &T = m->getInitialTangent();
+    G = T(nv - 1, nv - 1);
+    K = T(0, 0) - 4.0 / 3.0 * G;
+    if (D != 0) for (int a = 0; a < nv; a++) for (int b = 0; b < nv; b++) D[a * nv + b] = T(a, b);
+    return;
+  }
+  if (D == 0) return;
+  for (int a = 0; a < nv; a++)
+    for (int b = 0; b < nv; b++)
+      D[a * nv + b] = (a < nd && b < nd) ? K + (a == b ? 4.0 : -2.0) / 3.0 * G : (a == b ? G : 0.0);
+}
+
+void
+LadrunoMPMPattern::elasticNow(std::vector<double> &KG) const
+{
+  KG.assign(2 * mats.size(), 0.0);
+  for (size_t p = 0; p < mats.size(); p++)
+    if (mats[p] != 0) elasticNow(mats[p], KG[2 * p], KG[2 * p + 1], 0);
+}
+
+double
+LadrunoMPMPattern::stiffnessRise(const std::vector<double> &now, const std::vector<double> &then)
+{
+  double r = 1.0;
+  for (size_t i = 0; i < now.size() && i < then.size(); i++)
+    if (now[i] > r * then[i]) r = then[i] > 0.0 ? now[i] / then[i] : std::numeric_limits<double>::infinity();
+  return r;
+}
+
 // `mpm criticalTimeStep drainedPencil | undrainedPencil` (interface §5, A6): 2 / omega_max of the
 // pencil M_L^-1 K at the committed state (lumped W grid mass; K = sum_p V B^T D B from the particles'
-// tangents on the per-component folded supports; fixed, stray and inactive components removed),
-// by 200 power iterations. undrained: D + alpha^2 Qbar m m^T at every two-phase particle.
-// WP-320: under `mpm opening closed` the soil part of a particle with a gap, or whose last update was an entry, open or
-// a closing step (kinds 2 to 5), is its INITIAL tangent on the volume without the gap (V without one). The current
-// tangent is no stiffness there: the floor of an open point gives too long a step, and the closing tangent grows as
-// g_n / v^2 and gives too short a one. The water part keeps V. After a restore the kind follows from the gap alone, and
-// a received DruckerPrager has its elastic tangent, which is the initial one: the same matrix.
+// elastic stiffness of now on the per-component folded supports; fixed, stray and inactive components
+// removed), by 200 power iterations. undrained: D + alpha^2 Qbar m m^T at every two-phase particle.
+// Elastic and not current (#1615, interface 7c, amendment of 2027-01-01): a tangent that plastic flow or a tension
+// cut-off has softened is no bound for the next steps. When the strain turns, the elastic stiffness is back at once.
+// WP-320: under `mpm opening closed` the soil part of a particle with a gap has the volume without the gap; the water
+// part keeps V.
 double
-LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err, bool asked)
+LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err)
 {
   const ladruno_mpm::Grid &G = eng.grid;
   const ladruno_mpm::Particles &P = eng.P;
@@ -1331,27 +1387,14 @@ LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err, bool asked)
     }
   }
   for (int f = 0; f < 2 * nd; f++) if (eng.fc.plateOn[f] && mass[nd * nl + f] > 0.0) freeC[nd * nl + f] = 1;
-  // the particles' tangents (plane strain 3 x 3 / 3D 6 x 6), undrained term added
+  // the particles' elastic tangents (plane strain 3 x 3 / 3D 6 x 6), undrained term added
   std::vector<double> D((size_t)N * nvv * nvv, 0.0);
   for (int p = 0; p < N; p++) {
     NDMaterial *m = (p < (int)mats.size()) ? mats[p] : 0;
     if (m == 0) { err = "particle " + std::to_string(p) + " has no material"; return -1.0; }
-    if (asked && tangentNotBack(m)) {               // #1578
-      err = "no step since the restore, and the materials do not save their tangent: ask again after the next step";
-      return -1.0;
-    }
-    double gap = 0.0;
-    bool opened = false;
-    if (eng.par.opening) {
-      double o[3];                     // [gap, kind, fraction]; the kind and the tangent are of the same update
-      m->getLadrunoOpening(o);
-      gap = this->particleOpening(p);
-      opened = gap > 0.0 || o[1] >= 2.0;
-    }
-    const Matrix &T = opened ? m->getInitialTangent() : m->getTangent();
-    if (T.noRows() != nvv || T.noCols() != nvv) { err = "a particle tangent is not " + std::to_string(nvv) + " x " +
-                                                       std::to_string(nvv); return -1.0; }
-    for (int a = 0; a < nvv; a++) for (int b = 0; b < nvv; b++) D[((size_t)p * nvv + a) * nvv + b] = T(a, b);
+    double K1, G1;
+    elasticNow(m, K1, G1, &D[(size_t)p * nvv * nvv]);
+    const double gap = this->particleOpening(p);
     if (gap > 0.0) {
       const double s = ladruno_mpm::closedVolume(P.V[p], P.V0[p], gap, eng.par.smallKin) / P.V[p];
       for (int k = 0; k < nvv * nvv; k++) D[(size_t)p * nvv * nvv + k] *= s;
