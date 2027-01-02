@@ -299,13 +299,10 @@ UniformExcitation::setDomain(Domain *theDomain)
   }
 }
 
+// Ladruno #1788: taken out of applyLoad, unchanged, so that applyLoadSensitivity uses the same influence
 void
-UniformExcitation::applyLoad(double time)
+UniformExcitation::setInfluence(Domain *theDomain)
 {
-    Domain *theDomain = this->getDomain();
-    if (theDomain == 0)
-        return;
-    
     NodeIter &theNodes = theDomain->getNodes();
     Node *theNode;
     while ((theNode = theNodes()) != 0) {
@@ -357,7 +354,16 @@ UniformExcitation::applyLoad(double time)
             }
         }
     }
+}
+
+void
+UniformExcitation::applyLoad(double time)
+{
+    Domain *theDomain = this->getDomain();
+    if (theDomain == 0)
+        return;
     
+    this->setInfluence(theDomain);
     this->EarthquakePattern::applyLoad(time);
     
     return;
@@ -371,14 +377,8 @@ UniformExcitation::applyLoadSensitivity(double time)
   if (theDomain == 0)
     return;
 
-//  if (numNodes != theDomain->getNumNodes()) {
-    NodeIter &theNodes = theDomain->getNodes();
-    Node *theNode;
-    while ((theNode = theNodes()) != 0) {
-      theNode->setNumColR(1);
-      theNode->setR(theDof, 0, 1.0);
-    }
-//  }
+  // Ladruno #1788: it had 1.0 in theDof, without the factor and without the translations of a rotation
+  this->setInfluence(theDomain);
 
   this->EarthquakePattern::applyLoadSensitivity(time);
 

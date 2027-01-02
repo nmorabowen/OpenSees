@@ -67,6 +67,7 @@ class UniformExcitation : public EarthquakePattern
  protected:
     
  private:
+    void setInfluence(Domain *theDomain);   // Ladruno #1788
     GroundMotion *theMotion; // the ground motion
     int theDof;      // the dof corresponding to the ground motion
     double vel0;     // the initial velocity, should be neg of ug dot(0)

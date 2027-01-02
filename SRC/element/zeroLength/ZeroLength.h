@@ -155,7 +155,7 @@ class ZeroLength : public Element
     const Matrix & getTangentStiffSensitivity(int gradIndex);
     const Matrix & getInitialStiffSensitivity(int gradIndex);
   //const Matrix & getCommittedStiffSensitivity(int gradIndex);  
-  //const Matrix & getDampSensitivity(int gradIndex);
+    const Matrix & getDampSensitivity(int gradIndex);   // Ladruno #1788
 // AddingSensitivity:END ///////////////////////////////////////////
 
     void updateDir (const Vector& x, const Vector& y);

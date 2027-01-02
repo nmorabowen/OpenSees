@@ -701,19 +701,22 @@ Element::getDampSensitivity(int gradIndex)
 
   // now compute the damping matrix
   Matrix *theMatrix = ladrunoElePoolM(theMatrices[index], index);   // Ladruno WP-192 
-  theMatrix->Zero();
+  // Ladruno #1788: the sum is made in a matrix of its own. The sensitivities of this base class zero and return
+  // *theMatrix, which lost the terms added before them: alphaM dM/dh, as soon as there was a stiffness term.
+  Matrix sum(theMatrix->noRows(), theMatrix->noCols());
   if (alphaM != 0.0) {
-    theMatrix->addMatrix(0.0, this->getMassSensitivity(gradIndex), alphaM);
+    sum.addMatrix(0.0, this->getMassSensitivity(gradIndex), alphaM);
   }
   if (betaK != 0.0) {
-    theMatrix->addMatrix(1.0, this->getTangentStiffSensitivity(gradIndex), betaK);
+    sum.addMatrix(1.0, this->getTangentStiffSensitivity(gradIndex), betaK);
   }
   if (betaK0 != 0.0) {
-    theMatrix->addMatrix(1.0, this->getInitialStiffSensitivity(gradIndex), betaK0);      
+    sum.addMatrix(1.0, this->getInitialStiffSensitivity(gradIndex), betaK0);      
   }
   if (betaKc != 0.0) {
-    theMatrix->addMatrix(1.0, this->getCommittedStiffSensitivity(gradIndex), betaKc);
+    sum.addMatrix(1.0, this->getCommittedStiffSensitivity(gradIndex), betaKc);
   }
+  *theMatrix = sum;
 
   // return the computed matrix
   return *theMatrix;
