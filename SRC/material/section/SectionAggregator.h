@@ -121,8 +121,8 @@ class SectionAggregator : public SectionForceDeformation
    
     int otherDbTag;
 
-    static double workArea[];
-    static int codeArea[];
+    double *workArea;             // Ladruno #1752: of e, s, ks and fs, per object
+    void setUpWorkArea(int order);
 
 // AddingSensitivity:BEGIN //////////////////////////////////////////
     Vector dedh; // MHS hack
