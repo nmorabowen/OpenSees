@@ -116,7 +116,7 @@ def exact(frame, gradient, temperature, load=None):
     return u.reshape(-1, 6), np.array([t.T @ (q0 + kb @ t @ u[d]) for d, t, kb, q0 in kept])
 
 
-def build(frame, material=("ElasticThermal", 1, E, ALPHA), rho=0.0):
+def build(frame, material=("ElasticThermal", 1, E, ALPHA), rho=0.0, transformation="Linear"):
     nodes, members, supports, _, _ = FRAMES[frame]
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
@@ -127,7 +127,7 @@ def build(frame, material=("ElasticThermal", 1, E, ALPHA), rho=0.0):
     ops.uniaxialMaterial(*material)
     ops.section("FiberThermal", 1, "-GJ", GJ)
     ops.patch("rect", 1, NY, NZ, -H / 2, -B / 2, H / 2, B / 2)
-    ops.geomTransf("Linear", 1, 0.0, -1.0, 0.0)
+    ops.geomTransf(transformation, 1, 0.0, -1.0, 0.0)
     ops.beamIntegration("Lobatto", 1, 1, 5)
     for m, (i, j) in enumerate(members):
         ops.element("dispBeamColumnThermal", m + 1, i + 1, j + 1, 1, 1, *(["-mass", rho] if rho else []))
@@ -254,6 +254,24 @@ def test_yielding_steel(frame, gradient):
         assert np.array_equal(from_sections(frame), ends)      # asking for the reactions moves no section
     if frame == "clamped" and gradient == "uniform":
         assert strongest < 2.1e5 * B * H                       # the strength, a third of EA alpha T
+
+
+def test_large_rotations_do_not_depend_on_the_steps():
+    """Corotational adds up the rotations of the iterations, so a wrong first residual left a trace in the result."""
+    got = []
+    for cuts in (1, 16):
+        build("portal", transformation="Corotational")
+        ops.timeSeries("Linear", 9)
+        ops.pattern("Plain", 9, 9)
+        ops.load(2, *4 * LOAD)
+        analysis(step=1.0)
+        assert ops.analyze(1) == 0
+        ops.loadConst("-time", 0.0)
+        fire("portal", "z")
+        analysis(step=60.0 / cuts)
+        assert ops.analyze(4 * cuts) == 0
+        got.append(np.array([ops.nodeDisp(n) for n in (2, 3)]))
+    near(got[0], got[1], size=np.abs(got[1]).max(), tol=1e-5)
 
 
 # ------------------------------------------------------------------------------- loads applied in every iteration

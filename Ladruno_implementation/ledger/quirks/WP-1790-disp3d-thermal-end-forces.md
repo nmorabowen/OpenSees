@@ -6,15 +6,16 @@ date: 2027-01-02
 ### `dispBeamColumnThermal` in 3-D: twice the reaction in a fire, and a wrong shape when pushed
 
 - **Bites:** a clamped bar reported `2 EA alpha T` in its reactions and no thermal moment under a gradient, while its
-  sections were right. Three more results were wrong, all with `analyze` = 0. (1) With `DisplacementControl`,
+  sections were right. Four more results were wrong, all with `analyze` = 0. (1) With `DisplacementControl`,
   `ArcLength` or `MinUnbalDispNorm` and a heated member the converged displacements and section forces were wrong.
   (2) So was every static step with the `Linear` algorithm, and every dynamic analysis with one residual per step,
   explicit included; there only an element with `-mass` was right, because it asks for its forces twice. (3) With
-  yielding steel `Newton` often failed.
+  yielding steel `Newton` often failed. (4) With `Corotational` and rotations about several axes the displacements were
+  off by up to 1e-3 of their size in any cut of the step, because it adds up the rotations of the iterations.
 - **Why:** a new load sets `counterTemperature` = 1. The next `getResistingForce` then updated the sections, whose
   forces hold the thermal part from that moment, and added the fixed-end thermal force of the last section on top: axial
   twice, moments cancelled. Only that one call was wrong. An ordinary `LoadControl` step asks again, so it converged
-  to the right state. `reactions` applies the loads again, and a path-following integrator does so in every iteration.
+  to the right state, but for (4). `reactions` applies the loads again, and a path-following integrator does so in every iteration.
 - **Hidden where:** `eleForce` after `analyze` was right, and `reactions` itself used up the wrong call. With
   `ElasticThermal -SteelSoft` everything was right, because that material reports a tangent of 0 there.
 - **Why the 2-D element is right:** it does not update its sections in `getResistingForce`, and its section gives the
