@@ -2,7 +2,7 @@
 wp: WP-1746
 title: "J2Plasticity was elastic for steel in Pa: a loop that starts from resid = 1.0 and compares it with a tolerance in units of stress"
 date: 2027-01-02
-pr: "#PRNUM"
+pr: "#1796"
 ---
 ### A law can be right in MPa and elastic in Pa: a fixed first residual against a tolerance that scales with the stress
 
