@@ -27,13 +27,14 @@
 // Ladruno RC plastic-damage nDMaterial — see LadrunoRCConcrete.h. classTag 33015.
 
 #include "LadrunoRCConcrete.h"
+#include "LadrunoRCPlaneStressKernel.h"   // Ladruno WP-1776
 #include <elementAPI.h>
 #include <LadrunoOptSpec.h>   // WP-167: fail-closed option table
 #include <Channel.h>
 #include <MaterialResponse.h>
 #include <Information.h>
 #include <OPS_Globals.h>   // ops_TheActiveElement (Phase 3b lch latch)
-#include <LadrunoMaterialStatus.h>   // Ladruno (ADR-86b/94) - LADRUNO_MATERIAL_REFUSED
+#include <LadrunoMaterialStatus.h>   // Ladruno (ADR-86b/94) - LADRUNO_MATERIAL_REFUSED; WP-1776: ladrunoNoteCommitRefusal
 #include <Element.h>       // Element::getCharacteristicLength()
 #include <Parameter.h>     // Ladruno WP-274: the runtime tangent switch
 #include <string.h>
@@ -47,6 +48,10 @@
 #include <LadrunoThreads.h>   // Ladruno WP-259: LadrunoOutputGuard (opserr from a threaded loop)
 
 using namespace ladruno_rc_kernel;
+
+// Ladruno WP-1776: the state of a plane-form point, and the constant data that it shares
+typedef ladruno_rc_ps::Data PlaneData;
+struct LadrunoRCConcrete::PlaneForm { std::shared_ptr<const PlaneData> D; ladruno_rc_ps::State s; };
 
 // Ladruno WP-316: the "element too large to regularize" warning is printed once per material tag,
 // not once per Gauss point, and once for each branch (bit 0 tension, bit 1 compression). Every instance
@@ -77,6 +82,7 @@ static std::shared_ptr<std::atomic<unsigned> > regSizeWarnFlag(int tag)
 //             <-crackCheck sum $smx $smt>                          (BeamFiber view, Ladruno WP-243)
 //             <-lateralNoRoot {refuse|modelC}>                     (BeamFiber view, Ladruno WP-247)
 //             <-rho $rho> <-secant | -numericalTangent | -dualTangent>   (-dualTangent: Ladruno WP-263)
+//             <-nativePlaneStress>                 (PlaneStress view without the search for eps_33, Ladruno WP-1776)
 // ===========================================================================
 void* OPS_LadrunoRCConcrete(void)
 {
@@ -126,6 +132,7 @@ void* OPS_LadrunoRCConcrete(void)
   int addonPlane = 0, crackGate = -1;
   // Ladruno WP-322: the crack-shear law, and the legacy interlock options it refuses to be mixed with
   int crackShearLaw = 0; bool legacyInterlock = false, aggGiven = false;
+  bool nativePS = false;   // Ladruno WP-1776
   // Ladruno WP-243: BeamFiber-view ties (default none: a free-lateral fibre)
   double tieRhoY = 0.0, tieRhoZ = 0.0, tieFy = 0.0, tieEs = 0.0, tieB = 0.0;
   bool   tiesGiven = false;
@@ -245,6 +252,7 @@ void* OPS_LadrunoRCConcrete(void)
       else if (m && strcmp(m, "vc")     == 0) crackShearLaw = 1;
       else { opserr << "LadrunoRCConcrete: -crackShearLaw needs {legacy|vc}.\n"; return 0; }
     }
+    else if (strcmp(opt, "-nativePlaneStress") == 0) nativePS = true;   // Ladruno WP-1776
     else if (strcmp(opt, "-tensStiffAlpha") == 0) { int nd = 1; if (OPS_GetDoubleInput(&nd, &tensStiffAlpha) < 0) { opserr << "LadrunoRCConcrete: -tensStiffAlpha needs a value.\n"; return 0; } }
     // Phase 3b: -autoRegularization $lch_ref  (crack-band Bazant-Oh regularization).
     else if (strcmp(opt, "-autoRegularization") == 0) {
@@ -284,6 +292,10 @@ void* OPS_LadrunoRCConcrete(void)
 
   if (implexClockStep && !implexOn) {   // Ladruno WP-260r2
     opserr << "nDMaterial LadrunoRCConcrete error (tag " << tag << "): -implexClock needs -implex.\n"; return 0; }
+
+  if (nativePS && addonPlane == 1) {    // Ladruno WP-1776
+    opserr << "nDMaterial LadrunoRCConcrete error (tag " << tag << "): -nativePlaneStress cannot be combined with -addonPlane spatial, "
+              "whose add-ons read the strain across the layer. Use -addonPlane membrane, the default.\n"; return 0; }
 
   // Ladruno WP-322: vc replaces the legacy interlock forms, so none of their options may come with it. Its constants hold in
   // MPa and mm, and a wrong unit gives a limit that is wrong without a sign of it, mostly on the unsafe side: hence the ranges.
@@ -413,6 +425,7 @@ void* OPS_LadrunoRCConcrete(void)
   P.crackCheck = crackCheck; P.ccSmx = ccSmx; P.ccSmt = ccSmt;                                 // WP-243
   P.lateralNoRoot = lateralNoRoot;                                                            // WP-247
   P.crackShearLaw = crackShearLaw;                                                            // WP-322
+  P.nativePS = nativePS;                                                                      // WP-1776
 
   // build backbones via the faithful ASDConcrete3D HardeningLaw c-tor + adjust()
   // (elastic-consistent q). -Cd/-Td are optional -> pad with zeros to match length.
@@ -428,6 +441,10 @@ void* OPS_LadrunoRCConcrete(void)
     if (!(fc >= 5.0 && fc <= 120.0)) why = "the compressive strength must be in MPa, 5 to 120";
     else if (!(P.ht.y[P.ht.n - 1] < 0.999 * backboneMaxStress(P.ht))) why = "the tension curve must soften, because the crack forms as its strength is lost";
     if (why) { opserr << "nDMaterial LadrunoRCConcrete error (tag " << tag << "): -crackShearLaw vc: " << why << ".\n"; return 0; }
+  }
+  if (nativePS) {   // Ladruno WP-1776
+    ladruno_rc_ps::Data D;
+    if (const char* why = D.set(P)) { opserr << "nDMaterial LadrunoRCConcrete error (tag " << tag << "): -nativePlaneStress: " << why << ".\n"; return 0; }
   }
   // Ladruno WP-316: the damage gate opens the floor at the later of the tensile peak and -crackStrain, and
   // freezes its scale there. Far past ft/E the bare stress has softened, so little or no floor is left.
@@ -452,6 +469,9 @@ LadrunoRCConcrete::LadrunoRCConcrete()
     regularizationDone(false), regLch(0.0), regWarned(false),
     stressOut(6), strainOut(6), tangentOut(6, 6)
 {
+  // Ladruno WP-1776: the padding of P too. planeData compares Params byte by byte, and recvSelf fills this P field by field. What
+  // is not zero in the declaration of Params is set again here.
+  memset(static_cast<void*>(&P), 0, sizeof P); P.betaC = 170.0; P.crackedNu = -1.0;
   // safe defaults until recvSelf populates P
   P.E = 1.0; P.nu = 0.0; P.Kc = 2.0/3.0; P.fcft_ratio = 5.0; P.betaFloor = 0.1;
   P.cdf = 0.0; P.eta = 0.0; P.betaOn = false; P.lublinerTCReduced = false; P.tangentMode = 0;
@@ -498,6 +518,7 @@ void LadrunoRCConcrete::setupDim(void)
     case DIM_3D:
     default:             ncomp = 6; { int m[6]={0,1,2,3,4,5}; for(int a=0;a<6;a++) vmap[a]=m[a]; } condense=false; break;
   }
+  this->makePlane();   // Ladruno WP-1776
   stressOut.resize(ncomp);
   strainOut.resize(ncomp);
   tangentOut.resize(ncomp, ncomp);
@@ -594,6 +615,7 @@ int LadrunoRCConcrete::regularizeIfNeeded(void)
     }
   }
   regularizationDone = true;                  // latch only on SUCCESS
+  if (plane) plane->D.reset();                // Ladruno WP-1776: made from the curves before this
   return 0;
 }
 
@@ -608,6 +630,7 @@ int LadrunoRCConcrete::setTrialStrain(const Vector& e)
   }
   const bool   dox = P.implex;
   const double tf  = this->implexTimeFactor();
+  if (plane) return this->planeTrial(e, tf);   // Ladruno WP-1776
 
   if (confined) {
     // Ladruno WP-243: the lateral block starts from the committed lateral strain inside the driver
@@ -718,6 +741,7 @@ int LadrunoRCConcrete::getOrder(void) const { return ncomp; }
 // ===========================================================================
 int LadrunoRCConcrete::commitState(void)
 {
+  if (plane) return this->planeCommit();   // Ladruno WP-1776
   if (P.implex) {
     // IMPL-EX commit: the trial currently holds the EXPLICIT response (extrapolated,
     // frozen damage). Re-integrate IMPLICITLY at the converged strain to advance the
@@ -734,11 +758,7 @@ int LadrunoRCConcrete::commitState(void)
     dtime_n_commit = dtime_n;
     // advisory error control: warn if the implex extrapolation error is large (the user
     // should reduce the time/step size). Automatic dt-reduction is deferred.
-    if (P.implexControl && implexError > P.implexErrTol) {
-      LadrunoOutputGuard ladrunoOut;   // WP-259: the commit loop threads (stdBrick, ASDShellQ4)
-      opserr << "WARNING LadrunoRCConcrete (tag " << this->getTag() << "): IMPL-EX error "
-             << implexError << " > tol " << P.implexErrTol << " — reduce the step size.\n";
-    }
+    this->warnImplexError();
   }
   histN = histTr;
   cEps33 = strain6[2];
@@ -746,8 +766,20 @@ int LadrunoRCConcrete::commitState(void)
   commitDone = true;
   return 0;
 }
+void LadrunoRCConcrete::warnImplexError(void)
+{
+  if (!(P.implexControl && implexError > P.implexErrTol)) return;
+  LadrunoOutputGuard ladrunoOut;   // WP-259: the commit loop threads (stdBrick, ASDShellQ4)
+  opserr << "WARNING LadrunoRCConcrete (tag " << this->getTag() << "): IMPL-EX error "
+         << implexError << " > tol " << P.implexErrTol << " — reduce the step size.\n";
+}
 int LadrunoRCConcrete::revertToLastCommit(void)
 {
+  if (plane) {   // Ladruno WP-1776
+    ladruno_rc_ps::Law::revert(plane->s);
+    this->planeStress(plane->s.n.sig, plane->s.n.eps);
+    return 0;
+  }
   histTr = histN;
   if (condense) strain6[2] = cEps33;
   tieEpTr[0] = tieEpN[0]; tieEpTr[1] = tieEpN[1];   // WP-243
@@ -757,6 +789,7 @@ int LadrunoRCConcrete::revertToStart(void)
 {
   histZero(histN);
   histZero(histTr);
+  if (plane) plane->s = ladruno_rc_ps::State();   // Ladruno WP-1776
   for (int i = 0; i < 6; i++) { strain6[i] = 0.0; stress6[i] = 0.0; }
   cEps33 = 0.0;
   for (int d = 0; d < 2; d++) { tieEpN[d] = tieEpTr[d] = tieSig[d] = 0.0; }   // WP-243
@@ -777,6 +810,126 @@ void LadrunoRCConcrete::resetViewTangent(void)
 }
 
 // ===========================================================================
+//  Ladruno WP-1776: the PlaneStress view on the plane form (-nativePlaneStress)
+// ===========================================================================
+// One constant block for all the points with the same parameters: per material tag, and per length with -autoRegularization.
+// The list holds weak references, so a block dies with its last point. A worker can come here at its first trial.
+// A search of the blocks of one key is linear, so points that are equal must have equal bytes: see the default constructor.
+static std::shared_ptr<const PlaneData> planeData(int tag, double length, const Params& P, const char*& why)
+{
+  static_assert(std::is_trivially_copyable<Params>::value, "compared byte by byte");
+  typedef std::multimap<std::pair<int, double>, std::weak_ptr<const PlaneData> > List;
+  static std::mutex mtx;
+  static List list;                     // ladruno-lint: thread-ok weak entries expire with the materials; guarded by mtx
+  static size_t sweepAt = 64;           // ladruno-lint: thread-ok guarded by mtx
+  const std::pair<int, double> key(tag, length);
+  std::lock_guard<std::mutex> lock(mtx);
+  const std::pair<List::iterator, List::iterator> r = list.equal_range(key);
+  for (List::iterator i = r.first; i != r.second; ++i)
+    if (std::shared_ptr<const PlaneData> d = i->second.lock()) if (memcmp(&d->P, &P, sizeof P) == 0) return d;
+  std::shared_ptr<PlaneData> d = std::make_shared<PlaneData>();
+  why = d->set(P);
+  if (why) return std::shared_ptr<const PlaneData>();
+  memcpy(static_cast<void*>(&d->P), &P, sizeof P);
+  if (list.size() >= sweepAt) {
+    for (List::iterator i = list.begin(); i != list.end();) { if (i->second.expired()) i = list.erase(i); else ++i; }
+    sweepAt = 2 * list.size() + 64;
+  }
+  list.insert(List::value_type(key, d));
+  return d;
+}
+
+void LadrunoRCConcrete::makePlane(void)
+{
+  plane.reset(P.nativePS && dim == DIM_PSTRESS ? new PlaneForm : 0);
+}
+
+bool LadrunoRCConcrete::planeReady(void)
+{
+  if (plane->D) return true;
+  const char* why = 0;
+  plane->D = planeData(this->getTag(), regularizationDone ? regLch : 0.0, P, why);
+  if (why) {
+    LadrunoOutputGuard ladrunoOut;
+    opserr << "LadrunoRCConcrete (tag " << this->getTag() << "): -nativePlaneStress: " << why << "; the trial is refused.\n";
+  }
+  return bool(plane->D);
+}
+
+void LadrunoRCConcrete::planeStress(const double s[3], const double e[3])
+{
+  for (int a = 0; a < 3; a++) { stress6[vmap[a]] = s[a]; strain6[vmap[a]] = e[a]; }
+}
+
+int LadrunoRCConcrete::planeTrial(const Vector& e, double tfac)
+{
+  const double x[3] = { e(0), e(1), e(2) };
+  double s[3], C[9];
+  if (!this->planeReady()) { plane->s.ok = 0.0; status = STATUS_NO_CONVERGE; return LADRUNO_MATERIAL_REFUSED; }
+  if (ladruno_rc_ps::Law::trial(*plane->D, plane->s, x, tfac, s, C) != ladruno_rc_ps::OK) {
+    status = STATUS_NO_CONVERGE;            // a strain that is not a number, or above 1e10: stress and tangent stay as they were
+    return LADRUNO_MATERIAL_REFUSED;
+  }
+  status = STATUS_OK;
+  this->planeStress(s, x);
+  for (int a = 0; a < 3; a++) for (int b = 0; b < 3; b++) Dtan[vmap[a]][vmap[b]] = C[3 * a + b];
+  return 0;
+}
+
+// Dtan stays the tangent of the trial, also under -implex. A commit is refused when the last trial was. An element that drops the
+// code of the trial (SSPquad) gets that far, and Domain::commit() drops the code of every commit: so the refusal is declared (WP-99).
+int LadrunoRCConcrete::planeCommit(void)
+{
+  if (!(plane->s.ok > 0.5)) { ladrunoNoteCommitRefusal(); return LADRUNO_MATERIAL_REFUSED; }
+  if (plane->D) {                           // none before the first trial: nothing to commit
+    double s[3], err = 0.0;
+    ladruno_rc_ps::Law::commit(*plane->D, plane->s, s, &err);
+    this->planeStress(s, plane->s.n.eps);
+    if (P.implex) { implexError = err; dtime_n_commit = dtime_n; this->warnImplexError(); }
+  }
+  commitDone = true;
+  return 0;
+}
+
+// Under -implex a trial changes the strain and the damages only, so between a trial and its commit the rest is the committed state.
+void LadrunoRCConcrete::planeToHist(bool trial)
+{
+  const ladruno_rc_ps::Hist& h = trial ? plane->s.t : plane->s.n;
+  RCHist& r = trial ? histTr : histN;
+  histZero(r);
+  for (int a = 0; a < 3; a++) { r.stress_eff[vmap[a]] = h.seff[a]; r.strain[vmap[a]] = h.eps[a]; }
+  double p1[2]; int degen = 0;
+  r.eps1 = eps1FromMembrane(h.eps[0], h.eps[1], h.eps[2], p1, &degen);
+  r.beta = P.betaOn ? betaCompr(r.eps1, P.betaFloor, P.betaC) : 1.0;
+  r.xt = h.xt; r.xc = h.xc; r.dt_bar = h.dt; r.dc_bar = h.dc;
+  r.cracked = h.cracked; r.crackC = h.nx; r.crackS = h.ny; r.wmax = h.wmax; r.betaSr = h.betaSr; r.tauCr = h.tau;
+  if (h.cracked > 0.5 && (P.interlockCyclic || P.crackShearLaw == 1))
+    r.gammaCr = 2.0 * (h.eps[1] - h.eps[0]) * h.nx * h.ny + h.eps[2] * (h.nx * h.nx - h.ny * h.ny);
+  r.cracked2 = h.cracked2; r.slipCum = h.slip; r.xt_old = h.xtOld; r.xc_old = h.xcOld; r.eps1_old = h.e1Old;
+  r.nuCracked = h.nuCr; r.tsScale = h.tsScale; r.tsEmax = h.tsEmax;
+  r.eOpen1 = h.open1; r.eOpen2 = h.open2; r.eCap1 = h.cap1; r.eCap2 = h.cap2;
+}
+
+void LadrunoRCConcrete::planeFromHist(void)
+{
+  const RCHist& r = histN;
+  ladruno_rc_ps::State st;
+  ladruno_rc_ps::Hist& h = st.n;
+  for (int a = 0; a < 3; a++) { h.seff[a] = r.stress_eff[vmap[a]]; h.eps[a] = r.strain[vmap[a]]; }
+  h.xt = r.xt; h.xc = r.xc; h.dt = r.dt_bar; h.dc = r.dc_bar;
+  h.cracked = r.cracked; h.nx = r.crackC; h.ny = r.crackS; h.wmax = r.wmax; h.betaSr = r.betaSr; h.tau = r.tauCr;
+  h.cracked2 = r.cracked2; h.slip = r.slipCum; h.xtOld = r.xt_old; h.xcOld = r.xc_old; h.e1Old = r.eps1_old;
+  h.nuCr = r.nuCracked; h.tsScale = r.tsScale; h.tsEmax = r.tsEmax;
+  h.open1 = r.eOpen1; h.open2 = r.eOpen2; h.cap1 = r.eCap1; h.cap2 = r.eCap2;
+  if (this->planeReady()) {
+    if (plane->D->needE1) h.e1 = r.eps1;
+    ladruno_rc_ps::Law::close(*plane->D, h);
+  }
+  st.t = st.n;
+  plane->s = st;
+}
+
+// ===========================================================================
 //  copies
 // ===========================================================================
 // NOTE (Phase 3b): regularize() mutates P.ht/P.hc in place, so we must propagate the
@@ -784,12 +937,20 @@ void LadrunoRCConcrete::resetViewTangent(void)
 // regularization_done). Otherwise a copy made AFTER this instance regularized would carry the
 // already-stretched backbone but a reset flag, and re-regularize (double-scale). In the normal
 // host flow getCopy runs before any setTrialStrain so the latch is false here, but propagating
-// it makes copy-of-a-used-instance safe too.
+// it keeps the curves of a copy of a used instance right. Its state is not copied: such a copy
+// starts without cracks (#1723), except a point of -nativePlaneStress, below.
 NDMaterial* LadrunoRCConcrete::getCopy(void)
 {
   LadrunoRCConcrete* c = new LadrunoRCConcrete(this->getTag(), P, rho, dim);
   c->regularizationDone = regularizationDone; c->regLch = regLch;
   c->tanModeRobust = tanModeRobust;   // Ladruno WP-274: a switched copy keeps its robust mode
+  // Ladruno WP-1776: a copy of a plane-form point carries its whole state. The other views start virgin (#1723).
+  if (plane) {
+    *c->plane = *plane;
+    for (int a = 0; a < 6; a++) { c->strain6[a] = strain6[a]; c->stress6[a] = stress6[a]; for (int b = 0; b < 6; b++) c->Dtan[a][b] = Dtan[a][b]; }
+    c->status = status; c->implexError = implexError; c->commitDone = commitDone;
+    c->dtime_n = dtime_n; c->dtime_n_commit = dtime_n_commit; c->dtime_0 = dtime_0;
+  }
   return c;
 }
 NDMaterial* LadrunoRCConcrete::getCopy(const char* type)
@@ -800,8 +961,10 @@ NDMaterial* LadrunoRCConcrete::getCopy(const char* type)
   else if (strcmp(type, "PlaneStress") == 0 || strcmp(type, "PlaneStress2D") == 0) d = DIM_PSTRESS;
   else if (strcmp(type, "BeamFiber") == 0)                                   d = DIM_BEAMFIBER;   // WP-243
   if (d < 0) return NDMaterial::getCopy(type);
+  if (plane && d == DIM_PSTRESS) return this->getCopy();   // Ladruno WP-1776
   Params Pv = P;
   if (d == DIM_BEAMFIBER) {
+    Pv.nativePS = false;   // Ladruno WP-1776: its add-on plane is spatial
     // Ladruno WP-243: the BeamFiber view selects its own add-on mode. A fibre's shear sits in
     // gamma_xy AND gamma_xz, so beta / TS / cracked-nu read eps1 from the full strain (spatial),
     // and an unset crack gate becomes damage (the strain gate opens in plain compression, which a
@@ -821,6 +984,16 @@ NDMaterial* LadrunoRCConcrete::getCopy(const char* type)
       Pv.interlockOn = false; Pv.interlockCyclic = false; Pv.xcrackOn = false;
     }
   }
+  if (Pv.nativePS && d == DIM_PLATEFIBER) {   // Ladruno WP-1776
+    static std::atomic<bool> told(false);
+    if (!told.exchange(true)) {
+      LadrunoOutputGuard ladrunoOut;
+      opserr << "LadrunoRCConcrete (tag " << this->getTag() << "): -nativePlaneStress acts on plane-stress points. This PlateFiber copy still "
+                "searches for the strain across the layer. The option only changes where the search starts, and with shear across the layer "
+                "it can then find another answer than without the option: neither is the better one. Without shear across, wrap the "
+                "material in PlateFromPlaneStress. Printed once.\n";
+    }
+  }
   LadrunoRCConcrete* c = new LadrunoRCConcrete(this->getTag(), Pv, rho, d);
   c->regularizationDone = regularizationDone; c->regLch = regLch;
   c->tanModeRobust = tanModeRobust;   // Ladruno WP-274
@@ -831,6 +1004,7 @@ NDMaterial* LadrunoRCConcrete::getCopy(const char* type)
 //  parallel  (serialize params + backbones + committed history)
 // ===========================================================================
 static const int RC_SCHEMA_VERSION = 12;   // bump when the wire layout changes (hard-checked in recvSelf); v2 = +IMPL-EX; v3 = +shearRetFactor; v4 = +tension stiffening; v5 = +crack-band regularization; v6 = +betaC,crackedNu,nuCracked (C2); v7 = +addonPlane,crackGate,tsScale (WP-241); v8 = +ties, tie plastic strains, crackCheck (WP-243); v9 = +lateralNoRoot (WP-247); v10 = +tanModeRobust (WP-274); v11 = +tsEmax (WP-321); v12 = +crackShearLaw,eOpen1,eOpen2,eCap1,eCap2 (WP-322)
+static const int RC_SCHEMA_NATIVE = 100;   // Ladruno WP-1776: added to the version with -nativePlaneStress. The size is the same, but three slots of a plane-stress point hold its stress, so a build without the option must refuse the record
 static const int RC_NSCALAR = 1 /*schemaVersion*/ + 3 /*tag,dim,rho*/
                             + 10 /*E,nu,Kc,fcft,betaFloor,cdf,eta,betaOn,lubRed,tanMode*/
                             + 9 /*interlockOn,shearRetMode,shearRetFactor,aggSize,crackStrain,crackSpacing,lch,betaSrMin,sqrtFc*/
@@ -862,8 +1036,12 @@ static const int RC_DATA = RC_NSCALAR + 2*RC_BACK + RC_HIST + 1 /*cEps33*/ + 2 /
 int LadrunoRCConcrete::sendSelf(int commitTag, Channel& theChannel)
 {
   static Vector data(RC_DATA);
+  if (plane) {   // Ladruno WP-1776: the state in the layout of the other views, the nominal stress in the three places that are zero in plane stress
+    this->planeToHist(false);
+    for (int a = 0; a < 3; a++) histN.stress_eff[a == 0 ? 2 : 3 + a] = plane->s.n.sig[a];
+  }
   int c = 0;
-  data(c++) = RC_SCHEMA_VERSION;
+  data(c++) = RC_SCHEMA_VERSION + (P.nativePS ? RC_SCHEMA_NATIVE : 0);
   data(c++) = this->getTag();
   data(c++) = dim;
   data(c++) = rho;
@@ -937,11 +1115,12 @@ int LadrunoRCConcrete::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBr
   }
   int c = 0;
   int ver = (int)data(c++);
-  if (ver != RC_SCHEMA_VERSION) {
+  if (ver != RC_SCHEMA_VERSION && ver != RC_SCHEMA_VERSION + RC_SCHEMA_NATIVE) {
     opserr << "LadrunoRCConcrete::recvSelf - unsupported schema version " << ver
-           << " (expected " << RC_SCHEMA_VERSION << ")\n";
+           << " (expected " << RC_SCHEMA_VERSION << ", or " << RC_SCHEMA_VERSION + RC_SCHEMA_NATIVE << " with -nativePlaneStress)\n";
     return -1;
   }
+  P.nativePS = (ver != RC_SCHEMA_VERSION);   // Ladruno WP-1776
   this->setTag((int)data(c++));
   dim = (int)data(c++);
   rho = data(c++);
@@ -1012,6 +1191,12 @@ int LadrunoRCConcrete::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBr
   for (int i = 0; i < 6; i++) { strain6[i] = 0.0; stress6[i] = 0.0; }
   if (condense) strain6[2] = cEps33;
   this->resetViewTangent();
+  if (plane) {   // Ladruno WP-1776
+    this->planeFromHist();
+    for (int a = 0; a < 3; a++) plane->s.n.sig[a] = plane->s.t.sig[a] = histN.stress_eff[a == 0 ? 2 : 3 + a];
+    this->planeStress(plane->s.n.sig, plane->s.n.eps);
+    if (!plane->D) return -1;
+  }
   return 0;
 }
 
@@ -1021,6 +1206,7 @@ void LadrunoRCConcrete::Print(OPS_Stream& s, int)
   s << "LadrunoRCConcrete (RC plastic-damage + MCFT compression softening)" << endln;
   s << "  tag   : " << this->getTag() << endln;
   s << "  E, nu : " << P.E << ", " << P.nu;
+  if (plane) this->planeToHist(false);   // Ladruno WP-1776
   if (P.crackedNu >= 0.0) s << "   crackedNu=" << P.crackedNu << (histN.nuCracked >= 0.5 ? " (cracked)" : "");
   s << endln;
   s << "  Kc    : " << P.Kc << "   fc/ft ratio: " << P.fcft_ratio << endln;
@@ -1054,6 +1240,11 @@ void LadrunoRCConcrete::Print(OPS_Stream& s, int)
   if (P.autoReg && regularizationDone) s << regLch;
   s << endln;
   s << "  view  : " << this->getType() << " (order " << ncomp << ")" << endln;
+  if (P.nativePS) {                                      // WP-1776
+    s << "  nativePlaneStress: " << (plane ? "on, no search for the strain across" : "for the PlaneStress copies of this material");
+    if (plane && plane->D) s << ", constants shared by " << int(plane->D.use_count()) << " points";
+    s << endln;
+  }
   if (confined || P.tieRhoY > 0.0 || P.tieRhoZ > 0.0)   // WP-243
     s << "  ties  : rhoY=" << P.tieRhoY << "  rhoZ=" << P.tieRhoZ << "  fyt=" << P.tieFy
       << "  Es=" << P.tieEs << "  b=" << P.tieB << (confined ? "" : "  (BeamFiber view only)") << endln;
@@ -1150,11 +1341,13 @@ int LadrunoRCConcrete::updateParameter(int parameterID, Information& info)
     return -1;
   }
   P.tangentMode = (v == 1.0) ? 3 : tanModeRobust;
+  if (plane && plane->D) { plane->D.reset(); this->planeReady(); }   // Ladruno WP-1776
   return 0;
 }
 
 int LadrunoRCConcrete::getResponse(int responseID, Information& matInfo)
 {
+  if (plane && responseID >= 4 && responseID <= 12) this->planeToHist(true);   // Ladruno WP-1776
   switch (responseID) {
     case 1: if (matInfo.theVector) *(matInfo.theVector) = this->getStress();  return 0;
     case 2: if (matInfo.theVector) *(matInfo.theVector) = this->getStrain();  return 0;

@@ -87,7 +87,7 @@ enum { STATUS_OK = 0, STATUS_SINGULAR = 1, STATUS_NO_CONVERGE = 2 };
 const int    MAXPTS    = 32;       // hardening backbone point cap
 const double YTOL      = 1.0e-12;  // HardeningLaw y/q floor (m_ytolerance)
 const double XTOL      = 1.0e-12;  // HardeningLaw x tolerance (m_xtolerance)
-const double STRESS_TOL = 1.0e-9;  // tensile-measure gate (ht.stressTolerance)
+const double STRESS_TOL = 1.0e-9;  // tensile-measure gate (ht.stressTolerance), for ft up to 10: see tensileGate
 
 // ---------------------------------------------------------------------------
 // Hardening backbone: (x = equiv strain, y = nominal stress, q = effective stress)
@@ -718,6 +718,7 @@ struct Params {
     double implexAlpha;            // extrapolation factor multiplier (default 1.0)
     bool   implexClockStep = false;   // WP-260r2 -implexClock step: the ratio is implexAlpha, not dt / dt_commit (read by the hosts, not here)
     bool   implexControl;          // adaptive time-step error control (advisory)
+    bool   nativePS = false;       // WP-1776 -nativePlaneStress: the PlaneStress view on LadrunoRCPlaneStressKernel.h, and a shorter search in the other views
     double implexErrTol;           // error tolerance for -implexControl (default 0.05)
     double implexTimeRedLim;       // min dt fraction for -implexControl (default 0.01)
     // --- Phase 3: tension stiffening (default off => baseline-identical) ---
@@ -976,10 +977,17 @@ inline T crackedShare(const Backbone& b, double xPeak, T e)
     return (s < 1.0) ? s : T(1.0);
 }
 
+// Ladruno WP-1776 (#1775): the tensile measure is zero below this principal stress. It was 1e-9 in whatever unit the model
+// uses, and in Pa that is less than the round-off of a stress, so a point in plain compression got a tensile measure from a
+// principal stress that is zero. The same number for ft up to 10 (all normal concretes in MPa, and any in GPa or ksi),
+// 1e-10 ft above (psi, kPa, Pa, and a tensile strength above 10 MPa). Still open: condenseSigma33 below accepts a stress across of
+// 1e-10 |sigma|, which passes this limit at a compression of 10 MPa (quirk WP-1776, absolute stress limit).
+inline double tensileGate(const Params& P) { return STRESS_TOL * fmax(1.0, 0.1 * P.ftPeak); }
+
 template <class T>
-inline T equivTensile(const T Si[3], double fcft, double Kc)
+inline T equivTensile(const T Si[3], double fcft, double Kc, double gate)
 {
-    if (Si[0] < STRESS_TOL) return T(0.0);
+    if (Si[0] < gate) return T(0.0);
     return lublinerCriterion(Si[0], Si[1], Si[2], 1.0 / fcft, 1.0, 1.0, 1.0 / fcft, Kc);
 }
 template <class T>
@@ -1166,7 +1174,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     double rc2 = 1.0 - rc1;
 
     // /E converts the Lubliner STRESS measure to the strain abscissa (cpp:2509/2522)
-    T xt_meas = equivTensile(D.Si, P.fcft_ratio, P.Kc) / E;
+    T xt_meas = equivTensile(D.Si, P.fcft_ratio, P.Kc, tensileGate(P)) / E;
     T xc_meas = equivCompressive(D.Si, P.fcft_ratio, P.Kc, k1c) / E;
     T xt_trial = xt_meas + xt_pl;
     T xc_trial = xc_meas + xc_pl;
@@ -1183,7 +1191,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     if (!implexExplicit && (in.xt > 0.0 || in.xc > 0.0)) {
         Decomp Dn;
         decompose(in.stress_eff, P.cdf, Dn);
-        const double ot = (in.xt - value(xt_pl)) - equivTensile(Dn.Si, P.fcft_ratio, P.Kc) / E;
+        const double ot = (in.xt - value(xt_pl)) - equivTensile(Dn.Si, P.fcft_ratio, P.Kc, tensileGate(P)) / E;
         const double oc = (in.xc - value(xc_pl)) - equivCompressive(Dn.Si, P.fcft_ratio, P.Kc, k1c) / E;
         if (ot < 0.0) xt_trial += ot;
         if (oc < 0.0) xc_trial += oc;
@@ -1601,6 +1609,12 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             for (int a = 0; a < 6; ++a)
                 for (int c = 0; c < 6; ++c)
                     WB[a][c] = (a == c ? 1.0 : 0.0) - dt_bar * D.PT[a][c] - wc * D.PC[a][c];
+            if (P.nativePS) {   // Ladruno WP-1776: C0 is isotropic
+                for (int a = 0; a < 6; ++a) {
+                    const double tr = C0[0][1] * (WB[a][0] + WB[a][1] + WB[a][2]);
+                    for (int c = 0; c < 6; ++c) Dtan6[a][c] = c < 3 ? tr + (C0[0][0] - C0[0][1]) * WB[a][c] : C0[3][3] * WB[a][c];
+                }
+            } else
             for (int a = 0; a < 6; ++a) {
                 for (int c = 0; c < 6; ++c) {
                     double acc = 0.0;
@@ -1838,6 +1852,12 @@ inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, d
     double prevAbs = 1.0e300;
     bool converged = false;
     int it = 0;
+    if (P.nativePS) {   // Ladruno WP-1776: start where the effective stress across is zero, which without shear across is the answer. Made from the
+                        // committed state only, so the answer does not depend on the trials before it, as the start above does.
+                        // With shear across a step can have several answers, and this start can find another one of them.
+        const double nu = (P.crackedNu >= 0.0 && in.nuCracked >= 0.5) ? P.crackedNu : P.nu, lam = nu * P.E / ((1.0 + nu) * (1.0 - 2.0 * nu));
+        eps6[2] = in.strain[2] - (in.stress_eff[2] + lam * (eps6[0] - in.strain[0] + eps6[1] - in.strain[1])) / (lam + P.E / (1.0 + nu));
+    }
     for (; it < maxIt; it++) {
         returnMap3DMode(P, itMode, eps6, in, sig6, Dtan6, out, true, 0, do_implex, time_factor);
         double smag = 0.0; for (int i = 0; i < 6; i++) smag += sig6[i]*sig6[i];

@@ -718,6 +718,7 @@ initopensees(void)
 "        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
 "        • ASDConcrete3D/1D, ASDSteel1D — -implexClock step, fixed IMPL-EX ratio (WP-260r)\n"
 "        • LadrunoRCConcrete/FiniteStrain — -implexClock step, fixed IMPL-EX ratio (WP-260r2)\n"
+"        • LadrunoRCConcrete -nativePlaneStress — plane stress without the search (WP-1776)\n"
 "        • ASDConcrete3D — -implex -nativePlaneStress, plane stress without iterations (WP-260s)\n"
 "        • LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)\n"
 "        • geomTransf PDelta -fullTangent — exact P-Delta tangent, unsymmetric (#1652)\n"

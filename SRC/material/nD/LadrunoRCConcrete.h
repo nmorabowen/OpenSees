@@ -118,6 +118,20 @@ class LadrunoRCConcrete : public NDMaterial {
   ladruno_rc_kernel::RCHist histTr;  // trial history (overwritten each integrate)
   double rho;
 
+  // Ladruno WP-1776, -nativePlaneStress: the PlaneStress view without the search for eps_33 (LadrunoRCPlaneStressKernel.h).
+  // Null without the option and in every other view. With it the state is in here; histN and histTr only carry it to the wire
+  // and to the recorders, in the layout of the other views.
+  struct PlaneForm;
+  std::unique_ptr<PlaneForm> plane;
+  void makePlane(void);                        // the view was set: a virgin plane form, or none
+  bool planeReady(void);                       // the constant data, shared by the points of one material and length
+  int  planeTrial(const Vector& e, double tfac);
+  int  planeCommit(void);
+  void planeStress(const double s[3], const double e[3]);
+  void planeToHist(bool trial);                // plane form -> histTr or histN
+  void planeFromHist(void);                    // histN -> plane form, after recvSelf
+  void warnImplexError(void);
+
   // dimensional view
   int    dim;
   int    ncomp;
