@@ -1,9 +1,10 @@
 """WP-1776: one wall that cracks, yields and passes its largest load, for the tangents of `-nativePlaneStress`.
 
-    python rc_native_ps_wall.py <dir with opensees> <view> <tangent> [implex] [n=8] [end=40.0] [step=0.25] [tol=1.0] [maxit=30]
+    python rc_native_ps_wall.py <dir with opensees> <view> <tangent> [implex] [full] [n=8] [end=40.0] [step=0.25] [tol=1.0] [maxit=30]
 
 view: search | plane | platefiber (LayeredShell on the material itself) | platefiber_plane (the same, with the option)
 tangent: default | dual
+full: with tension stiffening and the crack-shear law `vc` as well (with implex, which refuses it, the legacy interlock)
 
 2.0 x 4.0 m cantilever wall, 200 mm thick, ASDShellQ4 -noeas -drillingNL on LayeredShell, six concrete layers through
 PlateFromPlaneStress and smeared bars, axial load 0.1 fc Ag, pushed at the top under DisplacementControl with plain Newton
@@ -30,12 +31,13 @@ def concrete():
             "-beta", "-betaC", 0.34 / EC0, "-lublinerReduced", "-crackedNu", 0.0, "-crackGate", "damage", "-autoRegularization", 250.0]
 
 
-def run(ops, view, tangent, implex=False, n=8, end=40.0, step=0.25, tol=1.0, maxit=30, threads=1):
+def run(ops, view, tangent, implex=False, full=False, n=8, end=40.0, step=0.25, tol=1.0, maxit=30, threads=1):
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
     plane = view in ("plane", "platefiber_plane")
     ops.nDMaterial("LadrunoRCConcrete", 1, E, NU, *concrete(), *(["-nativePlaneStress"] if plane else []),
-                   *(["-dualTangent"] if tangent == "dual" else []), *(["-implex", "-implexClock", "step"] if implex else []))
+                   *(["-dualTangent"] if tangent == "dual" else []),
+                   *(["-tensStiff", "vc", *(["-interlock"] if implex else ["-crackShearLaw", "vc"]), "-agg", 16.0, "-crackSpacing", 150.0] if full else []), *(["-implex", "-implexClock", "step"] if implex else []))
     c = 1
     if view in ("search", "plane"):
         ops.nDMaterial("PlateFromPlaneStress", 2, 1, E / 2.4)
@@ -105,7 +107,7 @@ def run(ops, view, tangent, implex=False, n=8, end=40.0, step=0.25, tol=1.0, max
                 break
     wall, cpu = time.perf_counter() - t0, time.process_time() - c0
     dmg = [max(ops.eleResponse(e, "material", str(g), "fiber", "1", "damage")[j] for e in range(1, n * m + 1) for g in range(1, 5)) for j in (0, 1)]
-    return {"view": view, "tangent": tangent, "implex": implex, "n": n, "steps": len(curve), "its": its, "cuts": cuts, "lost": lost,
+    return {"view": view, "tangent": tangent, "implex": implex, "full": full, "n": n, "steps": len(curve), "its": its, "cuts": cuts, "lost": lost,
             "seconds": wall, "cpu": cpu, "damage": dmg, "curve": curve}
 
 
@@ -118,7 +120,7 @@ if __name__ == "__main__":
     kw = {k: float(v) for k, v in (r.split("=") for r in rest if "=" in r)}
     for key in {"n", "maxit"} & kw.keys():
         kw[key] = int(kw[key])
-    out = run(_ops, view_, tangent_, implex="implex" in rest, **kw)
+    out = run(_ops, view_, tangent_, implex="implex" in rest, full="full" in rest, **kw)
     peak = max(out["curve"], key=lambda p: p[1])
     out["peak"], out["mean_secant"] = peak, bool(os.environ.get("RC_MEAN_SECANT"))
     assert math.isfinite(peak[1])
