@@ -928,12 +928,14 @@ def file_notes(data, row):
     return notes + ([f"{name(result)}: {why}"] if why else [])
 
 
-def read_gate(path, result_path=None):
-    """``read_gate_certificate`` with the bound result and its arrays (amendment 2, m1).
+def read_gate(path, result_path=None, problem=None):
+    """``read_gate_certificate`` with the bound result and its arrays (amendment 2, m1), and the problem.
 
     A method report that names result arrays (an interior field or a declared apex face) is refused for a gate
     without them (``result_arrays_missing``). The result is taken from ``result_path`` or, by default, from beside the
     certificate, where the worker keeps it; when no result file exists the certificate is read alone.
+    ``problem`` is (problem document, problem arrays). Since checker 0.3.3 a record of 0.3.1 or 0.3.2 counts only with it
+    (``problem_missing``), and any record is held against it.
     """
     import limit_certificate as lc
     path = Path(path)
@@ -941,9 +943,9 @@ def read_gate(path, result_path=None):
         result_path = path.with_name(path.name[: -len(".certificate.json")] + ".result.json")
     result_path = Path(result_path)
     if not result_path.exists():
-        return lc.read_gate_certificate(path)
+        return lc.read_gate_certificate(path, problem=problem)
     result, arrays = lc.load_document(result_path)
-    return lc.read_gate_certificate(path, result=result, result_arrays=arrays)
+    return lc.read_gate_certificate(path, result=result, result_arrays=arrays, problem=problem)
 
 
 # What a row says of its last check. A new check clears all of it before it starts: a check that dies must not leave them.
@@ -1002,7 +1004,7 @@ def certify(row, problem_path, result_path, directory, data):
         row["kappa_method"] = outcome.method["kappa"]["method"]
         row["method_failures_with_arrays"] = lc.method_failures(cert, outcome.method, cfields)
     try:
-        read_gate(path, result_path)
+        read_gate(path, result_path, (cproblem, carrays))
         row["gate_admissible"] = not row.get("method_failures_with_arrays")
         if not row["gate_admissible"]:
             row["gate_refusal"] = row["method_failures_with_arrays"][0]
@@ -1270,6 +1272,20 @@ def problem_of(result_path, row):
     return folder / name if (folder / name).exists() else folder.parent.parent / name
 
 
+def stored_problem(data, row):
+    """((problem document, problem arrays), "") of a row's stored result, or (None, why) when they cannot be read.
+
+    ``why`` is empty when no result or no problem file is there. Without its problem a record of an older checker is refused
+    (``problem_missing``) and one of the current checker counts on its own, as the checker decides.
+    """
+    result = row_result_path(data, row)
+    path = None if result is None else problem_of(result, row)
+    if path is None or not path.exists():
+        return None, ""
+    document, arrays, why = load_stored(path)
+    return (None, f"{Path(portable_path(path, data)).as_posix()}: {why}") if why else ((document, arrays), "")
+
+
 def feasibility_one(data, row_name):
     """Worker of ``feasibility``: one stored row. Writes the record beside its certificate, and the row."""
     data = Path(data)
@@ -1531,8 +1547,10 @@ def table(data, out, md=None, base=""):
         file = row.get("certificate_file")
         row["gate_value"] = None
         notes = file_notes(data, row)
-        if notes:
-            row["file_notes"] = notes
+        problem, why = stored_problem(data, row)
+        problem_notes = [why] if why else []
+        if notes or problem_notes:
+            row["file_notes"] = notes + problem_notes
         if superseded(data, row, hashes):
             row["superseded"] = True
             row["gate_refusal"] = "superseded_problem: the contract lists another problem for this case and mesh"
@@ -1540,7 +1558,7 @@ def table(data, out, md=None, base=""):
         if file and file.endswith(".certificate.json") and not row.get("method_failures_with_arrays"):
             try:
                 result_path = row_result_path(data, row)
-                certificate, method = read_gate(data / file, result_path)
+                certificate, method = read_gate(data / file, result_path, problem)
                 result_paths[index] = result_path
                 row["gate_value"], row["gate_floor"] = certificate["value_certified"], certificate["floor"]
                 row["kappa_eq"] = certificate["checks"]["kappa_eq"]
@@ -1559,7 +1577,7 @@ def table(data, out, md=None, base=""):
         entry = best.setdefault(key, {})
         value = certificate["value_certified"]
         if kind not in entry or (kind == "lower" and value > entry[kind][0]) or (kind != "lower" and value < entry[kind][0]):
-            entry[kind] = (value, certificate, method, row["label"], result_paths.get(index))
+            entry[kind] = (value, certificate, method, row["label"], result_paths.get(index), row)
     brackets = []
     for (case, mesh), entry in sorted(best.items()):
         for kind in ("jump", "control"):
@@ -1568,8 +1586,10 @@ def table(data, out, md=None, base=""):
                 item = {"case": case, "mesh": mesh, "upper_formulation": up[1]["formulation"], "lower": low[0],
                         "upper": up[0], "lower_run": low[3], "upper_run": up[3]}
                 try:
+                    # Either problem will do: ``bracket`` holds both certificates against the one that it is given.
+                    problem = stored_problem(data, low[5])[0] or stored_problem(data, up[5])[0]
                     record = lc.bracket(low[1], up[1], low[2], up[2], lower_result=loaded(low[4]),
-                                        upper_result=loaded(up[4]))
+                                        upper_result=loaded(up[4]), problem=problem)
                     item.update(status=record["status"], gap=record["gap"], domain_claim=record["domain_claim"])
                 except lc.Refusal as error:
                     item["status"] = f"refused: {error}"[:120]
