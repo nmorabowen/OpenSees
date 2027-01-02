@@ -2,6 +2,7 @@
 wp: WP-1789
 title: "A stdBrick without a damping object takes the damping stress of the last stdBrick that has one"
 date: 2027-01-01
+pr: "#1815"
 status: "open"
 ---
 ### `stdBrick` with `-damp` on some elements only: the others are damped too

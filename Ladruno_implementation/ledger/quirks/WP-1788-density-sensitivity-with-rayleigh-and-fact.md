@@ -2,6 +2,7 @@
 wp: WP-1788
 title: "DDM of a density: wrong with alphaM and a stiffness term of Rayleigh damping, and with UniformExcitation -fact"
 date: 2027-01-02
+pr: "#1815"
 status: "fixed-by WP-1788"
 ---
 ### `sensNodeDisp` of a density or a mass is a few to 30 % off, and every `analyze` returns 0
