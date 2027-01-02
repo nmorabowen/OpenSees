@@ -430,13 +430,13 @@ LadrunoShellModifierSection::recvSelf(int cTag, Channel &theChannel, FEM_ObjectB
         SectionForceDeformation *theSectionModel = theBroker.getNewSection(matClassTag);
         if (theSectionModel != 0) {
             theSection = theSectionModel;
-            theSection->setDbTag(classTags(1));
         } else {
             opserr << "FATAL LadrunoShellModifierSection::recvSelf() ";
             opserr << "could not get a SectionForceDeformation\n";
             return -3;
         }
     }
+    theSection->setDbTag(classTags(1));   // WP-1571: also where the inner section stays, in a restore in place
 
     if (theSection->recvSelf(cTag, theChannel, theBroker) < 0) {
         opserr << "LadrunoShellModifierSection::recvSelf() - failed to receive inner section\n";

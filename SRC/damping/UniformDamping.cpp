@@ -246,6 +246,8 @@ UniformDamping::setDomain(Domain *domain, int nC)
   theDomain = domain;
   nComp = nC;
   
+  // Ladruno WP-1571: a second call, after a restore in place
+  delete qd; delete qdC; delete q0; delete q0C; delete qL; delete qLC;
   qd = new Vector(nComp);
   qdC = new Vector(nComp);
   q0 = new Vector(nComp);
@@ -426,6 +428,8 @@ UniformDamping::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBro
       return res;
     }
   }
+  else
+    fac = 0;   // Ladruno WP-1571: a restore in place, and this one had a factor. Not deleted: copies share it (#1744)
     
   this->setTag((int)data(0));
   eta = data(1);

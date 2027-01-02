@@ -677,6 +677,8 @@ J2BeamFiber2d::recvSelf (int commitTag, Channel &theChannel,
   epsPn[0] = data(6);
   epsPn[1] = data(7);
   alphan = data(8);
+
+  this->revertToLastCommit();   // Ladruno WP-1575 (#1497): alphan1 too, an elastic step commits it as it is
   
   return res;
 }

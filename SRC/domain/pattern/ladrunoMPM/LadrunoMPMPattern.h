@@ -578,14 +578,22 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   void   setRouteSLimit(bool on) { routeSLimitOff = !on; routeSLimitOffWarned = false; }
  private:
   std::vector<long>       pencilCell;              // ... and the particle-to-cell map it was computed on
+  // #1615: ... and K and G of every particle in it, and how many complete steps it has had; the same of the pencil that the
+  // last complete step had (stepPencil < 0: none), which can be up to 100 steps old; stepLimit: with the s of that step
+  std::vector<double>     pencilKG, stepKG;
+  double                  stepPencil = -1.0, stepLimit = 0.0;
+  int                     limitSteps = 0, stepAge = 0;
+  // #1615: the elastic stiffness of the next update: of a particle (K, G, and the matrix when D is given), and K and G of
+  // all of them; and the largest ratio between two such lists
+  void          elasticNow(NDMaterial *m, double &K, double &G, double *D) const;
+  void          elasticNow(std::vector<double> &KG) const;
+  static double stiffnessRise(const std::vector<double> &now, const std::vector<double> &then);
   bool        routeSOn(void) const;                // a two-phase body, a plate, pfix or a traction
   std::string routeSAdmission(void) const;
   int         routeSConstants(ladruno_mpm::UPStep &u, std::string &err);
   void        routeSLoads(ladruno_mpm::UPStep &u);
  public:
-  // `criticalTimeStep drainedPencil`. asked: the command asks, and gets no answer from a tangent that did not come
-  // back (#1578); route S asks for its own step limit, and must be able to take the first step after a restore
-  double      pencilTimeStep(bool undrained, std::string &err, bool asked = false);
+  double      pencilTimeStep(bool undrained, std::string &err);      // `criticalTimeStep drainedPencil`, and route S
   const std::vector<double> &gridPressure(void) const { return lastGridP; }
  private:
   struct PSup;
