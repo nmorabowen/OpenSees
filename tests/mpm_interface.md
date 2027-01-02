@@ -387,7 +387,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   contact normal (A4.5 has the line); without rows it says nothing. If it brings a DruckerPrager particle
   with (1 - theta) H not 0, one WARNING says that its back stress has the wrong sign (#1457) and that the run
   must be done again from the start: at the restore in mode F and matrix-free; in assembled mode A at the first
-  step after it, at `mpm debug assemble`, and at a save before that step, whose new pack has version 11 and
+  step after it, at `mpm debug assemble`, and at a save before that step, whose new pack has the current version and
   would hide it (WP-1505).
 - **Pack version 12** (both modes; #1639) = version 11 + the rows of `mpm baseAcceleration` (their number; per row the axis,
   the factor, the start, whether a step was accepted with it, the classTag and dbTag of its series), then the three
@@ -406,7 +406,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   counters that LadrunoSANISAND keeps (`ladrunoSubsteps`, `implexGuards`, `avgImplexError`: they start again); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the
-  drained pencil is recomputed, and route S computes its limit once more after the first complete step, WP-1505); Parameters (a database holds none, WP-1505, #1252: `Domain` sends 0 of them to a
+  drained pencil is recomputed, from the elastic tangents of the restored particles: the same one as in the run, WP-1615); Parameters (a database holds none, WP-1505, #1252: `Domain` sends 0 of them to a
   datastore and reads none, whatever an old database says; after `wipe`, a restore in a new process or one that rebuilt
   the Domain, re-issue `parameter … loadPattern <tag> …`; on the live path they stay, above, and need not be removed
   before a save). `ladrunoThreads` is a process knob: set it after a
@@ -439,8 +439,8 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
     which read 0.
 
   `particleData sigZZ` is NaN in plane strain for DruckerPrager, LadrunoJ2 and that LadrunoHS. `criticalTimeStep
-  drainedPencil` and `undrainedPencil` are refused for every material but `ElasticIsotropic`; route S's own step limit
-  is not, or it could take no first step. A save that was made before the first step gives none of these messages.
+  drainedPencil` and `undrainedPencil` answer at once: they use the elastic tangent of the restored stress, as in the run
+  (WP-1615; before, they refused for every material but `ElasticIsotropic`, and route S took its first step with another limit). A save that was made before the first step gives none of these messages.
   `eleForce`, `reactions` and `eigen` on particle elements are not usable there, the first two without a message. `mpm reset` after a restore returns to the state at the first
   `mpm analyze` (the snapshot is in the pack); the Domain clock is the user's (`setTime`).
 
@@ -454,6 +454,9 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   body is driven by `b_f − a` too. `t` is the time at which the driver evaluates its loads: the end of the step or of the
   part of a step that is cut, the alpha time of `HHT` and `GeneralizedAlpha`. The factor of §6.2 does not scale it and
   `loadConst` does not freeze it.
+- **Beside `mpm traction`.** The nodal forces of a traction have no mass and take nothing from the record: the momentum of a
+  free body, seen from the ground, is their impulse. They keep their place in the grid, the factor of §6.2 and `loadConst`.
+  In assembled mode A the F-bar is on with both (#1614; `test_ladruno_mpm_traction_fbar.py`, T13).
 - **The velocity of the base** advances once per accepted step or part, from the committed time t_n to t_(n+1), by
   `(t_(n+1) − t_n) (a(t_n) + a(t_(n+1))) / 2`. No step reads it.
 - **What is relative to the base:** positions, velocities, accelerations, momentum, kinetic energy, and the velocity on which

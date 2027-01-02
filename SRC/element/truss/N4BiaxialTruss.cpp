@@ -784,8 +784,11 @@ N4BiaxialTruss::addInertiaLoadToUnbalance(const Vector &accel)
 const Vector &
 N4BiaxialTruss::getResistingForce()
 {	
+	// Ladruno #1756: the vector is shared by all trusses with this number of DOFs; a 2-D truss with 3 DOFs per
+	// node writes no rotation, so the force of an earlier 3-D truss stayed there as a moment
+	theVector->Zero();
+
 	if (L == 0.0) { // - problem in setDomain() no further warnings
-		theVector->Zero();
 		return *theVector;
 	}
 	
@@ -1090,6 +1093,7 @@ N4BiaxialTruss::Print(OPS_Stream &s, int flag)
 		if (L != 0.0) {
 			int numDOF2 = numDOF/4;
 			double temp;
+			theVector2->Zero();   // Ladruno #1756
 			for (int i = 0; i < dimension; i++) {
 				temp = cosX[i]*force1;
 				(*theVector2)(i) = -temp;
@@ -1112,6 +1116,7 @@ N4BiaxialTruss::Print(OPS_Stream &s, int flag)
 		if (L != 0.0) {
 			int numDOF2 = numDOF/4;
 			double temp;
+			theVector2->Zero();   // Ladruno #1756
 			for (int i = 0; i < dimension; i++) {
 				temp = cosX[i]*force1;
 				(*theVector2)(i) = -temp;

@@ -531,6 +531,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   bool                    elementsRestored; // restored with elements in the Domain: relink first
   double                  stepT0;          // Domain time at the start of the attempt
   int                     failNow;         // 0, 1 fail before the trial, 2 after it (review item 13)
+  bool                    loadLost = false;   // #1614: applyLoad could not place a nodal force in this attempt
   bool                    failAfterTrial;
   bool                    armedWindow;     // inside `mpm analyze` / tangentCheck (review item 1)
   std::unordered_set<int> liveTags;        // the live grid node tags (review item 10)
@@ -577,14 +578,22 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   void   setRouteSLimit(bool on) { routeSLimitOff = !on; routeSLimitOffWarned = false; }
  private:
   std::vector<long>       pencilCell;              // ... and the particle-to-cell map it was computed on
+  // #1615: ... and K and G of every particle in it, and how many complete steps it has had; the same of the pencil that the
+  // last complete step had (stepPencil < 0: none), which can be up to 100 steps old; stepLimit: with the s of that step
+  std::vector<double>     pencilKG, stepKG;
+  double                  stepPencil = -1.0, stepLimit = 0.0;
+  int                     limitSteps = 0, stepAge = 0;
+  // #1615: the elastic stiffness of the next update: of a particle (K, G, and the matrix when D is given), and K and G of
+  // all of them; and the largest ratio between two such lists
+  void          elasticNow(NDMaterial *m, double &K, double &G, double *D) const;
+  void          elasticNow(std::vector<double> &KG) const;
+  static double stiffnessRise(const std::vector<double> &now, const std::vector<double> &then);
   bool        routeSOn(void) const;                // a two-phase body, a plate, pfix or a traction
   std::string routeSAdmission(void) const;
   int         routeSConstants(ladruno_mpm::UPStep &u, std::string &err);
   void        routeSLoads(ladruno_mpm::UPStep &u);
  public:
-  // `criticalTimeStep drainedPencil`. asked: the command asks, and gets no answer from a tangent that did not come
-  // back (#1578); route S asks for its own step limit, and must be able to take the first step after a restore
-  double      pencilTimeStep(bool undrained, std::string &err, bool asked = false);
+  double      pencilTimeStep(bool undrained, std::string &err);      // `criticalTimeStep drainedPencil`, and route S
   const std::vector<double> &gridPressure(void) const { return lastGridP; }
  private:
   struct PSup;
@@ -593,6 +602,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   void   clearPiState(void);                       // A' re-arms (reset, p set by command)
   void   twoPhaseAfterStep(void);                  // commit: p <- q + pi(current x, drive)
   int    prepareStepUP(double h, std::string &err);   // a two-phase epoch or a plate (§2, §3)
+  void   assembleTractions(const std::set<long> &want, int ndfN);   // P10b: fills tractionLoads
   int    tagOfExt(long ext) const;                     // a lattice id or plateId(f) -> live tag
   void   retirePlates(void);
   std::string twoPhaseAdmission(const LadrunoMPMAnalysisRefs &A) const;
@@ -765,6 +775,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   bool         anyDruckerPrager(void) const;
   int          restoreOpenings(std::string &err);
   void         warnOldBackStress(void) const;   // #1457: a pack below 11 with kinematic hardening
+  void         warnFbarWasOff(void) const;      // #1614: a pack whose steps had no F-bar
   std::vector<double> restoredGap;     // the pack's gaps until restoreOpenings() hands them over (else empty)
   bool domainHasFreeDOF(std::string &which);
   bool isGridNode(int tag) const;
