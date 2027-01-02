@@ -10,7 +10,7 @@ and signs it has:
 The strains of a point are (xx yy xy yz xz): yz BEFORE xz, as in the form PlateFiber, while E has gxz before gyz.
 
 It agrees with the build to round-off for elastic layers and to the tolerance of the layer laws for J2 and bars. It is a
-check of sums and of two simple laws. It says nothing about concrete.
+check of sums and of three simple laws. It says nothing about concrete.
 """
 import numpy as np
 
@@ -21,13 +21,25 @@ class Elastic:
     """Isotropic. Stresses and strains (points, 6) in the order xx yy zz xy yz xz, engineering shears."""
     history = 0
 
-    def __init__(self, E, nu):
-        self.E, self.nu, self.mu = E, nu, E / 2 / (1 + nu)
+    def __init__(self, E, nu, rho=0.):
+        self.E, self.nu, self.rho, self.mu = E, nu, rho, E / 2 / (1 + nu)
         self.C = np.diag([2 * self.mu] * 3 + [self.mu] * 3)
         self.C[:3, :3] += E * nu / (1 + nu) / (1 - 2 * nu)
 
     def stress(self, e, h):
         return e @ self.C, h
+
+
+class Orthotropic(Elastic):
+    """Nine constants: E xx yy zz, nu xy yz zx, G xy yz zx, with nu_xy the strain in y under a stress in x."""
+
+    def __init__(self, Ex, Ey, Ez, nxy, nyz, nzx, Gxy, Gyz, Gzx, rho=0.):
+        self.E, self.rho = Ex, rho
+        soft = np.diag([1 / Ex, 1 / Ey, 1 / Ez, 1 / Gxy, 1 / Gyz, 1 / Gzx])
+        soft[0, 1] = soft[1, 0] = -nxy / Ex
+        soft[1, 2] = soft[2, 1] = -nyz / Ey
+        soft[2, 0] = soft[0, 2] = -nzx / Ez
+        self.C = np.linalg.inv(soft)
 
 
 class J2(Elastic):
@@ -73,7 +85,7 @@ def no_stress_across(law, e5, h):
         e[:, 2] = e33
         return law.stress(e, h)
 
-    mid, d = -law.nu / (1 - law.nu) * (e5[:, 0] + e5[:, 1]), np.full(len(e5), 1e-6)     # the elastic answer
+    mid, d = -(e @ law.C[:, 2]) / law.C[2, 2], np.full(len(e5), 1e-6)                    # the elastic answer
     s, new = at(mid)
     if np.abs(s[:, 2]).max() > 1e-13 * law.E:
         lo, hi = mid - d, mid + d
@@ -101,10 +113,11 @@ class Section:
         self.groups = [(a, np.array([i for i, b in enumerate(laws) if b is a])) for a in dict.fromkeys(laws)]
         t = [np.radians(b[2]) for b in bars]
         self.bars = [(z, a, np.array([np.cos(t) ** 2, np.sin(t) ** 2, np.sin(t) * np.cos(t)]), law) for (z, a, _, law), t in zip(bars, t)]
-        self.f = np.sqrt(k)
+        self.f, self.rho = np.sqrt(k), sum(w * law.rho for _, w, law in points)            # mass of a unit of area, without the bars
         self.state = [np.zeros((len(i), law.history)) for law, i in self.groups], [0.] * len(self.bars)
 
-    def stress(self, E, commit=False):
+    def stress(self, E, commit=False, by_point=False):
+        """The eight resultants, or the stresses of each point."""
         E = np.asarray(E, float)
         e = np.c_[E[:3] - np.outer(self.z, E[3:6]), np.tile(self.f * E[[7, 6]], (len(self.z), 1))]
         s, S = np.zeros_like(e), np.zeros(8)
@@ -112,6 +125,8 @@ class Section:
         for (law, i), h in zip(self.groups, self.state[0]):
             s[i], h = no_stress_across(law, e[i], h)
             points.append(h)
+        if by_point:
+            return s
         S[:3], S[3:6], S[[7, 6]] = self.w @ s[:, :3], (self.w * self.z) @ s[:, :3], self.f * (self.w @ s[:, 3:])
         for (z, a, m, law), h in zip(self.bars, self.state[1]):
             x, h = law.stress(m @ (E[:3] - z * E[3:6]), h)
