@@ -69,8 +69,9 @@ pr: "#1747"
 - **A slab without residual strength can still fall to zero in one converged step.** The layers are
   right then: the dead slab is a second balance. The strip above falls with steps of 0.2 mm that
   are imposed with `sp`, and holds with 0.1 mm. With `-tangent` smaller steps do not help: of 14 step
-  sizes from 0.03 to 0.17 mm it lost its load within 1 mm at 8, and at 10 before. Use a law that
-  keeps a few percent of its strength, or `DisplacementControl`.
+  sizes from 0.03 to 0.17 mm it lost its load within 1 mm at 8, and at 10 before. The other runs
+  still carried load but had not reached 1 mm after 14 s, or were refused. Use a law that keeps a
+  few percent of its strength (all step sizes then follow one curve), or `DisplacementControl`.
 - **Force-based columns with an `NDFiber` section need a residual strength.** With a tension law that
   ends at zero the force after the peak depends on the step, before and now. The test column at
   0.25 % drift, with the step of 20, 40, 80, 120, 160, 200 and 320 steps to 0.5 %: 106, 226, 196,
