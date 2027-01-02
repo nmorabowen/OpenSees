@@ -23,6 +23,9 @@ pytestmark = [pytest.mark.zone_a]
 
 E, FT = decks.E, decks.FT
 NATIVE = ("-nativePlaneStress",)
+# the compression curve of the shared decks, and a tension curve that falls fast, so that tension stiffening has something to carry
+_TE, _TS = [0.0, FT / E, 5.0e-4, 4.0e-3], [0.0, FT, 0.5, 0.05]
+LAWS = [*decks.LAWS[:decks.LAWS.index("-Te")], "-Te", *_TE, "-Ts", *_TS, "-Td", 0.0, 0.0, *(1.0 - y / (E * x) for x, y in zip(_TE[2:], _TS[2:]))]
 TS = ("-tensStiff", "vc")
 SHEAR = ("-crackSpacing", 120.0, "-agg", 16.0)
 OPTIONS = {
@@ -45,7 +48,7 @@ SCHED = [1.0] * 12 + [0.25] * 4 + [2.0] * 3 + [-1.0] * 8 + [0.97] * 8
 # changes of size, unloading, reloading. It does not come back to the largest strain exactly: there round-off chooses the tangent
 
 
-def _concrete(tag, extra, unit=1.0, laws=decks.LAWS):
+def _concrete(tag, extra, unit=1.0, laws=LAWS):
     """unit: stresses are in MPa / unit."""
     stress, out = False, []
     for v in laws:
@@ -120,7 +123,7 @@ def _run(extra, sched=SCHED, *, db=None, save_at=None, reset=False, tag_taken=Fa
             ops.wipe()
             ops.model("basic", "-ndm", 2, "-ndf", 2)
             if tag_taken:                # by a concrete with another law
-                _concrete(1, ("-nativePlaneStress", "-betaC", 400.0, "-beta"), laws=[v * 1.3 if isinstance(v, float) and v > 1 else v for v in decks.LAWS])
+                _concrete(1, ("-nativePlaneStress", "-betaC", 400.0, "-beta"), laws=[v * 1.3 if isinstance(v, float) and v > 1 else v for v in LAWS])
             ops.database("File", db)
             ops.restore(1)
             _analysis()
@@ -211,6 +214,32 @@ def test_a_refused_step_leaves_nothing(options):
     assert _worst(a, b)[0] < 1.0e-8
 
 
+@pytest.mark.parametrize("options", ["xcrack", "implex"])
+def test_a_step_that_does_not_converge_is_taken_back(options):
+    """ShellMITC4 sends no strain after a failed step, so what is read is what the material took back itself."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    _concrete(1, (*OPTIONS[options], "-dualTangent", *NATIVE))
+    ops.nDMaterial("PlateFromPlaneStress", 2, 1, E / 2.4)
+    _shell(2, element=("ShellMITC4",))
+    for _ in range(8):
+        ops.integrator("LoadControl", 0.5)
+        assert ops.analyze(1) == 0
+
+    def read():
+        return {(f, n): [float(v) for v in ops.eleResponse(1, "material", "1", "fiber", f, n)]
+                for f in ("1", "6") for n in ("stress", "strain", "damage", "crackState", "eps1")}
+    before = read()
+    ops.test("NormDispIncr", 1.0e-30, 2, 0)
+    ops.integrator("LoadControl", 1.0)
+    assert ops.analyze(1) != 0
+    after = read()
+    ops.wipe()
+    for k in before:
+        if k[1] != "strain":                     # the section gives the strain of its last trial
+            assert before[k][:3] == after[k][:3], (k, before[k], after[k])      # the two stresses after these are of the wrapper
+
+
 def test_the_tangent_switch():
     """`setParameter ... dualTangent`: on and off in mid history, against the view with the search. The answer does not move."""
     def run(extra):
@@ -226,15 +255,30 @@ def test_the_tangent_switch():
 
 # ------------------------------------------------------------------------------------------------ units
 @pytest.mark.parametrize("native", [(), NATIVE], ids=["search", "plane"])
-def test_the_same_answer_in_pascals(native):
-    """#1775: the limit on the tensile measure was 1e-9 in whatever unit."""
+@pytest.mark.parametrize("sides", ["free", "sheared"])
+def test_the_same_answer_in_pascals(native, sides):
+    """#1775: the limit on the tensile measure was 1e-9 in whatever unit. With free sides the stress along them is zero but for
+    round-off, which in Pa is above 1e-9, and the compressed concrete cracked."""
     def run(unit):
         _panel(("-beta", *TS, "-dualTangent", *native), unit)
+        if sides == "free":
+            ops.wipe()
+            ops.model("basic", "-ndm", 2, "-ndf", 2)
+            _concrete(1, ("-beta", *TS, "-dualTangent", *native), unit)
+            for k, xy in enumerate(XY, 1):
+                ops.node(k, *xy)
+                ops.fix(k, int(xy[0] == 0.0), int(xy[1] == 0.0))
+            ops.element("quad", 1, 1, 2, 3, 4, 200.0, "PlaneStress", 1)
+            ops.timeSeries("Linear", 1)
+            ops.pattern("Plain", 1, 1)
+            ops.sp(2, 1, 0.01)
+            ops.sp(3, 1, 0.01)
+            _analysis(1.0e-12)
         rows = []
-        for d in [-1.0] * 10 + [1.0] * 24:
+        for d in [-1.0] * 20 if sides == "free" else [-1.0] * 10 + [1.0] * 24:
             ops.integrator("LoadControl", d)
             assert ops.analyze(1) == 0
-            rows.append({k: [x * unit for x in v] for k, v in _answers(("stress",)).items()})
+            rows.append({k: [x * unit for x in v] for k, v in _answers(("stress",)).items()} | _answers(("damage",)))
         ops.wipe()
         return rows
     assert _worst(run(1.0), run(1.0e-6))[0] < 1.0e-6
@@ -261,7 +305,7 @@ def test_parser(capfd):
 
 
 # ------------------------------------------------------------------------------------------------ shells
-def _shell(mat, strip=(2.0e-4, 1.0e-3)):
+def _shell(mat, strip=(2.0e-4, 1.0e-3), element=("ASDShellQ4", "-noeas")):
     """One ASDShellQ4 in membrane tension, shear and bending, on a layered section with bars."""
     for i, (x, y) in enumerate(XY, 1):
         ops.node(i, x, y, 0.0)
@@ -270,7 +314,7 @@ def _shell(mat, strip=(2.0e-4, 1.0e-3)):
     ops.uniaxialMaterial("Hysteretic", 9, *decks.HYST)
     ops.nDMaterial("PlateRebar", 8, 9, 0.0)
     ops.section("LayeredShell", 1, 6, mat, 30.0, 8, 1.0, mat, 30.0, mat, 30.0, 8, 1.0, mat, 30.0)
-    ops.element("ASDShellQ4", 1, 1, 2, 3, 4, 1, "-noeas")
+    ops.element(element[0], 1, 1, 2, 3, 4, 1, *element[1:])
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
     for n in (2, 3):
@@ -284,7 +328,7 @@ def _shell(mat, strip=(2.0e-4, 1.0e-3)):
 def _shell_run(extra, wrap, sched=(0.5,) * 12 + (-0.5,) * 6 + (0.48,) * 6):
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
-    _concrete(1, (*extra, "-dualTangent"))
+    _concrete(1, (*extra, "-dualTangent"), laws=decks.LAWS)        # with LAWS the step at which it cracks through has two equilibria
     if wrap:
         ops.nDMaterial("PlateFromPlaneStress", 2, 1, E / 2.4)
     _shell(2 if wrap else 1)
@@ -313,14 +357,15 @@ def test_layered_shell_through_plate_from_plane_stress(options):
 _COPY = """
 import opensees as ops
 from _testbed import rc_implex_decks as decks
+import test_wp1776_rc_native_plane_stress as t
 import sys
 opts = {"implicit": ["-beta", "-tensStiff", "vc"], "implex": ["-implex", "-beta"]}[sys.argv[1]]
 ops.model("basic", "-ndm", 3, "-ndf", 6)
-ops.nDMaterial("LadrunoRCConcrete", 1, decks.E, decks.NU, *decks.LAWS, *opts, "-nativePlaneStress")
+ops.nDMaterial("LadrunoRCConcrete", 1, decks.E, decks.NU, *t.LAWS, *opts, "-nativePlaneStress")
 ops.nDMaterial("PlateFromPlaneStress", 2, 1, 12500.0)
 def point(k):
     ops.NDTest("SetStrain", 2, 6.0e-5 * k, -2.0e-5 * k, 3.0e-5 * k, 0.0, 0.0, 0.0)
-for k in range(1, 9):
+for k in (2, 4, 6, 8, 3):                                  # loaded and partly unloaded: a virgin gives another answer at 3.5
     point(k)
     ops.NDTest("CommitState", 2)
 ops.section("LayeredShell", 1, 3, 2, 50.0, 2, 50.0, 2, 50.0)          # copies of a point that has cracked
@@ -338,10 +383,10 @@ ops.timeSeries("Constant", 1)
 ops.pattern("Plain", 1, 1)
 for i, (x, y) in enumerate(xy, 1):
     for dof, v in ((1, 6.0e-5 * x), (2, 3.0e-5 * x - 2.0e-5 * y), (3, 0.0), (4, 0.0), (5, 0.0), (6, 0.0)):
-        ops.sp(i, dof, 9.0 * v)
+        ops.sp(i, dof, 3.5 * v)
 ops.constraints("Transformation"); ops.numberer("Plain"); ops.system("FullGeneral"); ops.test("NormDispIncr", 1e-12, 30, 0)
 ops.algorithm("Newton"); ops.integrator("LoadControl", 0.0); ops.analysis("Static")
-point(9)
+point(3.5)
 print("POINT", *[repr(v) for v in ops.NDTest("GetStress", 2)[:3]], flush=True)
 assert ops.analyze(1) == 0
 ops.NDTest("CommitState", 2)
@@ -354,10 +399,11 @@ print("SHELL", *[repr(float(v)) for v in ops.eleResponse(1, "material", "1", "fi
 def test_a_copy_carries_the_state(case):
     """In a fresh process, because `NDTest` is a driver of its own."""
     argv, env = pinned_child(["-c", _COPY, case])
+    env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.abspath(__file__)), env["PYTHONPATH"]])
     p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=300)
     row = {ln.split()[0]: [float(v) for v in ln.split()[1:]] for ln in p.stdout.splitlines() if ln.split()[:1] and ln.split()[0] in ("POINT", "COMMIT", "SHELL")}
     assert p.returncode == 0 and len(row) == 3, (p.stdout, p.stderr[-2000:])
-    assert max(map(abs, row["COMMIT"])) > 0.5
+    assert max(map(abs, row["COMMIT"])) > 0.1, row
     # a copy that had begun as a virgin would give the elastic stress or another crack history
     assert all(abs(x - y) < 1.0e-9 for x, y in zip(row["SHELL"], row["COMMIT"])), row
 
