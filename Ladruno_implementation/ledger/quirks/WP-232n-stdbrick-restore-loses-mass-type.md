@@ -3,7 +3,7 @@ wp: WP-232n
 title: "A database restore of a vanilla stdBrick loses its mass type: the tangent mass of a transient run is then indeterminate"
 pr: "#1325"
 date: 2026-12-23
-status: "open (vanilla, not changed)"
+status: "fixed-by WP-1464"
 ---
 ### A restored vanilla `stdBrick` with mass takes extra Newton iterations in a transient run
 - **Bites:** `database` + `save` / `restore` on `stdBrick` elements with density, then a transient
@@ -18,3 +18,6 @@ status: "open (vanilla, not changed)"
   mass, so the converged answer holds to the test's tolerance and only the tangent is wrong.
 - **What is right:** no bit-identity gate on a transient `stdBrick` deck. The fix (send `massType`,
   initialise it) is a vanilla change and is left to the owner.
+
+#### Follow-up (WP-1464, WP-1753)
+- The mass type is saved and restored since #1717, and the residual uses the lumped mass with `-lumped` since #1753: one iteration per step in this deck, with either mass.

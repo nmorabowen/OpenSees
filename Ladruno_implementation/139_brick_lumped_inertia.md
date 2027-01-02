@@ -83,5 +83,5 @@ residual reads the committed instead of the trial acceleration) → **caught** (
 ## Open questions (owner)
 
 - ~~Confirm option A.~~ Confirmed 2026-09-27.
-- Upstream `Brick` carries the same hybrid (`Brick.cpp:882-890`); left alone. Fix it as a separate vanilla edit
-  only if asked.
+- ~~Upstream `Brick` carries the same hybrid (`Brick.cpp:882-890`); left alone.~~ `stdBrick` and `bbarBrick` repaired
+  by #1753 (2027-01-01).
