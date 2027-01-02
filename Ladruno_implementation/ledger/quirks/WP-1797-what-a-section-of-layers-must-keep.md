@@ -2,6 +2,7 @@
 wp: WP-1797
 title: "A section of layers: what a parameter, a copy, a record and a refused strain do to it"
 date: 2027-01-02
+pr: "#1814"
 ---
 ### A section of layers does not hear when a parameter changes a layer, and some laws have no initial tangent of their own (#1797)
 

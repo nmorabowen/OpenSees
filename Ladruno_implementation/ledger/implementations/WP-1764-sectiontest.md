@@ -2,6 +2,7 @@
 wp: WP-1764
 title: "SectionTest and the contract test of layered shell sections"
 date: 2027-01-01
+pr: "#1780"
 status: "shipped"
 section: "table"
 banner: "SectionTest — one section alone, and the contract test of layered sections (#1764)"

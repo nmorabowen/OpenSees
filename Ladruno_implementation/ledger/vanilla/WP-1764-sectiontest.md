@@ -2,6 +2,7 @@
 wp: WP-1764
 title: "SectionTest: the command, its declaration and its cleanup in wipe"
 date: 2027-01-01
+pr: "#1780"
 files: ["`SRC/interpreter/OpenSeesNDTestCommands.cpp`", "`SRC/interpreter/OpenSeesCommands.h`", "`SRC/interpreter/OpenSeesCommands.cpp`"]
 table: "main"
 ---

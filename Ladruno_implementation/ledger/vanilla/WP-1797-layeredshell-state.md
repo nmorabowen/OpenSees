@@ -2,6 +2,7 @@
 wp: WP-1797
 title: "LayeredShellFiberSection keeps one state"
 date: 2027-01-02
+pr: "#1814"
 files: ["`SRC/material/section/LayeredShellFiberSection.h`", "`SRC/material/section/LayeredShellFiberSection.cpp`", "`SRC/material/section/ElasticMembranePlateSection.h`", "`SRC/material/nD/PlateFromPlaneStressMaterial.h`", "`SRC/material/nD/PlateRebarMaterial.h`", "`SRC/domain/component/Parameter.h`", "`SRC/material/Material.h`", "`SRC/interpreter/OpenSeesNDTestCommands.cpp`"]
 table: "main"
 ---

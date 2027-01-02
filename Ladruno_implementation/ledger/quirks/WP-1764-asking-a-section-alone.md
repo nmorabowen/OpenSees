@@ -2,6 +2,7 @@
 wp: WP-1764
 title: "What a section or a law reads from outside when it is asked without a model"
 date: 2027-01-01
+pr: "#1780"
 ---
 ### A section or a law asked alone, without a model, still reads from outside (#1764)
 

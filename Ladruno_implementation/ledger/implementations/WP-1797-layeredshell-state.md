@@ -2,6 +2,7 @@
 wp: WP-1797
 title: "LayeredShell keeps one state: stored answers, one initial tangent, a strain that is shown and answered, one refusal"
 date: 2027-01-02
+pr: "#1814"
 status: "shipped"
 section: "table"
 ---
