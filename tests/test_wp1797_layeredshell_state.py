@@ -342,6 +342,46 @@ def test_a_database_of_a_build_before_this_one(law, tmp_path):
     assert "the record of section 10 is of a kind (7) that this build does not know" in out, out
 
 
+def test_what_a_restored_section_shows_and_answers_at_once(tmp_path):
+    """ShellMITC4 gives a strain only when it is asked for forces, so here the section answers alone. It shows the strain that
+    was saved; of an older record it knows none, shows 0 as before, and the stress is the one that came back in the layers."""
+    def read(): return [[v for g in "1234" for v in ops.eleResponse(1, "material", g, what)] for what in ("deformations", "forces")]
+
+    def saved(name):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        C.layered(C.LAWS["one-asd"][0](1.))
+        for i, (x, z) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
+            ops.node(i + 1, float(x), 0., float(z))
+            ops.fix(i + 1, *[int(i < 2)] * 6)
+        ops.element("ShellMITC4", 1, 1, 2, 3, 4, 10)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(3, 1, 4e-4)
+        ops.sp(4, 1, 3e-4)
+        ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("FullGeneral")
+        ops.test("FixedNumIter", 8); ops.algorithm("Newton"); ops.integrator("LoadControl", .25); ops.analysis("Static")
+        assert ops.analyze(4) == 0
+        ops.database("File", name)
+        ops.save(1)
+        return read()
+
+    def back(name):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.database("File", name)
+        ops.restore(1)
+        return read()
+
+    now, old = str(tmp_path / "now"), str(tmp_path / "old")
+    strain, force = saved(now)
+    assert max(map(abs, strain)) > 1e-4
+    assert back(now)[0] == strain
+    saved(old)
+    patched(old, 1, 10, 0)
+    assert back(old) == [[0.] * 32, force]
+
+
 # ---------------------------------------------------------------- everything at once, on threads
 def test_one_and_eight_threads(tmp_path):
     """Push, a refused step that is read at once, a parameter on half of the shells, a restore into the live and into a new
