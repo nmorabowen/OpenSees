@@ -46,6 +46,15 @@ FORMAT_MINOR_VERSION_AEM_V4 = 4
 # global series (Ladruno_implementation/309_mpm_output_gaps.md §2; 232a §2.5a). Below 5 a
 # particle-only stage's ON_DOMAIN stays empty (C2-EMPTY). Additive: FORMAT_VERSION stays 1.
 FORMAT_MINOR_VERSION_MPM_GLOBALS = 5
+# WP-237f: results of the limit-analysis engine, one MODEL_STAGE per result with MODEL/LIMIT_ANALYSIS
+# (Ladruno_implementation/237f_limit_results.md). Additive: FORMAT_VERSION stays 1. PLACEHOLDER: the number
+# is given when the PR is ready to merge (ADR 237 section 17.4) and is set only here.
+FORMAT_MINOR_VERSION_LIMIT = 6
+LIMIT_STAGE_ATTRS = ("LIMIT_BOUND", "LIMIT_QUERY_ID", "LIMIT_FORMULATION")
+LIMIT_GROUP_ATTRS = ("LAYOUT_VERSION", "RECORD_VERSION", "RECORD_ARRAYS", "PROBLEM_SHA256", "RESULT_SHA256",
+                     "SOLVER_STATUS", "N_FOOTINGS", "QUERY_FORM")          # never absent
+LIMIT_GROUP_REALS = ("VALUE", "OBJECTIVE", "INTERIOR_VALUE", "WALL_TIME_S")
+LIMIT_STATUS_WITH_VALUE = ("solved", "almost_solved")                      # tests/limit_interface.md 15.3
 
 # COLUMN_MAP/LEVELS path codes (schema §7.2)
 LEVEL_ELEMENT, LEVEL_GAUSS, LEVEL_SECTION, LEVEL_FIBER, LEVEL_MATERIAL = 0, 1, 2, 3, 4
@@ -1161,8 +1170,52 @@ def validate(path: str) -> list[str]:
 
         _validate_particles(r, info, ndim, err)
         _validate_aem(r, info, ndim, err)
+        _validate_limit(r, info, err)
 
     return problems
+
+
+def _validate_limit(r: LadrunoReader, info: dict, err) -> None:
+    """Limit-analysis stages (237f_limit_results.md), the part that needs no contract: the marks of such a stage and the
+    minor; the attributes of MODEL/LIMIT_ANALYSIS that are never absent, and its settings; a VALUE exactly with a status
+    that has one, and no array beside another status; every real number of the group and of the buckets is <f8 and finite,
+    stored without loss. The arrays, the mesh, the record and its hash are checked by
+    ``tests/limit_result_file.py::validate``."""
+    for stage in r.stages():
+        sg = r.f[stage]
+        marks = [name for name in LIMIT_STAGE_ATTRS if name in sg.attrs]
+        if not marks and "MODEL/LIMIT_ANALYSIS" not in sg:
+            continue
+        if len(marks) != len(LIMIT_STAGE_ATTRS) or "MODEL/LIMIT_ANALYSIS" not in sg:
+            err(f"limit_stage: {stage}: {', '.join(LIMIT_STAGE_ATTRS)} and MODEL/LIMIT_ANALYSIS come together")
+        if (_minor_int(info) or 0) < FORMAT_MINOR_VERSION_LIMIT:
+            err(f"h5_version: {stage}: limit-analysis results need FORMAT_MINOR_VERSION >= {FORMAT_MINOR_VERSION_LIMIT}")
+        reals = [grp["DATA"] for grp in _streaming_results(sg)]
+        group = sg.get("MODEL/LIMIT_ANALYSIS")
+        if isinstance(group, h5py.Group):
+            absent = [name for name in LIMIT_GROUP_ATTRS if name not in group.attrs]
+            absent += ["SOLVER_SETTINGS"] if "SOLVER_SETTINGS" not in group else []
+            reals += [item for name, item in group.items() if isinstance(item, h5py.Dataset) and name not in ("SOLVER_SETTINGS", "APEX_ZERO")]
+            for name in LIMIT_GROUP_REALS:
+                if name in group.attrs and group.attrs.get_id(name).dtype != np.dtype("<f8"):
+                    err(f"h5_dtype: {group.name}@{name}: not <f8")
+                elif name in group.attrs and not np.isfinite(group.attrs[name]).all():
+                    err(f"limit_nonfinite: {group.name}@{name}")
+            if "SOLVER_STATUS" in group.attrs:
+                status = _attr(group, "SOLVER_STATUS")
+                if status in LIMIT_STATUS_WITH_VALUE:
+                    absent += ["VALUE"] if "VALUE" not in group.attrs else []
+                elif reals or any(name in group.attrs for name in LIMIT_GROUP_REALS[:3]):
+                    err(f"limit_status: {stage}: {status!r} has no value, but the stage holds a number or an array")
+            if absent:
+                err(f"h5_missing: {group.name}: {', '.join(absent)}")
+        for data in reals:
+            if not _dtype_is(data, "<f8"):
+                err(f"h5_dtype: {data.name}: {data.dtype.str}, not <f8")
+            elif not set(filters_of(data)) <= set(H5Z_ALLOWED_FILTERS):
+                err(f"h5_storage: {data.name}: a filter that can lose a bit")
+            elif not np.isfinite(data[...]).all():
+                err(f"limit_nonfinite: {data.name}")
 
 
 PARTITION_REDUCTIONS = ("NONE", "SUM", "UNSUPPORTED")
