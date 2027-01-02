@@ -9,7 +9,7 @@ related:
   - "tests/limit_interface.md (the P0 contract: §15.1 hash, §15.2 problem record, §15.4 program record)"
   - "[[232a_mpm_contracts]] (§0, the same attribute rules)"
 tags: [limit-analysis, contract, hdf5, wp-237f]
-updated: 2027-01-01
+updated: 2027-01-02
 ---
 
 # The limit-analysis engine's two files
@@ -42,8 +42,7 @@ below. Where this page and that code disagree, the code is the bug. Fix both in 
   zeros. That number is the index the other fields use, so the order is numeric, not the alphabetical order in which HDF5 lists names.
 - **An unknown name is refused**, attribute or item, as the contract refuses an unknown key. This holds for attributes of datasets too. A link that
   leads nowhere, or to itself, is a missing item.
-- **Planned, and not in version 1 yet:** an optional group `PROVENANCE` with text attributes outside the hash, which say where the problem came from
-  (owner, 2027-01-02; ADR 237, §19.2). Until this page lists it and the readers take it, a file that has it is refused.
+  The one exception is the group `PROVENANCE` of a problem, whose attributes may have other names than the listed ones (§2.9).
 - **No text holds a zero byte.** A fixed-length string may end in zeros, which are padding, and a null-terminated one ends at its first zero: what
   follows is not part of it. Both interpreters cut a text at its first zero, so two ids could look the same.
 - **Every value is stored.** A dataset is contiguous (what `create_dataset(name, data=values)` writes) or compact, without external files, and
@@ -160,10 +159,10 @@ tolerance, below about 1e-6 of it for `TOL_GEOM_VOLUME`. The codes of the file i
 |---|---|
 | `h5_format` | `FORMAT` is not the expected one |
 | `h5_version` | `FORMAT_VERSION` is not 1 |
-| `h5_missing` | a required attribute, group or dataset is absent |
-| `h5_unknown` | a name this page does not list |
-| `h5_dtype` | another type than the listed one, or a zero byte inside a text |
-| `h5_shape` | another shape, rows that do not match between arrays, or a dataset without rows |
+| `h5_missing` | a required attribute, group or dataset is absent, or the name leads to another kind of object |
+| `h5_unknown` | a name this page does not list; in `PROVENANCE`, an attribute name outside the pattern of §2.9, or any item |
+| `h5_dtype` | another type than the listed one, a text that is not UTF-8, or a zero byte inside a text |
+| `h5_shape` | another shape, rows that do not match between arrays, or a dataset without rows; in `PROVENANCE`, a text that is too long or too many of them |
 | `h5_storage` | a dataset that is not contiguous or compact, has external files, or stores another number of bytes than its shape needs |
 | `h5_index` | the children of an indexed group are not `0` to `n-1`, or a set index is out of range |
 | `hash_mismatch` | the rebuilt hash is not `PROBLEM_SHA256` |
@@ -171,6 +170,63 @@ tolerance, below about 1e-6 of it for `TOL_GEOM_VOLUME`. The codes of the file i
 These codes are for a sound HDF5 file with wrong contents. A file with damaged bytes, a type nested thousands deep or a filter on a group can end the
 whole process inside the HDF5 library, before a reader sees anything wrong. An object that HDF5 itself cannot list or open, for instance an
 attribute of 2^61 numbers, is refused, but the two readers may name another code for it.
+
+### 2.9 `/PROVENANCE`
+
+An optional group of text attributes that say where the problem came from, and nothing else. **The hash does not cover it**, the record of the
+contract has no place for it, and no number of the engine depends on it. The engine checks the group and forgets it: neither `info` nor the
+`.ladruno` file shows it. Each attribute is optional.
+
+| Name | Value |
+|---|---|
+| `generator` | the program that wrote the file, name only: `apeGmsh` |
+| `generator_version` | its version, as it prints it |
+| `generator_commit` | its git commit, 40 lowercase hex digits, or `unknown` |
+| `fem_hash` | the hash of the `FEMData` snapshot that the problem was written from, which apeGmsh stores as `fem_hash` in the lineage of `model.h5`. It names the mesh, not the problem, and does not say that row `i` is node `i + 1` |
+| `region_strength` | JSON list, one entry for each region in the order of `/REGIONS`: `{"c":10.0,"phi_deg":20.0,"match":"plane_strain"}`, or `null` where `K` and `ALPHA` were given directly. `c` is in `UNITS_FORCE` per `UNITS_LENGTH` squared |
+| `footing_part` | JSON list, one entry for each footing in the order of `/FOOTINGS`: the modelled fraction `p`, `0 < p <= 1`, or `null` for "not stated", which does not mean 1 |
+
+`plane_strain` is the match of contract §4.4: `ALPHA = tan(phi) / sqrt(9 + 12 tan^2 phi)` and `K = 3 c / sqrt(9 + 12 tan^2 phi)`.
+
+**What `footing_part` means.** Every resultant in the file is that of the modelled piece. So the load factor of a `ray` already refers to the whole
+footing. The value of a `support` query is that of the modelled piece. Divided by `p` it is that of the whole footing, and only if all
+footings with a non-zero direction have the same `p`.
+
+**Other names.** Readers accept any attribute here whose whole name is a letter `a-z` followed by at most 63 of `a-z`, `0-9` and `_`, compared as
+bytes. So this page can list another one without a new `FORMAT_VERSION`, and files with it can still be read by an older release.
+
+**What a reader refuses, in this order.** The group is checked after the rest of the layout and before the rules of the contract.
+
+1. The name `PROVENANCE` does not lead to a group: `h5_missing`.
+2. More than 256 attributes: `h5_shape`.
+3. An attribute name outside the pattern: `h5_unknown`.
+4. Any link inside the group, also one that leads nowhere: `h5_unknown`.
+5. Then each text, in byte order of the names, by the rules of §1: first its shape (`h5_shape`), then type, UTF-8 and zero bytes (`h5_dtype`), and last
+   its length. More than 1,048,576 bytes of UTF-8, counted without padding, is `h5_shape`.
+
+An empty group and an empty text are accepted. **No reader checks a value**: not the commit, not the hash, not the JSON or its number of entries.
+
+**Rules for a writer.**
+
+- Leave out an empty text and an empty group. Leave out a text that is too long; never cut it. HDF5 stores a fixed-length text in an attribute only up to
+  a little under 64 KiB with its default settings, and a variable-length one of any length.
+- A list has exactly one entry for each region or footing, and an entry has all three keys. Numbers are finite and read back to the same double. Without a
+  footing, `footing_part` is absent.
+- Names without a prefix belong to this page. A name of a program's own starts with that program: `apegmsh_...`.
+- Nothing in this group changes the meaning of anything outside it; what would do so needs a new `FORMAT_VERSION`. Nothing in it states a bound, an
+  estimate or a certificate.
+- The same hash with another group is another file. A writer that finds one under its name replaces it or refuses. It never keeps the old group
+  silently: in a `support` problem a corrected `footing_part` does not change the hash.
+- No path, user name or machine name. The file travels with its certificate.
+
+**Rules for whoever shows it.** It is a claim, not evidence.
+
+- `footing_part` and `fem_hash` cannot be checked against the rest of the file. Show the value of a `support` query as that of the modelled piece, and mark a
+  value for the whole footing as derived from an unverified fraction. If the attribute is absent, the fraction is unknown.
+- `c` and `phi_deg` can be checked: compute `ALPHA` and `K` from them, and show nothing if one differs by more than 1e-9 of it. Show them with the match, as the source of
+  `K` and `ALPHA`. A bound is for that cone, not for a Mohr-Coulomb soil (contract §4.1).
+- Invalid JSON, a list of another length or an unknown match counts as absent. Unknown keys inside an entry are ignored.
+- `fem_hash` goes into `INFO/PROVENANCE` of a results file only after the meshes were compared, as for any other source ([[ladruno_schema_v1]] §7b.1).
 
 ## 3. The program, `<stem>.<query>.<formulation-id>.program.h5`
 

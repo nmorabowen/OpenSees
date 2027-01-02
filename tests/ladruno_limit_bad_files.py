@@ -873,6 +873,94 @@ ODD_ACCEPTED = [
 ]
 
 
+def provenance(*edits, track_order=False, **texts):
+    """The group /PROVENANCE with these attributes, in this order, and then more edits."""
+    def edit(root):
+        node = root.create_group("PROVENANCE", track_order=track_order)
+        for name, value in texts.items():
+            node.attrs[name] = value
+        for item in edits:
+            item(root)
+    return edit
+
+
+def bare_name(name):
+    """An attribute whose name is given as bytes."""
+    def edit(root):
+        kind = h5t.C_S1.copy()
+        kind.set_size(1)
+        h5a.create(root["PROVENANCE"].id, name, kind, h5s.create(h5s.SCALAR)).write(np.array(b"x"), mtype=kind)
+    return edit
+
+
+def null_space(root):
+    h5a.create(root["PROVENANCE"].id, b"generator", h5t.C_S1, h5s.create(h5s.NULL))
+
+
+def linked_provenance(root):
+    with h5py.File(f"{root.filename}.provenance.h5", "w") as other:
+        other.create_group("x").attrs["generator"] = "apeGmsh"
+    root["/PROVENANCE"] = h5py.ExternalLink(f"{root.filename}.provenance.h5", "/x")
+
+
+P, MIB = "/PROVENANCE", 2**20
+
+PROVENANCE = [  # layout page 2.9
+    ("prov_dataset", "h5_missing", "plate", new(P, [1.0]), "not a group"),
+    ("prov_dangling", "h5_missing", "plate", dangling(P), ""),
+    ("prov_named_type", "h5_missing", "plate", lambda root: root.__setitem__(P, np.dtype("<f8")), ""),
+    ("prov_case", "h5_unknown", "plate", lambda root: root.create_group("Provenance"), "the group's own name is not free"),
+    ("prov_many", "h5_shape", "plate", provenance(**{f"k{i}": "x" for i in range(257)}), ""),
+    ("prov_upper_case", "h5_unknown", "plate", provenance(GENERATOR="x"), ""),
+    ("prov_digit_first", "h5_unknown", "plate", provenance(bare_name(b"1st")), ""),
+    ("prov_blank_in_name", "h5_unknown", "plate", provenance(bare_name(b"fem hash")), ""),
+    ("prov_newline_in_name", "h5_unknown", "plate", provenance(bare_name(b"fem_hash\n")), "a pattern with $ would pass it"),
+    ("prov_name_utf8", "h5_unknown", "plate", provenance(bare_name("a\u00f1o".encode())), ""),
+    ("prov_name_latin1", "h5_unknown", "plate", provenance(bare_name(b"a\xf1o")), "h5py gives this name as bytes"),
+    ("prov_name_65", "h5_unknown", "plate", provenance(bare_name(b"n" * 65)), ""),
+    ("prov_group", "h5_unknown", "plate", provenance(group(P + "/regions")), ""),
+    ("prov_dataset_inside", "h5_unknown", "plate", provenance(new(P + "/c", [10.0])), ""),
+    ("prov_dangling_inside", "h5_unknown", "plate", provenance(dangling(P + "/c")), "a name inside is unknown before it is missing"),
+    ("prov_number", "h5_dtype", "plate", provenance(c=10.0), ""),
+    ("prov_number_listed", "h5_dtype", "plate", provenance(footing_part=0.25), "a listed name is a text too"),
+    ("prov_opaque", "h5_dtype", "plate", provenance(lambda root: h5a.create(root[P].id, b"c", tagged(), h5s.create(h5s.SCALAR))), ""),
+    ("prov_latin1", "h5_dtype", "plate", provenance(attr(P, "generator", b"caf\xe9", h5py.string_dtype("utf-8"))), ""),
+    ("prov_zero_byte", "h5_dtype", "plate", provenance(raw_text(P, "generator", b"ab\0cd", pad=h5t.STR_NULLPAD)), ""),
+    ("prov_two_texts", "h5_shape", "plate", provenance(generator=np.array([b"a", b"b"])), ""),
+    ("prov_table", "h5_shape", "plate", provenance(generator=np.array([[b"a"]])), "one text, but in two dimensions"),
+    ("prov_null_space", "h5_shape", "plate", provenance(null_space), ""),
+    ("prov_long", "h5_shape", "plate", provenance(region_strength="x" * (MIB + 1)), ""),
+    ("prov_long_utf8", "h5_shape", "plate", provenance(apegmsh_note="\u00e9" * (MIB // 2 + 1)), "bytes count, not characters"),
+    # Two faults: the order of the page.
+    ("prov_two_many_name", "h5_shape", "plate", provenance(GENERATOR="x", **{f"k{i}": "x" for i in range(256)}), ""),
+    ("prov_two_name_text", "h5_unknown", "plate", provenance(a=3.0, z_="x", Z="x"), "all names before the first text"),
+    ("prov_two_link_text", "h5_unknown", "plate", provenance(group(P + "/regions"), a=3.0), ""),
+    ("prov_two_texts_order", "h5_shape", "plate", provenance(track_order=True, z=3.0, a=np.array([b"a", b"b"])),
+     "by name, not in the order of creation"),
+    ("prov_two_long_zero", "h5_dtype", "plate",
+     provenance(attr(P, "a", b"\xe9" * (MIB + 1), h5py.string_dtype("utf-8"))), "the length is the last rule"),
+    ("prov_two_layout", "h5_dtype", "plate", both(provenance(GENERATOR="x"), attr("/", "LENGTH_SCALE", np.float32(1))),
+     "the rest of the layout first"),
+    ("prov_two_contract", "h5_unknown", "plate", both(provenance(GENERATOR="x"), cells("/MESH/NODES", ((14, 0), 0.6))),
+     "the group before the rules of the contract"),
+]
+
+PROVENANCE_ACCEPTED = [
+    ("prov_listed", "plate", provenance(generator="apeGmsh", generator_version="1.2.0", generator_commit="unknown", fem_hash="ab" * 32,
+                                        region_strength='[{"c":10.0,"phi_deg":20.0,"match":"plane_strain"}]', footing_part="[0.25]"), ""),
+    ("prov_empty", "plate", provenance(), "a group without attributes"),
+    ("prov_empty_text", "plate", provenance(generator=""), ""),
+    ("prov_other_name", "plate", provenance(apegmsh_session="x", n="y"), "names that the page does not list"),
+    ("prov_wrong_values", "plate", provenance(generator_commit="xyz", region_strength="{", footing_part="[7, 8]"), "no reader checks a value"),
+    ("prov_name_64", "plate", provenance(bare_name(b"n" * 64)), ""),
+    ("prov_256", "plate", provenance(**{f"k{i}": "x" for i in range(256)}), ""),
+    ("prov_1_mib", "plate", provenance(region_strength="x" * MIB), ""),
+    ("prov_1_mib_utf8", "plate", provenance(region_strength="\u00e9" * (MIB // 2)), ""),
+    ("prov_fixed_length", "plate", provenance(raw_text(P, "generator", b"apeGmsh"), raw_text(P, "fem_hash", b"ab   ", pad=h5t.STR_SPACEPAD)), ""),
+    ("prov_external_link", "plate", linked_provenance, "the group lies in another HDF5 file beside this one"),
+]
+
+
 # --- the files -------------------------------------------------------------------------------------------------------
 
 class BadFile(NamedTuple):
@@ -902,9 +990,10 @@ class BadFile(NamedTuple):
 
 def refused():
     return [BadFile(name, code, base, edit, rehash)
-            for table, rehash in ((BAD, True), (KEEP_HASH, False), (TWO_FAULTS, True), (TWO_FAULTS_KEEP, False), (ODD, True))
+            for table, rehash in ((BAD, True), (KEEP_HASH, False), (TWO_FAULTS, True), (TWO_FAULTS_KEEP, False), (ODD, True),
+                                  (PROVENANCE, True))
             for name, code, base, edit, _ in table]
 
 
 def accepted():
-    return [BadFile(name, None, base, edit) for name, base, edit, _ in GOOD + ODD_ACCEPTED]
+    return [BadFile(name, None, base, edit) for name, base, edit, _ in GOOD + ODD_ACCEPTED + PROVENANCE_ACCEPTED]

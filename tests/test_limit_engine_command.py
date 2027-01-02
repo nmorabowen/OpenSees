@@ -99,6 +99,25 @@ def test_rows_that_do_not_match_are_refused(name, change, tmp_path):
     assert code == error.value.code == "h5_shape" and name in message
 
 
+def test_provenance_changes_neither_the_hash_nor_the_program(tmp_path):
+    """Two files of one problem, one with /PROVENANCE: the same hash, the same info and byte for byte the same program arrays."""
+    doc, arrays = plate()
+    found = []
+    for name, texts in (("without", None), ("with", {"generator": "apeGmsh", "footing_part": "[0.25]", "apegmsh_note": "x"})):
+        folder = tmp_path / name
+        folder.mkdir()
+        files.write_problem(folder / "p.la.h5", doc, arrays, texts)
+        assert ops.limitAnalysis("problem", "-file", str(folder / "p.la.h5")) == doc["problem_sha256"]
+        info = ops.limitAnalysis("info")
+        assert info.pop("file") == str(folder / "p.la.h5")
+        found.append((info, [export(folder, "q", formulation) for formulation in FORMULATIONS]))
+    (info, programs), (info_with, programs_with) = found
+    assert info == info_with
+    for (left, left_arrays), (right, right_arrays) in zip(programs, programs_with):
+        assert left == right and left["problem_sha256"] == doc["problem_sha256"]
+        assert {key: value.tobytes() for key, value in left_arrays.items()} == {key: value.tobytes() for key, value in right_arrays.items()}
+
+
 def test_a_path_outside_ascii(tmp_path):
     folder = tmp_path / "cálculo φ"
     folder.mkdir()
