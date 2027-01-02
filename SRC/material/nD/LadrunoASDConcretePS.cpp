@@ -54,8 +54,6 @@
 namespace PS = LadrunoASDConcretePSKernel;
 typedef ASDConcrete3DMaterial ASD;
 
-static const int EC_IMPLEX_ERROR_CONTROL = -10;   // the code of the 3D law
-
 // ---------------------------------------------------------------------------------------------
 // Shared data
 // ---------------------------------------------------------------------------------------------
@@ -333,7 +331,7 @@ int LadrunoASDConcretePS::setTrialStrain(const Vector& v)
     PS::implicitLaw(model->P, st, planes(true), planes(false), eps, dtime, im);
     implexError = std::max(std::fabs(dtBar - im.dtNext), std::fabs(dcBar - im.dcNext));
     if (implexError > o.d[Options::TOL] && dtime >= o.d[Options::TLIM] * dtime0)
-      return EC_IMPLEX_ERROR_CONTROL;
+      return ERROR_TOO_LARGE;
   }
   return 0;
 }

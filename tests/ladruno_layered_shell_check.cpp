@@ -1,10 +1,9 @@
-// The sums of section LadrunoLayeredShell (#1765) and the two doors of the concrete kernel for a later regularization.
+// The sums of section LadrunoLayeredShell (#1765) and the driving strain that the concrete kernel takes from outside.
 // Header only: no OpenSees, no library. Compiled by tests/test_ladruno_layered_shell.py; exits non-zero on a failure.
 //
 //   fold      the sums taken once per step are the sums over the layers, to round-off, at any strain of the step
 //   tangent   the 8 x 8 matrix is dR/dE: Dual<8> through the same loops over points and bars
-//   outside   the point's own driving strains, handed in, give the same bits; others are followed; a law for the width of a
-//             crack counts for a crack in that direction and for no other
+//   outside   the point's own driving strains, handed in, give the same bits; others are followed
 
 #include <algorithm>
 #include <cmath>
@@ -45,9 +44,7 @@ static PS::Law law(const std::vector<PS::LawPoint>& p)
   return l;
 }
 
-// tension softens to a tenth at `wide` strain: a narrow crack band is a long tail
-static std::vector<PS::LawPoint> tension(double wide) { return points({ { 0, 0, 0 }, { 1e-4, FT, 0 }, { wide, 0.1 * FT, 0.9 } }); }
-static const std::vector<PS::LawPoint> HT = tension(2e-3),
+static const std::vector<PS::LawPoint> HT = points({ { 0, 0, 0 }, { 1e-4, FT, 0 }, { 2e-3, 0.1 * FT, 0.9 } }),
   HC = points({ { 0, 0, 0 }, { 5e-4, 15e3, 0 }, { 2e-3, 30e3, 0 }, { 1e-2, 6e3, 0.8 } });
 static double nx[8], ny[8];
 
@@ -64,10 +61,10 @@ static PS::Params params()
 struct Point {
   PS::State st; PS::Secant K; double pt[9], pc[9];
   Point() { std::fill(pt, pt + 9, 0.0); std::fill(pc, pc + 9, 0.0); }
-  void step(const PS::Params& P, const double* e, const PS::Outside* out = nullptr, PS::Implicit* give = nullptr)
+  void step(const PS::Params& P, const double* e, const double* drive = nullptr, PS::Implicit* give = nullptr)
   {
     PS::Implicit im;
-    PS::implicitLaw(P, st, pt, pc, e, 1.0, im, out);
+    PS::implicitLaw(P, st, pt, pc, e, 1.0, im, drive);
     PS::commit(P, st, pt, pc, e, im);
     if (give) *give = im;
   }
@@ -127,56 +124,29 @@ static void sums()
   gate("no cracked points in the sums", cracked * 4 > seen ? 0 : 1, 0);
 }
 
-// uniaxial strain e along the axis at `deg`, as in-plane strains xx yy xy
-static void along(double deg, double e, double* x)
-{
-  const double a = deg * std::acos(-1.0) / 180.0, c = std::cos(a), s = std::sin(a);
-  x[0] = e * c * c; x[1] = e * s * s; x[2] = 2 * e * c * s;
-}
-
 static void outside()
 {
   const PS::Params P = params();
   std::mt19937 rng(11); std::uniform_real_distribution<double> U(-1, 1);
-  int differ = 0, laws = 0;
-  std::vector<PS::Law> own(9, P.ht), ownC(9, P.hc);
+  int differ = 0;
   for (int c = 0; c < 200; ++c) {
-    Point a, b, d; double dir[3] = { 2e-3 * U(rng), 2e-3 * U(rng), 2e-3 * U(rng) };
+    Point a, b; double dir[3] = { 2e-3 * U(rng), 2e-3 * U(rng), 2e-3 * U(rng) };
     for (int n = 1; n <= 8; ++n) {
       double e[3]; for (int i = 0; i < 3; ++i) e[i] = dir[i] * std::sin(0.6 * n) + 2e-4 * U(rng);
-      PS::Implicit own1, im; a.step(P, e, nullptr, &own1);
-      const double drive[2] = { own1.xtTrial, own1.xcTrial }; PS::Outside o; o.drive = drive;
-      b.step(P, e, &o, &im); differ += !same(a, b) || std::memcmp(own1.stress, im.stress, sizeof(im.stress)) != 0;
-      PS::Outside l; l.lawT = own.data(); l.lawC = ownC.data();
-      d.step(P, e, &l, &im); laws += !same(a, d) || std::memcmp(own1.stress, im.stress, sizeof(im.stress)) != 0;
-      PS::Secant k1, k2; PS::explicitSecant(P, a.st, 0.5, k1); PS::explicitSecant(P, d.st, 0.5, k2, &own[2], &ownC[2]);
-      laws += std::memcmp(&k1, &k2, sizeof(k1)) != 0;
+      PS::Implicit own, im; a.step(P, e, nullptr, &own);
+      const double drive[2] = { own.xtTrial, own.xcTrial };
+      b.step(P, e, drive, &im); differ += !same(a, b) || std::memcmp(own.stress, im.stress, sizeof(im.stress)) != 0;
     }
   }
   gate("own driving strain handed in, steps that differ", differ, 0);
-  gate("own laws handed in, steps that differ", laws, 0);
 
   // a small strain of the point, a large driving strain from outside: the damage of the law there, in one step
-  double e[3]; along(0, 5e-5, e);
-  const double drive[2] = { 1e-3, 0.0 }; PS::Outside o; o.drive = drive;
-  Point a, b; PS::Implicit ia, ib; a.step(P, e, nullptr, &ia); b.step(P, e, &o, &ib);
+  const double e[3] = { 5e-5, 0, 0 }, drive[2] = { 1e-3, 0.0 };
+  Point a, b; PS::Implicit ia, ib; a.step(P, e, nullptr, &ia); b.step(P, e, drive, &ib);
   const PS::Law::Value at = P.ht.at(1e-3);   // in a virgin point the damage is the loss of the secant: 1 - stress / (E strain)
   gate("no crack at its own strain", ia.dt, 1e-8);
   gate("the damage of the strain from outside", std::fabs(ib.dt - (1.0 - at.q * (1.0 - at.d) / (E * at.x))), 1e-11);
   gate("and the strain is kept", std::fabs(b.st.xt - 1e-3), 0);
-
-  // a longer tail for cracks across the axis x only
-  const std::vector<PS::LawPoint> tail = tension(8e-3);
-  std::vector<PS::Law> by(9, P.ht); by[1] = law(tail);
-  PS::Outside w; w.lawT = by.data();
-  double stress[2][2];
-  for (int q = 0; q < 2; ++q) for (int r = 0; r < 2; ++r) {
-    Point p; PS::Implicit im; double x[3];
-    for (int n = 1; n <= 10; ++n) { along(q ? 90 : 0, n * 1e-4, x); p.step(P, x, r ? &w : nullptr, &im); }
-    stress[q][r] = im.stress[q];
-  }
-  gate("a wider crack across x holds more", stress[0][1] > 1.2 * stress[0][0] ? 0 : 1, 0);
-  gate("and one across y does not feel it", std::fabs(stress[1][1] - stress[1][0]), 0);
 }
 
 int main()

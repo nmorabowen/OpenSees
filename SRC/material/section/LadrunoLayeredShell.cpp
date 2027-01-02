@@ -23,7 +23,6 @@
 
 #include <LadrunoLayeredShell.h>
 
-#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -66,7 +65,6 @@ struct LadrunoLayeredShell::Plan {
   std::size_t size = 0;
   double h = 0.0, shearArea = 0.0;
   bool byRatio = false, byClock = false, control = false;   // what the laws of the concrete ask of a step
-  mutable std::atomic<bool> said{ false };         // rule B: the message about a bar that cannot give its virgin tangent
 };
 
 static Inside inside(NDMaterial* m)
@@ -77,18 +75,42 @@ static Inside inside(NDMaterial* m)
 
 static bool isElastic(const Inside& in) { return in.plane && in.plane->getClassTag() == ND_TAG_ElasticIsotropicPlaneStress2d; }
 
+// Rule D: what the section returns. A refusal goes before every other code of a layer, and the first of those before the later ones.
+static void note(int& code, int c)
+{
+  if (c == LADRUNO_MATERIAL_REFUSED || code == 0) code = c;
+}
+
+static const char ONE_CLOCK[] = "the concrete layers of this section have one clock";
+
 std::string LadrunoLayeredShell::refusal(NDMaterial& layer)
 {
+  const auto named = [](NDMaterial& m) { return strcmp(m.getClassType(), "UnknownMovableObject") != 0; };
   const std::string other = " Any other material: section LayeredShell.";
   const Inside in = inside(&layer);
   if (in.bar || isElastic(in) || dynamic_cast<Law*>(in.plane)) return "";
   if (in.plane)
-    return std::string("its plane stress comes from ") + in.plane->getClassType()
+    return "its plane stress comes from "
+         + (named(*in.plane) ? std::string(in.plane->getClassType()) : "the plane-stress view of material " + std::to_string(in.plane->getTag()))
          + ", which is not one of the laws that this section knows. Concrete: give nDMaterial ASDConcrete3D the options "
            "-implex -nativePlaneStress. Elastic: nDMaterial ElasticIsotropic under PlateFromPlaneStress." + other;
-  return std::string(layer.getClassType())
+  return std::string(named(layer) ? layer.getClassType() : "this")
        + " is not a layer made for zero stress across it. Concrete: nDMaterial PlateFromPlaneStress over ASDConcrete3D "
          "-implex -nativePlaneStress. Bars: nDMaterial PlateRebar. Elastic: PlateFromPlaneStress over ElasticIsotropic." + other;
+}
+
+std::string LadrunoLayeredShell::refusalOfNew(NDMaterial& layer, NDMaterial*& first)
+{
+  const std::string why = refusal(layer);
+  const Law* law = why.empty() ? dynamic_cast<Law*>(inside(&layer).plane) : 0;
+  if (law == 0) return why;
+  if (law->commitDone || law->regularized)   // its stress would belong to a strain that the section does not know
+    return "it has been strained already (NDTest). Define the material again, or make the section before the test.";
+  if (first == 0) first = &layer;
+  const Law& a = static_cast<const Law&>(*inside(first).plane);
+  if (a.dtimeUser != law->dtimeUser || a.dtime != law->dtime || a.dtimeCommit != law->dtimeCommit || a.dtime0 != law->dtime0)
+    return std::string("its time step is not that of the concrete before it, but ") + ONE_CLOCK + ". Give dTime to all of them.";
+  return "";
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -111,6 +133,8 @@ void* OPS_LadrunoLayeredShell()
 
   std::vector<NDMaterial*> mat(n);
   std::vector<double> t(n);
+  NDMaterial* concrete = 0;
+  double total = 0.0;
   for (int k = 0; k < n; ++k) {
     if (k > 0 && same) { mat[k] = mat[0]; t[k] = t[0]; continue; }
     int tag;
@@ -120,13 +144,15 @@ void* OPS_LadrunoLayeredShell()
     mat[k] = OPS_getNDMaterial(tag);
     std::string why;
     if (mat[k] == 0) why = "there is no nDMaterial with this tag.";
-    else if (!(t[k] > 0.0) || !std::isfinite(t[k])) why = "its thickness is not a number above zero.";
-    else why = LadrunoLayeredShell::refusal(*mat[k]);
+    else if (!(t[k] >= 0.0) || !std::isfinite(t[k])) why = "its thickness is not a number from zero up.";
+    else why = LadrunoLayeredShell::refusalOfNew(*mat[k], concrete);
+    total += t[k];
     if (!why.empty()) {
       opserr << "WARNING section LadrunoLayeredShell " << id[0] << ": layer " << k + 1 << ", material " << tag << ": " << why.c_str() << "\n";
       return 0;
     }
   }
+  if (!(total > 0.0)) return wrong("all its layers have no thickness");
   return new LadrunoLayeredShell(id[0], t, mat);
 }
 
@@ -158,10 +184,10 @@ LadrunoLayeredShell::LadrunoLayeredShell(int tag, const std::vector<double>& thi
 
 LadrunoLayeredShell::LadrunoLayeredShell(const LadrunoLayeredShell& o)
   : SectionForceDeformation(o.getTag(), SEC_TAG_LadrunoLayeredShell),
-    stored(o.stored), foldValid(o.foldValid), foldHeld(o.foldHeld), pending(o.pending), atCommit(o.atCommit), foldRatio(o.foldRatio),
+    stored(o.stored), lost(o.lost), foldValid(o.foldValid), foldHeld(o.foldHeld), pending(o.pending), atCommit(o.atCommit), foldRatio(o.foldRatio),
     con(o.con), sum(o.sum), plan(o.plan), clock(o.clock), block(o.block), model(o.model), initial(o.initial),
-    initialOld(o.initialOld), threadUpdate(o.threadUpdate), threadForm(o.threadForm), rhoArea(o.rhoArea), elastic(o.elastic),
-    rho(o.rho), layer(o.layer.size(), 0), strain(E, 8), force(R, 8), tangent(K, 8, 8)
+    threadUpdate(o.threadUpdate), threadForm(o.threadForm), rhoArea(o.rhoArea), elastic(o.elastic), rho(o.rho),
+    layer(o.layer.size(), 0), strain(E, 8), force(R, 8), tangent(K, 8, 8)
 {
   std::copy(o.E, o.E + 8, E);
   std::copy(o.Ec, o.Ec + 8, Ec);
@@ -247,7 +273,7 @@ void LadrunoLayeredShell::adopt(const std::vector<double>& thickness)
   this->sumPointModuli();
   con.zero();
   drop();
-  foldValid = false;
+  foldValid = lost = false;
   atCommit = true;
 }
 
@@ -312,6 +338,8 @@ void LadrunoLayeredShell::sumPointModuli(void)
     sum.K.add(point(static_cast<int>(i)).K.C, plan->concrete[i].w, plan->concrete[i].z);
 }
 
+// Rule B. The laws of bars answer getInitialTangent() from their parameters, strained or not, so a bar is asked itself whenever this
+// is made. Only gaps and dampers (GNG, Ratchet, CoulombDamper) answer with a state.
 void LadrunoLayeredShell::makeInitial(void)
 {
   LL::Moduli m = elastic;
@@ -327,7 +355,6 @@ void LadrunoLayeredShell::makeInitial(void)
   std::shared_ptr<Initial> k = std::make_shared<Initial>();
   m.expand(plan->shearArea, k->k);
   initial = k;
-  initialOld = false;
 }
 
 const ID& LadrunoLayeredShell::getType(void)
@@ -381,7 +408,7 @@ int LadrunoLayeredShell::trial(bool stands)
   sum.eval(E, con);
   atCommit = false;
 
-  bool refused = false;
+  int code = 0;
   if (plan->control && !stands)
     for (std::size_t i = 0; i < model.size(); ++i) {
       const Law::Options& o = *model[i]->opt;
@@ -393,7 +420,7 @@ int LadrunoLayeredShell::trial(bool stands)
       PS::Implicit im;
       PS::implicitLaw(model[i]->P, p.st, planesT, planesT + model[i]->nT, e, clock.dtime, im);
       p.error = std::max(std::fabs(p.K.dt - im.dtNext), std::fabs(p.K.dc - im.dcNext));
-      if (p.error > o.d[Law::Options::TOL] && clock.dtime >= o.d[Law::Options::TLIM] * clock.dtime0) refused = true;
+      if (p.error > o.d[Law::Options::TOL] && clock.dtime >= o.d[Law::Options::TLIM] * clock.dtime0) note(code, Law::ERROR_TOO_LARGE);
     }
   for (std::size_t i = 0; i < bar.size(); ++i) {
     const Plan::Bar& b = plan->bars[i];
@@ -404,9 +431,9 @@ int LadrunoLayeredShell::trial(bool stands)
       LL::strainAt(E, b.z, s);
       e = b.m[0] * s[0] + b.m[1] * s[1] + b.m[2] * s[2];
     }
-    if (bar[i]->setTrialStrain(e) != 0) refused = true;
+    note(code, bar[i]->setTrialStrain(e));
   }
-  return refused ? LADRUNO_MATERIAL_REFUSED : 0;
+  return code;
 }
 
 // Rule C. No time passes here. A bar with a clock reads that from ops_Dt or the step scope, as in the update of the domain after a
@@ -429,9 +456,12 @@ void LadrunoLayeredShell::giveCommitted(void)
 int LadrunoLayeredShell::setTrialSectionDeformation(const Vector& v)
 {
   for (int i = 0; i < 8; ++i)
-    if (!std::isfinite(v(i))) return LADRUNO_MATERIAL_REFUSED;
+    if (!std::isfinite(v(i))) {
+      lost = true;
+      return LADRUNO_MATERIAL_REFUSED;
+    }
   drop();
-  pending = false;
+  lost = pending = false;
   for (int i = 0; i < 8; ++i) E[i] = v(i);
   if (!clock.regularized) this->regularize();
   if (!clock.user) {
@@ -441,8 +471,16 @@ int LadrunoLayeredShell::setTrialSectionDeformation(const Vector& v)
   return this->trial(false);
 }
 
+// Rule D: there is no answer to a strain that is not finite. Some elements drop the code of the section, so the answer says it too.
+static const double NO_ANSWER = std::numeric_limits<double>::quiet_NaN();
+
 const Vector& LadrunoLayeredShell::getStressResultant(void)
 {
+  if (lost) {
+    std::fill(R, R + 8, NO_ANSWER);
+    drop();
+    return force;
+  }
   settle();
   if (okR && stored) return force;
   LL::Resultants<double> r = con;
@@ -459,6 +497,11 @@ const Vector& LadrunoLayeredShell::getStressResultant(void)
 
 const Matrix& LadrunoLayeredShell::getSectionTangent(void)
 {
+  if (lost) {
+    std::fill(K, K + 64, NO_ANSWER);
+    drop();
+    return tangent;
+  }
   settle();
   if (okK && stored) return tangent;
   LL::Moduli m = sum.K;   // after a commit still that of the last trial, as the law has it
@@ -471,23 +514,14 @@ const Matrix& LadrunoLayeredShell::getSectionTangent(void)
   return tangent;
 }
 
-const Matrix& LadrunoLayeredShell::getInitialTangent(void)
-{
-  if (initialOld) {
-    initialOld = false;
-    if (stored) this->makeInitial();
-    else if (!plan->said.exchange(true)) {
-      std::size_t i = 0;
-      while (i + 1 < bar.size() && bar[i]->ladrunoResponseStored()) ++i;
-      opserr << "WARNING section LadrunoLayeredShell " << this->getTag() << ": a parameter changed, but layer " << plan->bars[i].layer + 1
-             << " (" << bar[i]->getClassType() << ") does not promise its initial tangent: that of the section stays the old one\n";
-    }
-  }
-  return initial->m;
-}
+const Matrix& LadrunoLayeredShell::getInitialTangent(void) { return initial->m; }
 
 int LadrunoLayeredShell::commitState(void)
 {
+  if (lost) {   // no layer has this strain
+    ladrunoNoteCommitRefusal();
+    return LADRUNO_MATERIAL_REFUSED;
+  }
   settle();
   drop();
   con.zero();
@@ -510,32 +544,33 @@ int LadrunoLayeredShell::commitState(void)
     con.add(im.stress, at.w, at.z);
   }
   if (!plan->elastic.empty()) elastic.apply(E, con);
-  bool refused = false;
-  for (UniaxialMaterial* b : bar) refused = b->commitState() != 0 || refused;
+  int code = 0;
+  for (UniaxialMaterial* b : bar) note(code, b->commitState());
   std::copy(E, E + 8, Ec);
   foldValid = false;
   atCommit = true;
   clock.dtimeCommit = clock.dtime;
   clock.committed = true;
-  return refused ? LADRUNO_MATERIAL_REFUSED : 0;
+  return code;
 }
 
 int LadrunoLayeredShell::revertToLastCommit(void)
 {
   drop();
-  bool refused = false;
-  for (UniaxialMaterial* b : bar) refused = b->revertToLastCommit() != 0 || refused;
+  lost = false;
+  int code = 0;
+  for (UniaxialMaterial* b : bar) note(code, b->revertToLastCommit());
   std::copy(Ec, Ec + 8, E);
   clock.dtime = clock.dtimeCommit;
   pending = clock.regularized;   // before the first strain there is nothing to go back to
-  return refused ? LADRUNO_MATERIAL_REFUSED : 0;
+  return code;
 }
 
 int LadrunoLayeredShell::revertToStart(void)
 {
   drop();
-  bool refused = false;
-  for (UniaxialMaterial* b : bar) refused = b->revertToStart() != 0 || refused;
+  int code = 0;
+  for (UniaxialMaterial* b : bar) note(code, b->revertToStart());
   std::fill(E, E + 8, 0.0);
   std::fill(Ec, Ec + 8, 0.0);
   for (std::size_t i = 0; i < model.size(); ++i) this->startPoint(static_cast<int>(i));
@@ -543,9 +578,9 @@ int LadrunoLayeredShell::revertToStart(void)
   con.zero();
   clock.dtime = clock.dtimeCommit = clock.dtime0 = 0.0;
   clock.user = clock.committed = false;
-  foldValid = pending = false;
+  foldValid = pending = lost = false;
   atCommit = true;
-  return refused ? LADRUNO_MATERIAL_REFUSED : 0;
+  return code;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -695,8 +730,8 @@ int LadrunoLayeredShell::setParameter(const char** argv, int argc, Parameter& pa
       --argc;
       if (!this->layerParameter(k, argv, argc, param, number)) return -1;
       if (number >= 2000 && number < LAYER_CHANGED && model.size() > 1) {
-        opserr << "WARNING section LadrunoLayeredShell " << this->getTag() << ": its concrete layers have one clock; give the parameter "
-               << argv[0] << " to all of them, without the number of a layer\n";
+        opserr << "WARNING section LadrunoLayeredShell " << this->getTag() << ": " << ONE_CLOCK << "; give the parameter " << argv[0]
+               << " to all of them, without the number of a layer\n";
         return -1;
       }
       if (number > 0) param.addObject(number == LAYER_CHANGED ? number : BY_LAYER * (k + 1) + number, this);
@@ -735,7 +770,7 @@ int LadrunoLayeredShell::updateParameter(int parameterID, Information& info)
   }
   this->readLayers();
   foldValid = false;
-  initialOld = initialOld || id == 1000 || id == 1001 || id == LAYER_CHANGED;
+  if (id == 1000 || id == 1001 || id == LAYER_CHANGED) this->makeInitial();
   if (!plan->elastic.empty()) {   // an elastic layer answers with its new moduli at once; the concrete with the next strain
     LL::Resultants<double> r;
     r.zero();
@@ -851,7 +886,6 @@ int LadrunoLayeredShell::recvSelf(int commitTag, Channel& theChannel, FEM_Object
   std::shared_ptr<Initial> k0 = std::make_shared<Initial>();
   for (int i = 0; i < 64; ++i) k0->k[i] = data(3 * n + 8 + i);
   initial = k0;
-  initialOld = false;
   clock.regularized = id(3) != 0;
   pending = clock.regularized;
   return 0;

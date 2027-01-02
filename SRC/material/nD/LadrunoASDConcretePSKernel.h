@@ -217,18 +217,6 @@ struct Implicit {
   double xtTrial, xcTrial;
 };
 
-// What a point can take from outside, for a regularization that is still to be chosen (#1765). Null: the point's own, which is
-// what every caller uses today.
-//   drive  the driving strains (tension, compression) that the damage grows with, in place of the point's own two. Those are
-//          Implicit::xtTrial and xcTrial of a call without them; an average of neighbours would be made from them.
-//   lawT, lawC  the laws by the slot of the crack plane (0 is z), each made for the width of a crack across that plane, in place
-//          of the one law P.ht, P.hc.
-struct Outside {
-  const double* drive = nullptr;
-  const Law* lawT = nullptr;
-  const Law* lawC = nullptr;
-};
-
 struct Damage {
   double tp, cp;                      // plastic damage, for the effective stress
   double t, c;                        // total damage, for the nominal stress
@@ -236,8 +224,7 @@ struct Damage {
 
 inline double heaviside(double x) { return x > 0.0 ? 1.0 : (x < 0.0 ? 0.0 : 0.5); }
 
-inline Damage damage(const Params& P, const Law::Value& pt, double xtPl, const Law::Value& pc, double xcPl, double R,
-                     const Law& hc)
+inline Damage damage(const Params& P, const Law::Value& pt, double xtPl, const Law::Value& pc, double xcPl, double R)
 {
   Damage D;
   double s = (pt.x - xtPl) * P.E;
@@ -246,7 +233,7 @@ inline Damage damage(const Params& P, const Law::Value& pt, double xtPl, const L
   D.cp = s > 0.0 ? 1.0 - pc.q / s : 0.0;
   double pcd = pc.d;
   if (R != 0.0) {   // cross damage; with R = 0 the mix below returns its second argument, up to round-off
-    const Law::Value a = hc.at(pt.x * P.fcft);
+    const Law::Value a = P.hc.at(pt.x * P.fcft);
     const double aPl = a.x - a.q / P.E;
     s = (a.x - aPl) * P.E;
     const double ap = s > 0.0 ? 1.0 - a.q / s : 0.0;
@@ -273,19 +260,15 @@ inline double shearRetentionBeta(const Params& P, const State& st)
 }
 
 // The law of the step: factor is the extrapolation factor (ratio times -implexAlpha).
-// lawT, lawC: with Outside::lawT, lawC, the ones of the planes that the last commit follows (Implicit::nextT, nextC).
-inline void explicitSecant(const Params& P, const State& st, double factor, Secant& K, const Law* lawT = nullptr,
-                           const Law* lawC = nullptr)
+inline void explicitSecant(const Params& P, const State& st, double factor, Secant& K)
 {
-  const Law& ht = lawT ? *lawT : P.ht;
-  const Law& hc = lawC ? *lawC : P.hc;
-  Law::Value p0 = ht.at(st.xt);
+  Law::Value p0 = P.ht.at(st.xt);
   const double xtPl = p0.x - p0.q / P.E;
-  p0 = hc.at(st.xc);
+  p0 = P.hc.at(st.xc);
   const double xcPl = p0.x - p0.q / P.E;
-  const Law::Value pt = ht.at(st.xt + factor * (st.xt - st.xtOld));
-  const Law::Value pc = hc.at(st.xc + factor * (st.xc - st.xcOld));
-  const Damage D = damage(P, pt, xtPl, pc, xcPl, st.R, hc);
+  const Law::Value pt = P.ht.at(st.xt + factor * (st.xt - st.xtOld));
+  const Law::Value pc = P.hc.at(st.xc + factor * (st.xc - st.xcOld));
+  const Damage D = damage(P, pt, xtPl, pc, xcPl, st.R);
   K.dt = D.t;
   K.dc = D.c;
 
@@ -350,12 +333,14 @@ inline double lubliner(const Params& P, double s1, double s2, double s3)
 }
 
 // The implicit law at strain eps. dtime is the time increment, used by the viscosity only.
-// pt, pc: the committed crack-plane strains (Normals::planes values each). Nothing is written to the state. out: see Outside.
+// pt, pc: the committed crack-plane strains (Normals::planes values each). Nothing is written to the state.
+// drive (#1765): the driving strains, tension and compression, that the damage grows with in place of the point's own two; those
+// are o.xtTrial and o.xcTrial of a call without it. Null, as every caller has it: the point's own. It is a place for a later
+// regularization and stands in the kernel only: no material and no section hands one in. An average over neighbours also needs
+// the driving strains of all points before the first of them commits.
 inline void implicitLaw(const Params& P, const State& st, const double* planesT, const double* planesC,
-                        const double eps[3], double dtime, Implicit& o, const Outside* out = nullptr)
+                        const double eps[3], double dtime, Implicit& o, const double* drive = nullptr)
 {
-  const auto ht = [&P, out](int slot) -> const Law& { return out && out->lawT ? out->lawT[slot] : P.ht; };
-  const auto hc = [&P, out](int slot) -> const Law& { return out && out->lawC ? out->lawC[slot] : P.hc; };
   const double de[3] = { eps[0] - st.eps[0], eps[1] - st.eps[1], eps[2] - st.eps[2] };
   double S[3];
   elastic(P, de, S);
@@ -439,8 +424,8 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
       o.nextT = P.nt.closest(free[0], free[1]);
   }
 
-  Law::Value pt = ht(o.locT).at(planesT[o.locT]);
-  Law::Value pc = hc(o.locC).at(planesC[o.locC]);
+  Law::Value pt = P.ht.at(planesT[o.locT]);
+  Law::Value pc = P.hc.at(planesC[o.locC]);
   const double xtPl = pt.x - pt.q / P.E;
   const double xcPl = pc.x - pc.q / P.E;
 
@@ -450,23 +435,23 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
     r2 = dtime / (P.eta + dtime);
   }
   o.xtTrial = xtPl;
-  if (!(si[0] < ht(o.locT).ytol))
+  if (!(si[0] < P.ht.ytol))
     o.xtTrial += lubliner(P, si[0], si[1], si[2]) * (1.0 / P.fcft) / P.E;
   o.xcTrial = lubliner(P, std::min(si[0], 0.0), std::min(si[1], 0.0), std::min(si[2], 0.0)) / P.E + xcPl;
-  if (out && out->drive) {
-    o.xtTrial = out->drive[0];
-    o.xcTrial = out->drive[1];
+  if (drive) {
+    o.xtTrial = drive[0];
+    o.xcTrial = drive[1];
   }
   o.growT = o.xtTrial > pt.x;
   if (o.growT)
-    pt = ht(o.locT).at(r1 * pt.x + r2 * o.xtTrial);
+    pt = P.ht.at(r1 * pt.x + r2 * o.xtTrial);
   o.growC = o.xcTrial > pc.x;
   if (o.growC)
-    pc = hc(o.locC).at(r1 * pc.x + r2 * o.xcTrial);
+    pc = P.hc.at(r1 * pc.x + r2 * o.xcTrial);
   o.xt = pt.x;
   o.xc = pc.x;
 
-  const Damage D = damage(P, pt, xtPl, pc, xcPl, o.R, hc(o.locC));
+  const Damage D = damage(P, pt, xtPl, pc, xcPl, o.R);
   o.dt = D.t;
   o.dc = D.c;
   o.dtNext = D.t;
@@ -474,14 +459,14 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
   if (o.nextT != o.locT || o.nextC != o.locC) {   // a plane that is followed but not loaded keeps its strain
     double tPl = xtPl, cPl = xcPl;
     if (o.nextT != o.locT) {
-      pt = ht(o.nextT).at(planesT[o.nextT]);
+      pt = P.ht.at(planesT[o.nextT]);
       tPl = pt.x - pt.q / P.E;
     }
     if (o.nextC != o.locC) {
-      pc = hc(o.nextC).at(planesC[o.nextC]);
+      pc = P.hc.at(planesC[o.nextC]);
       cPl = pc.x - pc.q / P.E;
     }
-    const Damage N = damage(P, pt, tPl, pc, cPl, o.R, hc(o.nextC));
+    const Damage N = damage(P, pt, tPl, pc, cPl, o.R);
     o.dtNext = N.t;
     o.dcNext = N.c;
   }
@@ -491,8 +476,8 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
   // would change its sign, and a constant load would switch the term on and off for ever.
   o.keep = true;
   if (P.sr0 > 0.0 && (za == 0.0 || zb == 0.0) && za + zb < 0.0) {
-    pt = ht(0).at(planesT[0]);
-    o.keep = damage(P, pt, pt.x - pt.q / P.E, pc, xcPl, 0.0, hc(o.locC)).t > 1.0e-12;   // not a round-off
+    pt = P.ht.at(planesT[0]);
+    o.keep = damage(P, pt, pt.x - pt.q / P.E, pc, xcPl, 0.0).t > 1.0e-12;   // not a round-off
   }
   for (int i = 0; i < 3; ++i) {
     o.seff[i] = (1.0 - D.tp) * ST[i] + (1.0 - D.cp) * SC[i];

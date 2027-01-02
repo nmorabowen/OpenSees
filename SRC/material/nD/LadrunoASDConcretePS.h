@@ -147,6 +147,8 @@ class LadrunoASDConcretePS : public NDMaterial
   // takes the parameters itself).
   static int parameterNumber(const char* name);
 
+  enum { ERROR_TOO_LARGE = -10 };   // what -implexControl returns; the number of the 3D law
+
   // The section LadrunoLayeredShell keeps the state of its points in one block and runs the kernel over it. For all that is
   // not the kernel (outputs, records) it fills an object of this class and asks it: LadrunoLayeredShell::window, ::take.
   friend class LadrunoLayeredShell;

@@ -19,12 +19,13 @@
 // ==========================================================================
 // LADRUNO-HEADER-END
 
-// A layered shell section of our own: strict, and fast (#1765).
+// A layered shell section of our own, strict, with its concrete in one block (#1765, prototype).
 //
 //   section LadrunoLayeredShell $tag $nLayers $mat1 $h1 ... $matn $hn
 //   section LadrunoLayeredShell $tag $nLayers $mat $h
 //
-// The line of LayeredShell with another name. It takes only layers whose law is written for zero stress across the layer, so it
+// The line of LayeredShell with another name. Three differences: one or two layers are allowed, extra words at the end are
+// refused, and the concrete layers share one clock, so their time step (dTime) is one. It takes only layers whose law is written for zero stress across the layer, so it
 // has no search for the strain across:
 //
 //   concrete   nDMaterial PlateFromPlaneStress over ASDConcrete3D -implex -nativePlaneStress
@@ -46,10 +47,11 @@
 //   A  An answer is kept until a door of this section is used. drop() forgets it, and every door calls it. A parameter that
 //      reached a layer calls updateParameter here too. Answers of bars are kept only if all of them promise that nothing else
 //      moves them (Material::ladrunoResponseStored).
-//   B  The initial tangent is made from the virgin layers, and changes only with a parameter of a layer.
+//   B  The initial tangent is made from the virgin layers, and made again only when a parameter reaches one of them.
 //   C  After a revert or a restore the section shows the committed strain and answers at once: before it does, it gives the
 //      layers that strain, with no time in the step.
-//   D  A strain that is not finite reaches no layer. A refusal is one LADRUNO_MATERIAL_REFUSED, whoever refused.
+//   D  A strain that is not finite reaches no layer: LADRUNO_MATERIAL_REFUSED, forces and tangent that are not numbers until
+//      there is a finite strain or a revert, and a commit that is refused. Any other code is the one of the layer that gave it.
 //   E  No scratch is shared between objects or threads.
 
 #ifndef LadrunoLayeredShell_h
@@ -74,6 +76,8 @@ class LadrunoLayeredShell : public SectionForceDeformation
   LadrunoLayeredShell();
   // Empty if the section can take this layer; else what is wrong and what to use.
   static std::string refusal(NDMaterial& layer);
+  // The same for a layer of a new section. Its concrete must be virgin and have the clock of the first one, which is kept in `first`.
+  static std::string refusalOfNew(NDMaterial& layer, NDMaterial*& first);
   // Copies the layers, which must all pass refusal().
   LadrunoLayeredShell(int tag, const std::vector<double>& thickness, const std::vector<NDMaterial*>& layers);
   ~LadrunoLayeredShell();
@@ -156,6 +160,7 @@ class LadrunoLayeredShell : public SectionForceDeformation
   double E[8], R[8];
   bool okR = false, okK = false;
   bool stored = true;            // every bar answers from stored values
+  bool lost = false;             // rule D: the last strain was not finite
   bool foldValid = false, foldHeld = false;
   bool pending = false;          // rule C
   bool atCommit = true;          // the concrete answers are those of a commit
@@ -172,7 +177,6 @@ class LadrunoLayeredShell : public SectionForceDeformation
   std::vector<std::shared_ptr<const Model> > model;   // by concrete point
   // seldom
   std::shared_ptr<const Initial> initial;
-  bool initialOld = false;
   bool threadUpdate = false, threadForm = false;
   double rhoArea = 0.0;
   LadrunoLayers::Moduli elastic;
