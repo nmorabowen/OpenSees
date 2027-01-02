@@ -3309,15 +3309,21 @@ final field with the arms of item A already (19.6.2), and it had the rule of ite
 the first half of E, F and I. Without F it refused a valid `support` problem with `query_support_reference_load`, which cost a
 certificate and no truth. **Because of I it could certify a false bound**: it accepted the facet row `(e + 1, f - 4)` for
 `(e, f)` and then read another facet. Version 0.3.3 closes the three: it compares a row of `facets` as a pair, refuses a vertex
-that is also a mid-edge node, and counts `b1` only in a region that has elements. It also decides the limits on the length
-scale, on a mid-edge node and on the volume of an element with the expressions of `validate_problem`. Version 0.3.2 rounded
-differently there, and certified problems that lie one rounding beyond the first two limits; the values were true. The two
-programs can still part by one rounding at a geometric limit in BLAS code for processors without SSE4, where numpy's norm of one
-vector and its norm along an axis differ. Of 72,000 altered problems 0.3.3 takes none that `validate_problem` refuses
-(`tests/limit_altered_problems.py`).
+that is also a mid-edge node, and counts `b1` only in a region that has elements. Version 0.3.2 also certified problems one
+rounding beyond the limit on the length scale, on a mid-edge node or on the volume of an element; the values were true.
 
-A hash names a problem up to the rounding of integers beyond 2^53 to doubles (15.1). So a `length_scale` one above its limit can
-share the hash of an accepted one. Both programs compute with the same doubles, so the value holds for both.
+*Limits of the geometry.* Within a few roundings of such a limit the answer of `validate_problem` depends on the processor,
+because numpy's norms, powers and determinants do. So version 0.3.3 computes the tested numbers in single operations, which
+round alike everywhere, and keeps a room of 32 u inside each limit, u = 2^-53. The room is relative for a length, absolute for a
+unit normal, a share of L_ref for a distance from a symmetry plane, and 32 u h^3, or 3.6e-5 of the limit, for a volume. It holds
+every rounding that `validate_problem` can make. So 0.3.3 gives one answer on every processor, and takes no problem that
+`validate_problem` refuses on any. The price is a certificate for a problem in that room, which `validate_problem` may take. The
+limits themselves do not move, and the plain numbers enter no certified value. Of 72,000 altered problems 0.3.3 takes none that
+`validate_problem` refuses (`tests/limit_altered_problems.py`).
+
+A hash names a problem up to the conversion of its numbers to doubles (15.1): `0` and `0.0` share a hash, and so do an integer
+beyond 2^53 and the double it rounds to. So a refused `length_scale` one above its limit can share the hash of the limit itself.
+Version 0.3.3 takes neither, and older versions computed with the same double for both.
 
 *Records of versions 0.3.1 and 0.3.2.* For a problem that 0.3.3 takes it computes what 0.3.2 computed. Version 0.3.1 has the
 same rules, tolerances and acceptance tests; its numbers can differ by rounding, and a proof of conditioning can end

@@ -5418,47 +5418,161 @@ def test_a_vertex_in_the_middle_of_an_edge_is_refused_wherever_it_stands():
     assert places == set(range(10))
 
 
-def test_a_limit_of_the_geometry_is_decided_as_the_contract_decides_it():
+def test_a_problem_beyond_a_limit_of_the_geometry_by_one_rounding_is_refused():
     """A mid-edge node one double beyond 1e-9 h, whose quotient rounds to 1e-9, and a length scale that is an integer one above the
-    limit and rounds onto it as a double: version 0.3.2 certified both, with a true value, and the contract refuses them."""
+    limit and rounds onto it as a double: version 0.3.2 certified both, with a true value, and the contract refuses them. On the
+    limit itself the contract takes both, where it runs here, and the checker refuses them: another rounding would put them beyond it."""
     problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
-    doc, more = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
-    more["nodes"][8, 1] = 1.7320508075688774e-09
-    ct.rehashed_problem(doc, more)
-    assert refused_by_the_contract(doc, more) == "element_curved" and lc.problem_failure(doc, (doc, more)) == "curved_element"
-    offer = dict(result, problem_sha256=doc["problem_sha256"])
-    offer["result_sha256"] = ct.document_hash(offer, fields, "result_sha256")
-    assert lc.check(doc, more, offer, fields).reasons == ["curved_element"]
-    more["nodes"][8, 1] = 1.7320508075688770e-09
-    ct.rehashed_problem(doc, more)
-    assert refused_by_the_contract(doc, more) is None is lc.problem_failure(doc, (doc, more))
-    for scale, code in ((243764480361061312, None), (243764480361061313, "length_scale")):
+
+    def asked(doc, more, theirs, ours):
+        ct.rehashed_problem(doc, more)
+        assert (refused_by_the_contract(doc, more), lc.problem_failure(doc, (doc, more))) == (theirs, ours)
+    edge = 1.7320508075688770e-09
+    for height, theirs, ours in ((1.7320508075688774e-09, "element_curved", "curved_element"), (edge, None, "curved_element"),
+                                 (edge * (1.0 - 1e-14), None, None)):
+        doc, more = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+        more["nodes"][8, 1] = height
+        asked(doc, more, theirs, ours)
+        offer = dict(result, problem_sha256=doc["problem_sha256"])
+        offer["result_sha256"] = ct.document_hash(offer, fields, "result_sha256")
+        assert lc.check(doc, more, offer, fields).reasons == ([ours] if ours else [])
+        if ours and not theirs:
+            assert estimate(doc, more, offer, fields, ours).certificate["checks"]["straightness_max"] <= T["TOL_GEOM_STRAIGHT"]
+    edge = 243764480361061312
+    for scale, theirs, ours in ((edge + 1, "length_scale", "length_scale"), (edge, None, "length_scale"), (edge - edge // 10 ** 14, None, None)):
         doc, more = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
         more["nodes"] *= 2.0 ** 47
         doc["length_scale"], doc["footings"][0]["x_ref"] = scale, [value * 2.0 ** 47 for value in doc["footings"][0]["x_ref"]]
-        ct.rehashed_problem(doc, more)
-        assert refused_by_the_contract(doc, more) == code == lc.problem_failure(doc, (doc, more)), scale
+        asked(doc, more, theirs, ours)
 
 
-def test_the_volume_of_a_sliver_is_decided_as_the_contract_decides_it():
-    """Near 1e-10 h^3 a volume has about ten digits less than its edges, so the triple product and the determinant of the contract part
-    there. The checker asks for both: it takes no sliver that the contract refuses."""
-    problem, arrays = case_problem("vm_plate_shear")
-    rng, seen = np.random.default_rng(1719), set()
-    for _ in range(300):
-        doc, more = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
-        more["nodes"] = more["nodes"] @ (np.eye(3) + 0.3 * rng.random((3, 3)))
-        for _ in range(3):
-            x = more["nodes"][more["tets"][:, :4]]
-            h = np.max([np.linalg.norm(x[:, a] - x[:, b], axis=1) for a, b in ct.EDGES], axis=0)
-            more["nodes"][:, 2] *= 1e-10 / np.min(np.linalg.det(x[:, 1:] - x[:, :1]) / 6.0 / h ** 3)
-        for q, (a, b) in enumerate(ct.EDGES):
-            more["nodes"][more["tets"][:, 4 + q]] = 0.5 * (more["nodes"][more["tets"][:, a]] + more["nodes"][more["tets"][:, b]])
-        ct.rehashed_problem(doc, more)
-        theirs, ours = refused_by_the_contract(doc, more), lc.problem_failure(doc, (doc, more))
-        assert theirs is None or ours is not None, theirs
-        seen.add((theirs, ours))
-    assert ("element_degenerate", "degenerate_element") in seen and (None, None) in seen
+class OtherPowers(np.ndarray):
+    """An array whose powers come out some doubles off, as from another processor's code for them."""
+    steps = 0
+
+    def __pow__(self, exponent):
+        return doubles_off(np.asarray(self) ** exponent, OtherPowers.steps)
+
+
+def doubles_off(value, steps):
+    for _ in range(abs(steps)):
+        value = np.nextafter(value, math.copysign(math.inf, steps))
+    return value
+
+
+def on_another_processor(monkeypatch, steps, run):
+    """``run()`` where numpy's norms, products of ``einsum``, array powers and determinants round otherwise than here: by ``steps``
+    doubles, one number for the norm of a vector and one for norms along an axis, which are different code, and for a determinant,
+    whose rounding is relative to the rows and not to itself, by 4 u times their lengths."""
+    norm, det, einsum = np.linalg.norm, np.linalg.det, np.einsum
+    vector_steps, axis_steps, power_steps, det_steps = steps
+
+    def other_norm(*args, **more):
+        out = doubles_off(norm(*args, **more), axis_steps if "axis" in more else vector_steps)
+        return out.view(OtherPowers) if isinstance(out, np.ndarray) else out
+
+    def other_det(rows):
+        return det(rows) + 4.0 * det_steps * lc.UNIT_ROUNDOFF * np.prod(norm(rows, axis=-1), axis=-1)
+    with monkeypatch.context() as patch:
+        patch.setattr(np.linalg, "norm", other_norm)
+        patch.setattr(np.linalg, "det", other_det)
+        patch.setattr(np, "einsum", lambda *args, **more: doubles_off(einsum(*args, **more), power_steps))
+        patch.setattr(OtherPowers, "steps", power_steps)
+        return run()
+
+
+# Doubles off for the norm of a vector, norms along an axis, powers and einsum; and the determinant.
+PROCESSORS = [(0, 0, 0, 0), (0, 0, -1, 0), (0, 0, 1, 1), (1, 0, 1, -1), (0, 1, -1, 1), (2, -2, -2, -2), (-2, 2, 2, 2)]
+GEOMETRY_LIMITS = {"mid-edge node": (0, "curved_element"), "volume": (1, "degenerate_element"), "length scale": (2, "length_scale"),
+                   "lever arm": (3, "footing_x_ref"), "symmetry plane": (4, "symmetry_not_planar"), "size of the body": (5, "value_range"),
+                   "size of an element": (6, "degenerate_element")}
+
+
+@pytest.mark.parametrize("name", GEOMETRY_LIMITS)
+def test_a_limit_of_the_geometry_is_decided_alike_on_every_processor(monkeypatch, name):
+    """#1773: on a runner with other code for array powers the checker took a sliver that the contract refused. Within a few roundings
+    of a limit the contract's own answer depends on the processor. The checker's does not, and it takes no problem that the
+    contract refuses on any of them, whichever of them either program runs on. Every refusal that the contract does not share is due to
+    the room for these roundings alone: with room on the other side of the limit the same problem is taken."""
+    way, code = GEOMETRY_LIMITS[name]
+    fits = {3: lambda name, problem: problem["footings"], 6: lambda name, problem: name == "loose element",
+            4: lambda name, problem: any(item["kind"] == "symmetry" for item in problem["boundary_sets"])}
+    start = [item for item in altered.bases() if way not in fits or fits[way](*item[:2])]
+    rng, answers, varied = np.random.default_rng(1773), set(), 0
+    for turn in range(60):
+        _, problem, arrays = start[turn % len(start)]
+        problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+        altered.limit(rng, problem, arrays, way)
+        ct.rehashed_problem(problem, arrays)
+        theirs = [on_another_processor(monkeypatch, steps, lambda: altered.contract_code(problem, arrays)) for steps in PROCESSORS]
+        ours = {on_another_processor(monkeypatch, steps, lambda: altered.checker_code(problem, arrays)) for steps in PROCESSORS}
+        assert len(ours) == 1, (turn, ours)
+        ours = ours.pop()
+        assert ours is not None or set(theirs) == {None}, (turn, theirs)
+        if ours is not None and None in theirs:
+            assert ours == code
+            with monkeypatch.context() as patch:
+                patch.setattr(lc, "ROUNDING_ROOM", -lc.ROUNDING_ROOM)
+                assert altered.checker_code(problem, arrays) is None, turn
+        varied += len(set(theirs)) > 1
+        answers.add((theirs[0] is None, ours is None))
+    assert (False, False) in answers and (True, False) in answers and varied, "the problems lie on both sides of the limit"
+    _, problem, arrays = start[0]
+    assert altered.checker_code(problem, arrays) is None
+
+
+def test_the_room_below_a_limit_holds_every_rounding():
+    """``ROUNDING_ROOM`` against exact arithmetic: numpy's evaluations and the plain ones differ from the true norm and the true
+    volume by less than half of it, also for slivers, whose volume is all but cancelled."""
+    rng, half = np.random.default_rng(1773), Fraction(lc.ROUNDING_ROOM) / 2
+    for turn in range(300):
+        rows = rng.normal(size=(3, 3)) * 10.0 ** rng.integers(-3, 4)
+        if turn % 3:
+            rows[2] = rng.normal(size=2) @ rows[:2] + 10.0 ** -rng.integers(6, 16) * rows[2]
+        exact = [[Fraction(float(value)) for value in row] for row in rows]
+        squares = [sum(value * value for value in row) for row in exact]
+        for size in (lc.plain_norm(rows), np.linalg.norm(rows, axis=1), [np.linalg.norm(row) for row in rows]):
+            for value, square in zip(size, squares):
+                assert square * (1 - half) ** 2 <= Fraction(float(value)) ** 2 <= square * (1 + half) ** 2
+        (a, b, c), h = exact, Fraction(float(max(np.linalg.norm(rows, axis=1).max(), np.linalg.norm(rows[0] - rows[1]))))
+        volume = (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
+        for value in (lc.plain_volume(*rows), np.linalg.det(rows) / 6.0, np.einsum("i,i->", rows[0], np.cross(rows[1], rows[2])) / 6.0):
+            assert abs(Fraction(float(value)) - volume) <= half * h ** 3
+
+
+def test_a_document_that_is_none_ends_with_a_code_at_the_gate(tmp_path):
+    """A list for a document, an integer that no double holds, ragged arrays, and lists nested deeper than Python follows."""
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    outcome = certified(problem, arrays, result, fields)
+    deep = []
+    for _ in range(100000):
+        deep = [deep]
+    ragged = {**fields, "velocity": [[0.0, 0.0, 0.0], [0.0]]}
+
+    def gate(result=result, fields=fields, record=outcome.certificate, method=outcome.method, problem=None):
+        return lc.gate_failures(record, "ray", method, fields, result, problem)
+    assert gate() == []
+    for broken, more in (([result], fields), (dict(result, wall_time_s=10 ** 400), fields), (result, ragged), (result, [1]),
+                         (dict(result, producer=deep), fields)):
+        assert gate(broken, more) == ["malformed_document"]
+    for other, more in ([problem], arrays), (dict(problem, length_scale=10 ** 400), arrays), (problem, {**arrays, "t0": ragged["velocity"]}), \
+            (dict(problem, units=deep), arrays):
+        assert gate(problem=(other, more)) == ["malformed_document"]
+    assert gate(problem=problem) == ["malformed_document"]
+    assert gate(record=dict(outcome.certificate, query_id=deep)) != [] and gate(method=dict(outcome.method, rows_skipped=deep)) != []
+    path = tmp_path / "x.certificate.json"
+    path.write_text('{"a": ' + "[" * 100000 + "]" * 100000 + "}", encoding="utf-8")
+    with pytest.raises(lc.Refusal) as error:
+        lc.read_gate_certificate(path)
+    assert error.value.code == "malformed_document"
+
+
+def test_another_result_with_its_own_honest_hash_is_not_the_one_that_the_record_names():
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    outcome = certified(problem, arrays, result, fields)
+    other = dict(result, wall_time_s=1.0)
+    other["result_sha256"] = ct.document_hash(other, fields, "result_sha256")
+    assert lc.gate_failures(outcome.certificate, "ray", outcome.method, fields, other) == ["hash_mismatch"]
 
 
 def test_a_lone_surrogate_is_a_malformed_document():
@@ -5541,12 +5655,13 @@ def test_a_load_in_an_idle_region_is_no_load_of_a_support_query():
 @pytest.mark.parametrize("seed", [1719, 1720, 1721])
 def test_no_problem_that_the_contract_refuses_gets_a_certificate(seed):
     """#1719: valid problems with one to three random alterations, and the answers of both programs. Only the contract takes a
-    ``format_version`` of 0.0, which is no JSON integer, and an element whose volume, or a mid-edge node whose distance, lies
-    within the rounding of its limit: there the checker asks for the contract's expression and for its own."""
+    ``format_version`` of 0.0, which is no JSON integer, and a body within a few roundings of a limit of the geometry, where the
+    checker leaves room for them (``ROUNDING_ROOM``)."""
     found = altered.compare(seed, 1000)
     assert found["only the checker takes"] == [] and found["certified against the contract"] == []
+    codes = {code for _, code in GEOMETRY_LIMITS.values()}
     for label, _, ours, problem, _ in found["only the contract takes"]:
-        assert (ours == "format_version" and problem["format_version"] == 0) or (ours in ("degenerate_element", "curved_element") and "limit" in label)
+        assert (ours == "format_version" and problem["format_version"] == 0) or (ours in codes and "limit" in label)
     assert len(found["both take"]) > 50 and len({item[1] for item in found["both refuse"]}) > 30, "the alterations reach most rules"
 
 

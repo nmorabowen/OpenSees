@@ -5,7 +5,8 @@ A problem that the contract's validator refuses must never get a certificate. ``
 ``problem_failure``: the tests that ``check`` makes of a problem before it reads a field. ``certificates`` does not rely on that:
 it offers results of the base to ``check`` itself and counts what is certified. On a mesh with another number of nodes or elements
 it offers the same uniform velocity gradient or stress; a body that was only moved or deformed keeps the nodal values of the base,
-so there the answer rests on ``problem_failure``. The base ``two materials`` has no result that certifies.
+so there the answer rests on ``problem_failure``. So it does on another mesh for the four bases whose fields are not uniform (the
+gravity layer, the ground patch, the slip block and the loose element). The base ``two materials`` has no result that certifies.
 
 The alterations (``ALTERATIONS``), each drawn at random:
 
@@ -21,8 +22,9 @@ The alterations (``ALTERATIONS``), each drawn at random:
   again for the new mesh, or is left as it was;
 * ``cut``: some of the elements round an edge, or all, are cut in two at its mid-edge node. All give a valid finer mesh, some a
   T-junction whose only fault is that a vertex is also a mid-edge node;
-* ``limit``: a mid-edge node, the volume of an element, often of a skew body, or the length scale is put within a few roundings of
-  its limit;
+* ``limit``: a mid-edge node, the volume of an element, often of a skew body, the length scale, a footing's reference point, a
+  symmetry plane, often of a turned body, the size of the whole body, or that of an element that stands alone is put within a few
+  roundings of its limit;
 * ``region``: a region without elements, with or without loads, comes before, between or after the others, an element changes
   its region, or a region gets another alpha;
 * ``domain``: the lists of the domain name sets of any kind;
@@ -417,10 +419,51 @@ def cut(rng, problem, arrays):
     _list_facets(problem, arrays, before)
 
 
-def limit(rng, problem, arrays):
+def _middles(arrays):
+    nodes, tets = arrays["nodes"], arrays["tets"]
+    for q, (a, b) in enumerate(ct.EDGES):
+        nodes[tets[:, 4 + q]] = 0.5 * (nodes[tets[:, a]] + nodes[tets[:, b]])
+
+
+def _resize(problem, arrays, factor):
+    arrays["nodes"] *= factor
+    problem["length_scale"] *= factor
+    for item in problem["footings"]:
+        item["x_ref"] = [value * factor for value in item["x_ref"]]
+
+
+def _tilt(rng, problem, arrays, steps):
+    """One corner of a symmetry set leaves the plane of the set's first facet, as far as the contract allows."""
+    nodes, tets = arrays["nodes"], arrays["tets"]
+    sets = [s for s, item in enumerate(problem["boundary_sets"]) if item["kind"] == "symmetry" and np.sum(arrays["facet_set"] == s) > 1]
+    if not sets:
+        return
+    if rng.random() < 0.7:
+        nodes[...] = nodes @ np.linalg.qr(rng.normal(size=(3, 3)))[0]
+        if np.linalg.det(nodes[tets[0, 1:4]] - nodes[tets[0, 0]]) < 0.0:
+            nodes *= -1.0
+    corners = [tets[e, list(ct.FACET_VERTICES[f])] for e, f in arrays["facets"][arrays["facet_set"] == pick(rng, sets)]]
+    free = sorted(set(np.ravel(corners[1:]).tolist()) - set(corners[0].tolist()))
+    if not free:
+        return
+
+    def normal(ids):
+        cross = np.cross(nodes[ids[1]] - nodes[ids[0]], nodes[ids[2]] - nodes[ids[0]])
+        return cross / np.linalg.norm(cross)
+    plane, node, away = normal(corners[0]), pick(rng, free), ct.TOLERANCES["TOL_GEOM_PLANE"]
+    start = nodes[node].copy()
+    for _ in range(4):
+        nodes[node] = start + away * plane
+        lean = max(float(np.linalg.norm(normal(ids) - plane)) for ids in corners)
+        away *= ct.TOLERANCES["TOL_GEOM_PLANE"] / lean
+    nodes[node] = start + away * (1.0 + steps * 1e-7 * rng.random()) * plane
+    _middles(arrays)
+
+
+def limit(rng, problem, arrays, way=None):
     if not _sound(arrays):
         return
-    nodes, tets, way = arrays["nodes"], arrays["tets"], int(rng.integers(3))
+    nodes, tets, way = arrays["nodes"], arrays["tets"], int(rng.integers(7)) if way is None else way
     steps = int(rng.integers(-3, 4))
 
     def size(x):
@@ -439,8 +482,25 @@ def limit(rng, problem, arrays):
             share = min(np.linalg.det(x[1:4] - x[0]) / 6.0 / size(x) ** 3 for x in nodes[tets[:, :4]])
             nodes[:, axis] *= ct.TOLERANCES["TOL_GEOM_VOLUME"] / share
         nodes[:, axis] *= 1.0 + steps * 1e-7 * rng.random()
-        for q, (a, b) in enumerate(ct.EDGES):
-            nodes[tets[:, 4 + q]] = 0.5 * (nodes[tets[:, a]] + nodes[tets[:, b]])
+        _middles(arrays)
+    elif way == 3 and problem["footings"]:
+        item, direction = pick(rng, problem["footings"]), rng.normal(size=3)
+        direction *= ct.TOLERANCES["TOL_LENGTH_RATIO"] * ct.reference_length(arrays) / np.linalg.norm(direction)
+        for _ in range(4):
+            reach = np.linalg.norm(nodes - direction, axis=1).max()
+            direction *= ct.TOLERANCES["TOL_LENGTH_RATIO"] * ct.reference_length(arrays) / reach
+        item["x_ref"] = (direction * (1.0 + steps * 1.1e-16)).tolist()
+    elif way == 4:
+        _tilt(rng, problem, arrays, steps)
+    elif way == 5:
+        size_wanted = ct.TOLERANCES[pick(rng, ("TOL_RANGE_MIN", "TOL_RANGE_MAX"))] * (1.0 + steps * 1.1e-16)
+        for _ in range(2):
+            _resize(problem, arrays, size_wanted / ct.reference_length(arrays))
+    elif way == 6 and len(tets) > 1 and not np.isin(tets[-1], tets[:-1]).any():
+        nodes -= nodes[tets[-1, 0]].copy()                              # its corner at the origin, so the small element keeps its digits
+        for _ in range(2):
+            nodes[tets[-1]] *= ct.TOLERANCES["TOL_RANGE_MIN"] * ct.reference_length(arrays) / size(nodes[tets[-1]])
+        nodes[tets[-1]] *= 1.0 + steps * 1.1e-16
     else:
         nodes *= 2.0 ** int(pick(rng, (0, 0, 47, 50, 60)))
         reach = ct.reference_length(arrays) * pick(rng, (ct.TOLERANCES["TOL_LENGTH_RATIO"], 1.0 / ct.TOLERANCES["TOL_LENGTH_RATIO"]))
