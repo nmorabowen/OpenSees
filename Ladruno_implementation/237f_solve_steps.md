@@ -1088,7 +1088,8 @@ array file of the same name that an earlier run left.
 
 ### 7.3 The record
 
-`producer` is the name and version of the engine, never those of the reference, the checker or a fixture. `solver` is `{name, version, settings}` with
+`producer` is the name and version of the engine, never those of the reference, the checker or a fixture. The name is `ladruno-limit-engine`, and the
+version is never empty. `solver` is `{name, version, settings}` with
 `"clarabel"` and the version that the library reports. `wall_time_s` is the time of the main solve. The contract leaves the content of `settings`
 open. *Recommended:*
 
