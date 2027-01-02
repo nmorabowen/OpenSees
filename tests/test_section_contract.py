@@ -765,7 +765,7 @@ PlateFiber | initial | after the path | 0.98 ladj2 j2; 0.87 one-asd one-implex
 PlateFiber | initial | in a trial | 0.99 ladj2 j2; 0.98 one-asd; 0.88 one-implex
 DoublePlateFiber | initial | after the path | 0.97 ladj2 j2; 0.86 one-asd one-implex
 DoublePlateFiber | initial | in a trial | 0.99 ladj2 j2; 0.98 one-asd; 0.87 one-implex
-# #1574 and #1497 (PR #1703): K0 is the tangent of the moment, and the law has none after a restore
+# #1574: K0 is the tangent of the moment, and a restored law has none of its path
 PlateFiber | restore | new: initial tangent | 49 ladj2; 4.6 j2; 1 one-asd; 1.1 one-implex
 DoublePlateFiber | restore | new: initial tangent | 36 ladj2; 5.1 j2; 0.61 one-asd; 1.2 one-implex
 # no issue: getCopy gives every point a copy of the first point (*theFibers[0])
@@ -791,18 +791,15 @@ LayeredShell LadrunoShellModifier | copy | saved beside the first one | 4.8 one-
 LayeredShell LadrunoShellModifier | copy | saved beside the first one, tangent | 0.41 one-asd; 0.72 one-implex; 0.76 owner native; 0.73 owner-pf; 0.66 asd hysteretic; 0.71 asd-tangent; 0.45 asd-pf; 0.68 asd-dead; 5.6 asd-dead-pf
 PlateFiber | copy | saved beside the first one | 0.92 one-asd; 2.6 one-implex
 PlateFiber | copy | saved beside the first one, tangent | 0.066 one-asd; 0.12 one-implex
-DoublePlateFiber | copy | saved beside the first one | 0.11 one-asd; 0.18 one-implex
-DoublePlateFiber | copy | saved beside the first one, tangent | 0.033 one-asd; 0.035 one-implex
-# #1414: fcft_ratio is not in the record, and a new object has 10 for it
-LayeredShell LadrunoShellModifier | restore | new: path after | 0.058 one-asd; 0.023 one-implex; 0.021 owner asd-dead; 0.022 owner-pf; 0.015 asd asd-tangent hysteretic; 0.025 asd-pf
-LayeredShell LadrunoShellModifier | restore | new: path after, tangent | 0.031 one-asd one-implex; 0.019 owner; 0.041 owner-pf; 0.02 asd hysteretic; 0.01 asd-tangent; 0.032 asd-pf; 0.014 asd-dead
-PlateFiber | restore | new: path after | 0.052 one-asd; 0.021 one-implex
-PlateFiber | restore | new: path after, tangent | 0.031 one-asd; 0.03 one-implex
-DoublePlateFiber | restore | new: path after | 0.11 one-asd; 0.017 one-implex
-DoublePlateFiber | restore | new: path after, tangent | 0.028 one-asd; 0.027 one-implex
-# #1414, and #1741 and #1644 (PR #1747), see `live`
-LayeredShell LadrunoShellModifier | restore | new: path after | 0.18 asd-dead-pf
-LayeredShell LadrunoShellModifier | restore | new: path after, tangent | 0.33 asd-dead-pf
+DoublePlateFiber | copy | saved beside the first one | 0.036 one-asd; 0.18 one-implex
+DoublePlateFiber | copy | saved beside the first one, tangent | 0.016 one-asd; 0.021 one-implex
+# #1741 and #1644 (PR #1747), see `live`
+LayeredShell LadrunoShellModifier | restore | new: path after | 6.9e-06 one-asd; 1.1e-06 asd-pf; 8.8e-05 asd-dead-pf
+LayeredShell LadrunoShellModifier | restore | new: path after, tangent | 3.7e-06 one-asd; 0.33 asd-dead-pf
+PlateFiber | restore | new: path after | 3.7e-06 one-asd
+PlateFiber | restore | new: path after, tangent | 1.8e-06 one-asd
+DoublePlateFiber | restore | new: path after | 0.00014 one-asd
+DoublePlateFiber | restore | new: path after, tangent | 0.00024 one-asd
 # by design today: after its commit an IMPL-EX law shows the corrected stress, not the one that the step was solved with
 LayeredShell LadrunoShellModifier | ask | read after the commit | 0.25 one-implex; 0.22 owner native; 0.34 owner-pf
 PlateFiber | ask | read after the commit | 0.29 one-implex
