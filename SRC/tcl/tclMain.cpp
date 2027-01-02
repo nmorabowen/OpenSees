@@ -274,6 +274,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • ASDConcrete3D — -implex -nativePlaneStress, plane stress without iterations (WP-260s)\n"
 "        • LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)\n"
 "        • geomTransf PDelta -fullTangent — exact P-Delta tangent, unsymmetric (#1652)\n"
+"        • limitAnalysis — collapse-load bound programs from .la.h5 (WP-237f)\n"
 "\n";
     // FEATURES-END
 

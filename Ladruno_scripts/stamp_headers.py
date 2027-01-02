@@ -153,6 +153,7 @@ GLOBS = [
     "SRC/domain/pattern/ladrunoPorousOverlay/*.cpp", "SRC/domain/pattern/ladrunoPorousOverlay/*.h",
     "SRC/domain/pattern/ladrunoMPM/*.cpp", "SRC/domain/pattern/ladrunoMPM/*.h",   # WP-232
     "SRC/domain/pattern/ladrunoAEM/*.cpp", "SRC/domain/pattern/ladrunoAEM/*.h",   # Ladruno AEM Mode-F host
+    "SRC/analysis/limit/*.cpp", "SRC/analysis/limit/*.h",                         # WP-237f limit-analysis engine
     "SRC/domain/aem/*.cpp", "SRC/domain/aem/*.h",                                 # Ladruno AEM contact kernels + P4b block-stress pass
     "SRC/material/section/LadrunoShellModifierSection.*",
     "SRC/material/section/LadrunoLayeredShell.*", "SRC/material/section/LadrunoLayerKernel.h",   # 1765
