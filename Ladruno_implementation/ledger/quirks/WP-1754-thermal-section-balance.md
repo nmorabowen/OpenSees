@@ -35,11 +35,11 @@ date: 2027-01-01
   iteration changes, not what is accepted.
 - **Not fixed, 2-D with `NormDispIncr` or `EnergyIncr`:** the 2-D element knows the elongation, not the softening.
   Where the elongation moves nothing that is tested, a step can keep the deflection of the step before, with `analyze`
-  = 0: 0.90 of the right one at 200 degrees (`EnergyIncr`, steps of 200), 0.93 at 770. 8 of 159 random 2-D fires had
-  such a step, and none with `NormUnbalance`. In 3-D 1 of 264 had one (before: 96 of 247): a held member that yields
-  by the heat, which an elastic force does not foresee. So use `NormUnbalance` in a fire, in 2-D and 3-D. The same
-  repair as in 3-D cures it, but then yielded and concrete members in 2-D stop earlier in the cooling, so it was left
-  out.
+  = 0: 0.90 of the right one at 200 degrees (`EnergyIncr`, steps of 200), 0.93 at 770, and 0.13 after one step to 700
+  degrees. 8 of 159 random 2-D fires had such a step, and none with `NormUnbalance`. In 3-D 1 of 264 had one (before:
+  96 of 247): a held member that yields by the heat, which an elastic force does not foresee. So use `NormUnbalance`
+  in a fire, in 2-D and 3-D. The same repair as in 3-D cures it, but then yielded and concrete members in 2-D stop
+  earlier in the cooling, so it was left out.
 - **Use:** a coarse fire step that now fails was wrong before in most cases. Cut that step, or use `KrylovNewton`. A free
   steel bar heated by 100 degrees in a step is exact with this element; with `dispBeamColumnThermal` it still fails.
 - **Cooling of concrete was never right, and now fails more often:** the fibre sections pass 0 as the maximum
@@ -53,10 +53,12 @@ date: 2027-01-01
   a state there, in 20 to 50 parts of 120 passes, about 1.2 ms a pass. The limit of 100 parts is that of
   `forceBeamColumn`. Of about 25000 steps that succeed three needed more than 25 parts, so a lower limit would lose a
   few good steps. Limit the iterations of the test instead, and cut the step: about 10 with `Newton` (no good step
-  of 15000 took more than 9), about 20 with `KrylovNewton` (up to 19), 25 with `ModifiedNewton` (up to 23).
-- **Cooling by 200 to 400 degrees in a step** can stop a yielded 3-D member with `Newton` where it passed before the
-  thermal force was in the first residual. `KrylovNewton` passes the same step.
+  of 15000 took more than 9), about 20 with `KrylovNewton` (up to 19), 40 with `ModifiedNewton` (up to 36, in
+  steel frames).
+- **Cooling a yielded member with `Newton`** can stop, in 2-D and 3-D, with steps of 25 to 100 degrees or more; steps of
+  10 passed. Some of these 3-D steps passed before the thermal force was in the first residual. `KrylovNewton` passes
+  most of them.
 - **Not fixed:** `remove loadPattern` of a fire leaves the last temperature in the sections; bring the
-  temperature back to zero first. The 2-D element drops a partial uniform load. `dispBeamColumnThermal` in 3-D
-  adds the thermal force twice to its end forces.
+  temperature back to zero first. The 2-D element drops a partial uniform load (#1791). `dispBeamColumnThermal` in 3-D
+  adds the thermal force twice to its end forces (#1790).
 - **Rule:** a guess that is corrected by a residual is not a state until the sections have seen the correction.

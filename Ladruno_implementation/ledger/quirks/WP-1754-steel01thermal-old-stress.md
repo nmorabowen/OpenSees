@@ -30,7 +30,13 @@ date: 2027-01-01
   and cooled to 100 degrees keeps a part of the softening that depends on the last step: 1.111 times its first
   deflection with steps of 100 degrees, 1.053 with 50, 1.026 with 25, 1.010 with 10. The factor is E(20) / E(100 +
   step). The displacement-based element does the same.
-- **Not fixed, `Steel01` too:** with isotropic hardening, some more steps that hold the load (five in the case tried)
-  can still be taken for reversals, once the noise of the solution is above `DBL_EPSILON`.
+- **Not fixed, `Steel01` too:** with isotropic hardening, even one or two steps that hold the load can still be taken
+  for reversals, once the noise of the strain is above `DBL_EPSILON` (8 % of the yield stress in one fibre, 1.8 % of
+  the plastic moment in the member).
+- **`reset` kept the heat (fixed):** `revertToStart` left `E0` and `Cmodulus` at the last temperature, so the plastic
+  strain of the next fire was computed with the wrong modulus: 0.80 of the right deflection at 300 degrees, with
+  `analyze` = 0, also in `dispBeamColumnThermal`. `FiberSection2dThermal`, `FiberSection3dThermal` and
+  `FiberSectionGJThermal` kept the thermal strain or the temperature of their fibres too, and a force-based member then
+  did not converge in the first step. Law and sections are now cold again, as the constructor leaves them.
 - **Rule:** "the strain has not changed" is no reason to keep a stress that also depends on the temperature, and a new
   temperature is no reason to take a round-off for a change of the strain.

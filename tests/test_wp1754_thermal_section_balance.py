@@ -462,6 +462,33 @@ def test_a_loaded_steel_cantilever_softens_with_the_heat(ndm, warming):
         compare([np.array([0.0, moment * (1 - x)]) for x in POINTS], f"{t} degrees")
 
 
+@pytest.mark.parametrize("ndm, element", ((2, ELEMENT), (3, ELEMENT), (2, "dispBeamColumnThermal")))
+def test_a_second_fire_after_reset_is_the_first_one(ndm, element):
+    """Steel01Thermal kept the modulus of the last temperature through the reset, and the fibre sections the heat:
+    the second fire gave 0.8 of the deflection at 300 degrees, or did not converge. dispBeamColumnThermal in 3-D
+    does not get through the first fire (#1790)."""
+    moment, ts = 0.2 * HotSteel.MP, [20.0 * k for k in range(1, 16)]
+    member(ndm, HotSteel, element=element)
+    ops.timeSeries("Path", 1, "-time", 0.0, 2.0, 1.0e9, "-values", 0.0, 1.0, 1.0)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 0.0, moment / L, *([0.0] * (ndf(ndm) - 2)))
+    ops.timeSeries("Path", 2, "-time", *(float(k) for k in range(len(ts) + 3)), "-values", 0.0, 0.0, 0.0, *ts)
+    ops.pattern("Plain", 2, 2)
+    ops.eleLoad("-ele", 1, "-type", "-beamThermal", 1.0, -EDGE, 1.0, EDGE)
+    static(tol=1e-7 * HotSteel.MP)
+    ends = []
+    for fire in ("first", "second"):
+        for k, t in enumerate([0.0, 0.0] + ts):
+            assert ops.analyze(1) == 0, f"{fire} fire, {t} degrees"
+            ends.append(ops.nodeDisp(2, 2))
+            if k > 0:
+                wanted = moment * L ** 2 / (3 * HotSteel.modulus(t) * INERTIA)
+                assert abs(ends[-1] - wanted) <= 1e-5 * wanted, f"{fire} fire, {t} degrees: {ends[-1]}, not {wanted}"
+        ops.reset()
+    first, second = np.split(np.array(ends), 2)
+    assert np.max(np.abs(second - first)) <= 1e-9 * np.max(np.abs(first))
+
+
 @pytest.mark.parametrize("ndm, cut", ((2, 1), (2, 2), (2, 4), (3, 1), (3, 2), (3, 4)))
 def test_a_yielded_steel_cantilever_gets_through_a_fire_with_newton(ndm, cut):
     """With the old stress of Steel01Thermal a step of the cooling failed in 2-D, cut or not: the law had a

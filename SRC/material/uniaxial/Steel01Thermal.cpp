@@ -836,6 +836,14 @@ int Steel01Thermal::revertToStart ()
    TshiftN = 1.0;
    Tloading = 0;
 
+   // Ladruno #1754: cold again, as the constructor leaves it. With the modulus of the last temperature in
+   // Cmodulus the next fire computed a wrong plastic strain.
+   E0 = E0T;
+   fy = fyT;
+   fp = 0;
+   ThermalElongation = 0;
+   TemperautreC = 0;
+
    // State variables
    Cstrain = 0.0;
    Cstress = 0.0;
