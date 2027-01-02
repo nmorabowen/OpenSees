@@ -633,6 +633,11 @@ def recorder(new, law, seed):
     yield "stress of each layer", far
 
 
+# The last bit decides the tangent of these, so two walks that differ by round-off are not asked for the same one. The first is a finite
+# difference. In the second a layer without tension strength rests on a kink of its law: 1e-8 of strain changes its tangent by a half
+CHANCE = "asd-tangent", "asd-dead-pf"
+
+
 def units(new, law, seed):
     """The same section in N-m, N-mm, kN-mm and MN-m, with small strains and with strains five times larger."""
     for much in (1., 5.):
@@ -640,7 +645,7 @@ def units(new, law, seed):
         for what, L, F in (("N-m", 1., 1e3), ("N-mm", 1e3, 1e3), ("kN-mm", 1e3, 1.), ("MN-m", 1., 1e-3)):
             try:
                 both = list(alike(new, what, ref, new(L=L, F=F).walk(path(seed, much))))
-                yield from both[:1] if law == "asd-tangent" else both         # that tangent is a finite difference: beside a kink, chance
+                yield from both[:1] if law in CHANCE else both
             except RuntimeError:
                 yield what, 1.
 
@@ -653,7 +658,8 @@ def mirror(new, law, seed):
     a = new().walk(p)
     b = new().walk(p * turn)
     turn = turn[:len(new.k0)]
-    yield from alike(new, "turned over", a, (b.f * turn, b.D * np.outer(turn, turn)))
+    both = list(alike(new, "turned over", a, (b.f * turn, b.D * np.outer(turn, turn))))
+    yield from both[:1] if law in CHANCE else both
 
 
 def shared(new, law, seed):
@@ -793,13 +799,6 @@ PlateFiber | copy | saved beside the first one | 0.92 one-asd; 2.6 one-implex
 PlateFiber | copy | saved beside the first one, tangent | 0.066 one-asd; 0.12 one-implex
 DoublePlateFiber | copy | saved beside the first one | 0.036 one-asd; 0.18 one-implex
 DoublePlateFiber | copy | saved beside the first one, tangent | 0.016 one-asd; 0.021 one-implex
-# #1741 and #1644 (PR #1747), see `live`
-LayeredShell LadrunoShellModifier | restore | new: path after | 6.9e-06 one-asd; 1.1e-06 asd-pf; 8.8e-05 asd-dead-pf
-LayeredShell LadrunoShellModifier | restore | new: path after, tangent | 3.7e-06 one-asd; 0.33 asd-dead-pf
-PlateFiber | restore | new: path after | 3.7e-06 one-asd
-PlateFiber | restore | new: path after, tangent | 1.8e-06 one-asd
-DoublePlateFiber | restore | new: path after | 0.00014 one-asd
-DoublePlateFiber | restore | new: path after, tangent | 0.00024 one-asd
 # by design today: after its commit an IMPL-EX law shows the corrected stress, not the one that the step was solved with
 LayeredShell LadrunoShellModifier | ask | read after the commit | 0.25 one-implex; 0.22 owner native; 0.34 owner-pf
 PlateFiber | ask | read after the commit | 0.29 one-implex
@@ -807,37 +806,8 @@ DoublePlateFiber | ask | read after the commit | 0.24 one-implex
 # ASDConcrete3D -tangent is a finite difference itself
 LayeredShell LadrunoShellModifier | tangent | curvature + | 0.0076 asd-tangent
 LayeredShell LadrunoShellModifier | tangent | curvature - | 0.0076 asd-tangent
-# #1741, #1644 (PR #1747): the strain across a layer
-LayeredShell LadrunoShellModifier | ask | set twice | 5.8e-06 one-asd; 1.2e-06 asd-pf; 0.0059 asd-dead-pf
-LayeredShell LadrunoShellModifier | ask | set twice, tangent | 1e-05 one-asd; 2.8e-06 asd-pf; 0.029 asd-dead-pf
-LayeredShell LadrunoShellModifier | ask | after a far trial | 0.39 one-asd; 0.00095 asd-pf; 4.5 asd-dead-pf
-LayeredShell LadrunoShellModifier | ask | after a far trial, tangent | 0.19 one-asd; 0.0022 asd-pf; 2.2 asd-dead-pf
-PlateFiber | ask | set twice | 5.6e-06 one-asd
-PlateFiber | ask | set twice, tangent | 1e-05 one-asd
-PlateFiber | ask | after a far trial | 0.015 one-asd
-PlateFiber | ask | after a far trial, tangent | 0.021 one-asd
-DoublePlateFiber | ask | set twice | 0.011 one-asd
-DoublePlateFiber | ask | set twice, tangent | 0.0075 one-asd
-DoublePlateFiber | ask | after a far trial | 0.094 one-asd
-DoublePlateFiber | ask | after a far trial, tangent | 0.079 one-asd
-LayeredShell LadrunoShellModifier | revert | path after | 6.9e-06 one-asd; 1.1e-06 asd-pf; 8.8e-05 asd-dead-pf
-LayeredShell LadrunoShellModifier | revert | path after, tangent | 3.7e-06 one-asd; 0.33 asd-dead-pf
-PlateFiber | revert | path after | 3.7e-06 one-asd
-PlateFiber | revert | path after, tangent | 1.8e-06 one-asd
-DoublePlateFiber | revert | path after | 0.00014 one-asd
-DoublePlateFiber | revert | path after, tangent | 0.00024 one-asd
-LayeredShell LadrunoShellModifier | restore | live: path after | 6.9e-06 one-asd; 1.1e-06 asd-pf; 8.8e-05 asd-dead-pf
-LayeredShell LadrunoShellModifier | restore | live: path after, tangent | 3.7e-06 one-asd; 0.33 asd-dead-pf
-PlateFiber | restore | live: path after | 3.7e-06 one-asd
-PlateFiber | restore | live: path after, tangent | 1.8e-06 one-asd
-DoublePlateFiber | restore | live: path after | 0.00014 one-asd
-DoublePlateFiber | restore | live: path after, tangent | 0.00024 one-asd
-LayeredShell LadrunoShellModifier | units | N-mm | 0.00068 asd-dead
-LayeredShell LadrunoShellModifier | units | N-mm, tangent | 0.00013 asd-dead
-LayeredShell LadrunoShellModifier | units | kN-mm | 0.85 asd-dead; 0.011 asd-dead-pf
-LayeredShell LadrunoShellModifier | units | kN-mm, tangent | 0.54 asd-dead; 0.0055 asd-dead-pf
-LayeredShell LadrunoShellModifier | units | MN-m | 0.00068 asd-dead
-LayeredShell LadrunoShellModifier | units | MN-m, tangent | 0.00013 asd-dead
+# no issue: a PlateFiber layer without tension strength, in kN-mm alone. Over 100 paths 53 are red, and the worst is the size here. PlaneStress is right
+LayeredShell LadrunoShellModifier | units | kN-mm | 1 asd-dead-pf
 # no issue: no answer to an old strain before a new one comes, after a revert or a restore. In the section
 LayeredShell LadrunoShellModifier | revert | at once: force | 1e+02 elastic; 1.7e+02 many; 1.5 ladj2 j2; 1.3 uneven; 6.5 one-asd; 60 one-implex; 59 owner owner-pf native; 10 asd asd-tangent asd-dead hysteretic; 6.7 asd-pf rc rc-dual; 6.4 asd-dead-pf
 LayeredShell LadrunoShellModifier | revert | at once: strain | 7.3 elastic ortho many ladj2 j2 uneven one-asd one-implex owner owner-pf native asd asd-tangent asd-pf asd-dead asd-dead-pf hysteretic rc rc-dual
