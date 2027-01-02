@@ -1995,7 +1995,8 @@ int OPS_LadrunoMutation()   // Ladruno
                               "OLDNORMAL", "NOFALLBACK", "HELDNOISE",               // Ladruno WP-319: 26, 27, 28
                               "BASESIGN", "BASELAMBDA", "BASESTART", "BASENOFLUID",   // Ladruno #1639: 29 to 32
                               "NOTRACTION", "NOGRAVITY", "RESULTANTFLIP", "WEAKCONE",   // Ladruno WP-237f: 33 to 41
-                              "LAXSTORAGE", "ZEROTEXT", "SHAREDNODE", "ONEVERTEX", "IDLELOAD"};   // Ladruno WP-237f
+                              "LAXSTORAGE", "ZEROTEXT", "SHAREDNODE", "ONEVERTEX", "IDLELOAD",   // Ladruno WP-237f
+                              "TIEDROP", "TIEPERIOD", "TIECORNER", "TIEONE"};   // Ladruno #1669: 42 to 45
 
     // Ladruno: derive the count from the table. This loop was a hardcoded
     // `i < 5`, so adding a family to the table above without also bumping the

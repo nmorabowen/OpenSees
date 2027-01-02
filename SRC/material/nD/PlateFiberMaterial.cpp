@@ -33,6 +33,7 @@
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 #include <elementAPI.h>
+#include <LadrunoStressFreeStrain.h>   // Ladruno WP-1741
 
 //static vector and matrices
 thread_local Vector  PlateFiberMaterial::stress(5);   // Ladruno WP-192
@@ -121,6 +122,11 @@ PlateFiberMaterial::getCopy()
 
   clone->Tstrain22 = this->Tstrain22;
   clone->Cstrain22 = this->Cstrain22;
+  for (int i = 0; i < 5; i++) {   // Ladruno WP-1741
+    clone->Cstrain[i] = this->Cstrain[i];
+    clone->Cratio[i] = this->Cratio[i];
+  }
+  clone->strain = this->strain;
 
   return clone;
 }
@@ -155,6 +161,21 @@ int
 PlateFiberMaterial::commitState() 
 {
   Cstrain22 = Tstrain22;
+  if (leftOpen != 0.0) {   // Ladruno WP-1741
+    LadrunoStressFreeStrain::warnLeftOpen(LadrunoStressFreeStrain::PLATE_FIBER, this->getTag(), leftOpen, Tstrain22);
+  }
+  // Ladruno WP-1741: for the start of the next trials. Not along a tangent that falls or is nearly zero
+  // The elastic one first: many laws give both in the same Matrix
+  static const int inLayer[5] = {0, 1, 3, 4, 5};
+  const double little = 1.0e-03*fabs(LadrunoStressFreeStrain::elasticTangent(*theMaterial, 2)(2,2));
+  const Matrix &threeDtangent = theMaterial->getTangent();
+  const double across = threeDtangent(2,2);
+  const bool rises = across > little;
+  for (int i = 0; i < 5; i++) {
+    const double ratio = rises ? -threeDtangent(2, inLayer[i])/across : 0.0;
+    Cratio[i] = fabs(ratio) < 10.0 ? ratio : 0.0;
+    Cstrain[i] = strain(i);
+  }
 
   return theMaterial->commitState();
 }
@@ -166,6 +187,9 @@ int
 PlateFiberMaterial::revertToLastCommit()
 {
   Tstrain22 = Cstrain22;
+  leftOpen = 0.0;   // Ladruno WP-1741
+  for (int i = 0; i < 5; i++)   // a commit without a trial in between keeps these
+    strain(i) = Cstrain[i];
 
   return theMaterial->revertToLastCommit();
 }
@@ -177,6 +201,9 @@ PlateFiberMaterial::revertToStart()
 {
   this->Tstrain22 = 0.0;
   this->Cstrain22 = 0.0;
+  leftOpen = 0.0;   // Ladruno WP-1741
+  for (int i = 0; i < 5; i++)
+    strain(i) = Cstrain[i] = Cratio[i] = 0.0;
 
   return theMaterial->revertToStart();
 }
@@ -194,65 +221,59 @@ PlateFiberMaterial::getRho()
 int 
 PlateFiberMaterial::setTrialStrain(const Vector &strainFromElement)
 {
-  static const double tolerance = 1.0e-08;
-
   strain(0) = strainFromElement(0); //11
   strain(1) = strainFromElement(1); //22
   strain(2) = strainFromElement(2); //12
   strain(3) = strainFromElement(3); //23
   strain(4) = strainFromElement(4); //31
 
-  double norm;
-  double condensedStress;
-  double strainIncrement;
+  // Ladruno WP-1741 (#1741, #1644): the loop for the strain across is in LadrunoStressFreeStrain.h
   static thread_local Vector threeDstrain(6);   // Ladruno WP-192
-  double dd22;
-
-  int count = 0;
-  const int maxCount = 20;
-  double norm0;
-
-  //newton loop to solve for out-of-plane strains
-  do {
-
-    //set three dimensional strain
+  bool missed = false;
+  auto law = [this, &missed](double strain33, double &stress33) -> int {
+    //NDmaterial strain order          = 11, 22, 33, 12, 23, 31 
+    //PlateFiberMaterial strain order =  11, 22, 12, 23, 31, 33 
     threeDstrain(0) = this->strain(0);
     threeDstrain(1) = this->strain(1);
-    threeDstrain(2) = this->Tstrain22;
+    threeDstrain(2) = strain33;
     threeDstrain(3) = this->strain(2); 
     threeDstrain(4) = this->strain(3);
     threeDstrain(5) = this->strain(4);
-
-    if (theMaterial->setTrialStrain(threeDstrain) < 0) {
-      opserr << "PlateFiberMaterial::setTrialStrain - material failed in setTrialStrain() with strain " << threeDstrain;
+    if (LadrunoStressFreeStrain::refuses(theMaterial->setTrialStrain(threeDstrain), missed))
       return -1;
-    }
+    stress33 = theMaterial->getStress()(2);
+    return 0;
+  };
+  auto tangent33 = [this]() -> double { return theMaterial->getTangent()(2,2); };
+  auto elastic = [this]() -> double { return LadrunoStressFreeStrain::elasticTangent(*theMaterial, 2)(2,2); };
 
-    //three dimensional stress
-    const Vector &threeDstress = theMaterial->getStress();
-
-    //three dimensional tangent 
-    const Matrix &threeDtangent = theMaterial->getTangent();
-
-    //NDmaterial strain order          = 11, 22, 33, 12, 23, 31 
-    //PlateFiberMaterial strain order =  11, 22, 12, 23, 31, 33 
-
-    condensedStress = threeDstress(2);
-
-    dd22 = threeDtangent(2,2);
-
-    //set norm
-    norm = fabs(condensedStress);
-    if (count == 0)
-      norm0 = norm;
-
-    //condensation 
-    strainIncrement = condensedStress/dd22;
-
-    //update out of plane strains
-    Tstrain22 -= strainIncrement;
-
-  } while (count++ < maxCount && norm > tolerance);
+  // From the last commit, so that the state of a trial does not depend on the trials before it, and along its tangent: that
+  // saves an evaluation or two per trial. Where it leads nowhere, from the last commit itself
+  double strain33 = Cstrain22, left = 0.0, most = 0.0;
+  leftOpen = 0.0;
+  for (int i = 0; i < 5; i++) {
+    const double change = strain(i) - Cstrain[i];
+    strain33 += Cratio[i]*change;
+    most = fmax(most, fabs(change));
+  }
+  const double little = LadrunoStressFreeStrain::tolOpen*fabs(elastic());
+  const bool along = strain33 != Cstrain22;
+  const bool search = most <= LadrunoStressFreeStrain::reach;
+  int result = LadrunoStressFreeStrain::solve(law, tangent33, elastic, strain33, left, search, Cstrain22);
+  const bool failed = result < 0 || (search ? !(fabs(left) <= little) : !(fabs(left) < 1.0e+300));      // refused, open, or not a number
+  if (failed && along) {
+    strain33 = Cstrain22;
+    result = LadrunoStressFreeStrain::solve(law, tangent33, elastic, strain33, left, search);
+  }
+  if (result >= 0) {
+    Tstrain22 = strain33;
+    leftOpen = (result == LadrunoStressFreeStrain::LEFT_OPEN && fabs(left) > little) ? left : 0.0;
+  }
+  if (result < 0 || missed) {
+    LadrunoOutputGuard guard;
+    opserr << "PlateFiberMaterial::setTrialStrain - material failed in setTrialStrain() with strain " << threeDstrain;
+    return -1;
+  }
 
   return 0;
 }
@@ -493,8 +514,12 @@ PlateFiberMaterial::sendSelf(int commitTag, Channel &theChannel)
   }
 
   // put the strains in a vector and send it
-  static thread_local Vector vecData(1);   // Ladruno WP-192
+  static thread_local Vector vecData(11);   // Ladruno WP-192, WP-1741: 1 before
   vecData(0) = Cstrain22;
+  for (int i = 0; i < 5; i++) {
+    vecData(1+i) = Cstrain[i];
+    vecData(6+i) = Cratio[i];
+  }
 
   res = theChannel.sendVector(this->getDbTag(), commitTag, vecData);
   if (res < 0) {
@@ -540,15 +565,20 @@ PlateFiberMaterial::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroke
   theMaterial->setDbTag(idData(2));
 
   // recv a vector containing strains and set the strains
-  static thread_local Vector vecData(1);   // Ladruno WP-192
+  static thread_local Vector vecData(11);   // Ladruno WP-192, WP-1741: 1 before
   res = theChannel.recvVector(this->getDbTag(), commitTag, vecData);
   if (res < 0) {
     opserr << "PlateFiberMaterial::sendSelf() - failed to send vector data\n";
     return res;
   }
 
+  leftOpen = 0.0;   // Ladruno WP-1741
   Cstrain22 = vecData(0);
   Tstrain22 = Cstrain22;
+  for (int i = 0; i < 5; i++) {   // Ladruno WP-1741
+    strain(i) = Cstrain[i] = vecData(1+i);
+    Cratio[i] = vecData(6+i);
+  }
 
   // now receive the associated materials data
   res = theMaterial->recvSelf(commitTag, theChannel, theBroker);

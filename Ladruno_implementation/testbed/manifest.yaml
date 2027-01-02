@@ -2401,6 +2401,9 @@ features:
       - tests/test_ladruno_mpm_base_acceleration.py    # #1639: `mpm baseAcceleration`: gravity loop, cut step, elastic column, sliding block, messages (classic Tcl)
       - tests/test_ladruno_mpm_base_acceleration_io.py # #1639: the record in the database (new process, pack 12) and in the output file
       - tests/test_ladruno_mpm_h5drm.py                # #1639: `pattern H5DRM` beside the particles: refused, or carried by `mpm seam` (classic Tcl: DRMLoadPattern)
+      - tests/test_ladruno_mpm_tie.py                  # #1669: `mpm tie`: one cell against 4 and 8, a program outside the fork, closed forms, sliding, all drivers
+      - tests/test_ladruno_mpm_tie_messages.py         # #1669: what the first step checks on a tied model, and what is refused
+      - tests/test_ladruno_mpm_tie_io.py               # #1669: a block that goes through the side, its output file, a moving base, threads, restart
     tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside the pytest files -- tests/ladruno_mpm_harness.py writes one deck per case, and test_ladruno_mpm_lifecycle.py carries the refusal / loadPattern-stage deck)
     zone_b: []
     core_files:

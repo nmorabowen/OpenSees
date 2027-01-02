@@ -25,6 +25,7 @@
 // LadrunoMPMPattern — see the header for the design (WP-232, ADR 232 §5.2).
 
 #include "LadrunoMPMPattern.h"
+#include "LadrunoMPMFaceLoad.h"   // #1669: tiedBoxNodes
 
 #include <Domain.h>
 #include <Node.h>
@@ -109,6 +110,11 @@ static_assert(ladruno_mpm::MUT_B_SIGN == LADRUNO_MUT_BASESIGN, "MPM mutation cod
 static_assert(ladruno_mpm::MUT_B_LAMBDA == LADRUNO_MUT_BASELAMBDA, "MPM mutation code BASELAMBDA drifted");
 static_assert(ladruno_mpm::MUT_B_START == LADRUNO_MUT_BASESTART, "MPM mutation code BASESTART drifted");
 static_assert(ladruno_mpm::MUT_B_NOFLUID == LADRUNO_MUT_BASENOFLUID, "MPM mutation code BASENOFLUID drifted");
+// #1669: the mutants of the tied sides
+static_assert(ladruno_mpm::MUT_T_DROP == LADRUNO_MUT_TIEDROP, "MPM mutation code TIEDROP drifted");
+static_assert(ladruno_mpm::MUT_T_PERIOD == LADRUNO_MUT_TIEPERIOD, "MPM mutation code TIEPERIOD drifted");
+static_assert(ladruno_mpm::MUT_T_CORNER == LADRUNO_MUT_TIECORNER, "MPM mutation code TIECORNER drifted");
+static_assert(ladruno_mpm::MUT_T_ONE == LADRUNO_MUT_TIEONE, "MPM mutation code TIEONE drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -984,6 +990,7 @@ LadrunoMPMPattern::Print(OPS_Stream &s, int)
     << ", damping " << eng.par.damping << ", antiLocking "
     << (eng.par.antiLocking ? "fbar" : "off");
   if (eng.par.opening) s << ", opening closed";      // WP-320
+  if (g.tied != 0u) s << ", tied " << tieAxes(g.tied).c_str();      // #1669
   s << endln;
 }
 
@@ -2126,6 +2133,10 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
         const double fac = gv.stepFactor(t0, hActual);
         int ilo[3] = {0, 0, 0}, ihi[3] = {0, 0, 0};
         for (int d = 0; d < nd; d++) {
+          if (G.isTied(d)) {                                   // #1669: every node once, also of a box beyond the side
+            ladruno_mpm::tiedBoxNodes(G, d, lo[d], hi[d], tolCoord, ilo[d], ihi[d]);
+            continue;
+          }
           ilo[d] = std::max(-G.ghost, (int)std::ceil((lo[d] - G.x0[d] - tolCoord) / G.h));
           ihi[d] = std::min(G.n[d] + G.ghost, (int)std::floor((hi[d] - G.x0[d] + tolCoord) / G.h));
         }
@@ -2247,6 +2258,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
         }
       }
       advanceBase(t0, dom->getCurrentTime());        // #1639
+      tieStepCheck();                                // #1669
       OPS_PROFILE_STEP(dom->getCommitTag(), dom->getCurrentTime(), hActual, 1);
       if (writeAfterStep(err) < 0) {
         opserr << "ERROR mpm analyze (matrixFree) -- particle output: " << err.c_str() << "\n";
@@ -2559,6 +2571,7 @@ LadrunoMPMPattern::openOutputStage(std::string &err)
     m.numCells[d] = eng.grid.n[d];
   }
   m.basis = ladruno_mpm::basisName(eng.par.basis);   // WP-232i: K3 / F1, Contract 2 amended
+  m.tied = outTied = eng.grid.tied;                  // #1669
   // WP-309: the stage's global series (RESULTS/ON_DOMAIN), what the engine already sums:
   // `mpm info summary` always; `mpm condForce` per gridvel in mode A; the `mpm debug
   // contact` tallies in mode F with contact rows. Fixed for the stage.
@@ -2657,12 +2670,25 @@ LadrunoMPMPattern::writeOutputNow(std::string &err)
   }
   ids.reserve(idOrder.size());
   for (int q : idOrder) ids.push_back((long long)P.id[q]);
-  std::vector<std::vector<double> > rows(cfg.fields.size());
-  for (size_t k = 0; k < cfg.fields.size(); k++) {
-    const std::string &f = cfg.fields[k];
+  // #1669: on a tied axis the file holds the position inside the grid box, as every reader expects, and beside it how
+  // often the particle went around: true position = POSITION + SIDE_CROSSINGS * NUM_CELLS * CELL_SIZE
+  auto around = [&](int q, int d) {
+    return ((outTied >> d) & 1u) ? std::floor((P.x[nd * q + d] - eng.grid.x0[d]) / (eng.grid.n[d] * eng.grid.h)) : 0.0;
+  };
+  const std::vector<std::string> fields = ladruno_mpm_io::ParticleWriter::stageFields(cfg, outTied);
+  std::vector<std::vector<double> > rows(fields.size());
+  for (size_t k = 0; k < fields.size(); k++) {
+    const std::string &f = fields[k];
     std::vector<double> &r = rows[k];
     for (int q : idOrder) {
-      if (f == "POSITION") r.insert(r.end(), &P.x[nd * q], &P.x[nd * q] + nd);
+      if (f == "POSITION" && outTied != 0u)
+        for (int d = 0; d < nd; d++) {
+          const double n = around(q, d);
+          r.push_back(n == 0.0 ? P.x[nd * q + d] : P.x[nd * q + d] - n * (eng.grid.n[d] * eng.grid.h));
+        }
+      else if (f == ladruno_mpm_io::SIDE_CROSSINGS)
+        for (int d = 0; d < nd; d++) r.push_back(around(q, d));
+      else if (f == "POSITION") r.insert(r.end(), &P.x[nd * q], &P.x[nd * q] + nd);
       else if (f == "VELOCITY") r.insert(r.end(), &P.v[nd * q], &P.v[nd * q] + nd);
       else if (f == "STRESS") r.insert(r.end(), &P.sig[nv * q], &P.sig[nv * q] + nv);
       else if (f == "STRAIN") r.insert(r.end(), &P.eps[nv * q], &P.eps[nv * q] + nv);

@@ -33,6 +33,7 @@
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 #include <elementAPI.h>
+#include <LadrunoStressFreeStrain.h>   // Ladruno WP-1741
 
 //static vector and matrices
 thread_local Vector  PlaneStressMaterial::stress(3) ;   // Ladruno WP-192
@@ -163,6 +164,9 @@ PlaneStressMaterial::commitState( )
   Cstrain22 = Tstrain22;
   Cgamma02 = Tgamma02;
   Cgamma12 = Tgamma12;
+  if (leftOpen != 0.0) {   // Ladruno WP-1741
+    LadrunoStressFreeStrain::warnLeftOpen(LadrunoStressFreeStrain::PLANE_STRESS, this->getTag(), leftOpen, Tstrain22);
+  }
 
   return theMaterial->commitState( ) ;
 }
@@ -176,6 +180,7 @@ PlaneStressMaterial::revertToLastCommit( )
   Tstrain22 = Cstrain22;
   Tgamma02 = Cgamma02;
   Tgamma12 = Cgamma12;
+  leftOpen = 0.0;   // Ladruno WP-1741
 
   return theMaterial->revertToLastCommit( )  ;
 }
@@ -191,6 +196,7 @@ PlaneStressMaterial::revertToStart( )
   this->Cstrain22 = 0.0 ;
   this->Cgamma12  = 0.0 ;
   this->Cgamma02  = 0.0 ;
+  leftOpen = 0.0;   // Ladruno WP-1741
   
   strain.Zero();
 
@@ -225,6 +231,53 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
   int count = 0;
   const int maxCount = 20;
   double norm0;
+  bool searched = false, missed = false;   // Ladruno WP-1741
+  leftOpen = 0.0;
+
+  // Ladruno WP-1741: a strain across that the law refused is not where the next trial starts
+  const double start22 = this->Tstrain22, start12 = this->Tgamma12, start02 = this->Tgamma02;
+  auto refuse = [&]() -> int {
+    if (!missed) {                       // else there is an answer, and the 3D law stands at it
+      this->Tstrain22 = start22;
+      this->Tgamma12 = start12;
+      this->Tgamma02 = start02;
+    }
+    LadrunoOutputGuard guard;
+    opserr << "PlaneStressMaterial::setTrialStrain() - setTrialStrain in material failed with strain " << threeDstrain;
+    return -1;
+  };
+
+  // Ladruno WP-1741 (#1644): where the loop below does not close, once more from the last commit, with the search of
+  // LadrunoStressFreeStrain.h for the normal strain alone. True: that is the whole answer, since the shear strains across of
+  // the last commit leave no shear stress across
+  auto elastic = [this]() -> double { return LadrunoStressFreeStrain::elasticTangent(*theMaterial, 2)(2,2); };
+  auto search = [&]() -> bool {
+    threeDstrain(0) = this->strain(0);
+    threeDstrain(1) = this->strain(1);
+    threeDstrain(3) = this->strain(2);
+    threeDstrain(4) = this->Cgamma12;
+    threeDstrain(5) = this->Cgamma02;
+    auto law = [this, &missed](double strain22, double &stress22) -> int {
+      threeDstrain(2) = strain22;
+      if (LadrunoStressFreeStrain::refuses(theMaterial->setTrialStrain(threeDstrain), missed))
+        return -1;
+      stress22 = theMaterial->getStress()(2);
+      return 0;
+    };
+    auto tangent22 = [this]() -> double { return theMaterial->getTangent()(2,2); };
+    double strain22 = this->Cstrain22, left = 0.0;
+    const int result = LadrunoStressFreeStrain::solve(law, tangent22, elastic, strain22, left);
+    if (result < 0)
+      return false;
+    const Vector &found = theMaterial->getStress();
+    const double little = LadrunoStressFreeStrain::tolOpen*fabs(elastic());
+    if (!(fabs(left) <= little && fabs(found(4)) + fabs(found(5)) <= little))      // open, or not a number
+      return false;
+    this->Tstrain22 = strain22;
+    this->Tgamma12 = this->Cgamma12;
+    this->Tgamma02 = this->Cgamma02;
+    return true;
+  };
 
   //newton loop to solve for out-of-plane strains
   do {
@@ -237,9 +290,9 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
     threeDstrain(4) = this->Tgamma12 ;
     threeDstrain(5) = this->Tgamma02 ;
 
-    if (theMaterial->setTrialStrain( threeDstrain ) < 0) {
-      opserr << "PlaneStressMaterial::setTrialStrain() - setTrialStrain in material failed with strain " << threeDstrain;
-      return -1;
+    if (LadrunoStressFreeStrain::refuses(theMaterial->setTrialStrain( threeDstrain ), missed)) {
+      norm = 1.0;   // Ladruno WP-1741: no stress at these strains across, so the search below decides
+      break;
     }
 
     //three dimensional stress
@@ -273,16 +326,70 @@ PlaneStressMaterial::setTrialStrain( const Vector &strainFromElement )
       norm0 = norm;
 
     //condensation 
-    dd22.Solve(condensedStress, strainIncrement);
+    // Ladruno WP-1741: a singular dd22 would leave the stress itself in strainIncrement
+    if (dd22.Solve(condensedStress, strainIncrement) != 0)
+      strainIncrement.addVector(0.0, condensedStress, 1.0/elastic());
+
+    // Ladruno WP-1741 (#1741): the last correction decides too, not the stress alone. A layer that carries nothing has a
+    // stress below 1e-8 at any strain, and sooner in kN-mm than in N-mm. That correction is not added: the stress belongs
+    // to these strains, and a restored model asks for it again. A NaN ends the loop, as before.
+    if (norm == norm) {
+      if (LadrunoStressFreeStrain::closed(norm, strainIncrement.Norm(), 1.0e-09, elastic)) {
+        norm = 0.0;
+        break;
+      }
+      norm = 1.0;
+    }
 
     //update out of plane strains
     this->Tstrain22 -= strainIncrement(0);
     this->Tgamma12  -= strainIncrement(1);
     this->Tgamma02  -= strainIncrement(2);
+    if (count == 6 && norm > tolerance) {
+      if (search())
+        return missed ? refuse() : 0;
+      searched = true;
+    }
 
   } while (count++ < maxCount && norm > tolerance);
 
-  return 0;
+  // Ladruno WP-1741: still open, or it ran away, to a NaN or to strains at which round-off makes the stress across zero.
+  // Then from the last commit again, with the search for all three strains across
+  const double reach = LadrunoStressFreeStrain::reach;
+  if (!(norm <= tolerance && fabs(this->Tstrain22 - this->Cstrain22) <= reach && fabs(this->Tgamma12 - this->Cgamma12) <= reach
+        && fabs(this->Tgamma02 - this->Cgamma02) <= reach)) {
+    if (!searched && search())
+      return missed ? refuse() : 0;
+    static const int across[3] = {2, 4, 5};
+    auto law = [this, &missed](const double z[3], double s[3]) -> int {
+      for (int i = 0; i < 3; i++)
+        threeDstrain(across[i]) = z[i];
+      if (LadrunoStressFreeStrain::refuses(theMaterial->setTrialStrain(threeDstrain), missed))
+        return -1;
+      const Vector &threeDstress = theMaterial->getStress();
+      for (int i = 0; i < 3; i++)
+        s[i] = threeDstress(across[i]);
+      return 0;
+    };
+    auto part = [](const Matrix &threeDtangent, double D[3][3]) {
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+          D[i][j] = threeDtangent(across[i], across[j]);
+    };
+    auto tangent = [&](double D[3][3]) { part(theMaterial->getTangent(), D); };
+    auto initial = [&](double D[3][3]) { part(LadrunoStressFreeStrain::elasticTangent(*theMaterial, 2), D); };
+    double z[3] = {this->Cstrain22, this->Cgamma12, this->Cgamma02}, left = 0.0;
+    const int result = LadrunoStressFreeStrain::solve3(law, tangent, initial, fmax(1.0e-02, strain.Norm()), z, left);
+    if (result < 0)
+      return refuse();
+    this->Tstrain22 = z[0];
+    this->Tgamma12 = z[1];
+    this->Tgamma02 = z[2];
+    if (result == LadrunoStressFreeStrain::LEFT_OPEN && left > LadrunoStressFreeStrain::tolOpen*fabs(elastic()))
+      leftOpen = left;
+  }
+
+  return missed ? refuse() : 0;   // Ladruno WP-1741
 }
 
 
@@ -611,6 +718,7 @@ PlaneStressMaterial::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBrok
     opserr << "PlaneStressMaterial::recvSelf() - failed to recv vector data\n";
     return res;
   }
+  leftOpen = 0.0;   // Ladruno WP-1741
   Tstrain22 = vecData(0);
   Tgamma02 = vecData(1);
   Tgamma12 = vecData(2);

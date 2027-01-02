@@ -61,6 +61,11 @@ date: 2026-11-18
   skeleton). Light u nodes (m_a <= max(massCutoff, pressureCutoff) m_max) are dropped whole in a
   two-phase step; their correction dt M^-1 Q p grows like 1/delta on a GIMP tail (gimp Mandel).
 
+#### Follow-up (WP-1733): the dry particles of such a step need v1 too
+
+- The fix above left v** to single-phase particles in a two-phase step. Two rules in one grid grow at every step size where the two
+  kinds of particle share nodes. Every particle of the step takes v1 now.
+
 #### FLIP on a consistent projection keeps a motion residual it never damps
 
 - **Bites:** P5a carries p with FLIP increments on a consistent L2 projection. When the supports move,

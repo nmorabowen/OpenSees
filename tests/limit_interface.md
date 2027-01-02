@@ -3304,9 +3304,34 @@ from a review of #1696 by another model family and a comparison of the validator
   the program.
 - ADR 237 §13 gives a `support` direction in the scaled coordinates `d_hat`. The `direction` of section 7 is `d` itself.
 
-**What stays open: the checker.** Version 0.3.2 is not changed by this amendment. It measures the final field with the arms of
-item A already (19.6.2), and it has the rule of item G and the second half of item E. It lacks the first half of E, F and I.
-Without F it refuses a valid `support` problem with `query_support_reference_load`, which costs a certificate and no truth.
-**Because of I it can certify a false bound**: it accepts the facet row `(e + 1, f - 4)` for `(e, f)` and then reads another
-facet (#1719). Until the next version, a certificate counts only for a problem that `validate_problem` accepts. All 4,140
-stored problem files were searched on 2027-01-01: none has such a row, such a node or a shared mid-edge node.
+**What stays open: the checker.** Nothing of this amendment, since checker version 0.3.3 (#1719). Version 0.3.2 measured the
+final field with the arms of item A already (19.6.2), and it had the rule of item G and the second half of item E. It lacked
+the first half of E, F and I. Without F it refused a valid `support` problem with `query_support_reference_load`, which cost a
+certificate and no truth. **Because of I it could certify a false bound**: it accepted the facet row `(e + 1, f - 4)` for
+`(e, f)` and then read another facet. Version 0.3.3 closes the three: it compares a row of `facets` as a pair, refuses a vertex
+that is also a mid-edge node, and counts `b1` only in a region that has elements. Version 0.3.2 also certified problems one
+rounding beyond a limit of the geometry, seen for the length scale, a mid-edge node and the volume of an element; the values were true.
+
+*Limits of the geometry.* Within a few roundings of such a limit the answer of `validate_problem` depends on the processor,
+because numpy's norms, powers and determinants do. So version 0.3.3 computes the tested numbers in single operations, which
+round alike everywhere, and keeps a room of 32 u inside each limit, u = 2^-53. The room is relative for a length, absolute for a
+unit normal, a share of L_ref for a distance from a symmetry plane, and 32 u h^3, or 3.6e-5 of the limit, for a volume. It holds
+every rounding that `validate_problem` can make, as long as both form a cross product in single operations, as numpy does. So 0.3.3 gives one answer on every processor, and takes no problem that
+`validate_problem` refuses on any. The price is a certificate for a problem in that room, which `validate_problem` may take. The
+domain claim at the ground plane (14) has no such room, because a record must carry the claim that the contract finds, so within
+a few roundings of its limit that claim can still depend on the processor. The
+limits themselves do not move, and the plain numbers enter no certified value. Of 72,000 altered problems 0.3.3 takes none that
+`validate_problem` refuses (`tests/limit_altered_problems.py`).
+
+A hash names a problem up to the conversion of its numbers to doubles (15.1): `0` and `0.0` share a hash, and so do an integer
+beyond 2^53 and the double it rounds to. So a refused `length_scale` one above its limit can share the hash of the limit itself.
+Version 0.3.3 takes neither, and older versions computed with the same double for both.
+
+*Records of versions 0.3.1 and 0.3.2.* For a problem that 0.3.3 takes it computes what 0.3.2 computed. Version 0.3.1 has the
+same rules, tolerances and acceptance tests; its numbers can differ by rounding, and a proof of conditioning can end
+differently. So neither is withdrawn. But a record does not show whether its problem has such a fault. The checker's gate and
+its `bracket` therefore count one only together with its problem, which must have the hash that the record names and pass the rules of 0.3.3; without it
+the code is `problem_missing`. `evaluate_case` needs no such step, because it holds every record against the problem that it
+builds from the case. Who calls `gate_admissible` or `validate_bracket` of the contract test alone with such a record runs
+`validate_problem` first. All 4,140 stored problem files were searched on 2027-01-01: none has such a row, such a node or a
+shared mid-edge node.

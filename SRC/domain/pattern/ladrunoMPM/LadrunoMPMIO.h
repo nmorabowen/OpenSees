@@ -74,6 +74,9 @@ struct ParticleSet {
 int readParticleSet(const std::string &path, ParticleSet &out, std::vector<std::string> &problems);
 
 // ---- Contract 2 -------------------------------------------------------------
+// #1669: how often a particle went around each tied axis. Written by itself in a stage with tied sides, never asked for
+static const char *const SIDE_CROSSINGS = "SIDE_CROSSINGS";
+
 struct WriterConfig {
   std::string path;
   int    every = 1;          // output every N steps (when dtOut <= 0)
@@ -103,6 +106,7 @@ struct StageMeta {
   std::vector<std::string> sourceSetIds;
   double origin[3] = {0, 0, 0}, cellSize[3] = {0, 0, 0};
   int    numCells[3] = {0, 0, 0};
+  unsigned tied = 0;        // #1669: bit d = the two sides of axis d are one (GRID/TIED_AXES, SIDE_CROSSINGS)
   std::string basis;
   std::vector<int> bodyId;
   std::vector<std::string> bodyName;
@@ -128,7 +132,7 @@ class ParticleWriter {
   bool stageOpen(void) const;
   int  stageEpoch(void) const;
   // One output: ids (strictly increasing), and for each configured field its
-  // rows (ids.size() x nComp, row-major, in the order of cfg.fields); WP-309: and one
+  // rows (ids.size() x nComp, row-major, in the order of stageFields); WP-309: and one
   // row (nComp values) per global series of the stage, in StageMeta::globals order.
   int  writeOutput(int step, double time, const std::vector<long long> &ids,
                    const std::vector<std::vector<double> > &fieldRows,
@@ -140,6 +144,9 @@ class ParticleWriter {
   void flushIfDue(void);
   void close(void);
   const WriterConfig &config(void) const;
+  // The fields of a stage: those of cfg, and SIDE_CROSSINGS with tied sides (#1669). Not cfg's own list, because the
+  // next stage of the same file may have no tie
+  static std::vector<std::string> stageFields(const WriterConfig &cfg, unsigned tied);
   // Components of a reserved field for ndm (232a §2.6), or "" if not written by v1.
   static std::string components(const std::string &field, int ndm);
 

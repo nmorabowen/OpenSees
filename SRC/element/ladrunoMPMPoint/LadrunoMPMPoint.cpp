@@ -942,9 +942,16 @@ LadrunoMPMPoint::tangentExact(Matrix &K) const
   auto GR = [&](int a, int i) { return pc ? &grad[(nd * a + i) * nd] : &grad[nd * a]; };
 
   for (int b = 0; b < nen; b++) {
-    int kb = -1;                         // b's corner index, -1 off the corners
+    int nb = 0;                          // how many corners of the cell are b
+    double ghB[3] = {0.0, 0.0, 0.0};     // ghat at b: their sum. Two on a tied axis of one cell (#1669)
     if (fbar)
-      for (int c = 0; c < nCorner; c++) if (corner[c] == b) kb = c;
+      for (int c = 0; c < nCorner; c++) {
+        if (corner[c] != b) continue;
+        // MPM mutation family, TIEONE: one corner only
+        const bool first = nb == 0 || LADRUNO_MUTATE_MPM == LADRUNO_MUT_TIEONE;
+        for (int j = 0; j < nd; j++) ghB[j] = first ? gHat[nd * c + j] : ghB[j] + gHat[nd * c + j];
+        nb++;
+      }
     for (int k = 0; k < nd; k++) {
       const double *gb = GR(b, k);
       double h[3][3], row = 0.0;
@@ -956,7 +963,7 @@ LadrunoMPMPoint::tangentExact(Matrix &K) const
           h[i][j] = t;
         }
       if (fbar) {
-        const double ghb = (kb >= 0) ? gHat[nd * kb + k] : 0.0, Db = ghb - gb[k];
+        const double ghb = (nb > 0) ? ghB[k] : 0.0, Db = ghb - gb[k];
         double t = 0.0, sgb = 0.0;
         for (int l = 0; l < nd; l++) { t += q[nd * k + l] * gb[l]; sgb += gb[l] * sig[nd * l + k]; }
         row = old ? vol * (t + 2.0 / nd * sgb + (s + 2.0 * pbar / nd) * Db)
@@ -979,7 +986,7 @@ LadrunoMPMPoint::tangentExact(Matrix &K) const
         for (int c = 0; c < nCorner; c++)
           for (int i = 0; i < nd; i++) {
             double t = gHat[nd * c + i] * row;
-            if (kb >= 0) t -= vol * pbar * gHat[nd * c + k] * gHat[nd * kb + i];
+            if (nb > 0) t -= vol * pbar * gHat[nd * c + k] * ghB[i];
             col[nd * corner[c] + i] += t;
           }
       col[nd * b + k] += ghostK[b];      // ghost spring (D2.3)
@@ -1155,8 +1162,15 @@ LadrunoMPMPoint::addFbarTangent(Matrix &K, bool initial, double volm, const doub
   row.assign(n, 0.0);
   double gN[8][3];
   cornerGradients(gN);
-  for (int k = 0; k < nCorner; k++)
-    for (int j = 0; j < nd; j++) gh[nd * corner[k] + j] = initial ? gN[k][j] : gHat[nd * k + j];
+  for (int k = 0; k < nCorner; k++) {
+    bool first = true;                   // #1669: a slot holds two corners on a tied axis of one cell
+    if (LADRUNO_MUTATE_MPM != LADRUNO_MUT_TIEONE)
+      for (int m = 0; m < k; m++) first = first && corner[m] != corner[k];
+    for (int j = 0; j < nd; j++) {
+      const double v = initial ? gN[k][j] : gHat[nd * k + j];
+      gh[nd * corner[k] + j] = first ? v : gh[nd * corner[k] + j] + v;
+    }
+  }
   for (int a = 0; a < nen; a++)
     for (int i = 0; i < nd; i++) {
       double t = 0.0;
