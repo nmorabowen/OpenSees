@@ -200,6 +200,34 @@ def test_many_results_in_one_file_and_a_new_solve_replaces_its_own(tmp_path):
     assert len({p.name for p in results.to_records(target, tmp_path)}) == 6
 
 
+@pytest.mark.parametrize("status_before", sorted(contract.SOLVER_STATUS_WITH_VALUE))
+@pytest.mark.parametrize("value", [1.0 / 3.0, 0.0])
+def test_a_solve_without_a_value_never_removes_one_with_a_value(status_before, value, tmp_path):
+    problem, target = skew_problem(), tmp_path / "p.ladruno"
+    without = sorted(contract.SOLVER_STATUS_NO_VALUE)
+    other, first = made(*problem, LOWER_ID, "second query"), made(*problem, LOWER_ID, status=without[0])
+    results.write_result(target, *problem, *other)
+    assert results.write_result(target, *problem, *first) == "MODEL_STAGE[2]"          # no earlier result
+    for number, status in enumerate(without, 3):                                       # an earlier one without a value
+        assert results.write_result(target, *problem, *made(*problem, LOWER_ID, status=status)) == f"MODEL_STAGE[{number}]"
+    good = made(*problem, LOWER_ID, seed=5, status=status_before, value=value, objective=-value)
+    kept = results.write_result(target, *problem, *good)
+    before = target.read_bytes()
+    for status in without:
+        assert results.write_result(target, *problem, *made(*problem, LOWER_ID, status=status)) is None
+        assert target.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == ["p.ladruno"]
+    # Another formulation or query of the same problem has no value to keep.
+    failed = [made(*problem, CONTROL_ID, status="time_limit"), made(*problem, JUMP_ID, "second query", status="time_limit")]
+    names = [results.write_result(target, *problem, *record) for record in failed]
+    back = results.read_results(target, *problem)
+    assert list(back) == ["MODEL_STAGE[1]", kept, *names]
+    for stored, record in zip(back.values(), [other, good, *failed]):
+        same(stored, *record)
+    newer = made(*problem, LOWER_ID, seed=6, status=status_before, value=value, objective=-value)
+    assert results.write_result(target, *problem, *newer) not in (None, kept)
+    assert kept not in results.read_results(target, *problem) and fork_accepts(target) == []
+
+
 def test_settings_keep_what_json_says(tmp_path):
     problem = skew_problem()
     for i, settings in enumerate([None, 3, "text", [], {}, {"b": [1, 1.0, None, False], "a": {"ü": 0.1, "": "\u0000"}, "big": 2**63},

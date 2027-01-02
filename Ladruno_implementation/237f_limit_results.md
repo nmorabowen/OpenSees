@@ -143,7 +143,7 @@ One group with this exact name holds all elements. Its attributes describe a str
 | `GLOBAL_GP_COORDS` | `<f8` `(E, 12)` | optional, recommended: x, y, z of vertex 0 of the element, then of vertices 1, 2 and 3, bits copied from `COORDINATES`. It feeds the format's own geometry check |
 
 **What the class name means.** OpenSees has no such element. The name says that these tetrahedra are cells of a conic program, that no element with
-stiffness or material existed, and that the shape is given by the attributes above. The number is a proposal, the next free element tag of the fork.
+stiffness or material existed, and that the shape is given by the attributes above. The number is the next free element tag of the fork.
 It must be a non-negative integer, because a reader drops a group whose name does not start with one. It is reserved in `SRC/classTags.h` when the
 writer is merged (§11).
 
@@ -291,7 +291,7 @@ settings.
 ### 5.3 A solve without a value
 
 The statuses `primal_infeasible`, `dual_infeasible`, `time_limit`, `iteration_limit`, `numerical_error` and `not_run` have no value. Such a result is
-still a stage, with its mesh, settings and time. `VALUE`, `OBJECTIVE` and `INTERIOR_VALUE` are absent, `SOLVER_SETTINGS` is the only dataset of this
+a stage too, with its mesh, settings and time, unless the file holds an earlier one of the same query and formulation that has a value (§6). `VALUE`, `OBJECTIVE` and `INTERIOR_VALUE` are absent, `SOLVER_SETTINGS` is the only dataset of this
 group, and the four `RESULTS` groups are empty. Not even the last iterate is stored: a time limit gives no number.
 
 `SOLVER_STATUS` is the contract's word. The solver's own word, and why the engine gave up, belong in `SOLVER_SETTINGS`.
@@ -308,7 +308,8 @@ group, and the four `RESULTS` groups are empty. Not even the last iterate is sto
    - **Both.** No stage that stays has the same `RECORD_ARRAYS` when A to Z count as a to z (`array_names`). The queries `q` and `Q` of one problem
      cannot share a file.
 2. Solve, and build the record: final fields, `value` and `objective`, document, hash (contract §15.1, negative zero as zero).
-3. Look again, as in step 1.
+3. Look again, as in step 1. If the new result has no value and the file holds one of the same query and formulation that has a value, stop here:
+   the file is not touched, no `.partial` is made, and the engine reports the failure (below). This is no refusal and has no code of §7.
 4. Create `<stem>.ladruno.partial`, and only if no file has that name (`H5F_ACC_EXCL`). Otherwise it is somebody else's: take `.partial2`, then
    `.partial3`.
 5. Write `INFO`. Copy every stage of the old file except the one of the same query and formulation, whole and unread (`H5Ocopy`). Then write the new
@@ -324,12 +325,19 @@ What follows from this:
   the complete file under its `.partial` name and says so in the error. After a refusal of step 3 that file holds the new result alone.
 - **So look before deleting a `.partial`.** It is the rest of a dead process or a finished result. `check` (§8) accepts the second and refuses the
   first.
-- **A new solve replaces the result of the same query and formulation, whatever its status.** The stage and its space are gone, and the new one has a
-  new number. A certificate of the old result names a `RESULT_SHA256` that is in no file any more (§11, Q2).
+- **A new solve with a value replaces the result of the same query and formulation**, also when the earlier value was better. The stage and its space
+  are gone, and the new one has a new number. A certificate of the old result names a `RESULT_SHA256` that is in no file any more.
+- **A solve without a value never removes one with a value** (owner, 2027-01-02): a second try that runs out of time must not cost hours of work. It
+  replaces only an earlier result that has no value either. An earlier value counts whatever it is, zero included, with either status that has one
+  (`solved`, `almost_solved`). Nothing of the failed solve is stored, so the file does not show that it took place. Therefore the engine must
+  report it: in its message the status, the solver's own word, the reason and the time, and that the file still holds the earlier result; and in
+  what the command returns, so that a script does not take the old number for a new one. A reader sees the settings of the solve that gave
+  the number.
 - **Consumer stamps are not carried over.** `INFO/PROVENANCE` is empty after every write, because stamps such as `stage_names` describe the stages of
   the old file. The consumer stamps again.
 - **One writer at a time.** Two processes that solve queries of one problem into one file both start from the old file, and the later rename drops the
-  result of the other. Give them different output names.
+  result of the other, and a failed solve can then remove a value after all. Give them different output names, and convert those files into
+  different folders: their records have the same names, and `to-record` writes over files.
 
 The file is never open for a reader while it is written, so none of the SWMR rules of [[ladruno_schema_v1]] §7b.2 are needed. Recommended for `DATA`:
 chunks `(1, rows, c)` of at most 1 MiB, shuffle and deflate level 1, and no filter below 4 KiB, as the recorder does.
@@ -427,7 +435,7 @@ apeGmsh and its viewer at `ad9796f61`.
 **No reader says which stage is the Lower, what the number is, or that it is an estimate**, and none shows the display texts of §4. The fields look
 like ordinary stress and velocity. A reader that wants to do better must read §2.3, §4 and §5.
 
-**The viewer draws nothing from this file until a consumer stamps it** with the hash of a `model.h5`, and every solve removes the stamp (§6). The mesh
+**The viewer draws nothing from this file until a consumer stamps it** with the hash of a `model.h5`, and every write removes the stamp (§6). The mesh
 it then draws is the model's, whatever the element class here is called. Its list of drawable classes matters only for a `model.h5` that was itself
 rebuilt from a `.ladruno`. This class is not in it.
 
@@ -451,16 +459,13 @@ and stored without loss. The arrays, the mesh, the record and its hash need the 
 - `INFO`. Nothing proves which program wrote the file: `PRODUCER_NAME` is in the hash, but it is a claim (§5.1);
 - the sign of a zero. Two arrays that differ only there have one hash. The file keeps the sign, except in the objective of a Lower (§8).
 
-## 11. Open for the owner, and steps before the merge
+## 11. Decided by the owner, and steps before the merge
 
-- **Q1. The element class.** This page proposes a class of its own, `33030-LadrunoLimitTet10`. It says what the file holds. Its price today: apeGmsh
-  in Python places the vertex stresses only roughly, with a warning, until the class is in its list of known node orders, and a `model.h5` rebuilt
-  from this file is not drawn until the class is in apeGmsh's response catalogue, of which the viewer has a pinned copy. `256-TenNodeTetrahedron` has
-  neither problem, but claims elements that never existed. The choice is one name in two places (§3.2, §4).
-- **Q2. A failed solve replaces a good one.** By §6 a second solve that ends with `time_limit` removes the number that the first one found. The other
-  rule, a solve without a value never replaces one with a value, would keep the number but hide the failure. The proposal keeps the simple rule,
-  because the file then shows the last solve. Who wants both converts the first record before, and the second into another folder, because the names
-  are the same.
+- **The element class (2027-01-02).** The mesh has a class of its own, `33030-LadrunoLimitTet10`, because it says what the file holds. Its price
+  today: apeGmsh in Python places the vertex stresses only roughly, with a warning, until the class is in its list of known node orders, and a
+  `model.h5` rebuilt from this file is not drawn until the class is in apeGmsh's response catalogue, of which the viewer has a pinned copy.
+  `256-TenNodeTetrahedron` has neither problem, but claims elements that never existed.
+- **A failed solve keeps an earlier value (2027-01-02).** The first draft let the last solve win whatever its status. The rule is now that of §6.
 - **Not about this file.** How a consumer finds certificates, where its list of valid checker versions comes from, and how its rules for brackets and
   method reports are kept equal to the contract's stay open for the amendment of apeGmsh ADR 0147 (its D6).
 - **Steps.** When the pull request is ready: fix the minor version (6 is free today) in `ladruno_format.FORMAT_MINOR_VERSION_LIMIT`, here and in
@@ -478,7 +483,8 @@ and stored without loss. The arrays, the mesh, the record and its hash need the 
   costs one reading and one writing of the whole file per solve.
 - The viewer's window was not started, only its file reader and its pairing. That velocities land on other nodes when the ids differ is read from its
   source.
-- The second look of §6, step 3, is only on this page: the Python writer solves nothing, so nothing can happen between the two looks.
+- The second look of §6, step 3, and the `.partial` that stays after its refusal are only on this page: the Python writer solves nothing, so nothing
+  can happen between the two looks. That a failed solve keeps an earlier value is in the writer and tested, but not the report that the engine owes.
 - The rename over a file that another program holds open was run with a Python reader on Windows: it fails, and the complete `.partial` stays. The
   calls of §6, step 6, were not run from C++. A power failure between closing and renaming was not considered: the writer does not force the data to
   the disk.

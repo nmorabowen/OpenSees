@@ -223,11 +223,12 @@ def _caseless(name):
 
 def before_solving(path, problem, query_id, formulation, record_arrays):
     """All that can keep a result out of the file at ``path`` and is known before the solve. The engine calls this before it solves,
-    and again before it writes. Gives the stages that stay and the name of the new one. A refused file is left as it is."""
+    and again before it writes. Gives the stages that stay, the name of the new one, and the name of the earlier result of the same
+    query and formulation when that one has a value (else None). A refused file is left as it is."""
     for text in (query_id, problem["name"], *problem["units"].values(), record_arrays):
         _check_text(text)
     _check_array_name(record_arrays, query_id, formulation)
-    stay, highest = {}, 0
+    stay, highest, valued = {}, 0, None
     if Path(path).exists():
         try:
             with files._open(path) as root:
@@ -246,12 +247,14 @@ def before_solving(path, problem, query_id, formulation, record_arrays):
                     highest = max(highest, int(STAGE.fullmatch(name)[1]))
                     if (_text(root[name], "LIMIT_QUERY_ID"), _text(root[name], "LIMIT_FORMULATION")) != (query_id, formulation):
                         stay[name] = _text(group, "RECORD_ARRAYS")
+                    elif "VALUE" in group.attrs:
+                        valued = name
                 require(STAGE.fullmatch(f"MODEL_STAGE[{highest + 1}]"), "h5_unknown", "no number is left for a stage")
         except (ContractError, OSError) as error:
             fail("limit_target", f"{path} is not a results file of this problem, and is left as it is: {error}")
     for name, other in stay.items():
         require(_caseless(other) != _caseless(record_arrays), "array_names", f"{name} already has the name {other}")
-    return list(stay), f"MODEL_STAGE[{highest + 1}]"
+    return list(stay), f"MODEL_STAGE[{highest + 1}]", valued
 
 
 def _free_name(path):
@@ -267,13 +270,17 @@ def _free_name(path):
 
 
 def write_result(path, problem, problem_arrays, doc, arrays, run_id=None):
-    """Put one result into ``<stem>.ladruno``, beside the results of the other queries and formulations of the problem."""
+    """Put one result into ``<stem>.ladruno``, beside the results of the other queries and formulations of the problem. Gives the
+    name of its stage, or None when a result without a value met an earlier one that has a value: then the file is not touched, and
+    the caller has to report the status."""
     try:
         contract.validate_result(doc, arrays, problem, problem_arrays)
     except UnicodeEncodeError as error:  # half of a surrogate pair, which JSON can hold and UTF-8 cannot
         fail("h5_dtype", str(error))
     _check_record(doc)
-    stay, new = before_solving(path, problem, doc["query_id"], doc["formulation"], doc["arrays"])
+    stay, new, valued = before_solving(path, problem, doc["query_id"], doc["formulation"], doc["arrays"])
+    if valued and doc["value"] is None:
+        return None
     partial = _free_name(path)
     try:
         with h5py.File(partial, "w") as root:
