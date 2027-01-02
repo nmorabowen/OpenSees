@@ -534,6 +534,32 @@ ForceBeamColumn2dThermal::computeReactions(double *p0)
       p0[1] -= V;
       p0[2] -= V;
     }
+    else if (type == LOAD_TAG_BeamUniformMoment) {   // Ladruno #1791
+      double mz = data(2)*loadFactor;  // About z
+
+      p0[1] += mz;
+      p0[2] -= mz;
+    }
+    else if (type == LOAD_TAG_Beam2dPartialUniformLoad) {   // Ladruno #1791
+      double waa = data(2)*loadFactor;  // Axial
+      double wab = data(3)*loadFactor;  // Axial
+      double wya = data(0)*loadFactor;  // Transverse
+      double wyb = data(1)*loadFactor;  // Transverse
+      double a = data(4)*L;
+      double b = data(5)*L;
+      if (b <= a || a < 0.0 || b > L) // Ladruno: guard degenerate partial load span
+        continue;
+
+      p0[0] -= waa*(b-a) + 0.5*(wab-waa)*(b-a);
+      double Fy = wya*(b-a);
+      double c = a + 0.5*(b-a);
+      p0[1] -= Fy*(1-c/L);
+      p0[2] -= Fy*c/L;
+      Fy = 0.5*(wyb-wya)*(b-a);
+      c = a + 2.0/3.0*(b-a);
+      p0[1] -= Fy*(1-c/L);
+      p0[2] -= Fy*c/L;
+    }
     else if (type == LOAD_TAG_Beam2dPointLoad) {
       double P = data(0)*loadFactor;
       double N = data(1)*loadFactor;
@@ -723,6 +749,9 @@ ForceBeamColumn2dThermal::computeReactionSensitivity(double *dp0dh, int gradNumb
       double dVdh = 0.5*(wy*dLdh + dwydh*L);
       dp0dh[1] -= dVdh;
       dp0dh[2] -= dVdh;
+    }
+    else if (type == LOAD_TAG_Beam2dPartialUniformLoad) {   // Ladruno #1791
+      LadrunoPartialLoadSensitivity(*eleLoads[i], loadFactor, gradNumber, L, dLdh).addReactions(dp0dh);
     }
     else if (type == LOAD_TAG_Beam2dPointLoad) {
       double P = data(0)*loadFactor;
@@ -1451,6 +1480,91 @@ ForceBeamColumn2dThermal::computeSectionForces(Vector &sp, int isec)
 	}
       }
     }
+    else if (type == LOAD_TAG_BeamUniformMoment) {   // Ladruno #1791
+      double mz = data(2)*loadFactor;  // About z
+
+      for (int ii = 0; ii < order; ii++) {
+
+	switch(code(ii)) {
+	case SECTION_RESPONSE_P:
+	  break;
+	case SECTION_RESPONSE_MZ:
+	  break;
+	case SECTION_RESPONSE_VY:
+	  sp(ii) += mz;
+	  break;
+	default:
+	  break;
+	}
+      }
+    }
+    else if (type == LOAD_TAG_Beam2dPartialUniformLoad) {   // Ladruno #1791
+      double waa = data(2)*loadFactor;  // Axial
+      double wab = data(3)*loadFactor;  // Axial
+      double wya = data(0)*loadFactor;  // Transverse
+      double wyb = data(1)*loadFactor;  // Transverse
+      double a = data(4)*L;
+      double b = data(5)*L;
+      if (b <= a || a < 0.0 || b > L) // Ladruno: guard degenerate partial load span
+        continue;
+
+      double Fa = waa*(b-a) + 0.5*(wab-waa)*(b-a); // resultant axial load
+      double Fy = wya*(b-a); // resultant transverse load
+      double c = a + 0.5*(b-a);
+      double VI = Fy*(1-c/L);
+      double VJ = Fy*c/L;
+      Fy = 0.5*(wyb-wya)*(b-a); // resultant transverse load
+      c = a + 2.0/3.0*(b-a);
+      VI += Fy*(1-c/L);
+      VJ += Fy*c/L;
+
+      for (int ii = 0; ii < order; ii++) {
+
+	if (x <= a) {
+	  switch(code(ii)) {
+	  case SECTION_RESPONSE_P:
+	    sp(ii) += Fa;
+	    break;
+	  case SECTION_RESPONSE_MZ:
+	    sp(ii) -= VI*x;
+	    break;
+	  case SECTION_RESPONSE_VY:
+	    sp(ii) -= VI;
+	    break;
+	  default:
+	    break;
+	  }
+	}
+	else if (x >= b) {
+	  switch(code(ii)) {
+	  case SECTION_RESPONSE_MZ:
+	    sp(ii) += VJ*(x-L);
+	    break;
+	  case SECTION_RESPONSE_VY:
+	    sp(ii) += VJ;
+	    break;
+	  default:
+	    break;
+	  }
+	}
+	else {
+	  double wx = wya + (wyb-wya)/(b-a)*(x-a);
+	  switch(code(ii)) {
+	  case SECTION_RESPONSE_P:
+	    sp(ii) += Fa - waa*(x-a) - 0.5*(wab-waa)/(b-a)*(x-a)*(x-a);
+	    break;
+	  case SECTION_RESPONSE_MZ:
+	    sp(ii) += -VI*x + wya*(x-a)*0.5*(x-a) + 0.5*(wx-wya)*(x-a)*(x-a)/3.0;
+	    break;
+	  case SECTION_RESPONSE_VY:
+	    sp(ii) += -VI + wya*(x-a) + 0.5*(wx-wya)*(x-a);
+	    break;
+	  default:
+	    break;
+	  }
+	}
+      }
+    }
     else if (type == LOAD_TAG_Beam2dPointLoad) {
       double P = data(0)*loadFactor;
       double N = data(1)*loadFactor;
@@ -1578,6 +1692,12 @@ ForceBeamColumn2dThermal::computeSectionForceSensitivity(Vector &dspdh, int isec
 	  break;
 	}
       }
+    }
+    else if (type == LOAD_TAG_Beam2dPartialUniformLoad) {   // Ladruno #1791
+      LadrunoPartialLoadSensitivity(*eleLoads[i], loadFactor, gradNumber, L, dLdh).addSectionForces(dspdh, code, x, dxdh);
+    }
+    else if (type == LOAD_TAG_BeamUniformMoment) {   // Ladruno #1791
+      // no parameter, and mz in the section shear does not depend on L
     }
     else if (type == LOAD_TAG_Beam2dPointLoad) {
       double P = data(0)*loadFactor;
@@ -3170,7 +3290,7 @@ ForceBeamColumn2dThermal::getMassSensitivity(int gradNumber)
 int
 ForceBeamColumn2dThermal::ladrunoLoadSensitivity(ElementalLoad *theLoad, double loadFactor)   // Ladruno #1674
 {
-  return ladrunoForceBeamLoadSensitivity(theLoad, false);
+  return ladrunoForceBeamLoadSensitivity(theLoad, true);
 }
 
 const Vector&

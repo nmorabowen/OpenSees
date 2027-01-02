@@ -31,10 +31,11 @@ Any `BeamUniformLoad` primitive in `apeGmsh` now supports partial span bounds `[
 
 | `ndm` | Elements that carry a partial or trapezoidal load |
 |---|---|
-| 3 and 2 | `elasticBeamColumn`, `ElasticTimoshenkoBeam`, `dispBeamColumn`, `forceBeamColumn`, `forceBeamColumnCBDI`, `LadrunoDispBeamColumn`, `LadrunoForceBeamColumn`, `LadrunoIMKBeam` |
-| 3 only | `ModElasticBeam3d`, `forceBeamColumnThermal` |
+| 3 and 2 | `elasticBeamColumn`, `ElasticTimoshenkoBeam`, `dispBeamColumn`, `forceBeamColumn`, `forceBeamColumnCBDI`, `forceBeamColumnThermal`, `LadrunoDispBeamColumn`, `LadrunoForceBeamColumn`, `LadrunoIMKBeam` |
+| 3 only | `ModElasticBeam3d` |
+| 2 only | `dispBeamColumnThermal` |
 
-The other beams only know the full-span uniform load, for example `mixedBeamColumn`, `elasticForceBeamColumn`, `timoshenkoBeamColumn` and `dispBeamColumnThermal`. The full lists are in `SRC/element/LadrunoElementLoadSupport.cpp`. On those, in 3D, `eleLoad` refuses a partial or trapezoidal load; in 2D it still accepts the load and the element drops it with a warning.
+The other beams only know the full-span uniform load, for example `mixedBeamColumn`, `elasticForceBeamColumn`, `timoshenkoBeamColumn` and, in 3D, `dispBeamColumnThermal`. The full lists are in `SRC/element/LadrunoElementLoadSupport.cpp`. On those, in 3D, `eleLoad` refuses a partial or trapezoidal load; in 2D it still accepts the load and the element drops it with a warning.
 
 #### 3D Frame Elements (`ndm == 3`)
 - **Full-span uniform load (3 numeric args after `-beamUniform`):**

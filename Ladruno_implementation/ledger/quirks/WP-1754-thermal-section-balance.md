@@ -41,6 +41,6 @@ date: 2027-01-01
   `forceBeamColumn`. Of about 25000 steps that succeed three needed more than 25 parts, so a lower limit would lose a
   few good steps. Give the test about 10 iterations (none of 10500 good steps took more than 9) and cut the step.
 - **Not fixed:** `remove loadPattern` of a fire leaves the last temperature in the sections; bring the
-  temperature back to zero first. The 2-D element drops a partial uniform load. `dispBeamColumnThermal` in 3-D
+  temperature back to zero first. `dispBeamColumnThermal` in 3-D
   adds the thermal force twice to its end forces.
 - **Rule:** a guess that is corrected by a residual is not a state until the sections have seen the correction.
