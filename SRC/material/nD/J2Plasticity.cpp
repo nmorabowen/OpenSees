@@ -303,6 +303,7 @@ parameterID(0)
   delta       = 0.0 ;
   Hard        = 0.0 ;
   eta         = 0.0 ;
+  rho         = 0.0 ;   // Ladruno WP-1575 (#1497)
 
   this->zero( ) ;
 
@@ -359,6 +360,8 @@ parameterID(0)
   IIdev [2][2] [0][0] = -one3 ; //-0.333333 
   IIdev [2][2] [1][1] = -one3 ; //-0.333333 
   IIdev [2][2] [2][2] =  two3 ; // 0.666667 
+
+  plastic_integrator();   // Ladruno WP-1575 (#1497): sets the tangent, like the other constructors
 }
 
 
@@ -661,6 +664,15 @@ void J2Plasticity :: doInitialTangent( )
 
 
 
+// Ladruno WP-1575 (#1497): the tangent is not in a database. After recvSelf it is the elastic one until the first strain comes in:
+// an element can ask for it before that (for its drilling stiffness, say), as it asks a new material.
+void J2Plasticity :: setElasticTangent( )
+{
+  this->doInitialTangent( ) ;
+  memcpy( tangent, initialTangent, sizeof(tangent) ) ;
+}
+
+
 //hardening function
 double J2Plasticity :: q( double xi ) 
 {
@@ -887,6 +899,8 @@ J2Plasticity::recvSelf (int commitTag, Channel &theChannel,
 
   epsilon_p_nplus1 = epsilon_p_n;
   xi_nplus1        = xi_n;
+
+  this->setElasticTangent();   // Ladruno WP-1575 (#1497)
 
   return 0;
 }

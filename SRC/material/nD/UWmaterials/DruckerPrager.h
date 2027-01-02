@@ -112,6 +112,20 @@ class DruckerPrager : public NDMaterial
   // Read only: the tangent of a non-associated material is unsymmetric, and the MPM host refuses a symmetric solver.
   double ladrunoRho(void) const { return mrho; }
   double ladrunoRhoBar(void) const { return mrho_bar; }
+  // Ladruno #1615: K and G of the next update. In stage 1 the first update after the walk takes them from the stress and
+  // keeps them (updateElasticParam), and getInitialTangent() knows them only then. The stress is taken from the strains,
+  // as in that update: a restore brings no stress.
+  void ladrunoElasticModuliNow(double &K, double &G) const
+  {
+    K = mK;
+    G = mG;
+    if (mElastFlag != 1 || mFlag != 1) return;
+    double p = 0.0;
+    for (int i = 0; i < 3; i++) p -= mK * (mEpsilon(i) - mEpsilon_n_p(i));
+    const double f = pow(1 + (p > 0.0 ? p : 0.0) / mPatm, 0.5);
+    K = mKref * f;
+    G = mGref * f;
+  }
 
  protected:
   

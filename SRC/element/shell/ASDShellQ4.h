@@ -288,6 +288,7 @@ private:
 
     // initialization flag
     bool m_initialized = false;
+    bool m_damping_received = false;   // Ladruno WP-1571: from recvSelf() to the next setDomain()
 
     // Ladruno WP-308: lumped translational mass per node, kept between calls
     // (the residual asks for the mass at every call). Guarded, as
