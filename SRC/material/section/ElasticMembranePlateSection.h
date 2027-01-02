@@ -69,6 +69,7 @@ class ElasticMembranePlateSection : public SectionForceDeformation{
     // Ladruno WP-192: threaded element loops opt-in (elastic; its stress/tangent/array are thread_local).
     bool ladrunoThreadSafeUpdate(void) const { return true; }
     bool ladrunoThreadSafeForm(void) const { return true; }
+    bool ladrunoResponseStored(void) const { return true; }   // Ladruno WP-1797: elastic, from its own numbers and strain
 
     const char *getClassType(void) const {return "ElasticMembranePlate";};
 

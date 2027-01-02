@@ -64,6 +64,7 @@ class Parameter : public TaggedObject, public MovableObject
   virtual int addComponent(DomainComponent *theObject, const char **argv, int argc);  
   virtual int addComponent(int, const char **argv, int argc);  
   virtual int addObject(int parameterID, MovableObject *object);
+  int getNumObjects(void) const {return numObjects;}   // Ladruno WP-1797: a section asks whether a layer took the parameter
 
   virtual int clean(void);
 

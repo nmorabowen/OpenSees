@@ -475,6 +475,7 @@ OPS_NDTest()
 //   parameter h word ..                -> parameter number, or the code of the section if nothing took it
 //   update p value                     -> code of Parameter::update
 //   shared h g                         -> 4 flags: does the answer in the caller's hand move when another one is asked?
+//   stored h                           -> 1 if the section promises that only a call to itself changes its answers (WP-1797)
 //   threads h                          -> 1 if the section lets itself be run by several threads
 //   threads h copies n e1 .. em        -> forces, tangents and initial tangents of `copies` copies on n threads, over m/order steps
 //   clock dt                           -> the time step that the laws see here (1 until it is changed)
@@ -934,6 +935,7 @@ int sectionAsk(const std::string &verb, const HeldSection &h)
     else if (verb == "tangent") append(x, s->getSectionTangent(), n);
     else if (verb == "initial") append(x, s->getInitialTangent(), n);
     else if (verb == "rho") return give(s->getRho());
+    else if (verb == "stored") return give(s->ladrunoResponseStored() ? 1 : 0);
     else if (verb == "commit") return give(commitAlone(s));
     else if (verb == "revert") return give(s->revertToLastCommit());
     else if (verb == "start") return give(s->revertToStart());
@@ -959,7 +961,7 @@ void OPS_clearAllSectionTest()
 
 int OPS_SectionTest()
 {
-    const char *want = "want new|strain|force|tangent|initial|commit|revert|start|rho|response|copy|save|record|restore|parameter|update|shared|threads|clock";
+    const char *want = "want new|strain|force|tangent|initial|commit|revert|start|rho|response|copy|save|record|restore|parameter|update|shared|stored|threads|clock";
     if (OPS_GetNumRemainingInputArgs() < 1) return sectionTestError("", want);
     const char *word = OPS_GetString();
     const std::string verb = word != 0 ? word : "";
@@ -987,7 +989,7 @@ int OPS_SectionTest()
         return give(heldParameters[p - 1]->update(value[0]));
     }
 
-    const bool plain = verb == "force" || verb == "tangent" || verb == "initial" || verb == "commit" || verb == "revert" || verb == "start" || verb == "rho" || verb == "copy";
+    const bool plain = verb == "force" || verb == "tangent" || verb == "initial" || verb == "commit" || verb == "revert" || verb == "start" || verb == "rho" || verb == "stored" || verb == "copy";
     if (!plain && verb != "strain" && verb != "save" && verb != "response" && verb != "parameter" && verb != "shared" && verb != "threads") return sectionTestError(verb.c_str(), want);
     const int h = readHandle(heldSections);
     if (h == 0) return sectionTestError(verb.c_str(), "there is no section with this handle");

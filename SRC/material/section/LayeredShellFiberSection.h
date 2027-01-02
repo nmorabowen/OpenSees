@@ -67,6 +67,8 @@ class LayeredShellFiberSection : public SectionForceDeformation{
     // Ladruno WP-192: threaded element loops opt-in (all layers must agree).
     bool ladrunoThreadSafeUpdate(void) const;
     bool ladrunoThreadSafeForm(void) const;
+    // Ladruno WP-1797: getInitialTangent is one matrix by itself (below), the rest is what the layers promise
+    bool ladrunoResponseStored(void) const { return cacheEnabled; }
 
     //mass per unit area
     double getRho() ;
@@ -80,6 +82,7 @@ class LayeredShellFiberSection : public SectionForceDeformation{
     // parameters
     int setParameter(const char** argv, int argc, Parameter& param);
     int updateParameter(int parameterID, Information& info);
+    int setLayerParameter(const char** argv, int argc, Parameter& param);   // Ladruno WP-1797: setParameter as it was
 
     //send back order of strain in vector form
     const ID& getType( ) ;
@@ -128,17 +131,24 @@ class LayeredShellFiberSection : public SectionForceDeformation{
 
     Vector strainResultant ;
 
+    // Ladruno WP-1797: the state is the committed strain, the strain that is shown and the layers; the rest is made from them
+    enum LayerStrain { GIVEN, OWED, REFUSED };   // the strain that is shown: given to the layers, to be given when
+    LayerStrain layerStrain = GIVEN;             // somebody asks (after a revert or a restore), or not finite and never given
+    Vector strainCommit ;
+    int strainLayers(void);
+    void giveOwedStrain(void);
+
     // Ladruno WP-308: per-instance stress resultant and tangent, cached for
     // the current trial state. The element reads them several times per state
     // (residual, tangent, the -drillingNL initial tangent, the betaKc commit)
     // and every read used to re-run the layer loop (getTangent of each layer:
     // a plane-stress condensation per concrete layer). The cache is dropped
     // by every call that can change a layer's state (setTrial, commit, revert,
-    // recvSelf, parameters); after a setParameter on a layer it is off for
-    // good, since a parameter update then reaches the layer directly. It is on
-    // only if every layer says that its answers are stored
-    // (Material::ladrunoResponseStored): updateMaterialStage calls setParameter
+    // recvSelf, parameters). It is on only if every layer says that its answers
+    // are stored (Material::ladrunoResponseStored): updateMaterialStage calls setParameter
     // on ONE element of the domain, the other soils read the new stage when asked.
+    // WP-1797: a parameter updates a layer directly, so the section adds itself to the
+    // Parameter behind its layers and hears of every update. It was off for good before.
     double stressResultantData[8];
     double tangentData[64];
     Vector stressResultant ;
@@ -146,14 +156,16 @@ class LayeredShellFiberSection : public SectionForceDeformation{
     bool stressResultantValid = false;
     bool tangentValid = false;
     bool cacheEnabled = false;
-    bool parameterSeen = false;
-    // Ladruno WP-1499: the initial tangent, under the same rule; no state changes it
+    bool threadUpdate = false, threadForm = false;   // Ladruno WP-1797: what the layers say about threads, under the same rule
+    // Ladruno WP-1499: the initial tangent. WP-1797: made from the virgin layers when the section is built, copied and
+    // sent with it: some laws can only give the current one later. Made again only after a parameter.
     double initialTangentData[64];
     Matrix initialTangent ;
     bool initialTangentValid = false;
     void formTangent(Matrix &tangent, bool initial);
     void invalidateCache(void) { stressResultantValid = false; tangentValid = false; }
-    void enableCacheIfStored(void);
+    void askLayers(void);
+    enum { RECORD_WITH_STATE = 1 };   // Ladruno WP-1797: third number of the record. 0: a build before it
 
     static thread_local ID array ;     // Ladruno WP-192
 

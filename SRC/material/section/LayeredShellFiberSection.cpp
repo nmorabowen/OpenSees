@@ -38,6 +38,20 @@ Earthquake Engineering & Structural Dynamics, 2013, 42(5): 705-723*/
 #include <Information.h>
 #include <elementAPI.h>
 #include <Parameter.h>
+#include <OPS_Globals.h>
+#include <LadrunoMaterialStatus.h>
+#include <cmath>
+#include <limits>
+#include <mutex>
+
+// Ladruno WP-1797: the codes of the layers are added up, but a refusal stays one refusal: the callers look for its value
+static void addLayerCode( int &sum, int code )
+{
+  if (code == LADRUNO_MATERIAL_REFUSED || sum == LADRUNO_MATERIAL_REFUSED)
+    sum = LADRUNO_MATERIAL_REFUSED ;
+  else
+    sum += code ;
+}
 
 void* OPS_LayeredShellFiberSection()
 {
@@ -147,11 +161,11 @@ thread_local ID      LayeredShellFiberSection::array(8) ;   // Ladruno WP-192
 //null constructor
 LayeredShellFiberSection::LayeredShellFiberSection( ) : 
 SectionForceDeformation( 0, SEC_TAG_LayeredShellFiberSection ), 
-nLayers(0), sg(nullptr), wg(nullptr), h(0.0), theFibers(nullptr), strainResultant(8),
+nLayers(0), sg(nullptr), wg(nullptr), h(0.0), theFibers(nullptr), strainResultant(8), strainCommit(8),
 stressResultant(stressResultantData, 8), tangent(tangentData, 8, 8),   // Ladruno WP-308
 initialTangent(initialTangentData, 8, 8)   // Ladruno WP-1499
 {
-
+  initialTangent.Zero( ) ;   // Ladruno WP-1797
 }
 
 //full constructor
@@ -161,7 +175,7 @@ LayeredShellFiberSection::LayeredShellFiberSection(
                                    double *thickness, 
                                    NDMaterial **fibers ) :
 SectionForceDeformation( tag, SEC_TAG_LayeredShellFiberSection ),
-strainResultant(8),
+strainResultant(8), strainCommit(8),
 stressResultant(stressResultantData, 8), tangent(tangentData, 8, 8),   // Ladruno WP-308
 initialTangent(initialTangentData, 8, 8)   // Ladruno WP-1499
 {
@@ -193,18 +207,24 @@ initialTangent(initialTangentData, 8, 8)   // Ladruno WP-1499
     currLoc = currLoc + thickness[i];
   }
 
-  this->enableCacheIfStored( ) ;   // Ladruno WP-308
+  this->askLayers( ) ;   // Ladruno WP-308
+  this->formTangent( initialTangent, true ) ;   // Ladruno WP-1797
+  initialTangentValid = true ;
 }
 
 // Ladruno WP-308: keep the resultants of a trial state only if every layer
-// answers from stored values (see Material::ladrunoResponseStored)
-void LayeredShellFiberSection::enableCacheIfStored( )
+// answers from stored values (see Material::ladrunoResponseStored).
+// WP-1797: and what they say about threads. Asked when the layers are new and after a parameter
+void LayeredShellFiberSection::askLayers( )
 {
   this->invalidateCache( ) ;
-  initialTangentValid = false ;   // Ladruno WP-1499
-  cacheEnabled = !parameterSeen && theFibers != 0 && nLayers > 0 ;
-  for (int i = 0; i < nLayers && cacheEnabled; i++ )
-    cacheEnabled = theFibers[i] != 0 && theFibers[i]->ladrunoResponseStored( ) ;
+  cacheEnabled = threadUpdate = threadForm = theFibers != 0 && nLayers > 0 ;
+  for (int i = 0; i < nLayers; i++ ) {
+    const NDMaterial *layer = theFibers[i] ;
+    cacheEnabled = cacheEnabled && layer != 0 && layer->ladrunoResponseStored( ) ;
+    threadUpdate = threadUpdate && layer != 0 && layer->ladrunoThreadSafeUpdate( ) ;
+    threadForm = threadForm && threadUpdate && layer->ladrunoThreadSafeForm( ) ;
+  }
 }
 
 //destructor
@@ -240,6 +260,13 @@ SectionForceDeformation  *LayeredShellFiberSection::getCopy( )
 					 thickness,
 					 theFibers ) ; //make the copy
     delete [] thickness;
+
+    // Ladruno WP-1797: the layers of a used section are not virgin, and their copies do not all bring their strain along
+    clone->initialTangent = initialTangent ;
+    clone->initialTangentValid = initialTangentValid ;
+    clone->strainCommit = strainCommit ;
+    clone->strainResultant = strainResultant ;
+    clone->layerStrain = layerStrain == GIVEN && strainResultant.Norm( ) != 0.0 ? OWED : layerStrain ;
   }
   
   return clone ;
@@ -278,10 +305,16 @@ int LayeredShellFiberSection::commitState( )
 {
   int success = 0 ;
 
+  if (layerStrain == REFUSED)   // Ladruno WP-1797: the layers still hold the trial before it
+    return LADRUNO_MATERIAL_REFUSED ;
+
   this->invalidateCache( ) ;   // Ladruno WP-308
 
   for (int i = 0; i < nLayers; i++ )
-    success += theFibers[i]->commitState( ) ;
+    addLayerCode( success, theFibers[i]->commitState( ) ) ;   // Ladruno WP-1797
+
+  if (success != LADRUNO_MATERIAL_REFUSED)   // Ladruno WP-1797
+    strainCommit = strainResultant ;
 
   return success ;
 }
@@ -294,7 +327,10 @@ int LayeredShellFiberSection::revertToLastCommit( )
   this->invalidateCache( ) ;   // Ladruno WP-308
 
   for (int i = 0; i < nLayers; i++ )
-    success += theFibers[i]->revertToLastCommit( ) ;
+    addLayerCode( success, theFibers[i]->revertToLastCommit( ) ) ;   // Ladruno WP-1797
+
+  strainResultant = strainCommit ;   // Ladruno WP-1797
+  layerStrain = OWED ;
 
   return success ;
 }
@@ -307,7 +343,11 @@ int LayeredShellFiberSection::revertToStart( )
   this->invalidateCache( ) ;   // Ladruno WP-308
 
   for (int i = 0; i < nLayers; i++ )
-    success += theFibers[i]->revertToStart( ) ;
+    addLayerCode( success, theFibers[i]->revertToStart( ) ) ;   // Ladruno WP-1797
+
+  strainCommit.Zero( ) ;   // Ladruno WP-1797
+  strainResultant.Zero( ) ;
+  layerStrain = OWED ;
 
   return success ;
 }
@@ -396,13 +436,20 @@ LayeredShellFiberSection::getResponse(int responseID, Information &secInfo)
   return SectionForceDeformation::getResponse(responseID, secInfo);
 }
 
+// Ladruno WP-1797: a parameter that a layer took is updated on the layer itself, so the section stands behind it in the
+// same Parameter and hears of the update too. If no layer took it, it stays out, or a wrong name would pass as good.
 int LayeredShellFiberSection::setParameter(const char** argv, int argc, Parameter& param)
 {
-    // Ladruno WP-308: a parameter registered on a layer is updated on the layer
-    // itself, behind this section's back, so the cache can no longer be trusted
     this->invalidateCache();
-    cacheEnabled = false;
-    parameterSeen = true;
+    const int before = param.getNumObjects();
+    const int result = this->setLayerParameter(argv, argc, param);
+    if (param.getNumObjects() > before)
+        param.addObject(1, this);
+    return result;
+}
+
+int LayeredShellFiberSection::setLayerParameter(const char** argv, int argc, Parameter& param)
+{
     // if the user explicitly wants to update a material in this section...
     if (argc > 1) {
         // case 1: fiber value (all fibers)
@@ -443,7 +490,21 @@ int LayeredShellFiberSection::setParameter(const char** argv, int argc, Paramete
 
 int LayeredShellFiberSection::updateParameter(int parameterID, Information& info)
 {
-    this->invalidateCache();   // Ladruno WP-308
+    this->askLayers();   // Ladruno WP-1797: one of them has just been changed
+    if (cacheEnabled)
+        initialTangentValid = false;
+    else {
+        // some of these layers can only give the current tangent, and a soil can have a new stage in all sections although only
+        // one of them hears of it: all keep the initial tangent that they were built with
+        static bool told = false;
+        for (int i = 0; i < nLayers && !told; i++)
+            if (!theFibers[i]->ladrunoResponseStored()) {
+                told = true;
+                opserr << "WARNING LayeredShell section " << this->getTag() << ": a parameter of a layer was changed, and the initial stiffness"
+                       << " stays that of the old value (betaK0, -initial, -drillingNL), because material " << theFibers[i]->getTag() << " ("
+                       << theFibers[i]->getClassType() << ") of layer " << i + 1 << " does not promise a constant one. Said once." << endln;
+            }
+    }
     // placeholder for future implementations: if we will have parameters for this class, update them here
     return SectionForceDeformation::updateParameter(parameterID, info);
 }
@@ -456,6 +517,34 @@ setTrialSectionDeformation( const Vector &strainResultant_from_element)
   this->strainResultant = strainResultant_from_element ;
 
   this->invalidateCache( ) ;   // Ladruno WP-308
+
+  // Ladruno WP-1797: most laws take a strain that is not finite and say nothing
+  for (int i = 0; i < strainResultant.Size( ); i++ )
+    if (!std::isfinite( strainResultant(i) )) {
+      layerStrain = REFUSED ;
+      return LADRUNO_MATERIAL_REFUSED ;
+    }
+
+  return this->strainLayers( ) ;
+}
+
+// Ladruno WP-1797: after a revert or a restore the layers get the strain that is shown when somebody asks before a new strain
+// came. No time passes in it, as in the update that ends a revert. ops_Dt and the step scope belong to the process: one
+// thread at a time.
+void LayeredShellFiberSection::giveOwedStrain( )
+{
+  static std::mutex one ;
+  std::lock_guard<std::mutex> lock( one ) ;
+  LadrunoStepScope held( LADRUNO_STEP_HELD ) ;
+  const double dt = ops_Dt ;
+  ops_Dt = 0.0 ;
+  this->strainLayers( ) ;
+  ops_Dt = dt ;
+}
+
+int LayeredShellFiberSection::strainLayers( )
+{
+  layerStrain = GIVEN ;   // Ladruno WP-1797
 
   static thread_local Vector strain(5) ;   // Ladruno WP-192
 
@@ -479,7 +568,7 @@ setTrialSectionDeformation( const Vector &strainResultant_from_element)
 
       strain(3) =  strainResultant(7) ;
   
-      success += theFibers[i]->setTrialStrain( strain ) ;
+      addLayerCode( success, theFibers[i]->setTrialStrain( strain ) ) ;   // Ladruno WP-1797
 
   } //end for i
 
@@ -497,6 +586,15 @@ const Vector& LayeredShellFiberSection::getSectionDeformation( )
 //send back the stressResultant 
 const Vector&  LayeredShellFiberSection::getStressResultant( )
 {
+
+  // Ladruno WP-1797
+  if ( layerStrain == OWED )
+    this->giveOwedStrain( ) ;
+  else if ( layerStrain == REFUSED ) {   // some shells do not look at the code of the strain
+    for (int j = 0; j < 8; j++ )
+      stressResultant(j) = std::numeric_limits<double>::quiet_NaN( ) ;
+    return this->stressResultant ;
+  }
 
   // Ladruno WP-308: same trial state -> same layer stresses; reuse them
   if ( cacheEnabled && stressResultantValid )
@@ -548,6 +646,9 @@ const Vector&  LayeredShellFiberSection::getStressResultant( )
 //send back the tangent 
 const Matrix&  LayeredShellFiberSection::getSectionTangent( )
 {
+  if ( layerStrain == OWED )   // Ladruno WP-1797
+    this->giveOwedStrain( ) ;
+
   // Ladruno WP-308: same trial state -> same layer tangents; reuse them
   if ( cacheEnabled && tangentValid )
     return this->tangent ;
@@ -563,12 +664,10 @@ const Matrix&  LayeredShellFiberSection::getSectionTangent( )
 //send back the initial tangent 
 const Matrix&  LayeredShellFiberSection::getInitialTangent( )
 {
-  if ( cacheEnabled && initialTangentValid )
-    return this->initialTangent ;
-
-  this->formTangent( initialTangent, true ) ;
-
-  initialTangentValid = true ;
+  if ( !initialTangentValid ) {   // Ladruno WP-1797: after a parameter
+    this->formTangent( initialTangent, true ) ;
+    initialTangentValid = true ;
+  }
 
   return this->initialTangent ;
 }
@@ -780,6 +879,7 @@ LayeredShellFiberSection::sendSelf(int commitTag, Channel &theChannel)
   static thread_local ID iData(3);   // Ladruno WP-192
   iData(0) = this->getTag();
   iData(1) = nLayers;
+  iData(2) = RECORD_WITH_STATE;   // Ladruno WP-1797: it was never set, so it is 0 in older records
 
   res += theChannel.sendID(dataTag, commitTag, iData);
   if (res < 0) {
@@ -817,6 +917,20 @@ LayeredShellFiberSection::sendSelf(int commitTag, Channel &theChannel)
       opserr << "WARNING LayeredShellFiberSection::sendSelf() - " << this->getTag() << " failed to send Vector data" << endln;
       return res;
     }
+
+    // Ladruno WP-1797: the initial tangent and the committed strain. 72 numbers: the vector above has an odd length, and a
+    // database finds a vector by its length
+    static thread_local Vector state(72);
+    const Matrix &K0 = this->getInitialTangent();
+    for (i = 0; i < 64; i++)
+      state(i) = K0(i/8, i%8);
+    for (i = 0; i < 8; i++)
+      state(64+i) = strainCommit(i);
+    res += theChannel.sendVector(dataTag, commitTag, state);
+    if (res < 0) {
+      opserr << "WARNING LayeredShellFiberSection::sendSelf() - " << this->getTag() << " failed to send its state" << endln;
+      return res;
+    }
     
     // Finally, quad asks its material objects to send themselves
     for (i = 0; i < nLayers; i++) {
@@ -848,6 +962,14 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
     opserr << "WARNING LayeredShellFiberSection::recvSelf() - " << this->getTag() << " failed to receive ID data" << endln;
    return res;
   } 
+
+  // Ladruno WP-1797
+  const int record = iData(2);
+  if (record != 0 && record != RECORD_WITH_STATE) {
+    opserr << "ERROR LayeredShellFiberSection::recvSelf() - the record of section " << iData(0) << " is of a kind (" << record
+           << ") that this build does not know: it was written by a newer one, or it is damaged" << endln;
+    return -1;
+  }
 
   this->setTag(iData(0));
   
@@ -888,6 +1010,21 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
     }
     h = vecData[counter++];
 
+    // Ladruno WP-1797
+    static thread_local Vector state(72);
+    state.Zero();
+    if (record == RECORD_WITH_STATE) {
+      res += theChannel.recvVector(dataTag, commitTag, state);
+      if (res < 0) {
+        opserr << "WARNING LayeredShellFiberSection::recvSelf() - " << this->getTag() << " failed to receive its state" << endln;
+        return res;
+      }
+    }
+    for (i = 0; i < 64; i++)
+      initialTangent(i/8, i%8) = state(i);
+    for (i = 0; i < 8; i++)
+      strainResultant(i) = strainCommit(i) = state(64+i);
+
     for (i = 0; i < nLayers; i++) {
       int matClassTag = (int)vecData(counter++);
       // Check that material is of the right type; if not,
@@ -912,7 +1049,13 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
     }
   }
 
-  this->enableCacheIfStored();   // Ladruno WP-308: the layers may be others now
+  this->askLayers();   // Ladruno WP-308: the layers may be others now
+
+  // Ladruno WP-1797: an older record does not know the strain, so the layers answer for it as they come back, and the
+  // initial tangent is the one that they give now, as it was then
+  layerStrain = record == RECORD_WITH_STATE ? OWED : GIVEN;
+  initialTangentValid = record == RECORD_WITH_STATE;
+  this->getInitialTangent();
     
   return res;
 }
@@ -923,21 +1066,11 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
 bool
 LayeredShellFiberSection::ladrunoThreadSafeUpdate(void) const
 {
-  if (theFibers == 0 || nLayers < 1)
-    return false;
-  for (int i = 0; i < nLayers; i++)
-    if (theFibers[i] == 0 || !theFibers[i]->ladrunoThreadSafeUpdate())
-      return false;
-  return true;
+  return threadUpdate;   // Ladruno WP-1797: see askLayers
 }
 
 bool
 LayeredShellFiberSection::ladrunoThreadSafeForm(void) const
 {
-  if (!this->ladrunoThreadSafeUpdate())
-    return false;
-  for (int i = 0; i < nLayers; i++)
-    if (!theFibers[i]->ladrunoThreadSafeForm())
-      return false;
-  return true;
+  return threadForm;
 }
