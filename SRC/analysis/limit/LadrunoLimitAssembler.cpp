@@ -34,6 +34,23 @@
 
 namespace ladruno_limit {
 
+FootingLoads footingLoads(const Problem &problem, const Query &query)
+{
+  const std::size_t nF = problem.footings.size();
+  FootingLoads L;
+  L.restrained.assign(nF, std::array<bool, 6>());
+  for (const auto &pair : query.restrained) L.restrained[pair[0]][pair[1]] = true;
+  if (query.form == "ray") {
+    L.F0 = query.F0;
+    L.F1 = query.F1;
+  } else {
+    L.F0.assign(nF, Six());
+    L.F1 = query.direction;   // support: d, the direction of the objective
+    for (const FixedComponent &item : query.fixed) L.F0[item.footing][item.component] = item.value;
+  }
+  return L;
+}
+
 namespace {
 
 // Receives the rows of A in increasing order. Each row names a column at most once.
@@ -106,28 +123,6 @@ double product(const std::vector<double> &row, const std::vector<double> &x)
 }
 
 // The two load parts of one query on the footings (contract 7): R = F0 + lambda F1 on the unrestrained components.
-struct FootingLoads {
-  std::vector<Six> F0, F1;
-  std::vector<std::array<bool, 6> > restrained;
-};
-
-FootingLoads footingLoads(const Problem &problem, const Query &query)
-{
-  const std::size_t nF = problem.footings.size();
-  FootingLoads L;
-  L.restrained.assign(nF, std::array<bool, 6>());
-  for (const auto &pair : query.restrained) L.restrained[pair[0]][pair[1]] = true;
-  if (query.form == "ray") {
-    L.F0 = query.F0;
-    L.F1 = query.F1;
-  } else {
-    L.F0.assign(nF, Six());
-    L.F1 = query.direction;   // support: d, the direction of the objective
-    for (const FixedComponent &item : query.fixed) L.F0[item.footing][item.component] = item.value;
-  }
-  return L;
-}
-
 // The fixed body force of a region. Mutant NOGRAVITY drops it.
 double fixedBodyForce(const Region &region, int c) { return LADRUNO_MUTATE_LIMIT == MUT_NOGRAVITY ? 0.0 : region.b0[c]; }
 

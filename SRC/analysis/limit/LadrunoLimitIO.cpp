@@ -853,6 +853,7 @@ const char *groupDataset(const std::string &array)
 {
   if (array == "resultant") return "RESULTANT";
   if (array == "footing_velocity") return "FOOTING_VELOCITY";
+  if (array == "interior_sigma") return "INTERIOR_SIGMA";
   throw std::logic_error("the results file has no place for the array '" + array + "'");
 }
 
@@ -1009,6 +1010,7 @@ void writeRecord(hid_t stage, const Problem &problem, const Query &query, const 
     realAttribute(group, "VALUE", result.value);
     if (result.formulation->kind != FormulationKind::Lower) realAttribute(group, "OBJECTIVE", result.objective);
   }
+  if (result.hasInterior) realAttribute(group, "INTERIOR_VALUE", result.interiorValue);
   if (result.hasWallTime) realAttribute(group, "WALL_TIME_S", result.wallTime);
 
   const std::string settings = result.settings.text();   // the tree that was hashed

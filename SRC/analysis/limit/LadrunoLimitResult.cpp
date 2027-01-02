@@ -77,11 +77,22 @@ void Result::take(const Problem &problem, Candidate &candidate)
   }
 }
 
+void Result::takeInterior(const Problem &problem, std::vector<double> &sigma, double theValue)
+{
+  hasInterior = true;
+  interiorValue = theValue;
+  ResultArray array;
+  array.name = "interior_sigma";   // before "resultant"
+  array.shape = {problem.numTets(), 4, 6};
+  array.values.swap(sigma);
+  arrays.insert(arrays.begin(), array);
+}
+
 std::string Result::computeHash() const
 {
   const Object producer = {{"name", encString(PRODUCER_NAME)}, {"version", encString(producerVersion())}};
   const Object solver = {{"name", encString(solverName)}, {"version", encString(solverVersion)}, {"settings", settings.encoded()}};
-  const Object document = {{"format", encString("ladruno-limit-result")},
+  Object document = {{"format", encString("ladruno-limit-result")},
                            {"format_version", encNumber(RECORD_VERSION)},
                            {"arrays", encString(recordArrays)},
                            {"problem_sha256", encString(problemSha256)},
@@ -94,6 +105,7 @@ std::string Result::computeHash() const
                            {"objective", encOptional(hasValue, objective)},
                            {"value", encOptional(hasValue, value)},
                            {"wall_time_s", encOptional(hasWallTime, wallTime)}};
+  if (hasInterior) document["interior_value"] = encNumber(interiorValue);   // without one the record has no such key
   Sha256 sha;
   const std::string head = encObject(document);
   sha.update(head.data(), head.size());

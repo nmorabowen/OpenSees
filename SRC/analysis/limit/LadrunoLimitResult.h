@@ -64,11 +64,15 @@ struct Result {
   double value = 0.0, objective = 0.0;
   bool hasWallTime = false;
   double wallTime = 0.0;
+  bool hasInterior = false;
+  double interiorValue = 0.0;        // of the Lower's interior field (4.6 of the solve steps)
   std::vector<ResultArray> arrays;   // in name order; empty without a value
   std::string sha256;
 
   // Takes the fields of a candidate out of it.
   void take(const Problem &problem, Candidate &candidate);
+  // The interior field of a Lower, after take().
+  void takeInterior(const Problem &problem, std::vector<double> &sigma, double value);
   void seal() { sha256 = computeHash(); }
 
 private:

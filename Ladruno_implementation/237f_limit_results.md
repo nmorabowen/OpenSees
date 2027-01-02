@@ -475,7 +475,7 @@ and stored without loss. The arrays, the mesh, the record and its hash need the 
 
 ## 12. What was not tested
 
-- No C++ wrote this file. The encoding of the fork's helper (arrays of length 1, fixed-length texts without a closing zero) was imitated in Python and
+- When this page was written, no C++ wrote the file; `tests/test_limit_engine_solve.py` now compares the engine's file with that of the Python writer. The encoding of the fork's helper (arrays of length 1, fixed-length texts without a closing zero) was imitated in Python and
   read.
 - The fields of the optional arrays, of the queries beside the first, and of the results without a value are numbers made for the test, not solutions.
   The 15 stored results are small (at most 48 tetrahedra), and all their queries are of the form `ray`.

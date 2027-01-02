@@ -139,10 +139,46 @@ def n_variables(formulation, doc, arrays, ray=True):
     return n + (30 * E + 18 * F if formulation == JUMP else 3 * len(arrays["nodes"]))
 
 
+def two_to(v):
+    return 2.0 ** math.floor(math.log2(v))
+
+
+def units(doc, arrays):
+    """(s_unit, l_unit) or, for support, (s_unit, s_unit o_unit) of 237f_solve_steps.md 4.3, as powers of two."""
+    L = float(np.linalg.norm(np.ptp(arrays["nodes"], axis=0)))
+    used = [doc["regions"][r] for r in np.unique(arrays["element_region"])]
+    q, nF, size = doc["queries"][0], len(doc["footings"]), np.linalg.norm
+    area = np.zeros(nF)
+    for (e, f), s in zip(arrays["facets"], arrays["facet_set"]):
+        if doc["boundary_sets"][s]["kind"] == "footing":
+            corners = arrays["nodes"][arrays["tets"][e][list(contract.FACET_VERTICES[f])]]
+            area[doc["boundary_sets"][s]["footing"]] += 0.5 * size(np.cross(corners[1] - corners[0], corners[2] - corners[0]))
+    F0, F1 = np.zeros((nF, 6)), np.array(q["F1"] if q["form"] == "ray" else q["direction"]).reshape(nF, 6)
+    if q["form"] == "ray":
+        F0 = np.array(q["F0"]).reshape(nF, 6)
+    for f, c, v in q.get("fixed", []):
+        F0[f, c] = v
+    stress = [max(r["k"], L * size(r["b0"])) for r in used] + [np.abs(arrays["t0"]).max(initial=0.0)]
+    rate = [L * size(r["b1"]) for r in used] + [np.abs(arrays["t1"]).max(initial=0.0)]
+    for f in range(nF):
+        for loads, out in ((F0, stress), (F1, rate)):
+            out += [size(loads[f, :3]) / area[f], size(loads[f, 3:]) / area[f] / L]
+    if q["form"] == "support":
+        work = sum(area[f] * (size(F1[f, :3]) + L * size(F1[f, 3:])) for f in range(nF))
+        return two_to(max(stress)), two_to(max(stress)) * two_to(work)
+    return two_to(max(stress)), two_to(max(stress) / max(rate))
+
+
+def lower_vector(sigma, lam, doc, arrays):
+    """A stress field and its load factor (None for support) as the solver gives them: in its own units."""
+    s, load = units(doc, arrays)
+    return np.concatenate([[] if lam is None else [lam / load], np.ravel(sigma) / s])
+
+
 def as_vector(formulation, fields, value, doc, arrays, junk=0.0):
-    """Stored fields in the columns of contract 15.4. `junk` fills the cone variables, which are not a part of the field."""
+    """Stored fields as the solver gives them. `junk` fills the cone variables, which are not a part of the field."""
     if formulation == LOWER:
-        return np.concatenate([[value], fields["sigma"].ravel()])
+        return lower_vector(fields["sigma"], value, doc, arrays)
     head = np.concatenate([fields["element_velocity" if formulation == JUMP else "velocity"].ravel(),
                            fields["footing_velocity"].ravel()])
     return np.concatenate([head, np.full(n_variables(formulation, doc, arrays) - len(head), junk)])
@@ -161,7 +197,9 @@ def test_a_stored_result_comes_back(path, bench):
     b.answer(solved(as_vector(formulation, fields, stored["value"], doc, arrays, junk=7.0)))
     out = b.solve(formulation)
     assert out["status"] == "solved" and out["stored"] == 1 and out["value"] == pytest.approx(stored["value"], rel=1e-12)
-    assert b.message == ""
+    dead = any(np.any(region["b0"]) for region in doc["regions"]) or np.any(arrays["t0"]) or np.any(doc["queries"][0].get("F0", 0))
+    assert out.get("interior") == (("missing" if dead else "not needed") if formulation == LOWER else None)
+    assert (b.message == "") == (out.get("interior") != "missing")
     (name, (record, got)), = b.records().items()
     assert name == out["stage"] == "MODEL_STAGE[1]" and record["result_sha256"] == out["resultSha256"]
     assert record["value"] == out["value"] and record["producer"]["name"] == ENGINE and record["producer"]["version"]
@@ -261,8 +299,9 @@ def test_the_resultant_is_the_integral_of_the_stored_stress(form, bench):
     mesh, rng = Mesh(doc, arrays), np.random.default_rng(6)
     sigma = rng.normal(size=(len(arrays["tets"]), 4, 6))
     b = bench(doc, arrays)
-    b.answer(solved(np.concatenate([[] if form == "support" else [0.375], sigma.ravel()])))
+    b.answer(solved(lower_vector(sigma, None if form == "support" else 0.375, doc, arrays)))
     out = b.solve(LOWER)
+    assert out["interior"] == "missing" and "without the interior stress field" in b.message  # no answer has its length
     (record, got), = b.records().values()
     np.testing.assert_array_equal(got["sigma"], sigma)
     want = np.zeros((2, 6))
@@ -380,12 +419,13 @@ def test_one_entry_that_is_not_finite_spoils_the_solution(bench):
 DEFAULT = {}
 EPS = {"static_regularization_constant": 5e-8, "tol_gap_abs": 1e-5, "tol_gap_rel": 1e-5, "tol_feas": 1e-6,
        "reduced_tol_gap_abs": 1e-3, "reduced_tol_gap_rel": 1e-3}
+ROUGH = {**EPS, "reduced_tol_gap_abs": 2e-2, "reduced_tol_gap_rel": 2e-2}
 PATIENT = {"static_regularization_constant": 5e-8, "iterative_refinement_max_iter": 60, "iterative_refinement_stop_ratio": 1.2}
-ALWAYS = {"verbose": 0, "max_iter": 200, "direct_solve_method": "faer"}
+ALWAYS = {"verbose": 0, "max_iter": 200, "direct_solve_method": "faer", "max_threads": 1}
 
 
 @pytest.mark.parametrize("formulation, ladder", (
-    (LOWER, [DEFAULT, EPS, {**EPS, "static_regularization_constant": 1e-7}, {**EPS, "direct_solve_method": "qdldl"}]),
+    (LOWER, [DEFAULT, EPS, {**EPS, "static_regularization_constant": 1e-7}, {**EPS, "direct_solve_method": "qdldl"}, ROUGH]),
     (JUMP, [PATIENT, {**PATIENT, "direct_solve_method": "qdldl"}, {**PATIENT, "static_regularization_constant": 1e-7}])))
 def test_the_settings_and_the_attempts_are_those_of_the_page(formulation, ladder, bench):
     """237f_solve_steps.md 3.2, 4.4 and 6.5: another attempt after a numerical error, and the last one answers."""
@@ -397,7 +437,8 @@ def test_the_settings_and_the_attempts_are_those_of_the_page(formulation, ladder
     (record, _), = b.records().values()
     steps = record["solver"]["settings"]["steps"]
     assert [step["status_raw"] for step in steps] == ["NumericalError"] * (len(ladder) - 1) + ["Solved"]
-    assert [step["overrides"] for step in steps] == [{key: value for key, value in settings.items() if key != "direct_solve_method"} for settings in ladder]
+    assert [step["overrides"] for step in steps] == [
+        {"max_threads": 1, **{key: value for key, value in settings.items() if key != "direct_solve_method"}} for settings in ladder]
 
 
 def test_a_lower_asks_twice_before_it_reports_an_infeasibility(bench):
@@ -430,6 +471,133 @@ def test_a_linear_solver_that_is_not_there(bench):
     (record, _), = b.records().values()
     assert out["status"] == record["solver_status"] == "not_run" and record["wall_time_s"] is None
     assert "faer,qdldl" in out["reason"] and b.calls()[0]["direct_solve_method"] == "mkl" and len(b.calls()) == 1
+
+
+# --- the tests of a Lower, and its interior field ------------------------------------------------------------------------
+
+def strip():
+    """The shear layer with a sideways weight: a fixed load, so the checker needs an interior field."""
+    doc, arrays = contract.load_document(contract.DATA / "vm_dead_gravity_shear_layer.m0.problem.json")
+    _, fields = contract.load_document(contract.DATA / f"vm_dead_gravity_shear_layer.m0.q.{LOWER}.result.json")
+    return doc, arrays, fields["sigma"]
+
+
+def rest(sigma):
+    """The same fixed load at a load factor of zero: the solution without its 0.7 of the uniform reference shear."""
+    return sigma - 0.7 * np.array([0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+
+
+def test_numbers_that_the_engine_gives_about_a_lower(bench, tmp_path):
+    """gap_rel, gap_est, r_eq and r_cone of 237f_solve_steps.md 4.5, from the exported program and a made-up dual."""
+    doc, arrays = plate()
+    P = program(tmp_path, doc, arrays, LOWER)
+    _, fields = contract.load_document(contract.DATA / f"vm_plate_shear.m0.q.{LOWER}.result.json")
+    sigma = fields["sigma"] + 1e-10 * np.random.default_rng(1).normal(size=fields["sigma"].shape)
+    lam, (s, load) = 1.0, units(doc, arrays)
+    z = np.random.default_rng(2).normal(size=P.A.shape[0])
+    b = bench(doc, arrays)
+    b.answer(solved(np.concatenate([lower_vector(sigma, lam, doc, arrays), z, [-1.0, -1.0 - 1e-5]])))
+    assert b.solve(LOWER)["value"] == lam and len(b.calls()) == 2  # gap_est is large, so one more attempt and not five
+    (record, _), = b.records().values()
+    tests = record["solver"]["settings"]["tests"]
+    assert tests["passed"] is True and tests["gap_rel"] == pytest.approx(1e-5 * load / lam, rel=1e-6)
+
+    x, A = np.concatenate([[lam], sigma.ravel()]), P.A.toarray()
+    column = np.concatenate([[load], np.full(sigma.size, s)])
+    row = np.ones(A.shape[0])
+    row[:P.n_zero] = 1.0 / np.abs(A[:P.n_zero, 1:]).max(axis=1)
+    slope = P.c * [1.0, *[0.0] * sigma.size] + (A * column * row[:, None] / s).T @ z
+    assert tests["gap_est"] == pytest.approx(tests["gap_rel"] + np.abs(slope * x / column).sum() * load / lam, rel=1e-9)
+
+    k = doc["regions"][0]["k"]
+    resultant = np.linalg.norm((P.A[:P.n_zero] @ x)[:0])  # the plate carries k on a unit area, which no term exceeds
+    size = max(k, np.abs(sigma).max(), lam * np.abs(arrays["t1"]).max(), resultant)
+    rows = A[:P.n_zero]
+    omega = np.abs(rows @ x - P.b[:P.n_zero]) / (np.abs(rows) @ [lam, *[size] * sigma.size] + np.abs(P.b[:P.n_zero]))
+    assert tests["r_eq"] == pytest.approx(omega.max(), rel=1e-3) and 1e-12 < tests["r_eq"] < 1e-8
+    deviator = sigma - sigma[:, :, :3].mean(axis=2, keepdims=True) * [1, 1, 1, 0, 0, 0]
+    J2 = 0.5 * (deviator[:, :, :3] ** 2).sum(axis=2) + (deviator[:, :, 3:] ** 2).sum(axis=2)
+    assert tests["r_cone"] == pytest.approx((np.sqrt(J2) - k).max() / size, abs=1e-15)
+
+
+@pytest.mark.parametrize("fault, word", ((1e-5, "r_eq"), (None, "r_cone"), ("gap", "gap_rel")))
+def test_a_field_that_fails_a_test_is_kept_and_another_attempt_is_made(fault, word, bench):
+    """Every attempt fails: the field is stored all the same, with what was wrong. Only the checker can refuse it."""
+    doc, arrays = plate()
+    _, fields = contract.load_document(contract.DATA / f"vm_plate_shear.m0.q.{LOWER}.result.json")
+    sigma, lam, tail = fields["sigma"].copy(), 1.0, []
+    if fault == 1e-5:
+        sigma[0, 0, 0] += fault
+    elif fault is None:
+        sigma, lam = sigma * 1.001, 1.001
+    else:
+        tail = [np.zeros(program(bench(doc, arrays).folder, doc, arrays, LOWER).A.shape[0]), [-1.0, -1.1]]
+    b = bench(doc, arrays)
+    b.answer(solved(np.concatenate([lower_vector(sigma, lam, doc, arrays), *tail])))
+    assert b.solve(LOWER)["value"] == lam and len(b.calls()) == 5
+    (record, got), = b.records().values()
+    tests = record["solver"]["settings"]["tests"]
+    assert tests["passed"] is False and tests[word] > {"r_eq": 1e-8, "r_cone": 1e-7, "gap_rel": 1e-3}[word]
+    np.testing.assert_array_equal(got["sigma"], sigma)
+
+
+def test_a_field_that_passes_wins_over_one_that_fails(bench):
+    doc, arrays = plate()
+    good = plate_x(LOWER)
+    b = bench(doc, arrays)
+    b.answer(solved(1.001 * good), solved(good))
+    assert b.solve(LOWER)["value"] == 1.0 and len(b.calls()) == 2
+    b.answer(solved(1.001 * good), (None, TIME, "MaxTime", 31, 60.0, OK))  # the earlier field outlives a later failure
+    out = b.solve(LOWER, file=b.folder / "late.ladruno")
+    assert out["status"] == "solved" and out["value"] == 1.001
+
+
+def test_the_interior_field(bench):
+    """A strictly admissible stress that carries the fixed loads. Its load factor is zero, so the mean with the solution is stored."""
+    doc, arrays, sigma = strip()
+    inside, lam = rest(sigma), 0.7
+    b = bench(doc, arrays)
+    b.answer(solved(lower_vector(sigma, lam, doc, arrays)), solved(np.concatenate([lower_vector(inside, 0.0, doc, arrays), [0.5]])))
+    out = b.solve(LOWER)
+    assert out["interior"] == "stored" and out["value"] == lam and b.message == ""
+    (record, got), = b.records().values()
+    np.testing.assert_array_equal(got["interior_sigma"], 0.5 * (inside + sigma))
+    assert record["interior_value"] == 0.5 * lam
+    notes = record["solver"]["settings"]["interior"]
+    assert notes["sure"] is True and notes["form"] == "mean with the solution" and notes["g_int"] < -1e-5
+    lines = b.log.read_text().split("program ")[1:]
+    (n, m), (n2, m2) = (map(int, text.split("\n")[0].split()) for text in lines)
+    assert (n2, m2) == (n + 1, m + 1) and "cone 1 1 1\n" in lines[1] and "cone 1" not in lines[0]
+
+
+def test_an_interior_field_with_a_load_of_its_own_is_stored_as_it_is(bench):
+    doc, arrays, sigma = strip()
+    half = 0.5 * (rest(sigma) + sigma)
+    b = bench(doc, arrays)
+    b.answer(solved(lower_vector(sigma, 0.7, doc, arrays)), solved(np.concatenate([lower_vector(half, 0.35, doc, arrays), [0.5]])))
+    assert b.solve(LOWER)["interior"] == "stored"
+    (record, got), = b.records().values()
+    assert record["interior_value"] == 0.35
+    np.testing.assert_array_equal(got["interior_sigma"], half)
+
+
+@pytest.mark.parametrize("answer, word, calls", (
+    (lambda x: (None, NUMERICAL, "NumericalError", 3, 0.1, OK), "without an answer", 6),
+    (lambda x: (None, TIME, "MaxTime", 3, 60.0, OK), "time limit", 2),
+    (lambda x: (None, SOLVED, "Solved", 3, 0.1, FAILED), "told to answer", 2),
+    (lambda x: solved(np.concatenate([x, [-0.01]])), "No Lower of this problem", 2),
+    (lambda x: solved(np.concatenate([x, [0.5]])), "too close", 6)))  # the solution itself, which touches the yield surface
+def test_a_missing_interior_field_never_costs_the_result(answer, word, calls, bench):
+    doc, arrays, sigma = strip()
+    x = lower_vector(sigma, 0.7, doc, arrays)
+    b = bench(doc, arrays)
+    b.answer(solved(x), answer(x))
+    out = b.solve(LOWER)
+    assert out["interior"] == "missing" and out["value"] == 0.7 and out["stored"] == 1 and len(b.calls()) == calls
+    assert word in b.message and "without the interior stress field" in b.message
+    (record, got), = b.records().values()
+    assert "interior_value" not in record and "interior_sigma" not in got
+    assert word in record["solver"]["settings"]["interior"]["refused"]
 
 
 # --- the file ----------------------------------------------------------------------------------------------------------
@@ -718,7 +886,8 @@ def test_arguments(bench):
     b = bench(*plate())
     for options, word in ((("-timeLimit", "soon"), "positive number"), (("-timeLimit", -1.0), "positive number"),
                           (("-timeLimit", "nan"), "positive number"), (("-timeLimit", "inf"), "positive number"),
-                          (("-timeLimit",), "needs a number"), (("-threads", "2"), "not understood")):
+                          (("-timeLimit",), "needs a number"), (("-threads", "0"), "whole number"), (("-threads", 1.5), "whole number"),
+                          (("-cores", "2"), "not understood")):
         message, code = solve_refusal(b, LOWER, *options)
         assert word in message, message
     assert solve_refusal(b, "lower.p1d-vertex.v1")[1] == "formulation_not_admitted"

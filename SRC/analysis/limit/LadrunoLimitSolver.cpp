@@ -26,6 +26,8 @@
 
 #include "LadrunoLimitSolver.h"
 
+#include "LadrunoLimitLower.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -34,6 +36,8 @@
 #include <exception>
 #include <filesystem>
 #include <limits>
+#include <thread>
+#include <memory>
 
 #ifdef _WIN32
 #  ifndef NOMINMAX
@@ -190,6 +194,9 @@ private:
 
 const i64 MAX_ITER = 200;
 const i64 E_SMALL = 1500;   // below it a repeated solve costs little (4.4)
+const i64 E_LARGE = 5000;   // above it a field that a solver called solved is kept, whatever the tests say (3.5)
+const double ACCURACY = 1e-4;        // `acc`
+const double GAP_LIMIT = 1e-3, EQUALITY_LIMIT = 1e-8, YIELD_LIMIT = 1e-7;   // 4.5
 
 void none(Settings &) {}
 
@@ -226,17 +233,19 @@ struct Attempt {
   void (*preset)(Settings &);
   double regularization;     // 0 keeps the preset's
   bool otherLinearSolver;    // the other built-in one
+  double reducedGap;         // 0 keeps the preset's. It is then also the limit on the gap
 };
 
 std::vector<Attempt> attemptsOf(const Problem &problem, const Formulation &formulation)
 {
   if (formulation.kind != FormulationKind::Lower)
-    return {{"patient", patient, 0.0, false}, {"patient", patient, 0.0, true}, {"patient", patient, 1e-7, false}};
+    return {{"patient", patient, 0.0, false, 0.0}, {"patient", patient, 0.0, true, 0.0}, {"patient", patient, 1e-7, false, 0.0}};
   std::vector<Attempt> list;
-  if (problem.numTets() <= E_SMALL) list.push_back({"default", none, 0.0, false});
-  list.push_back({"eps", eps, 0.0, false});
-  list.push_back({"eps", eps, 1e-7, false});
-  list.push_back({"eps", eps, 0.0, true});
+  if (problem.numTets() <= E_SMALL) list.push_back({"default", none, 0.0, false, 0.0});
+  list.push_back({"eps", eps, 0.0, false, 0.0});
+  list.push_back({"eps", eps, 1e-7, false, 0.0});
+  list.push_back({"eps", eps, 0.0, true, 0.0});
+  list.push_back({"eps", eps, 0.0, false, 2e-2});
   return list;
 }
 
@@ -287,6 +296,218 @@ double directionUnit(const Problem &problem, const Query &query)
   for (const Six &d : query.direction)
     for (int c = 0; c < 6; c++) unit = std::max(unit, std::fabs(d[c]) * (c < 3 ? 1.0 : problem.lengthScale));
   return unit;
+}
+
+// JSON has no number for these.
+Json number(double v) { return std::isfinite(v) ? Json(v) : Json(); }
+
+// One solve after the other through one adapter, within one time limit.
+class Session
+{
+public:
+  struct Answer {
+    std::string status, reason;   // reason: empty with a field
+    std::string statusText;
+    std::vector<double> x, z;
+    ladruno_limit_solution said;
+    double wallTime = 0.0;
+    Json step, tolerances;
+    bool hasField() const { return reason.empty(); }
+  };
+
+  Session(const Problem &problem, const ladruno_limit_adapter &a, const SolveOptions &o, bool indefinite)
+      : adapter(a), options(o), noPivots(indefinite)
+  {
+    linear = !o.linearSolver.empty() ? o.linearSolver : offers(a, "mkl") ? "mkl" : "faer";
+    // More threads do not pay on small programs, and on a busy computer they cost a lot.
+    threads = o.threads > 0 ? o.threads
+              : problem.numTets() <= E_SMALL ? 1 : std::max(1, std::min(4, (int)std::thread::hardware_concurrency()));
+    if (o.threads > 0 && linear == "mkl")
+      throw std::runtime_error("-threads is for the built-in linear solvers. Set MKL_NUM_THREADS for mkl, or ask for -linearSolver faer");
+  }
+
+  const std::string &linearSolver() const { return linear; }
+  bool outOfTime() const { return options.timeLimit > 0.0 && clock.seconds() >= options.timeLimit; }
+
+  // The linear solver of an attempt, empty when the adapter lacks it.
+  std::string methodOf(const Attempt &attempt) const
+  {
+    if (!attempt.otherLinearSolver) return linear;
+    const std::string other = linear == "faer" ? "qdldl" : "faer";
+    return offers(adapter, other) ? other : std::string();
+  }
+
+  Answer run(const ConicProgram &program, const Attempt &attempt, const char *purpose, bool wantDual) const
+  {
+    Answer out;
+    const std::string method = methodOf(attempt);
+    Settings settings, named, tolerances;
+    defaults(tolerances);
+    for (Settings *s : {&tolerances, &named}) {
+      attempt.preset(*s);
+      if (attempt.reducedGap > 0.0) {
+        s->real("reduced_tol_gap_abs", attempt.reducedGap);
+        s->real("reduced_tol_gap_rel", attempt.reducedGap);
+      }
+    }
+    if (attempt.regularization > 0.0) named.real("static_regularization_constant", attempt.regularization);
+    if (method == "mkl") {
+      named.integer("max_threads", 0);   // a positive number returns non-finite numbers in Clarabel 0.11.1 (3.1)
+      if (noPivots) {
+        named.integer("pardiso_iparm[9]", 8);
+        named.integer("pardiso_iparm[20]", 0);
+      }
+    } else {
+      named.integer("max_threads", threads);
+    }
+    settings = named;
+    settings.boolean("verbose", false);
+    settings.integer("max_iter", MAX_ITER);
+    settings.text("direct_solve_method", method);
+    const double left = options.timeLimit > 0.0 ? std::max(options.timeLimit - clock.seconds(), 1e-3) : 0.0;
+    if (left > 0.0) settings.real("time_limit", left);
+
+    std::vector<ladruno_limit_cone> cones = {{LADRUNO_LIMIT_CONE_ZERO, program.nZero, 1}};
+    for (const ConeBlock &block : program.cones)
+      if (block.count > 0) cones.push_back({LADRUNO_LIMIT_CONE_SOC, block.dim, block.count});
+    if (program.nonnegative > 0) cones.push_back({LADRUNO_LIMIT_CONE_NONNEGATIVE, program.nonnegative, 1});
+    const ladruno_limit_program sent = {program.nVariables, program.nRows, program.indptr.data(), program.indices.data(),
+                                        program.data.data(), program.b.data(), program.c.data(), NULL, NULL, NULL,
+                                        (i64)cones.size(), cones.data()};
+    const double unknown = std::numeric_limits<double>::quiet_NaN();
+    out.x.assign((std::size_t)program.nVariables, unknown);
+    if (wantDual) out.z.assign((std::size_t)program.nRows, unknown);
+    ladruno_limit_solution &said = out.said;
+    said = ladruno_limit_solution();
+    said.x = out.x.data();
+    said.z = wantDual ? out.z.data() : NULL;
+    const std::vector<ladruno_limit_setting> list = settings.list();
+    const Clock solveClock;
+    const int answer = adapter.solve(&sent, list.data(), (i64)list.size(), &said);
+    out.wallTime = solveClock.seconds();
+
+    if (answer == LADRUNO_LIMIT_NO_LINEAR_SOLVER) {
+      out.status = "not_run";
+      out.reason = "the adapter has no linear solver '" + method + "' on this computer; it has: " + clean(adapter.linear_solvers, 200);
+      return out;
+    }
+    require(answer == LADRUNO_LIMIT_OK, "adapter_failed",
+            (answer == LADRUNO_LIMIT_BAD_SETTING ? "the adapter refuses a setting: " : "the adapter failed: ") +
+                clean(said.message, sizeof(said.message)));
+
+    const Verdict verdict = verdictOf(said, left, out.x);
+    out.status = verdict.status;
+    out.reason = verdict.reason ? verdict.reason : "";
+    out.statusText = clean(said.status_text, sizeof(said.status_text));
+    if (!std::all_of(out.z.begin(), out.z.end(), [](double v) { return std::isfinite(v); })) out.z.clear();
+
+    out.tolerances = tolerances.json();
+    out.step = Json::object();
+    out.step["purpose"] = purpose;
+    out.step["preset"] = attempt.name;
+    out.step["status_raw"] = out.statusText;
+    out.step["iterations"] = said.iterations;
+    out.step["wall_time_s"] = out.wallTime;
+    out.step["direct_solve_method"] = method;
+    out.step["linear_solver"] = clean(said.linear_solver, sizeof(said.linear_solver));
+    out.step["linear_solver_threads"] = said.linear_solver_threads;
+    out.step["overrides"] = named.json();
+    return out;
+  }
+
+private:
+  const ladruno_limit_adapter &adapter;
+  const SolveOptions &options;
+  const bool noPivots;   // PARDISO without its 2x2 pivots: Uppers with friction (3.1)
+  const Clock clock;
+  std::string linear;
+  int threads = 1;
+};
+
+Json jsonOf(const LowerTests &tests, double gapLimit)
+{
+  Json out = Json::object();
+  out["gap_rel"] = number(tests.gapRel);
+  out["gap_rel_limit"] = gapLimit;
+  out["gap_est"] = number(tests.gapEst);
+  out["r_eq"] = number(tests.rEq);
+  out["r_cone"] = number(tests.rCone);
+  out["acc"] = ACCURACY;
+  return out;
+}
+
+// The interior field of a Lower by its clearance program (4.6). `program` is the scaled program of the main solve and is
+// changed. Whatever happens here, the main result stays.
+void findInterior(const Problem &problem, const Query &query, const LowerSolve &lower, const LowerTests &tests, const Session &session,
+                  const std::vector<Attempt> &attempts, ConicProgram &program, Solution &out, Json &steps)
+{
+  Json &record = out.settings["interior"];
+  out.interiorReason = "no solve of it gave a field";
+  if (!lower.hasStress()) {
+    out.interiorReason = "the problem has neither strength nor fixed loads, so no stress field is inside the yield surface";
+    record["refused"] = out.interiorReason;
+    return;
+  }
+  lower.toClearance(program);
+  InteriorField best;
+  for (const Attempt &attempt : attempts) {
+    if (session.methodOf(attempt).empty()) continue;
+    if (session.outOfTime()) {
+      if (best.clearance == Clearance::Refused) out.interiorReason = "the time limit ended the run before it";
+      break;
+    }
+    Session::Answer answer;
+    try {
+      answer = session.run(program, attempt, "interior field", false);
+    } catch (const std::exception &error) {
+      out.interiorReason = error.what();
+      break;
+    }
+    if (answer.status == "not_run") break;
+    Json &step = answer.step;
+    if (!answer.hasField()) {
+      steps.push(step);
+      if (best.clearance == Clearance::Refused) out.interiorReason = answer.reason;
+      if (answer.status != "numerical_error" && answer.status != "iteration_limit") break;
+      continue;
+    }
+    const double clearance = answer.x.back();   // in units of stress, which are about the strength
+    answer.x.pop_back();
+    Candidate inside;
+    std::vector<double> x = answer.x;
+    lower.restore(x);
+    candidateOf(problem, query, *program.formulation, x, inside);
+    answer.x.push_back(clearance);
+    const LowerTests own = lower.test(program, answer.x, {}, 0.0, 0.0, inside);
+    step["clearance"] = clearance * lower.stressUnit();
+    step["r_eq"] = number(own.rEq);
+    if (inside.claims && own.rEq <= EQUALITY_LIMIT) {
+      InteriorField field = lower.interiorOf(out.field, tests, inside, own.sRef);
+      step["g_int"] = number(field.largestYield);
+      if (field.clearance != Clearance::Refused && (best.clearance == Clearance::Refused || field.largestYield < best.largestYield))
+        best = std::move(field);
+    }
+    steps.push(step);
+    if (best.clearance == Clearance::Sure) break;
+    if (best.clearance == Clearance::Refused)
+      out.interiorReason = clearance <= 1e-6 ? "every stress field of this mesh that meets the loads touches the yield surface somewhere. "
+                                               "No Lower of this problem on this mesh can be certified"
+                                             : "the field that was found is too close to the yield surface";
+    if (clearance <= 1e-6) break;
+  }
+  if (best.clearance == Clearance::Refused) {
+    record["refused"] = out.interiorReason;
+    return;
+  }
+  record["source"] = "clearance program";
+  record["form"] = best.averaged ? "mean with the solution" : "as solved";
+  record["g_int"] = best.largestYield;
+  record["mu_est"] = number(best.repairEstimate);
+  record["sure"] = best.clearance == Clearance::Sure;
+  out.hasInterior = true;
+  out.interiorReason.clear();
+  out.interiorSigma.swap(best.sigma);
+  out.interiorValue = best.value;
 }
 
 }  // namespace
@@ -340,126 +561,138 @@ const ladruno_limit_adapter &loadAdapter(const std::string &asked, std::string &
 void solve(const Problem &problem, const Query &query, ConicProgram &program, const ladruno_limit_adapter &adapter,
            const SolveOptions &options, Solution &out)
 {
-  const Clock clock;
   out = Solution();
   const Formulation &formulation = *program.formulation;
   const bool upper = formulation.kind != FormulationKind::Lower;
-
-  // The problem is homogeneous in d. With a tiny d the solver's absolute tolerances would be large (2).
-  const double unit = upper && query.isSupport() ? directionUnit(problem, query) : 1.0;
-  if (unit != 1.0)
-    for (i64 i = 0; i < program.nZero; i++) program.b[i] /= unit;
-
-  std::vector<ladruno_limit_cone> cones = {{LADRUNO_LIMIT_CONE_ZERO, program.nZero, 1}};
-  for (const ConeBlock &block : program.cones)
-    if (block.count > 0) cones.push_back({LADRUNO_LIMIT_CONE_SOC, block.dim, block.count});
-  const ladruno_limit_program sent = {program.nVariables, program.nRows, program.indptr.data(), program.indices.data(),
-                                      program.data.data(), program.b.data(), program.c.data(), NULL, NULL, NULL,
-                                      (i64)cones.size(), cones.data()};
-
-  const std::string linear = !options.linearSolver.empty() ? options.linearSolver : offers(adapter, "mkl") ? "mkl" : "faer";
   bool friction = false;
   for (i64 e = 0; e < problem.numTets(); e++) friction = friction || problem.regions[problem.elementRegion[e]].alpha > 0.0;
+  const Session session(problem, adapter, options, upper && friction);
 
   Json &record = out.settings;
   record = Json::object();
   record["form"] = "the program of contract 15.4";
-  record["direct_solve_method"] = linear;
+  record["direct_solve_method"] = session.linearSolver();
   record["time_limit"] = options.timeLimit > 0.0 ? Json(options.timeLimit) : Json();
   record["max_iter"] = MAX_ITER;
   record["adapter"]["name"] = clean(adapter.name, 100);
   record["adapter"]["version"] = clean(adapter.version, 100);
-  if (unit != 1.0) record["units"]["d_unit"] = unit;
-  Json steps = Json::list();
-  std::string unconfirmed;   // an infeasibility that one solve of a Lower reported
 
-  for (const Attempt &attempt : attemptsOf(problem, formulation)) {
-    const double left = options.timeLimit > 0.0 ? options.timeLimit - clock.seconds() : 0.0;
-    if (options.timeLimit > 0.0 && left <= 0.0) {   // the clock is read before every solve (3.5)
-      out.reason = out.solved ? "the time limit ended the run before another attempt" : "no time was left for a solve";
-      out.status = out.solved ? "time_limit" : "not_run";
+  // The solver's own copy. An Upper's problem is homogeneous in d, and with a tiny d the absolute tolerances would be large (2).
+  const double unit = upper && query.isSupport() ? directionUnit(problem, query) : 1.0;
+  std::unique_ptr<LowerSolve> lower;
+  if (!upper) {
+    lower.reset(new LowerSolve(problem, query));
+    lower->scale(program);
+    record["form"] = "the program of contract 15.4 in units of its own, with its equality rows divided";
+    record["units"]["s_unit"] = lower->stressUnit();
+    record["units"][query.isSupport() ? "value_unit" : "l_unit"] = lower->valueUnit();
+  } else if (unit != 1.0) {
+    record["units"]["d_unit"] = unit;
+    for (i64 i = 0; i < program.nZero; i++) program.b[i] /= unit;
+  }
+
+  const std::vector<Attempt> attempts = attemptsOf(problem, formulation);
+  Json steps = Json::list();
+  LowerTests tests;                // of the field that is kept
+  const Attempt *kept = NULL;      // the attempt that gave it
+  bool keptPasses = false, last = false;
+  std::string unconfirmed;         // an infeasibility that one solve of a Lower reported
+
+  // What the record says about the main solve: the attempt whose field is kept, or the last one.
+  const auto report = [&](const Session::Answer &answer) {
+    out.status = answer.status;
+    out.statusText = answer.statusText;
+    out.reason = answer.reason;
+    out.iterations = answer.said.iterations;
+    out.wallTime = answer.wallTime;
+    for (const char *key : {"status_raw", "iterations", "linear_solver", "linear_solver_threads", "overrides"})
+      record[key] = Json(answer.step)[key];
+    record["tolerances"] = answer.tolerances;
+  };
+
+  for (const Attempt &attempt : attempts) {
+    if (session.methodOf(attempt).empty()) continue;
+    if (session.outOfTime()) {   // the clock is read before every solve (3.5)
+      if (!kept) {
+        out.reason = out.solved ? "the time limit ended the run before another attempt" : "no time was left for a solve";
+        out.status = out.solved ? "time_limit" : "not_run";
+      }
       break;
     }
-    std::string method = linear;
-    if (attempt.otherLinearSolver) {
-      method = linear == "faer" ? "qdldl" : "faer";
-      if (!offers(adapter, method)) continue;
+    Session::Answer answer = session.run(program, attempt, "main solve", !upper);
+    if (answer.status == "not_run") {   // no setting changes that
+      if (!kept) {
+        out.status = answer.status;
+        out.reason = answer.reason;
+      }
+      break;
     }
-    Settings settings, named, tolerances;
-    defaults(tolerances);
-    attempt.preset(tolerances);
-    attempt.preset(named);
-    if (attempt.regularization > 0.0) named.real("static_regularization_constant", attempt.regularization);
-    if (method == "mkl") {
-      named.integer("max_threads", 0);   // a positive number returns non-finite numbers in Clarabel 0.11.1 (3.1)
-      if (upper && friction) {
-        named.integer("pardiso_iparm[9]", 8);
-        named.integer("pardiso_iparm[20]", 0);
+    out.solved = true;
+
+    Candidate field;
+    if (answer.hasField()) {
+      std::vector<double> x = answer.x;
+      if (lower) lower->restore(x);
+      else
+        for (double &v : x) v *= unit;
+      candidateOf(problem, query, formulation, x, field);
+      if (!field.claims) {
+        answer.status = "numerical_error";
+        answer.reason = field.referenceWork <= 0.0 && upper
+                            ? "the velocity field does no positive work on the reference load, so it bounds nothing"
+                            : "the value of the field is not a finite number";
       }
     }
-    settings = named;
-    settings.boolean("verbose", false);
-    settings.integer("max_iter", MAX_ITER);
-    settings.text("direct_solve_method", method);
-    if (left > 0.0) settings.real("time_limit", left);
-
-    std::vector<double> x((std::size_t)program.nVariables, std::numeric_limits<double>::quiet_NaN());
-    ladruno_limit_solution said = ladruno_limit_solution();
-    said.x = x.data();
-    const std::vector<ladruno_limit_setting> list = settings.list();
-    const Clock solveClock;
-    const int answer = adapter.solve(&sent, list.data(), (i64)list.size(), &said);
-    const double wallTime = solveClock.seconds();
-
-    if (answer == LADRUNO_LIMIT_NO_LINEAR_SOLVER) {
-      out.status = "not_run";
-      out.reason = "the adapter has no linear solver '" + method + "' on this computer; it has: " + clean(adapter.linear_solvers, 200);
-      break;   // no setting changes that
-    }
-    require(answer == LADRUNO_LIMIT_OK, "adapter_failed",
-            (answer == LADRUNO_LIMIT_BAD_SETTING ? "the adapter refuses a setting: " : "the adapter failed: ") +
-                clean(said.message, sizeof(said.message)));
-
-    const Verdict verdict = verdictOf(said, left, x);
-    out.solved = true;
-    out.status = verdict.status;
-    out.statusText = clean(said.status_text, sizeof(said.status_text));
-    out.reason = verdict.reason ? verdict.reason : "";
-    out.iterations = said.iterations;
-    out.wallTime = wallTime;
-
-    Json step = Json::object();
-    step["purpose"] = "main solve";
-    step["preset"] = attempt.name;
-    step["status_raw"] = out.statusText;
-    step["iterations"] = said.iterations;
-    step["wall_time_s"] = wallTime;
-    step["direct_solve_method"] = method;
-    step["linear_solver"] = clean(said.linear_solver, sizeof(said.linear_solver));
-    step["linear_solver_threads"] = said.linear_solver_threads;
-    step["overrides"] = named.json();
-    steps.push(step);
-    record["status_raw"] = out.statusText;
-    record["iterations"] = said.iterations;
-    record["linear_solver"] = clean(said.linear_solver, sizeof(said.linear_solver));
-    record["linear_solver_threads"] = said.linear_solver_threads;
-    record["overrides"] = named.json();
-    record["tolerances"] = tolerances.json();
-
-    if (verdict.reason == NULL) {
-      if (unit != 1.0)
-        for (double &v : x) v *= unit;
-      out.x.swap(x);
-      break;
-    }
-    // An infeasibility is an answer, but a Lower asks a second time, with other settings (3.5). For an Upper the same
-    // program with the same settings would say the same again. Another attempt changes nothing about a time limit.
-    const bool infeasible = out.status == "primal_infeasible" || out.status == "dual_infeasible";
-    if (infeasible && !upper && out.status != unconfirmed) {
-      unconfirmed = out.status;
+    if (answer.hasField()) {
+      LowerTests found;
+      bool passes = true;
+      if (lower) {
+        const double gapLimit = attempt.reducedGap > 0.0 ? attempt.reducedGap : GAP_LIMIT;
+        found = lower->test(program, answer.x, answer.z, answer.said.primal_objective, answer.said.dual_objective, field);
+        passes = found.gapRel <= gapLimit && found.rEq <= EQUALITY_LIMIT && found.rCone <= YIELD_LIMIT;
+        answer.step["tests"] = jsonOf(found, gapLimit);
+      }
+      steps.push(answer.step);
+      // Of the fields that pass, the higher Lower. Without one, the field that meets the rows best: only the checker can refuse it.
+      if (!kept || (passes && !keptPasses) || (passes && field.value > out.field.value) ||
+          (!passes && !keptPasses && found.rEq < tests.rEq)) {
+        report(answer);
+        out.field = std::move(field);
+        tests = found;
+        kept = &attempt;
+        keptPasses = passes;
+      }
+      if (last || (!passes && problem.numTets() > E_LARGE && answer.status == "solved")) break;
+      if (!passes) continue;
+      // The dual shows how far the value may lie below the optimum. Without a dual there is nothing to compare.
+      if (!(found.gapEst > ACCURACY) || problem.numTets() > E_SMALL) break;
+      last = true;
       continue;
     }
-    if (out.status != "numerical_error" && out.status != "iteration_limit") break;
+
+    steps.push(answer.step);
+    if (!kept) report(answer);
+    if (last) break;
+    // An infeasibility is an answer, but a Lower asks a second time, with other settings (3.5). For an Upper the same
+    // program with the same settings would say the same again. Another attempt changes nothing about a time limit.
+    const bool infeasible = answer.status == "primal_infeasible" || answer.status == "dual_infeasible";
+    if (infeasible && lower && answer.status != unconfirmed) {
+      unconfirmed = answer.status;
+      continue;
+    }
+    if (answer.status != "numerical_error" && answer.status != "iteration_limit") break;
+  }
+
+  if (kept && lower) {
+    record["tests"] = jsonOf(tests, kept->reducedGap > 0.0 ? kept->reducedGap : GAP_LIMIT);
+    record["tests"]["passed"] = keptPasses;
+    out.needsInterior = lower->needsInterior();
+    if (out.needsInterior) {
+      std::vector<Attempt> order = {*kept};   // the settings that solved the main program first
+      for (const Attempt &attempt : attempts)
+        if (&attempt != kept) order.push_back(attempt);
+      findInterior(problem, query, *lower, tests, session, order, program, out, steps);
+    }
   }
   record["steps"] = steps;
 }

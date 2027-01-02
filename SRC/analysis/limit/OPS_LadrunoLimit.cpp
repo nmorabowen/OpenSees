@@ -216,7 +216,8 @@ int cmdSolve()
 {
   using namespace ladruno_limit;
   std::vector<Option> options = {{"-query", ""}, {"-formulation", ""}, {"-file", ""},
-                                 {"-adapter", "", true}, {"-linearSolver", "", true}, {"-timeLimit", "", true, true}};
+                                 {"-adapter", "", true}, {"-linearSolver", "", true}, {"-timeLimit", "", true, true},
+                                 {"-threads", "", true, true}};
   if (!readOptions("solve", options)) return -1;
   SolveOptions how;
   how.linearSolver = options[4].value;
@@ -225,6 +226,13 @@ int cmdSolve()
     how.timeLimit = std::strtod(options[5].value.c_str(), &end);
     if (*end != '\0' || !(how.timeLimit > 0.0) || !std::isfinite(how.timeLimit))
       return fail("solve -- -timeLimit needs a positive number of seconds, not '" + options[5].value + "'");
+  }
+  if (!options[6].value.empty()) {
+    char *end = 0;
+    const double threads = std::strtod(options[6].value.c_str(), &end);   // Python may hand over 4 as 4.0
+    if (*end != '\0' || !(threads >= 1.0 && threads <= 1024.0) || threads != std::floor(threads))
+      return fail("solve -- -threads needs a whole number from 1 to 1024, not '" + options[6].value + "'");
+    how.threads = (int)threads;
   }
   const std::string &path = options[2].value;
   if (!hdf5Available()) return fail("solve -- no_hdf5: this build has no HDF5 library (1.12 or later)");
@@ -251,16 +259,8 @@ int cmdSolve()
     program = ConicProgram();   // its memory is not needed any more
 
     if (statusHasValue(solution.status)) {
-      Candidate candidate;
-      candidateOf(problem, query, formulation, solution.x, candidate);
-      if (candidate.claims) {
-        result.take(problem, candidate);
-      } else {
-        solution.status = "numerical_error";
-        solution.reason = std::isfinite(candidate.value) || candidate.referenceWork <= 0.0
-                              ? "the velocity field does no positive work on the reference load, so it bounds nothing"
-                              : "the value of the field is not a finite number";
-      }
+      result.take(problem, solution.field);
+      if (solution.hasInterior) result.takeInterior(problem, solution.interiorSigma, solution.interiorValue);
     }
     result.status = solution.status;
     result.solverName = adapter.solver_name;
@@ -286,6 +286,13 @@ int cmdSolve()
     }
     if (result.hasValue) {
       out["value"] = result.value;
+      if (formulation.kind == FormulationKind::Lower)
+        out["interior"] = solution.hasInterior ? "stored" : solution.needsInterior ? "missing" : "not needed";
+      if (solution.needsInterior && !solution.hasInterior)
+        opserr << ("WARNING limitAnalysis solve -- the value of query '" + query.id + "' with " + formulation.id +
+                   " is stored, but without the interior stress field that the checker needs to certify it: " + solution.interiorReason)
+                      .c_str()
+               << endln;
     } else {
       out["reason"] = solution.reason;
       std::string message = "WARNING limitAnalysis solve -- no value for query '" + query.id + "' with " + formulation.id + ": " +

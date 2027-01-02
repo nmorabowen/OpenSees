@@ -3,7 +3,8 @@
  *
  *   LADRUNO_FAKE_ANSWER   one block per call, in order; the last one serves every further call:
  *                           <return value> <status number> <status text> <iterations> <solve_time> <file of x or ->
- *                         the file of x holds n_variables doubles, little-endian
+ *                         the file of x holds n_variables doubles, little-endian. It may go on with n_rows doubles of the
+ *                         dual and the two objectives
  *   LADRUNO_FAKE_LOG      every call is appended: the sizes, the cones and the settings as they arrived
  *
  * Compile with -DFAKE_ABI=<n> for another interface version, and with -DFAKE_NO_GET for a library that is no adapter.
@@ -105,6 +106,15 @@ static int32_t fake_solve(const ladruno_limit_program *p, const ladruno_limit_se
     size_t read;
     if ((file = fopen(x_path, "rb")) == NULL) return failed(out, "no file of x");
     read = fread(out->x, sizeof(double), (size_t)p->n_variables, file);
+    if (read == (size_t)p->n_variables && (i = fgetc(file)) != EOF) {
+      double objectives[2];
+      ungetc(i, file);
+      if (out->z == NULL) return failed(out, "nobody asked for the dual");
+      read = fread(out->z, sizeof(double), (size_t)p->n_rows, file) == (size_t)p->n_rows && fread(objectives, sizeof(double), 2, file) == 2
+                 ? read : 0;
+      out->primal_objective = objectives[0];
+      out->dual_objective = objectives[1];
+    }
     if (read != (size_t)p->n_variables || fgetc(file) != EOF) {
       fclose(file);
       return failed(out, "the file of x has another length");

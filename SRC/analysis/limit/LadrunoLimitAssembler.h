@@ -69,6 +69,7 @@ struct ConicProgram {
   std::string queryId, problemSha256;
   i64 nVariables = 0, nRows = 0, nZero = 0;
   std::vector<ConeBlock> cones;
+  i64 nonnegative = 0;   // rows after the cones that want s >= 0. None in a program of 15.4; only the engine's helpers add them
   // A by columns; row indices increase within a column, and an entry that is exactly zero is not stored
   std::vector<i64> indptr, indices;
   std::vector<double> data;
@@ -85,6 +86,13 @@ struct Candidate {
   double referenceWork = 0.0;            // Upper, ray forms: W1 of the stored field. The field bounds nothing unless it is > 0
   bool claims = false;                   // false: no value (W1 <= 0, or a number that is not finite)
 };
+
+// The loads of a query on the footings, one row per footing. `support`: F0 is zero and F1 is the direction d.
+struct FootingLoads {
+  std::vector<Six> F0, F1;
+  std::vector<std::array<bool, 6> > restrained;
+};
+FootingLoads footingLoads(const Problem &problem, const Query &query);
 
 // From a solution x of the program of 15.4 to the fields and their value. The value is computed from the stored fields by
 // 15.3 and 17.4 step 6, never from the solver's objective. It is an estimate until the checker has certified it.

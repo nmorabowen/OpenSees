@@ -13,6 +13,7 @@ target_sources(OPS_Analysis
     LadrunoLimitProblem.cpp         # Ladruno (WP-237f): the record of contract 15.2, its refusals and its hash
     LadrunoLimitAssembler.cpp       # Ladruno (WP-237f): the conic programs of contract 15.4
     LadrunoLimitResult.cpp          # Ladruno (WP-237f): the result record of contract 15.3 and its hash
+    LadrunoLimitLower.cpp           # Ladruno (WP-237f): units, tests and interior field of a Lower
     LadrunoLimitSolver.cpp          # Ladruno (WP-237f): loads a solver adapter at run time, settings, statuses
     LadrunoLimitIO.cpp              # Ladruno (WP-237f): .la.h5 reader, .program.h5 and .ladruno writers
     OPS_LadrunoLimit.cpp            # Ladruno (WP-237f): the `limitAnalysis` command
@@ -24,6 +25,7 @@ target_sources(OPS_Analysis
     LadrunoLimitAssembler.h
     LadrunoLimitRecord.h
     LadrunoLimitResult.h
+    LadrunoLimitLower.h
     LadrunoLimitAdapter.h
     LadrunoLimitSolver.h
     LadrunoLimitIO.h
