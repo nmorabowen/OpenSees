@@ -1,0 +1,421 @@
+"""WP-1797: LayeredShell keeps one state. What test_section_contract.py does not ask of it, or cannot:
+
+  * a parameter behind the crack gives the same bits as a section that keeps no answers, reaches nothing else, and a name
+    that no layer knows is still refused;
+  * the initial tangent is the one of the virgin layers, also for laws that can only give the current one, and it goes with
+    the section into a copy and into a record;
+  * a strain that is not finite is refused once, and leaves nothing;
+  * a database of a build before this one means what it meant, and a record of an unknown kind is refused;
+  * all of it together gives the same bits on 1 and on 8 threads.
+
+The oracle is equality of bits, but where a number says otherwise. Units kN and m.
+"""
+import hashlib
+import math
+import struct
+
+import numpy as np
+import pytest
+
+import test_section_contract as C
+from _testbed import ops
+from _testbed.subprocess_run import run_python_script
+
+pytestmark = [pytest.mark.zone_a]
+REFUSED = -33086                                            # LADRUNO_MATERIAL_REFUSED
+DECLARED = "elastic", "one-asd", "asd", "asd-pf", "native", "owner", "rc", "hysteretic"      # laws that promise stored answers
+SILENT = "ortho", "ladj2", "j2", "uneven", "refuses-commit"                                         # and those that do not
+
+
+@pytest.fixture(autouse=True)
+def _leave_nothing():
+    yield
+    ops.wipe()
+
+
+def silent(layers):
+    """One layer more, without thickness, of a law that promises nothing: the section asks every time, and no bit moves."""
+    ops.nDMaterial("ElasticIsotropic", 98, C.E1, C.NU)
+    ops.nDMaterial("PlateFiber", 99, 98)
+    return [*layers, (99, 0.)]
+
+
+def new(law, section="LayeredShell", **how): return C.Section(section, law, **how)
+def stored(s): return ops.SectionTest("stored", s.raw.h) == 1
+def bits(s): return [*s.raw.force(), *s.raw.tangent(), *s.raw.initial(), *s.raw.strain()]
+
+
+def change(s, *words, value):
+    q = s.raw.parameter(*words)
+    assert q > 0
+    ops.SectionTest("update", q, value)
+
+
+# ---------------------------------------------------------------- rule A: answers are kept until the section is touched
+def test_who_promises_stored_answers():
+    for law in C.LAWS:
+        answers = {stored(new(law, section)) for section in ("LayeredShell", "LadrunoShellModifier")}
+        assert answers == {law not in SILENT}, law
+    ops.section("ElasticMembranePlateSection", 50, C.E1, C.NU, C.T, 2.5)
+    assert ops.SectionTest("stored", ops.SectionTest("new", 50)) == 1
+    ops.section("PlateFiber", 51, 1, C.T)
+    assert ops.SectionTest("stored", ops.SectionTest("new", 51)) == 0
+
+
+@pytest.mark.parametrize("law", ["elastic", "one-asd", "asd", "asd-pf", "asd-dead"])
+def test_a_parameter_behind_the_crack(law):
+    """Read, changed, and read again before a new strain comes: as the section that asks its layers every time. The answers
+    are kept after it too: before, one parameter switched that off for good."""
+    p = C.path(1)
+
+    def run(keeps, value=1.2 * C.E1, before=6):             # one at a time: a new model forgets the sections of the last one
+        s = new(law, **({} if keeps else {"layup": silent}))
+        assert stored(s) == keeps
+        virgin = s.raw.initial()
+        for e in p[:before]:
+            s.step(e)
+        if value:
+            change(s, "E", value=value)
+        assert stored(s) == keeps
+        out, k0 = [bits(s)], s.raw.initial()
+        for e in p[6:9]:
+            s.step(e)
+            out.append(bits(s))
+        assert (s.raw.initial() == k0).all()
+        return [x[:72] + x[136:] for x in out], virgin, k0
+
+    got, virgin, k0 = run(True)
+    want, _, kept = run(False)
+    assert got == want
+    untouched = run(True, None)[0]
+    assert got[3] != untouched[3] and (law != "elastic" or got[0] != untouched[0])      # the ASD laws feel it at the next strain
+    # the initial tangent is made again only if all promise: then it is the one of a new section with the new value
+    assert (k0 == run(True, before=0)[2]).all() and abs(k0 - virgin).max() > .1 * abs(virgin).max()
+    assert (kept == virgin).all()
+
+
+@pytest.mark.parametrize("law", ["elastic", "asd"])
+def test_a_parameter_of_another_object(law):
+    """The section beside it, of the same tag and the same materials, does not feel it, before the crack or behind it."""
+    for steps in (1, 8):
+        s = new(law)
+        other = s.twin()
+        for x in s, other:
+            x.walk(C.path(1)[:steps])
+        before = bits(s)
+        change(other, "E", value=2 * C.E1)
+        assert bits(s) == before and stored(s)
+        got = []
+        for e in C.path(1)[steps:]:
+            s.step(e)
+            got.append(bits(s))
+        alone = new(law)
+        alone.walk(C.path(1)[:steps])
+        for e, x in zip(C.path(1)[steps:], got):
+            alone.step(e)
+            assert x == bits(alone)
+
+
+def test_a_name_that_no_layer_knows(capfd):
+    """The section stands in the Parameter only behind a layer that took it: or a typing error would pass in silence. The
+    return code does not tell: a Parallel bar answers 0 for any name."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.nDMaterial("ElasticIsotropic", 1, C.E1, C.NU)
+    ops.nDMaterial("PlateFiber", 2, 1)
+    ops.uniaxialMaterial("Elastic", 3, C.ES)
+    ops.uniaxialMaterial("Parallel", 4, 3, 3)
+    ops.nDMaterial("PlateRebar", 5, 4, 0.)
+    ops.section("LayeredShell", 10, 3, 2, .1, 5, .001, 2, .1)
+    C.shell()
+    capfd.readouterr()
+    ops.parameter(1, "element", 1, "nosuch")
+    assert "no objects were able to identify parameter" in capfd.readouterr().err
+    ops.parameter(2, "element", 1, "E")
+    assert "no objects" not in capfd.readouterr().err
+
+
+# ---------------------------------------------------------------- rule B: one initial tangent
+def sj2():
+    ops.nDMaterial("PlaneStressSimplifiedJ2", 1, 1.2e7, 1.6e7, 3e3, 0., 1e5)
+    ops.nDMaterial("PlateFromPlaneStress", 2, 1, 1e7)
+
+
+def tdp():
+    ops.nDMaterial("TruncatedDP", 1, 3, 2.4, 1.2e7, 1.6e7, .1, 3e3, 1e3, 0.)
+    ops.nDMaterial("PlateFiber", 2, 1)
+
+
+CURRENT = {"PlaneStressSimplifiedJ2": sj2, "TruncatedDP": tdp}       # their getInitialTangent is the current one; 0 or nan before the first strain
+
+
+@pytest.mark.parametrize("section", ["LayeredShell", "LadrunoShellModifier"])
+@pytest.mark.parametrize("law", CURRENT)
+def test_the_initial_tangent_of_a_law_that_has_none(law, section):
+    """E / (1 - nu2) t at the first strain and for good: behind the yield, in a copy, in a record."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    CURRENT[law]()
+    h = C.Raw.new(C.SECTIONS[section][0]([(2, .05)] * 4, 1., 10))
+    untouched = h.copy()
+    unstrained = h.save()
+    h.set([1e-4, 0, 0, 0, 0, 0, 0, 0])
+    k0 = h.initial()
+    assert k0[0] == pytest.approx(28.8e6 / (1 - .2 ** 2) * .2, rel=1e-6)
+    for k in range(1, 6):
+        h.set([1e-3 * k, 2e-4 * k, 5e-4 * k, 2e-3 * k, 0, 0, 0, 0])
+        h.commit()
+    assert abs(h.tangent() - k0).max() > .3 * k0[0]                          # far behind the yield
+    assert (h.initial() == k0).all()
+    c = h.copy()
+    assert (c.initial() == k0).all()
+    c.set([2e-3] * 8)
+    assert (c.initial() == k0).all()
+    untouched.set([2e-3] * 8)                                                 # a copy from before the first strain makes its own
+    assert (untouched.initial() == k0).all()
+    if law == "PlaneStressSimplifiedJ2":                                      # TruncatedDP cannot be sent
+        r = h.save()
+        n = h.restore(r, False)
+        assert (n.initial() == k0).all() and (h.restore(r, True).initial() == k0).all()
+        assert (h.restore(unstrained, False).initial() == k0).all()
+
+
+@pytest.mark.parametrize("law", ["elastic", "asd"])
+def test_the_initial_tangent_of_a_changed_law_goes_along(law):
+    """Changed behind the crack, then copied and saved: the copy and the restored one have the new one. And a live section
+    that was changed after the save gets the old one back."""
+    s = new(law)
+    first = s.raw.initial()
+    s.walk(C.path(1)[:6])
+    old = s.save()
+    change(s, "E", value=1.3 * C.E1)
+    k0 = s.raw.initial()
+    assert k0[0] == pytest.approx(1.3 * first[0], rel=.05)
+    assert (s.copy().raw.initial() == k0).all()
+    assert (s.restore(s.save(), False).raw.initial() == k0).all()
+    assert (s.restore(old, False).raw.initial() == first).all()
+    assert (s.restore(old, True).raw.initial() == first).all()
+
+
+ONE_MESSAGE = """
+import sys; sys.path[:0] = %r
+import opensees as ops, test_section_contract as C
+for law in ("ladj2", "uneven"):
+    s = C.Section("LayeredShell", law)
+    k0 = s.raw.initial()
+    for _ in range(3):
+        ops.SectionTest("update", s.raw.parameter(%r), 2e7)
+    print("KEPT", (s.raw.initial() == k0).all())
+"""
+
+
+@pytest.mark.parametrize("name,times", [("K", 1)])
+def test_an_initial_tangent_that_stays_says_so_once(name, times):
+    """Layers that do not promise stored answers: K0 stays the one of the old value, and one line names the layer."""
+    import os
+    import sys
+    code, out = run_python_script(ONE_MESSAGE % ([os.path.dirname(os.path.abspath(ops.__file__)), *sys.path], name))
+    assert code == 0, out
+    assert out.count("KEPT True") == 2, out
+    assert out.count("does not promise a constant one") == times and "LadrunoJ2" in out, out
+
+
+# ---------------------------------------------------------------- rules C and D: the strain that is shown, and the one that is refused
+@pytest.mark.parametrize("law", DECLARED)
+@pytest.mark.parametrize("section", ["LayeredShell", "LadrunoShellModifier"])
+def test_a_strain_that_is_not_finite(law, section):
+    """Refused in any component, with one code, before a layer sees it: the steps after the revert have the bits of a
+    section that never heard of it. Nothing can be committed on it, and the force is no number: some shells do not look at the code."""
+    p = C.path(1)
+    a = new(law, section)
+    b = a.twin()
+    a.walk(p[:6]), b.walk(p[:6])
+    for k in range(8):
+        for x in math.nan, math.inf, -math.inf:
+            assert a.set(np.where(np.arange(8) == k, x, p[6])) == REFUSED
+            assert np.isnan(a.force()).all()
+            assert a.raw.commit() == REFUSED
+    a.revert(), b.revert()
+    assert np.isfinite(a.force()).all() and bits(a)[:136] == bits(b)[:136]
+    for e in p[6:]:
+        a.step(e), b.step(e)
+        assert bits(a) == bits(b)
+
+
+def test_several_refusals_are_one():
+    """The elements look for the code itself: the sum of two would pass for the code of some other failure, or for none."""
+    s = new("refuses")                                                        # all four layers refuse
+    assert s.set(C.path(1)[3]) == REFUSED
+    s = new("refuses", layup=lambda layers: [(20, t) if k % 2 else (m, t) for k, (m, t) in enumerate(layers)])
+    assert s.set(C.path(1)[3]) == REFUSED
+
+
+@pytest.mark.parametrize("law", ["elastic", "ladj2", "rc", "native"])
+def test_shown_and_answered_after_a_revert_belong_together(law):
+    """The force that is read at once is the one of the strain that is shown, also if nothing is read, and a revert twice is one."""
+    p = C.path(2)
+    s = new(law)
+    t = s.twin()
+    for x in s, t:
+        x.walk(p[:6])
+        x.set(3 * p[6])
+        x.revert()
+    t.revert()
+    assert s.raw.strain() == pytest.approx(p[5], abs=0)
+    assert bits(s) == bits(t)
+    t.held(p[5])
+    assert bits(s) == bits(t)
+    s.start()
+    assert not s.raw.strain().any() and not s.raw.force().any()
+
+
+# ---------------------------------------------------------------- the record
+def patched(name, commit, tag, kind):
+    """The third number of the record of section `tag`, which was never set before WP-1797, so 0."""
+    path = "%s.IDs.3.%d" % (name, commit)
+    with open(path, "rb") as f:
+        raw = f.read()
+    n, rest = struct.unpack("i", raw[:4])[0], list(struct.unpack("%di" % (len(raw[4:]) // 4), raw[4:]))
+    hits = [k for k in range(0, len(rest), 4) if rest[k + 1] == tag and rest[k + 3] == 1]
+    assert len(hits) == 4, (n, rest[:12])                                     # the four Gauss points
+    for k in hits:
+        rest[k + 3] = kind
+    with open(path, "wb") as f:
+        f.write(raw[:4] + struct.pack("%di" % len(rest), *rest))
+
+
+def shell_answers():
+    out = []
+    for e in ops.getEleTags():
+        out += ops.eleResponse(e, "forces")
+        for g in "1234":
+            out += ops.eleResponse(e, "material", g, "forces")
+    return [*out, *ops.nodeDisp(2), *ops.nodeDisp(3)]
+
+
+@pytest.mark.parametrize("law", ["native", "ladj2", "elastic"])
+def test_a_database_of_a_build_before_this_one(law, tmp_path):
+    """Kind 0 is read as it was: without a strain, and with the initial tangent that the layers give now. The run goes on with
+    the same bits. An unknown kind is refused, with its name."""
+    def saved(name):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        C.layered(C.LAWS[law][0](1.))
+        C.shell(3e-4)
+        ops.database("File", name)
+        for _ in range(5):
+            assert ops.analyze(1) == 0
+        ops.save(1)
+        strain = ops.eleResponse(1, "material", "1", "deformations")
+        ops.wipe()
+        return strain
+
+    def back(name):
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.database("File", name)
+        ops.restore(1)
+
+    def on():
+        ops.integrator("LoadControl", .1)
+        ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("FullGeneral")
+        ops.test("NormDispIncr", 1e-10, 50); ops.algorithm("Newton"); ops.analysis("Static")
+        out = []
+        for _ in range(3):
+            assert ops.analyze(1) == 0
+            out += shell_answers()
+        return out
+
+    now, old, later = (str(tmp_path / x) for x in ("now", "old", "later"))
+    strain = saved(now)
+    assert max(map(abs, strain)) > 1e-5
+    back(now)
+    want = on()
+    saved(old)
+    patched(old, 1, 10, 0)
+    back(old)
+    assert on() == want
+    saved(later)
+    patched(later, 1, 10, 7)
+    code, out = run_python_script(
+        "import sys; sys.path[:0] = [%r]\nimport opensees as ops\nops.model('basic', '-ndm', 3, '-ndf', 6)\nops.database('File', %r)\n"
+        "try: print('CODE', ops.restore(1))\nexcept Exception as x: print('REFUSED', x)\n" % (__import__("os").path.dirname(ops.__file__), later))
+    assert "the record of section 10 is of a kind (7) that this build does not know" in out, out
+
+
+# ---------------------------------------------------------------- everything at once, on threads
+def test_one_and_eight_threads(tmp_path):
+    """Push, a refused step that is read at once, a parameter on half of the shells, a restore into the live and into a new
+    model: the same bits on 1 and on 8 threads."""
+    n = 6
+
+    def analysis(du=2e-4, test=("FixedNumIter", 6)):       # six iterations and on: what this law does at a crack plane is not asked here
+        ops.wipeAnalysis()
+        ops.constraints("Plain"); ops.numberer("RCM"); ops.system("UmfPack"); ops.test(*test)
+        ops.algorithm("Newton"); ops.integrator("DisplacementControl", top[0], 1, du); ops.analysis("Static", "-noWarnings")
+
+    def run(threads):
+        nonlocal top
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        C.layered(C.LAWS["native"][0](1.))
+        for k in range(n + 1):
+            for i in range(n + 1):
+                ops.node(1 + i + k * (n + 1), 2. * i / n, 0., 2. * k / n)
+        for i in range(n + 1):
+            ops.fix(1 + i, 1, 1, 1, 1, 1, 1)
+        for k in range(n):
+            for i in range(n):
+                a = 1 + i + k * (n + 1)
+                ops.element("ASDShellQ4", 1 + i + n * k, a, a + 1, a + n + 2, a + n + 1, 10, "-noeas", "-drillingNL")
+        top = [n * (n + 1) + 1 + i for i in range(n + 1)]
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        for t in top:
+            ops.load(t, 1., 0., 0., 0., 0., 0.)
+        ops.ladrunoThreads(threads)
+        h, codes = hashlib.sha256(), []
+
+        def read():
+            x = [v for t in ops.getNodeTags() for v in ops.nodeDisp(t)]
+            for e in ops.getEleTags():
+                x += ops.eleResponse(e, "forces")
+                x += ops.eleResponse(e, "material", "2", "forces") + ops.eleResponse(e, "material", "2", "deformations")
+            h.update(struct.pack("%dd" % len(x), *x))
+
+        def push(steps, **how):
+            analysis(**how)
+            for _ in range(steps):
+                codes.append(ops.analyze(1))
+                read()
+
+        name = str(tmp_path / ("db%d" % threads))
+        ops.database("File", name)
+        push(5)
+        push(1, du=3e-3, test=("NormDispIncr", 1e-30, 2, 0))
+        ops.parameter(1, "element", 1, "E")
+        for e in range(2, n * n // 2):
+            ops.addToParameter(1, "element", e, "E")
+        ops.updateParameter(1, 1.5 * C.E1)
+        read()
+        push(3)
+        ops.save(1)
+        push(2)
+        ops.restore(1)
+        read()
+        push(2)
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.database("File", name)
+        ops.restore(1)
+        read()
+        push(2)
+        return h.hexdigest(), codes
+
+    top = []
+    try:
+        one, codes = run(1)
+        eight, again = run(8)
+    finally:
+        ops.ladrunoThreads(1)
+    assert [c != 0 for c in codes] == [k == 5 for k in range(15)], codes
+    assert eight == one and again == codes
