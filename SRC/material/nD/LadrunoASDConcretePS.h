@@ -42,6 +42,7 @@
 #ifndef LadrunoASDConcretePS_h
 #define LadrunoASDConcretePS_h
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -94,8 +95,62 @@ class LadrunoASDConcretePS : public NDMaterial
   Response* setResponse(const char** argv, int argc, OPS_Stream& output);
   int getResponse(int responseID, Information& matInformation);
 
-  struct Options;   // the options of the 3D material and its laws before regularization; read-only once built
-  struct Model;     // read-only: the laws for one characteristic length and the parameters of the kernel
+  struct Options {   // the options of the 3D material and its laws before regularization; read-only once built
+    int tag = 0;
+    // the numbers of the 3D material, in wire order
+    enum { E0, V0, ETA, KC, TOL, TLIM, ALPHA, LCHREF, SMOOTH, CDF, SR0, SREPS0, FCFT, ND };
+    double d[ND] = {};
+    int nct = 0, ncc = 0;
+    bool control = false, clockStep = false, autoReg = false;
+    // Before regularization.
+    ASDConcrete3DMaterial::HardeningLaw ht, hc;
+    ASDConcrete3DMaterial::CrackPlanes pt, pc;           // the planes of the 3D law, for the outputs
+
+    bool same(const Options& o) const
+    {
+      const auto law = [](const ASDConcrete3DMaterial::HardeningLaw& a, const ASDConcrete3DMaterial::HardeningLaw& b) {
+        if (a.points().size() != b.points().size() || a.strainTolerance() != b.strainTolerance()
+            || a.stressTolerance() != b.stressTolerance()) return false;
+        for (std::size_t i = 0; i < a.points().size(); ++i) {
+          const auto& p = a.points()[i];
+          const auto& q = b.points()[i];
+          if (p.x != q.x || p.y != q.y || p.d != q.d || p.q != q.q) return false;
+        }
+        return true;
+      };
+      return tag == o.tag && std::equal(d, d + ND, o.d) && nct == o.nct && ncc == o.ncc && control == o.control
+          && clockStep == o.clockStep && autoReg == o.autoReg && law(ht, o.ht) && law(hc, o.hc);
+    }
+  };
+
+  struct Model {   // read-only: the laws for one characteristic length and the parameters of the kernel
+    std::shared_ptr<const Options> opt;
+    double E = 0.0, v = 0.0, lch = 0.0;   // lch = 0: the laws as given
+    ASDConcrete3DMaterial::HardeningLaw ht, hc;
+    std::vector<LadrunoASDConcretePSKernel::LawPoint> lawT, lawC;
+    std::vector<double> normal[4];
+    LadrunoASDConcretePSKernel::Params P;
+    int nT = 1, nC = 1;                   // crack-plane strains per law
+
+    Model() = default;
+    Model(const Model&) = delete;         // P points into the vectors
+    Model& operator=(const Model&) = delete;
+
+    // The one model for these options, elastic constants and characteristic length. Thread safe: the first trial of a
+    // point, which finds its characteristic length, can run in a threaded element loop.
+    static std::shared_ptr<const Model> get(const std::shared_ptr<const Options>& o, double E, double v, double lch);
+    static std::shared_ptr<const Model> make(const std::shared_ptr<const Options>& o, double E, double v, double lch);
+  };
+
+  // The number of a parameter of this law that one point can take, or -1 (#1765: a section that keeps the points itself
+  // takes the parameters itself).
+  static int parameterNumber(const char* name);
+
+  enum { ERROR_TOO_LARGE = -10 };   // what -implexControl returns; the number of the 3D law
+
+  // The section LadrunoLayeredShell keeps the state of its points in one block and runs the kernel over it. For all that is
+  // not the kernel (outputs, records) it fills an object of this class and asks it: LadrunoLayeredShell::window, ::take.
+  friend class LadrunoLayeredShell;
 
  private:
   static constexpr int kInline = 18;   // crack-plane strains kept in the object: two laws, up to 4 divisions every 90 deg

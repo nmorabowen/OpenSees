@@ -113,6 +113,7 @@ void* OPS_LayeredMembraneSection();	// M. J. Nunez - UChile
 void* OPS_ElasticMembraneSection();	// M. J. Nunez - UChile
 void* OPS_PipeSection();
 void* OPS_LadrunoShellModifierSection();	// N. Mora-Bowen (Ladruno) — ADR 91
+void* OPS_LadrunoLayeredShell();	// Ladruno #1765
 void* OPS_LadrunoNDFiberSection3d();	// N. Mora-Bowen (Ladruno) — WP-245
 
 namespace {
@@ -324,6 +325,7 @@ namespace {
 	functionMap.insert(std::make_pair("ElasticMembraneSection", &OPS_ElasticMembraneSection));
 	functionMap.insert(std::make_pair("Pipe", &OPS_PipeSection));
 	functionMap.insert(std::make_pair("LadrunoShellModifier", &OPS_LadrunoShellModifierSection)); // Ladruno: ADR 91
+	functionMap.insert(std::make_pair("LadrunoLayeredShell", &OPS_LadrunoLayeredShell)); // Ladruno #1765
 	functionMap.insert(std::make_pair("LadrunoNDFiber", &OPS_LadrunoNDFiberSection)); // Ladruno: WP-245
 
 	return 0;

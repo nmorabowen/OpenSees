@@ -84,6 +84,7 @@ extern OPS_Routine OPS_Elliptical2;
 extern OPS_Routine OPS_ReinforcedConcreteLayeredMembraneSection; // M. J. Nunez - UChile
 extern OPS_Routine OPS_LayeredMembraneSection; // M. J. Nunez - UChile
 extern OPS_Routine OPS_LadrunoShellModifierSection; // N. Mora-Bowen (Ladruno) — ADR 91
+extern OPS_Routine OPS_LadrunoLayeredShell; // Ladruno #1765
 
 // TODO: Make OPS_Routine
 extern void *OPS_ElasticMembraneSection(); // M. J. Nunez - UChile
@@ -309,6 +310,15 @@ TclCommand_addSection(ClientData clientData, Tcl_Interp *interp,
       return TCL_ERROR;
     } else
       return TCL_OK;
+  }
+
+  // Ladruno #1765: the strict layered shell section
+  else if (strcmp(argv[1], "LadrunoLayeredShell") == 0) {
+    void *theMat = OPS_LadrunoLayeredShell(rt, argc, argv);
+    if (theMat != 0)
+      theSection = (SectionForceDeformation *)theMat;
+    else
+      return TCL_ERROR;
   }
 
   // Ladruno: ADR 91 — ETABS-style shell section stiffness modifiers

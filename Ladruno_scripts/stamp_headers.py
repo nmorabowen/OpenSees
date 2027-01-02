@@ -156,6 +156,8 @@ GLOBS = [
     "SRC/analysis/limit/*.cpp", "SRC/analysis/limit/*.h",                         # WP-237f limit-analysis engine
     "SRC/domain/aem/*.cpp", "SRC/domain/aem/*.h",                                 # Ladruno AEM contact kernels + P4b block-stress pass
     "SRC/material/section/LadrunoShellModifierSection.*",
+    "SRC/material/section/LadrunoLayeredShell.*", "SRC/material/section/LadrunoLayerKernel.h",   # 1765
+    "SRC/material/nD/LadrunoPlateLayer.h",   # 1765
     "SRC/material/section/LadrunoNDFiberSection3d.*", "SRC/material/section/LadrunoFiberShearKernel.h",
     "SRC/material/nD/LadrunoStressFreeStrain.h",   # WP-1741: the strains across of the layer wrappers
     "SRC/material/nD/LadrunoUniaxialFiber.*",

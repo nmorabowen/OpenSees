@@ -312,9 +312,10 @@ inline void explicitSecant(const Params& P, const State& st, double factor, Seca
   }
 }
 
-inline void trialStress(const State& st, const Secant& K, const double eps[3], double s[3])
+// T is double, and a dual number in the tests.
+template <class T> inline void trialStress(const State& st, const Secant& K, const T eps[3], T s[3])
 {
-  const double e0 = eps[0] - st.eps[0], e1 = eps[1] - st.eps[1], e2 = eps[2] - st.eps[2];
+  const T e0 = eps[0] - st.eps[0], e1 = eps[1] - st.eps[1], e2 = eps[2] - st.eps[2];
   for (int i = 0; i < 3; ++i)
     s[i] = K.s0[i] + K.C[3 * i] * e0 + K.C[3 * i + 1] * e1 + K.C[3 * i + 2] * e2;
 }
@@ -333,8 +334,12 @@ inline double lubliner(const Params& P, double s1, double s2, double s3)
 
 // The implicit law at strain eps. dtime is the time increment, used by the viscosity only.
 // pt, pc: the committed crack-plane strains (Normals::planes values each). Nothing is written to the state.
+// drive (#1765): the driving strains, tension and compression, that the damage grows with in place of the point's own two; those
+// are o.xtTrial and o.xcTrial of a call without it. Null, as every caller has it: the point's own. It is a place for a later
+// regularization and stands in the kernel only: no material and no section hands one in. An average over neighbours also needs
+// the driving strains of all points before the first of them commits.
 inline void implicitLaw(const Params& P, const State& st, const double* planesT, const double* planesC,
-                        const double eps[3], double dtime, Implicit& o)
+                        const double eps[3], double dtime, Implicit& o, const double* drive = nullptr)
 {
   const double de[3] = { eps[0] - st.eps[0], eps[1] - st.eps[1], eps[2] - st.eps[2] };
   double S[3];
@@ -433,6 +438,10 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
   if (!(si[0] < P.ht.ytol))
     o.xtTrial += lubliner(P, si[0], si[1], si[2]) * (1.0 / P.fcft) / P.E;
   o.xcTrial = lubliner(P, std::min(si[0], 0.0), std::min(si[1], 0.0), std::min(si[2], 0.0)) / P.E + xcPl;
+  if (drive) {
+    o.xtTrial = drive[0];
+    o.xcTrial = drive[1];
+  }
   o.growT = o.xtTrial > pt.x;
   if (o.growT)
     pt = P.ht.at(r1 * pt.x + r2 * o.xtTrial);

@@ -232,6 +232,7 @@
 #include "ElasticPlateSection.h"
 #include "ElasticMembranePlateSection.h"
 #include "LadrunoShellModifierSection.h" // N. Mora-Bowen (Ladruno) — ADR 91
+#include "LadrunoLayeredShell.h"         // Ladruno #1765
 #include "LadrunoNDFiberSection3d.h" // N. Mora-Bowen (Ladruno) — WP-245
 #include "MembranePlateFiberSection.h"
 #include "DoubleMembranePlateFiberSection.h"
@@ -2414,6 +2415,9 @@ FEM_ObjectBrokerAllClasses::getNewSection(int classTag)
 
 	case SEC_TAG_LadrunoShellModifier: // N. Mora-Bowen (Ladruno) — ADR 91
 		return new LadrunoShellModifierSection();
+
+	case SEC_TAG_LadrunoLayeredShell: // Ladruno #1765
+		return new LadrunoLayeredShell();
 
 	case SEC_TAG_MembranePlateFiberSection:
 		return new MembranePlateFiberSection();

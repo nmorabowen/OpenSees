@@ -2029,6 +2029,34 @@ features:
       Ladruno_implementation/80_ladruno_sp_imposition_strengthening_adr.md and
       80c_s1_extrapolate_verdict_2026-08-04.md.
 
+  - feature: LadrunoLayeredShell
+    classtag: 33002          # SEC_TAG family; per-registry band (33002 is reused by other registries, no collision)
+    tag_symbol: SEC_TAG_LadrunoLayeredShell
+    pr: 1765
+    feature_class: material
+    required_tiers: [T0, T1]
+    pytest: tests/test_ladruno_layered_shell.py
+    tcl: ""
+    zone_b: []
+    core_files:
+      - SRC/classTags.h
+      - SRC/material/section/CMakeLists.txt
+      - SRC/material/section/Makefile
+      - SRC/Makefile
+      - SRC/interpreter/OpenSeesSectionCommands.cpp
+      - SRC/material/section/TclModelBuilderSectionCommand.cpp
+      - SRC/runtime/commands/modeling/section.cpp
+      - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
+      - SRC/runtime/runtime/TclPackageClassBroker.cpp
+      - SRC/material/nD/PlateFromPlaneStressMaterial.h
+      - SRC/material/nD/PlateRebarMaterial.cpp
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      #1765, prototype; `pr` is the issue until there is a pull request. Equal to LayeredShell on the same layers to
+      round-off, over random paths with cracking and yielding bars; the sums and the driving strain of the kernel are checked
+      without OpenSees by tests/ladruno_layered_shell_check.cpp, with mutants.
+
   - feature: LadrunoShellModifierSection
     classtag: 33000          # SEC_TAG family; per-registry band (33000 is independently reused as NUMBERER_TAG_LadrunoParallelNumberer / RECORDER_TAGS_EnergyBalanceRecorder / INTEGRATOR_TAGS_ExplicitBathe — no collision, bands are per-registry)
     tag_symbol: SEC_TAG_LadrunoShellModifier
