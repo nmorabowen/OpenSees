@@ -192,6 +192,9 @@ def test_the_initial_tangent_of_a_law_that_has_none(law, section):
     assert (c.initial() == k0).all()
     c.set([2e-3] * 8)
     assert (c.initial() == k0).all()
+    other = untouched.copy()                                                  # refused, and the layers have had a strain of 0 all the same
+    assert other.set(np.full(8, math.nan)) == REFUSED and (other.initial() == k0).all()
+    assert other.tangent() == pytest.approx(k0, rel=1e-9, abs=1e-9 * k0[0]) and not other.force().any()
     untouched.set([2e-3] * 8)                                                 # a copy from before the first strain makes its own
     assert (untouched.initial() == k0).all()
     if law == "PlaneStressSimplifiedJ2":                                      # TruncatedDP cannot be sent
@@ -455,8 +458,10 @@ def patched(name, commit, tag, kind):
     with open(path, "rb") as f:
         raw = f.read()
     n, rest = struct.unpack("i", raw[:4])[0], list(struct.unpack("%di" % (len(raw[4:]) // 4), raw[4:]))
-    hits = [k for k in range(0, len(rest), 4) if rest[k + 1] == tag and rest[k + 3] == 1]
+    hits = [k for k in range(0, len(rest), 4) if rest[k + 1] == tag and rest[k + 3] in (1, 2)]
     assert len(hits) == 4, (n, rest[:12])                                     # the four Gauss points
+    if kind is None:
+        return {rest[k + 3] for k in hits}
     for k in hits:
         rest[k + 3] = kind
     with open(path, "wb") as f:
@@ -584,9 +589,12 @@ def test_what_a_restored_section_shows_and_answers_at_once(tmp_path):
     saved(old)
     patched(old, 1, 10, 0)
     assert back(old) == [[0.] * 32, force]
-    one_mitc4("one-asd")                                                      # and into a live model, that has a strain
-    ops.database("File", old)
-    ops.restore(1)
+    one_mitc4("one-asd")                                                      # and into the live model that it was saved from
+    live = str(tmp_path / "live")
+    ops.database("File", live)
+    ops.save(1)
+    patched(live, 1, 10, 0)
+    ops.restore(1)                                                            # by the same channel, or the domain would make new elements
     assert read() == [[0.] * 32, force]
 
 
@@ -621,7 +629,10 @@ def test_an_old_record_has_no_strain_to_go_back_to(law, tmp_path):
     assert abs(refused_step() - force).max() < .1 * abs(force).max() and not read("deformations").any()
     back(1)
     ops.save(2)
+    ops.reset()                                                               # at the start the strain is 0, and that is known
+    ops.save(3)
     assert (back(2) == first).all() and not read("deformations").any()
+    assert patched(name, 2, 10, None) == {2} and patched(name, 3, 10, None) == {1}
     assert abs(refused_step() - force).max() < .1 * abs(force).max()
     ops.integrator("LoadControl", .05); ops.test("FixedNumIter", 6)           # after a step it knows its strain again
     assert ops.analyze(1) == 0
