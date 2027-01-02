@@ -1638,6 +1638,25 @@ features:
       family LIMIT (NOTRACTION, NOGRAVITY, RESULTANTFLIP, WEAKCONE, and LAXSTORAGE, ZEROTEXT, SHAREDNODE,
       ONEVERTEX, IDLELOAD for the rules of the problem file), each with its named test.
 
+  - feature: LadrunoLimitTet10                # WP-237f part 2a: `limitAnalysis solve` and the mesh class of its results file
+    classtag: 33030          # ELE_TAG (element) family: a name in <stem>.ladruno, no Element class and no broker entry (numerically equals ND_TAG_LadrunoUniaxialFiber 33030 -- different registries, not a collision)
+    tag_symbol: ELE_TAG_LadrunoLimitTet10
+    pr: 0
+    feature_class: command
+    required_tiers: [T1]
+    pytest: tests/test_limit_engine_solve.py
+    tests:
+      - tests/test_limit_engine_solve.py
+    tcl: WAIVED(the classic Tcl program runs inside tests/test_limit_engine_solve.py)
+    zone_b: []
+    core_files: [SRC/classTags.h]
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      The solver is a fake adapter that the tests compile: stored solutions in, stored fields and values out; random
+      fields against an evaluation by the contract's formulas; every status, attempt and refusal; and every file through
+      tests/limit_result_file.py. Mutant WEAKCONE also dies in test_a_stored_result_comes_back.
+
   # --- worked examples shipped with the scaffold (existing elements, no new C++) ---
 
   - feature: forceBeamColumn_cantilever     # T1 worked example (existing element)

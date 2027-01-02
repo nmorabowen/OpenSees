@@ -26,6 +26,9 @@
 //
 //   minimise c^T x   subject to   A x + s = b,   s in the zero cone, then the listed second-order cones
 //
+// and goes back from its solution to the fields of contract 15.3 and the value that they claim. Both ways share one
+// layout of the columns.
+//
 // Rows, columns and signs are exactly those of 15.4: no scaling, no presolve, and dependent rows stay. No OpenSees type
 // and no solver.
 
@@ -71,6 +74,23 @@ struct ConicProgram {
   std::vector<double> data;
   std::vector<double> b, c;
 };
+
+// The fields that a result stores (contract 15.3), and the number that they claim.
+struct Candidate {
+  std::vector<double> sigma;             // Lower: (E, 4, 6)
+  std::vector<double> resultant;         // Lower: (n_f, 6), the integral of the stored stress
+  std::vector<double> velocity;          // Upper: (N, 3) in the control, (E, 10, 3) with jumps
+  std::vector<double> footingVelocity;   // Upper: (n_f, 6)
+  double value = 0.0, objective = 0.0;
+  double referenceWork = 0.0;            // Upper, ray forms: W1 of the stored field. The field bounds nothing unless it is > 0
+  bool claims = false;                   // false: no value (W1 <= 0, or a number that is not finite)
+};
+
+// From a solution x of the program of 15.4 to the fields and their value. The value is computed from the stored fields by
+// 15.3 and 17.4 step 6, never from the solver's objective. It is an estimate until the checker has certified it.
+// A `support` query of an Upper gets its prescribed footing velocity exactly.
+void candidateOf(const Problem &problem, const Query &query, const Formulation &formulation, const std::vector<double> &x,
+                 Candidate &candidate);
 
 // Time and memory are linear in the mesh, and the matrix exists once: a first pass over the rows counts the entries of
 // each column and a second one writes them in place.

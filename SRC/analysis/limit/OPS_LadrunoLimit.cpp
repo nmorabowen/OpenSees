@@ -22,13 +22,16 @@
 // Authors: Nicolas Mora Bowen, Guppi (Ladruno)
 // Created: 01/2027
 //
-// OPS_LadrunoLimit -- the `limitAnalysis` command (WP-237f part 1, ADR 237). One row of
+// OPS_LadrunoLimit -- the `limitAnalysis` command (WP-237f, ADR 237). One row of
 // SRC/interpreter/LadrunoCommandTable.h; the same code serves opensees.pyd and OpenSees.exe through the elementAPI
 // cursor. It needs no model, no Domain and no analysis.
 //
 //   limitAnalysis problem -file <stem>.la.h5      reads and validates; returns the problem's hash
 //   limitAnalysis export -query <id> -formulation <id> -file <path>
 //                                                 writes the conic program; <path> is the whole name
+//   limitAnalysis solve -query <id> -formulation <id> -file <stem>.ladruno
+//                 [-adapter <library>] [-linearSolver <name>] [-timeLimit <seconds>]
+//                                                 solves it and stores the result; returns a dictionary
 //   limitAnalysis info                            a dictionary on the loaded problem
 //   limitAnalysis reset                           forgets the problem
 //
@@ -43,6 +46,8 @@
 #include "LadrunoLimitAssembler.h"
 #include "LadrunoLimitIO.h"
 #include "LadrunoLimitProblem.h"
+#include "LadrunoLimitResult.h"
+#include "LadrunoLimitSolver.h"
 
 #include <LadrunoThreads.h>
 #include <Ladruno_mutation.h>
@@ -51,6 +56,9 @@
 #include <elementAPI.h>
 
 #include <climits>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <memory>
@@ -97,13 +105,27 @@ bool nextText(std::string &out)
 struct Option {
   const char *name;
   std::string value;
+  bool optional = false;
+  bool number = false;   // a number of the script's language is taken too
 };
+
+// The next argument as a text, whatever type Python gave it.
+bool nextAsText(std::string &out)
+{
+  char buffer[128] = "";
+  if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetStringFromAll(buffer, (int)sizeof(buffer)) == 0) return false;
+  out = buffer;
+  return !out.empty() && out != "Invalid String Input!";
+}
 
 // Reads `-name value` pairs in any order: every option once, and nothing else.
 bool readOptions(const std::string &sub, std::vector<Option> &options)
 {
   std::string usage = sub;
-  for (const Option &option : options) usage += std::string(" ") + option.name + " <" + (option.name + 1) + ">";
+  for (const Option &option : options) {
+    const std::string part = std::string(option.name) + " <" + (option.name + 1) + ">";
+    usage += option.optional ? " [" + part + "]" : " " + part;
+  }
   while (OPS_GetNumRemainingInputArgs() > 0) {
     std::string name, value;
     Option *found = 0;
@@ -114,14 +136,14 @@ bool readOptions(const std::string &sub, std::vector<Option> &options)
       fail(sub + " -- argument not understood: '" + name + "'. Use: " + usage);
       return false;
     }
-    if (!found->value.empty() || !nextText(value)) {
-      fail(sub + " -- " + name + (found->value.empty() ? " needs a text" : " is given twice") + ". Use: " + usage);
+    if (!found->value.empty() || !(found->number ? nextAsText(value) : nextText(value))) {
+      fail(sub + " -- " + name + (found->value.empty() ? (found->number ? " needs a number" : " needs a text") : " is given twice") + ". Use: " + usage);
       return false;
     }
     found->value = value;
   }
   for (const Option &option : options)
-    if (option.value.empty()) {
+    if (option.value.empty() && !option.optional) {
       fail(sub + " -- " + option.name + " is missing. Use: " + usage);
       return false;
     }
@@ -182,6 +204,108 @@ int cmdExport()
   return 0;
 }
 
+std::string digits(double v, const char *format)
+{
+  char buffer[64];
+  std::snprintf(buffer, sizeof(buffer), format, v);
+  return buffer;
+}
+
+// A solve without a value is an answer and no error: the command returns its status, and the dictionary has no `value`.
+int cmdSolve()
+{
+  using namespace ladruno_limit;
+  std::vector<Option> options = {{"-query", ""}, {"-formulation", ""}, {"-file", ""},
+                                 {"-adapter", "", true}, {"-linearSolver", "", true}, {"-timeLimit", "", true, true}};
+  if (!readOptions("solve", options)) return -1;
+  SolveOptions how;
+  how.linearSolver = options[4].value;
+  if (!options[5].value.empty()) {
+    char *end = 0;
+    how.timeLimit = std::strtod(options[5].value.c_str(), &end);
+    if (*end != '\0' || !(how.timeLimit > 0.0) || !std::isfinite(how.timeLimit))
+      return fail("solve -- -timeLimit needs a positive number of seconds, not '" + options[5].value + "'");
+  }
+  const std::string &path = options[2].value;
+  if (!hdf5Available()) return fail("solve -- no_hdf5: this build has no HDF5 library (1.12 or later)");
+  if (!g_loaded) return fail("solve -- no problem is loaded: run `limitAnalysis problem -file <path>` first");
+  try {
+    const Problem &problem = g_loaded->problem;
+    const Query &query = problem.query(options[0].value);
+    const Formulation &formulation = findFormulation(options[1].value, problem);
+
+    // Everything that can refuse the result comes before the solve.
+    Result result;
+    result.formulation = &formulation;
+    result.queryId = query.id;
+    result.problemSha256 = problem.sha256;
+    result.recordArrays = recordArraysName(g_loaded->path, query.id, formulation);
+    const std::string earlier = lookAtResults(path, problem, query, formulation, result.recordArrays).earlier;
+    std::string library;
+    const ladruno_limit_adapter &adapter = loadAdapter(options[3].value, library);
+
+    ConicProgram program;
+    assemble(problem, query, formulation, program);
+    Solution solution;
+    solve(problem, query, program, adapter, how, solution);
+    program = ConicProgram();   // its memory is not needed any more
+
+    if (statusHasValue(solution.status)) {
+      Candidate candidate;
+      candidateOf(problem, query, formulation, solution.x, candidate);
+      if (candidate.claims) {
+        result.take(problem, candidate);
+      } else {
+        solution.status = "numerical_error";
+        solution.reason = std::isfinite(candidate.value) || candidate.referenceWork <= 0.0
+                              ? "the velocity field does no positive work on the reference load, so it bounds nothing"
+                              : "the value of the field is not a finite number";
+      }
+    }
+    result.status = solution.status;
+    result.solverName = adapter.solver_name;
+    result.solverVersion = adapter.solver_version ? adapter.solver_version : "";
+    result.settings = solution.settings;
+    if (!solution.reason.empty()) result.settings["reason"] = solution.reason;
+    result.hasWallTime = solution.solved;
+    result.wallTime = solution.wallTime;
+    result.seal();
+    const std::string stage = writeResult(path, problem, query, result);
+
+    GenericDict out;
+    out["file"] = path;
+    out["adapter"] = library;
+    out["status"] = result.status;
+    out["statusRaw"] = solution.statusText;
+    out["iterations"] = (int)solution.iterations;
+    out["wallTime"] = solution.wallTime;
+    out["stored"] = stage.empty() ? 0 : 1;
+    if (!stage.empty()) {
+      out["stage"] = stage;
+      out["resultSha256"] = result.sha256;
+    }
+    if (result.hasValue) {
+      out["value"] = result.value;
+    } else {
+      out["reason"] = solution.reason;
+      std::string message = "WARNING limitAnalysis solve -- no value for query '" + query.id + "' with " + formulation.id + ": " +
+                            result.status + " (" + solution.reason + ")";
+      if (solution.solved)
+        message += ". The solver said '" + solution.statusText + "' after " + digits(solution.wallTime, "%.3g") + " s and " +
+                   std::to_string(solution.iterations) + " iterations";
+      message += stage.empty() ? ". '" + path + "' is unchanged and still holds the value of an EARLIER solve of this query"
+                 : earlier.empty() ? std::string(". The status is stored")
+                                   : std::string(". The status replaces an earlier one, which had no value either");
+      opserr << message.c_str() << endln;
+    }
+    return OPS_SetGenericDict(out);
+  } catch (const std::bad_alloc &) {
+    return fail("solve -- not enough memory");
+  } catch (const std::exception &error) {
+    return fail(std::string("solve -- ") + error.what());
+  }
+}
+
 int cmdInfo()
 {
   if (!noMoreArguments("info")) return -1;
@@ -222,14 +346,15 @@ int OPS_LadrunoLimitAnalysis(void)
     return fail("-- not available in OpenSeesSP or OpenSeesMP: one problem is one sequential assembly. Use OpenSees or "
                 "the opensees Python module");
   std::string sub;
-  if (!nextText(sub)) return fail("needs a sub-command: problem, export, info or reset");
+  if (!nextText(sub)) return fail("needs a sub-command: problem, export, solve, info or reset");
   if (sub == "problem") return cmdProblem();
   if (sub == "export") return cmdExport();
+  if (sub == "solve") return cmdSolve();
   if (sub == "info") return cmdInfo();
   if (sub == "reset") {
     if (!noMoreArguments("reset")) return -1;
     ladrunoLimitReset();
     return 0;
   }
-  return fail("-- unknown sub-command '" + sub + "': use problem, export, info or reset");
+  return fail("-- unknown sub-command '" + sub + "': use problem, export, solve, info or reset");
 }

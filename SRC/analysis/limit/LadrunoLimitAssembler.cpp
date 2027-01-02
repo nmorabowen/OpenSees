@@ -81,6 +81,30 @@ private:
   bool counting;
 };
 
+// A long sum with its rounding carried along (Neumaier). The checker compares a value to 1e-6.
+class Sum
+{
+public:
+  Sum() : total(0.0), lost(0.0) {}
+  void add(double v)
+  {
+    const double next = total + v;
+    lost += std::fabs(total) >= std::fabs(v) ? (total - next) + v : (v - next) + total;
+    total = next;
+  }
+  double value() const { return total + lost; }
+
+private:
+  double total, lost;
+};
+
+double product(const std::vector<double> &row, const std::vector<double> &x)
+{
+  Sum sum;
+  for (std::size_t j = 0; j < row.size(); j++) sum.add(row[j] * x[j]);
+  return sum.value();
+}
+
 // The two load parts of one query on the footings (contract 7): R = F0 + lambda F1 on the unrestrained components.
 struct FootingLoads {
   std::vector<Six> F0, F1;
@@ -240,6 +264,28 @@ public:
   }
 
   std::vector<ConeBlock> cones() const { return {{6, 4 * problem.numTets()}}; }
+
+  void candidate(const std::vector<double> &x, Candidate &out) const
+  {
+    out.resultant.assign(6 * footingFacets.size(), 0.0);
+    for (std::size_t f = 0; f < footingFacets.size(); f++)
+      for (int k = 0; k < 6; k++) {
+        Sum sum;
+        resultant((i64)f, k, [&](i64 column, double value) { sum.add(value * x[column]); });
+        out.resultant[6 * f + k] = sum.value();
+      }
+    out.sigma.assign(x.begin() + sigma(0, 0, 0), x.end());
+    if (ray) {
+      out.value = x[0];
+    } else {
+      Sum sum;
+      for (std::size_t f = 0; f < footingFacets.size(); f++)
+        for (int k = 0; k < 6; k++) sum.add(loads.F1[f][k] * out.resultant[6 * f + k]);
+      out.value = sum.value();
+    }
+    out.objective = -out.value;   // exactly (contract 15.3)
+    out.claims = std::isfinite(out.value);
+  }
 
 private:
   // scale * (N(n) sigma_ei)_r
@@ -422,6 +468,20 @@ public:
     return list;
   }
 
+  void candidate(const std::vector<double> &x, Candidate &out) const
+  {
+    std::vector<double> q(x.begin(), x.begin() + nVelocity + nFooting);   // the cone variables are not a part of the field
+    if (!ray) prescribe(q);
+    const double margin = dissipation(q) - product(W0, q);
+    out.objective = margin;
+    out.referenceWork = ray ? product(W1, q) : 0.0;
+    out.value = ray ? margin / out.referenceWork : margin;
+    out.claims = (!ray || out.referenceWork > 0.0) && std::isfinite(out.value);
+    out.footingVelocity.assign(q.begin() + nVelocity, q.end());
+    q.resize((std::size_t)nVelocity);
+    out.velocity.swap(q);
+  }
+
 private:
   i64 nodeId(i64 e, int a) const { return broken ? 10 * e + a : problem.tet(e)[a]; }
   i64 velocity(i64 id, int c) const { return 3 * id + c; }
@@ -459,20 +519,91 @@ private:
     nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
   }
 
-  void jumpRows(RowSink &A, i64 F) const
+  // The two sides of an interior facet: its area, its directions n, T1, T2, and the velocity nodes of e- and e+.
+  struct Sides {
+    double area, direction[3][3];
+    i64 minus[6], plus[6];   // matched by global node id
+  };
+
+  Sides sidesOf(i64 F) const
   {
     const InteriorFacet &facet = problem.interior[F];
     const Tetrahedron T = problem.element(facet.e1);
-    const double tau = jumpOf(facet.e1).tau;
-    double direction[3][3];   // n, T1, T2
-    for (int c = 0; c < 3; c++) direction[0][c] = T.normal[facet.f1][c];
-    tangentBasis(direction[0], direction[1], direction[2]);
-    int minus[6], plus[6];   // local nodes of e- and e+, matched by global node id
+    Sides S;
+    S.area = T.area[facet.f1];
+    for (int c = 0; c < 3; c++) S.direction[0][c] = T.normal[facet.f1][c];
+    tangentBasis(S.direction[0], S.direction[1], S.direction[2]);
     for (int j = 0; j < 6; j++) {
-      minus[j] = FACET_NODES[facet.f1][j];
-      plus[j] = 0;
-      while (problem.tet(facet.e2)[plus[j]] != problem.tet(facet.e1)[minus[j]]) plus[j]++;
+      const int a = FACET_NODES[facet.f1][j];
+      int b = 0;
+      while (problem.tet(facet.e2)[b] != problem.tet(facet.e1)[a]) b++;
+      S.minus[j] = nodeId(facet.e1, a);
+      S.plus[j] = nodeId(facet.e2, b);
     }
+    return S;
+  }
+
+  // D of contract 17.4 step 6 over the velocities and the footing velocities, by the plain formulas.
+  double dissipation(const std::vector<double> &q) const
+  {
+    Sum D;
+    for (i64 e = 0; e < problem.numTets(); e++) {
+      const Tetrahedron T = problem.element(e);
+      const ConeForm form = coneOf(problem, e);
+      double v[10][3];   // relative to the first node: a large common velocity would cost digits
+      for (int a = 0; a < 10; a++)
+        for (int c = 0; c < 3; c++) v[a][c] = q[velocity(nodeId(e, a), c)] - q[velocity(nodeId(e, 0), c)];
+      for (int i = 0; i < 4; i++) {
+        double grad[10][3], d[6];
+        T.p2Gradients(i, grad);
+        for (int c = 0; c < 6; c++) {
+          d[c] = 0.0;
+          for (int a = 0; a < 10; a++)
+            for (int k = 0; k < NT_COUNT[c]; k++) d[c] += v[a][NT_ROW[c][k]] * grad[a][NT_COMP[c][k]];
+        }
+        D.add(T.volume / 4.0 * dissipationDensity(form, d));
+      }
+    }
+    if (broken)
+      for (std::size_t F = 0; F < problem.interior.size(); F++) {
+        const Sides S = sidesOf((i64)F);
+        const JumpForm form = jumpOf(problem.interior[F].e1);
+        double jump[6][3];
+        for (int j = 0; j < 6; j++)
+          for (int c = 0; c < 3; c++) jump[j][c] = q[velocity(S.plus[j], c)] - q[velocity(S.minus[j], c)];
+        for (int B = 0; B < 6; B++) {
+          int node[3];
+          double weight[3], part[3] = {0.0, 0.0, 0.0};   // along n, T1, T2
+          const int n = bernstein(B, node, weight);
+          for (int k = 0; k < 3; k++)
+            for (int j = 0; j < n; j++) part[k] += weight[j] * dot3(S.direction[k], jump[node[j]]);
+          D.add(S.area / 6.0 * jumpDissipation(form, part[0], std::sqrt(part[1] * part[1] + part[2] * part[2])));
+        }
+      }
+    return D.value();
+  }
+
+  // V = d of a support query, and the velocity of its rigid footings, from the query's own numbers: the solver meets
+  // these rows only to its tolerance, and the value is a bound on this direction and on no other.
+  void prescribe(std::vector<double> &q) const
+  {
+    for (std::size_t f = 0; f < footingNodes.size(); f++) {
+      const Six &V = loads.F1[f];
+      for (int c = 0; c < 6; c++) q[footing((i64)f, c)] = V[c];
+      for (const VelocityNode &node : footingNodes[f]) {
+        if (std::binary_search(fixedNodes.begin(), fixedNodes.end(), node)) continue;   // the wall has the last word
+        double r[3], turn[3];
+        leverArm(node, problem.footings[f].xRef, r);
+        cross3(&V[3], r, turn);
+        for (int c = 0; c < 3; c++) q[velocity(node.id, c)] = V[c] + turn[c];
+      }
+    }
+  }
+
+  void jumpRows(RowSink &A, i64 F) const
+  {
+    const Sides S = sidesOf(F);
+    const double tau = jumpOf(problem.interior[F].e1).tau;
     for (int B = 0; B < 6; B++) {
       int node[3];
       double weight[3];
@@ -481,8 +612,8 @@ private:
         A.nextRow();
         for (int j = 0; j < n; j++)
           for (int c = 0; c < 3; c++) {
-            A.add(velocity(nodeId(facet.e2, plus[node[j]]), c), weight[j] * direction[k][c]);
-            A.add(velocity(nodeId(facet.e1, minus[node[j]]), c), -weight[j] * direction[k][c]);
+            A.add(velocity(S.plus[node[j]], c), weight[j] * S.direction[k][c]);
+            A.add(velocity(S.minus[node[j]], c), -weight[j] * S.direction[k][c]);
           }
         A.add(jump(F, B, k), k == 0 ? -tau : -1.0);
       }
@@ -578,6 +709,14 @@ void assemble(const Problem &problem, const Query &query, const Formulation &for
   else build(UpperRows(problem, query, formulation.kind == FormulationKind::UpperJump), program);
   for (const std::vector<double> *values : {&program.data, &program.b, &program.c})
     for (double v : *values) require(std::isfinite(v), "array_non_finite", "the program overflows; check the units");
+}
+
+void candidateOf(const Problem &problem, const Query &query, const Formulation &formulation, const std::vector<double> &x,
+                 Candidate &candidate)
+{
+  candidate = Candidate();
+  if (formulation.kind == FormulationKind::Lower) LowerRows(problem, query).candidate(x, candidate);
+  else UpperRows(problem, query, formulation.kind == FormulationKind::UpperJump).candidate(x, candidate);
 }
 
 }  // namespace ladruno_limit

@@ -27,7 +27,7 @@
 // linear in the mesh, apart from sorts.
 
 #include "LadrunoLimitProblem.h"
-#include "LadrunoLimitSha256.h"
+#include "LadrunoLimitRecord.h"
 
 #include <algorithm>
 #include <cmath>
@@ -74,50 +74,7 @@ std::string quoted(const std::string &s) { return "'" + s + "'"; }
 
 std::string atElement(i64 e) { return "element " + std::to_string(e); }
 
-// --- canonical encoding (contract 15.1) -----------------------------------------------------------------------------
-
-void putU64(std::string &out, std::uint64_t v)
-{
-  for (int i = 0; i < 8; i++) out.push_back((char)((v >> (8 * i)) & 0xff));
-}
-
-std::string encNumber(double v)
-{
-  v += 0.0;   // negative zero hashes as zero
-  std::uint64_t bits;
-  std::memcpy(&bits, &v, 8);
-  std::string out = "d";
-  putU64(out, bits);
-  return out;
-}
-
-std::string encBool(bool v) { return v ? "t" : "f"; }
-
-std::string encString(const std::string &s)
-{
-  std::string out = "s";
-  putU64(out, s.size());
-  return out + s;
-}
-
-std::string encList(const std::vector<std::string> &items)
-{
-  std::string out = "l";
-  putU64(out, items.size());
-  for (const std::string &item : items) out += item;
-  return out;
-}
-
-// The keys of an object go in UTF-8 byte order, which is the order of std::map over std::string.
-typedef std::map<std::string, std::string> Object;
-
-std::string encObject(const Object &object)
-{
-  std::string out = "m";
-  putU64(out, object.size());
-  for (const auto &item : object) out += encString(item.first) + item.second;
-  return out;
-}
+// --- lists of numbers in the canonical encoding (contract 15.1) -----------------------------------------------------
 
 template <class T> std::string encNumbers(const T &values)
 {
@@ -131,32 +88,6 @@ std::string encTable(const std::vector<Six> &table)
   std::vector<std::string> rows;
   for (const Six &row : table) rows.push_back(encNumbers(row));
   return encList(rows);
-}
-
-void hashHeader(Sha256 &sha, const char *name, const char *dtype, const std::vector<i64> &shape)
-{
-  std::string head = "a" + encString(name) + encString(dtype);
-  putU64(head, shape.size());
-  for (i64 n : shape) putU64(head, (std::uint64_t)n);
-  sha.update(head.data(), head.size());
-}
-
-// Little-endian 8-byte values in blocks, so that no second copy of an array is made.
-template <class T> void hashValues(Sha256 &sha, const std::vector<T> &values)
-{
-  unsigned char block[8 * 512];
-  std::size_t used = 0;
-  for (T value : values) {
-    std::uint64_t bits;
-    value += (T)0;   // negative zero hashes as zero
-    std::memcpy(&bits, &value, 8);
-    for (int i = 0; i < 8; i++) block[used++] = (unsigned char)((bits >> (8 * i)) & 0xff);
-    if (used == sizeof(block)) {
-      sha.update(block, used);
-      used = 0;
-    }
-  }
-  sha.update(block, used);
 }
 
 // --- facets ---------------------------------------------------------------------------------------------------------

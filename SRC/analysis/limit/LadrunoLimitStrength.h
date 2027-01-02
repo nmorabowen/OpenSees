@@ -94,6 +94,26 @@ inline JumpForm jumpForm(double k, double alpha)
   return form;
 }
 
+// The dissipation of a strain rate or a jump by the plain formulas of contract 4.3 and 12.2, as its value rule wants them
+// (17.4 step 1): WITHOUT a test of the domain. Outside it the true support function is infinite, and with friction this
+// number can even be negative. Only the checker decides whether a field is admissible.
+inline double dissipationDensity(const ConeForm &form, const double d[6])
+{
+  if (form.dilation > 0.0) return form.radius * (d[0] + d[1] + d[2]) / (3.0 * form.dilation);   // k theta / (3 alpha)
+  double sum = 0.0;   // sqrt2 k |e|, with |e| = |z| and d = Q^T z
+  for (int q = 0; q < 5; q++) {
+    double z = 0.0;
+    for (int c = 0; c < 6; c++) z += CONE_Q[q][c] * d[c] * (c < 3 ? 1.0 : 0.5);   // engineering shear
+    sum += z * z;
+  }
+  return form.radius * std::sqrt(sum);
+}
+
+inline double jumpDissipation(const JumpForm &form, double opening, double slip)
+{
+  return form.tau > 0.0 ? form.kJ * opening / form.tau : form.kJ * slip;   // k o / (3 alpha), or k s
+}
+
 }  // namespace ladruno_limit
 
 #endif
