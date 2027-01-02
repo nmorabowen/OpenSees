@@ -679,11 +679,12 @@ tied node is 0 (a call of `reactions` then gives the node's other forces, withou
 Some things are said, in every mode and with every solver, until a step is complete. A step that is refused or fails does
 not count.
 
-- **No material saves its tangent.** `mpm criticalTimeStep drainedPencil` and `undrainedPencil` refuse, and every tangent
-  that `mpm particleResponse` answers (`tangent`, `consistentTangent`, …) reads as elastic or 0, with a WARNING. An
-  elastic material has its tangent at once. Route S takes the limit of its first step from the elastic tangent, without a
-  message: it could not start otherwise. With LadrunoHS in stage 1 and with DruckerPrager that limit is too small: a step
-  that the run takes can be refused. Make one small step first. The limit of the second step is that of the run.
+- **No material saves its tangent.** Every tangent that `mpm particleResponse` answers (`tangent`, `consistentTangent`, …)
+  reads as elastic or 0, with a WARNING. An elastic material has its tangent at once. `mpm criticalTimeStep drainedPencil`
+  and `undrainedPencil` do not need it: they use the elastic stiffness at the restored stress, so they answer at once. The
+  first step has that limit of now. The run can still use an older one that is up to 5 % longer, and more where particles move
+  inside their cells (section 7c of the interface). So a step that the run took can be refused after the restore: ask for the
+  limit again.
 - **DruckerPrager and LadrunoJ2 do not save their stress either.** `mpm particleResponse stress` reads 0 with a WARNING,
   and in plane strain `mpm particleData sigZZ` is NaN. `mpm particleData sig` has the stress.
 - **LadrunoHS with `-implex` saves its corrected stress**, and the run answers the extrapolated one. After steps in stage 1
@@ -702,8 +703,7 @@ Nothing is said about these:
 - **The first step of LadrunoSANISAND** can take another path than the run (#1631), with `-implex` the stress too: 2e-5 off from
   the second step on in one deck. Without it, `alpha_in` was up to 1 % off after the first step (scheme 2, matrix-free) and the
   stress was the same to 1e-9. With `-reversalTol 0 -reversalRel 0` in both runs there was no such difference.
-- **A save that was made before the first step:** the tangent and the pencils then answer at once, and not always as in the run
-  (LadrunoHS in stage 1: pencil 0.00104 for 0.00179).
+- **A save that was made before the first step:** the tangent then answers at once, and not always as in the run.
 
 In both modes, a database older than pack
 version 11 whose DruckerPrager has `H` not 0 and `theta` below 1 carries a back stress of the wrong sign
@@ -967,8 +967,8 @@ an open point is constant.
 it carries load. Under `closed` the critical step uses the volume without the gap (not less than V₀, unless the particle
 is compressed below it), so it does not fall while a body flies apart. `drainedPencil` and `undrainedPencil`
 do the same (the water part of `undrainedPencil` keeps the whole volume), and they
-take the initial (elastic) tangent of a particle that opened, was open or closed its gap in its last step:
-neither the floor of an open point nor the closing tangent is a stiffness to read a time step from.
+take the elastic tangent of every particle, open or not: neither the floor of an open point nor the closing tangent is a
+stiffness to read a time step from. So route S keeps the limit of the closed soil while a body is open, also under `off`.
 
 **Restart.** The pack carries the switch and the gaps (version 9). An older pack restores with `off`.
 
@@ -996,7 +996,9 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
   129), so mode F, the matrix-free solver and, since WP-260f, the particle elements of the assembled
   mode A thread their material calls (one-phase bodies).
 - **No initial stress.** Soil particles take no `mpm stress` offset (interface Q2). The geostatic
-  state comes from staging: stage 0 (elastic) under the gravity ramp, then the flip.
+  state comes from staging: stage 0 (elastic) under the gravity ramp, then the flip. In route S a LadrunoSANISAND that starts in
+  stage 1 from zero stress can give wrong settlements without a message. With IntScheme 1, the default, a smaller step makes that
+  rarer and does not cure it (#1732).
 - **The stage switch is `mpm stage <matTag> <s>`**, both modes. It walks every particle material
   of the tag through the material's own `materialState`, so each particle gets the full switch
   (SANISAND's `Elastic2Plastic` reset included). `s` passes through unchanged: SANISAND 0/1, HS
@@ -1089,12 +1091,34 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
   (`mpm criticalTimeStep drainedPencil`) and s is `mpm safety`.
   - s defaults to 0.5. Values in (0.5, 0.7] run with a warning once per epoch, and s > 0.7 is
     refused (T7's measured USL limit: gimp 0.7×, bspline2 0.8×).
-  - Δt_d is computed once per epoch and refreshed when a particle changes cell, on a stage walk,
-    and at least every 100 steps. Not on `updateParameter` of a material: a stiffness raised in the run keeps the old
-    limit until then, and steps above the new one are accepted (#1615). After such an update choose your step from the plain
-    `mpm criticalTimeStep`, or make one very small step and then ask `drainedPencil`. Asked at once, `drainedPencil`
-    still answers with the tangent of the last step for every material but the elastic one (DruckerPrager, all
-    stiffnesses times 16: 0.00684 at once, 0.00181 after a tiny step).
+  - **Δt_d comes from the elastic stiffness of now** (since 2027-01-01, WP-1615): the one that each particle has at its
+    present stress, with its stage and its numbers, as if its strain turned in the next step. For soil that yields it is
+    smaller than the one from the current tangent that stood here before. `drainedPencil` gives the same number, also right
+    after `updateParameter`, `mpm stage` and a restore: no step is needed before you ask. The run makes it anew when a
+    particle changes its cell, after 100 steps, a stage walk, a restore and a reset, when a stiffness rose so much that
+    the step may be too long, and before it refuses a step.
+  - **While a load rises, the limit falls with it.** LadrunoHS and LadrunoSANISAND get stiffer with their stress, and a step
+    that is close to the limit is refused after a few more: `… the last step had the limit 0.001955, made 2 steps ago, and since
+    then the soil got up to 1.69 times stiffer, by a load, an update or a stage`. Take 0.4 of `mpm criticalTimeStep drainedPencil`,
+    and ask again every few steps and after a refusal (nothing has changed then, so you can try again with a smaller step). A
+    record at the base (`mpm baseAcceleration`) acts on the limit in the same way.
+    LadrunoHS that gets 200 kPa in 0.1 s: with 0.4 a run of 123 steps had to ask again 6 times, with 0.49 a run of 111 steps
+    35 times.
+  - **What it costs.** Soil that yields gets shorter steps than before 2027-01-01, by about the square root of its elastic
+    stiffness over the one of its path. So the factor grows with E_ur/E_oed and G_0/G_ur, and it stays at rest while the soil stays
+    on its loading path. Examples from our columns, not maxima: elastic soil and LadrunoSANISAND 1.0; LadrunoJ2 and DruckerPrager
+    1.0 to 1.1; LadrunoHS with E_ur/E_50 3 1.2 to 1.3, with E_ur/E_oed 30 1.6; LadrunoHS with small strain 1.6 to 3.1 while a
+    load comes; with G_0/G_ur 10 and E_ur/E_oed 6 2.5 in the mean and 4.2 at rest. A run to the same end needed 1.0 to 1.2 times the
+    steps, and 1.8 and 2.5 times with small strain (interface §7c). The comparison of the stiffness takes 0 to 1.4 % of a
+    step and a new limit the time of 3 to 5 steps (512 to 640 particles).
+  - **What the limit does not promise.**
+    - **The basis `linear` can pass it (#1731).** Particles that move inside their cells change the limit before it is made anew. On
+      `gimp` and `bspline2` the largest accepted step in our random models was 0.62 and 0.70 of the stability limit of its moment.
+      On `linear` it was 1.17, and 1.41 and 1.44 in two saturated elastic blocks that only fly through the grid. The second one had
+      its velocity 103 % off after 284 steps, with return code 0. Take `gimp` or `bspline2`. With `linear` take `mpm safety 0.2` or
+      less: that block was then right (1.1 % off, as with a tenth of the step).
+    - **A dry body on a saturated one is unstable at every step that we tried (#1733)**, also at a tenth of the limit: the velocity
+      grows without a message. Some columns with the saturated body on top do the same. The issue has two ways around it.
   - `mpm criticalTimeStep undrainedPencil` reports the undrained limit. Route S is not bound by it,
     but at the default cap it runs below it anyway: on the gated soil (T2's), Δt_d / Δt_u = 1.414,
     so s 0.5 admits 0.707 × the undrained pencil.
